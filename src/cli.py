@@ -30,6 +30,8 @@ from .config import (
     apply_cli_policies,
     parse_permission_args,
     read_active_org,
+    refuse_direct_policies,
+    session_direct,
     session_roles,
 )
 from .agents import AGENTS, NO_AGENT
@@ -42,7 +44,8 @@ from .session import Session, SessionError, list_sessions, option_settings, star
 COMMANDS = ("start", "stop", "continue", "resume", "schedule", "scan", "channel", "setup", "update")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
-    "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
+    "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--exfiltration-guard", "-x",
+    "--escalation-guard", "-g", "--budget", "-b",
     "--with", "-w", "--set", "-s", "--config", "-c", "--agent", "--ide", "--attach", "--egress", "--git", "--scan",
     "--policy-file", "--region", "--org", "--task", "--task-file", "--template",
 )
@@ -108,7 +111,9 @@ permissions:
   account instead; /n@SOURCE, the host profile that assumes it (an SSO
   profile then stands for its account):
     -p 'acme-*:OrganizationAccountAccessRole=readonly/n@acme-management'
-  Prefer a deployed cactus role.
+  Prefer a deployed cactus role. Discouraged: /d alone (-p PROFILE/d, --direct:
+  every profile) hands over the profile's own credentials, with no session
+  policy, permission requests or revocation.
 
 KEY=VALUE options (-b, -w, --egress, --git, --scan):
   Items separated by commas, or the option repeated. 0 turns a budget or a
@@ -268,8 +273,13 @@ def build_parser() -> argparse.ArgumentParser:
                        help=f"IAM role to assume in every profile (default {DEFAULT_ROLE_NAME})")
     start.add_argument("-n", "--no-role", action="store_true",
                        help="assume each profile's own role, not the cactus role (/n for one profile)")
+    start.add_argument("--direct", action="store_true",
+                       help="discouraged: each profile's own credentials, with no session policy, permission "
+                            "requests or revocation (/d for one profile)")
     start.add_argument("-a", "--ask-access", type=parse_bool, metavar="true|false", default=None,
                        help="the agent may ask you for more AWS access (on by default)")
+    start.add_argument("-x", "--exfiltration-guard", type=parse_bool, metavar="true|false", default=None,
+                       help="deny moving data out of the account through AWS (off by default)")
     start.add_argument("-g", "--escalation-guard", choices=SESSION_ESCALATION_LEVELS, metavar="LEVEL", default=None,
                        help=f"privilege-escalation denies: {', '.join(SESSION_ESCALATION_LEVELS)}")
     start.add_argument("-b", "--budget", action="append", metavar="KEY=VALUE,...",
@@ -505,6 +515,8 @@ def cmd_start(args: argparse.Namespace) -> int:
     profiles, permissions = parse_permission_args([] if no_aws else (args.permission or []))
     role_name, roles, no_role = session_roles(args.role or [], [] if no_aws else (args.permission or []),
                                               args.no_role)
+    direct = session_direct(args.role or [], [] if no_aws else (args.permission or []), args.no_role,
+                            args.direct and not no_aws)
     if org:
         print(f"Organization settings: {org}")
     settings = [*(args.settings or []), *group_settings]
@@ -516,14 +528,17 @@ def cmd_start(args: argparse.Namespace) -> int:
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
-            "role_name": role_name, "roles": roles or None, "no_role": no_role, "region": args.region,
+            "role_name": role_name, "roles": roles or None, "no_role": no_role, "direct": direct,
+            "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
+            "exfiltration_guard": args.exfiltration_guard,
             "extensions": grouped.get("extensions"), "tools": grouped.get("tools"), "egress": grouped.get("egress"),
             "analysis": analysis_overrides(grouped.get("report_after"), grouped.get("monitor_every")),
             "budget": budget_overrides(grouped.get("token_budget"), grouped.get("aws_budget")),
             "agent": agents, "ide": args.ide, "attach": args.attach,
         },
     )
+    refuse_direct_policies(config, [] if no_aws else (args.permission or []), args.policy_file or [])
     if permissions or args.policy_file:
         config.policies = apply_cli_policies(config.policies, permissions, args.policy_file or [])
     if grouped.get("git_ssh_key") and config.git.ssh_key is None:
@@ -536,8 +551,9 @@ def cmd_start(args: argparse.Namespace) -> int:
     updates.check_in_background(config)
     options = start_options(
         str(workspace), permissions=args.permission, no_aws=no_aws or None,
-        policy_files=args.policy_file, roles=args.role, no_role=args.no_role or None,
+        policy_files=args.policy_file, roles=args.role, no_role=args.no_role or None, direct=args.direct or None,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
+        exfiltration_guard=args.exfiltration_guard,
         extensions=grouped.get("extensions"), tools=grouped.get("tools"), egress=grouped.get("egress"),
         launch_ide=not args.no_ide, config_path=str(args.config) if args.config else None,
         org=org if org or args.org is None else "",  # "" recorded, so Start again keeps "no organization"

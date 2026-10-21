@@ -18,9 +18,8 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 🔐 [Narrower than your own access](docs/session-policies.md#choosing-a-session-policy): each session gets a base session policy, read-only by default, with credentials that last an hour and rotate.
 - ⏱️ [Just-in-time access](docs/permission-requests.md): when the agent needs more, it asks for exact permissions and says why; you approve, edit or deny, and take them back at any time.
 - 🎯 [Least privilege, proposed](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts its requests with AWS's IAM Policy Autopilot, from the code it is about to run.
+- 📦 [Exfiltration guard](docs/session-policies.md#exfiltration-guard): optional denies against copying data out of your accounts through AWS, which the network allowlist cannot see.
 - 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): hopping to another role is always denied; on privileged roles, denies against privilege escalation, proposed at start when a session could rewrite IAM.
-
-## Observability
 
 ![The journal and CloudTrail feed deterministic findings and a sandboxed AI analysis: a report at the end, alerts while it runs](docs/images/cactus-observability.png)
 

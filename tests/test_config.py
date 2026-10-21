@@ -516,6 +516,23 @@ class TestEscalationGuard:
             Config._from_dict({"escalation_guard": value})
 
 
+class TestExfiltrationGuard:
+    def test_off_unless_set(self, tmp_path):
+        assert Config().exfiltration_guard is False
+        assert Config._from_dict({"exfiltration_guard": None}).exfiltration_guard is False
+        assert Config._from_dict({"exfiltration_guard": True}).exfiltration_guard is True
+        path = tmp_path / "c.yaml"
+        path.write_text("exfiltration_guard: on\n")  # YAML 1.1: true
+        assert Config.load(path).exfiltration_guard is True
+        assert Config.load(path, {"exfiltration_guard": False}).exfiltration_guard is False
+        assert Config.load(path, {"exfiltration_guard": None}).exfiltration_guard is True
+
+    @pytest.mark.parametrize("value", ["yes please", 1, {"enabled": True}])
+    def test_rejects_anything_but_a_boolean(self, value):
+        with pytest.raises(ValueError, match="exfiltration_guard must be true or false"):
+            Config._from_dict({"exfiltration_guard": value})
+
+
 class TestTools:
     def test_sorted_and_deduplicated(self):
         assert Config._from_dict({"tools": ["ripgrep", "jq", "ripgrep"]}).tools == ["jq", "ripgrep"]
@@ -733,3 +750,66 @@ class TestGitClone:
     def test_rejects(self, git, message):
         with pytest.raises(ValueError, match=message):
             Config._from_dict({"git": git})
+
+
+class TestDirect:
+    """`-p PROFILE/d`, `--direct`, `direct:`: the profile's own credentials, with no role and no policy."""
+
+    def test_the_suffix(self):
+        from cactus.config import PermissionArg
+        assert parse_permission_arg("acme-dev/d") == PermissionArg("acme-dev", direct=True)
+        assert parse_permission_arg("acme-*/d").direct
+        assert not parse_permission_arg("dev=readonly/n").direct
+        assert parse_permission_args(["acme-dev/d", "prod"]) == (["acme-dev", "prod"], {})
+        assert permission_roles(["acme-dev/d"]) == ({}, [])
+
+    @pytest.mark.parametrize("value", ["dev=readonly/d", "dev:Role/d", "dev/n/d", "dev:Role/n@mgmt/d",
+                                       "dev=arn:aws:iam::123456789012:policy/d"])
+    def test_nothing_comes_with_it(self, value):
+        """A policy ending in /d is read as the suffix and refused, never taken silently."""
+        with pytest.raises(ValueError, match="/d alone"):
+            parse_permission_arg(value)
+
+    def test_session_direct(self):
+        from cactus.config import session_direct
+        assert session_direct([], ["dev", "prod=readonly"]) is None
+        assert session_direct([], ["acme-dev/d", "prod=readonly"]) == ["acme-dev"]
+        assert session_direct([], ["dev"], direct=True) == ["*"]
+        with pytest.raises(ValueError, match="no role and no session policy"):
+            session_direct([], ["acme-dev/d", "acme-dev=readonly"])
+        with pytest.raises(ValueError, match="no role and no session policy"):
+            session_direct([], ["acme-dev/d", "acme-dev:Role/n"])
+        for roles, permissions, no_role in ((["Team"], [], False), ([], ["dev=readonly"], False),
+                                            ([], ["dev:Team"], False), ([], [], True)):
+            with pytest.raises(ValueError, match="--direct"):
+                session_direct(roles, permissions, no_role, direct=True)
+
+    def test_in_the_file_and_from_the_cli(self, tmp_path):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("direct: ['legacy-*']\nno_role: true\n")
+        config = Config.load(config_path=cfg)
+        assert config.direct == ["legacy-*"]
+        assert config.is_direct("legacy-dev") and not config.is_direct("acme-dev")
+        # Before no_role when both match.
+        assert not config.uses_profile_role("legacy-dev") and config.uses_profile_role("acme-dev")
+        config = Config.load(config_path=cfg, cli_overrides={"direct": ["sbx"]})
+        assert config.direct == ["sbx", "legacy-*"]
+        cfg.write_text("direct: true\n")
+        assert Config.load(config_path=cfg).direct == ["*"]
+        cfg.write_text("direct: false\n")
+        assert Config.load(config_path=cfg).direct == []
+        assert Config().direct == []
+        cfg.write_text("direct: [../x]\n")
+        with pytest.raises(ValueError, match="direct"):
+            Config.load(config_path=cfg)
+
+    def test_a_policy_for_a_profile_the_file_makes_direct(self):
+        from cactus.config import refuse_direct_policies
+        config = Config(direct=["acme-*"])
+        refuse_direct_policies(config, ["acme-dev", "dev=readonly", "acme-dev/d"], ["dev=/tmp/p.json", "/tmp/p.json"])
+        for permissions, files in ((["acme-dev=readonly"], []), (["acme-dev:Role"], []), (["acme-*/n"], []),
+                                   ([], ["acme-dev=/tmp/p.json"])):
+            with pytest.raises(ValueError, match="direct"):
+                refuse_direct_policies(config, permissions, files)
+        with pytest.raises(ValueError, match="every profile"):
+            refuse_direct_policies(Config(direct=["*"]), [], ["/tmp/p.json"])

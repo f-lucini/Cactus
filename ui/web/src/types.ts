@@ -41,6 +41,8 @@ export interface SessionSummary {
   error?: string | null;
   /** profile -> IAM escalation actions it could use: the escalation guard was raised to medium at start. */
   guard_raised?: Record<string, string[]>;
+  /** The profiles whose own credentials reached the container (direct): no session policy, not revocable. */
+  direct?: string[];
 }
 
 export interface PermissionStatement {
@@ -110,6 +112,8 @@ export interface SessionDetail {
   error?: string | null;
   /** As in SessionSummary: profiles whose escalation guard was raised to medium at start. */
   guard_raised?: Record<string, string[]>;
+  /** As in SessionSummary: profiles on their own credentials (direct). */
+  direct?: string[];
   /** The `cactus start` options recorded at start (absent for sessions older than the record). */
   start_options?: Partial<StartSessionOptions> | null;
   /** The session's budget and what it used so far (null without a budget). */
@@ -276,9 +280,11 @@ export interface StartSessionOptions {
   policy_files?: string[];  // [PROFILE=]PATH
   roles?: string[];         // ROLE, every profile's (one profile's: PROFILE:ROLE in permissions)
   no_role?: boolean | null; // -n: every profile assumes its own role
+  direct?: boolean | null;  // --direct: every profile's own credentials, no session policy (discouraged)
   region?: string | null;
   ask_access?: boolean | null;
   escalation_guard?: SessionEscalationLevel | null;
+  exfiltration_guard?: boolean | null;
   egress?: EgressMode | null; // --egress open|allowlist
   agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)
   ide?: string | null;      // --ide vscode|cursor|kiro
@@ -548,6 +554,8 @@ export interface ConfigResponse {
   profiles: string[];
   role_name: string;
   roles: Record<string, string>;
+  /** `direct`: profile globs whose own credentials reach the container (absent from older servers). */
+  direct?: string[];
   region: string | null;
   ask_access: boolean;
   /** The tools the agent may call (names or globs); null or absent: every tool. */
@@ -590,6 +598,8 @@ export interface ConfigResponse {
   };
   /** The deny set every session's inline policy carries (the deployed role's own level is not in the config). */
   escalation_guard: { level: SessionEscalationLevel };
+  /** The exfiltration guard's denies in every session's inline policy. */
+  exfiltration_guard: boolean;
   /** IAM Access Analyzer checks run (with the AI review) before a permission request is approved. */
   policy_validation: PolicyValidationConfig;
   /** The organization's log archive account; empty unless configured. */
@@ -649,11 +659,15 @@ export interface ConfigResponse {
     policies: { default: PolicySpec; rules: PolicyRule[] };
     analysis: { auto_minutes: number; level: ReportLevel; notify: boolean };
     escalation_guard: { level: SessionEscalationLevel };
+    exfiltration_guard: boolean;
     analysis_levels: ReportLevel[];
     analysis_engines: AnalysisEngine[];
     escalation_levels: SessionEscalationLevel[];
     escalation_costs: Record<SessionEscalationLevel, number>;
     escalation_budgets: Record<'low' | 'medium' | 'high', number>;
+    /** What the exfiltration guard's statements take of the inline characters, and their budget. */
+    exfiltration_cost: number;
+    exfiltration_budget: number;
     inline_policy_max_chars: number;
     auth: AuthConfig;
     auth_modes: AuthMode[];

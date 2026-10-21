@@ -164,6 +164,11 @@ class TestRemoteConfig:
         with pytest.raises(RemoteError, match="no_role"):
             remote_config(config, ["dev"], Bundle(public=tmp_path, secret=tmp_path), "r1")
 
+    def test_direct_refused(self, tmp_path):
+        config = Config._from_dict({"direct": True})
+        with pytest.raises(RemoteError, match="direct credentials"):
+            remote_config(config, ["dev"], Bundle(public=tmp_path, secret=tmp_path), "r1")
+
 
 class TestInstance:
     def test_bootstrap(self):

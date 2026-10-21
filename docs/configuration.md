@@ -18,6 +18,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `role_name` | `CactusAgentRole` | The IAM role assumed in every account. CLI: `-r` |
 | `roles` | `{}` | Profile glob → role name, first match wins. CLI: `-p PROFILE:ROLE` |
 | `no_role` | `false` | Assume the profile's own role (`role_arn`, from its `source_profile`) instead of the cactus role: `true`, a list of profile globs, or `{profile: GLOB, role: ROLE, source: PROFILE}` entries ([from a management profile](cli.md#from-a-management-profile)). First match wins. [Not recommended](cli.md#without-the-cactus-role): no ceiling but that role. CLI: `-n`, `-p PROFILE/n`, `-p PROFILE:ROLE/n@SOURCE` |
+| `direct` | `false` | The profile's own credentials, as they are, instead of a role: `true` or a list of profile globs; before `no_role` and `roles`. [Always discouraged](cli.md#the-profiles-own-credentials): no session policy, permission requests or revocation. CLI: `--direct`, `-p PROFILE/d` |
 | `region` | each profile's | STS region, and the container profiles' region. CLI: `--region` |
 
 ## 2. Session policies
@@ -26,6 +27,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 |---|---|---|
 | `policies.default` | `managed: [ReadOnlyAccess]` | The [session policy](session-policies.md) when no rule matches. `null`: an unmatched profile is an error |
 | `policies.rules[]` | `[]` | `match` (glob or list), `managed` (up to 10 names, short forms or ARNs), `inline` (a JSON policy file). CLI: `-p`, `--policy-file` |
+| `exfiltration_guard` | `false` | Denies against moving data out of the account through AWS ([Exfiltration guard](session-policies.md#exfiltration-guard)). CLI: `-x` |
 | `escalation_guard` | `off` | `off`, `low`, `medium` or `high`: denies against privilege escalation ([Escalation guard](session-policies.md#escalation-guard)). CLI: `-g` |
 
 ## 3. Permission requests

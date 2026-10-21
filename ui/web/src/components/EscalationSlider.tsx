@@ -35,6 +35,7 @@ export function EscalationSlider({
   levels,
   defaultLevel,
   costs,
+  extraChars,
   maxChars,
 }: {
   value: EscalationLevel | null; // null: the config's default
@@ -42,6 +43,7 @@ export function EscalationSlider({
   levels: EscalationLevel[];
   defaultLevel: EscalationLevel;
   costs?: Partial<Record<EscalationLevel, number>>; // characters each level takes of the inline policy
+  extraChars?: number; // what the exfiltration guard takes of the same characters, when it is on
   maxChars?: number;
 }) {
   const id = useId();
@@ -92,7 +94,7 @@ export function EscalationSlider({
       <div style={{ fontSize: 12, color: colors.muted, marginTop: 4, lineHeight: 1.5 }}>
         <span style={{ color, fontWeight: 600 }}>{current}</span>
         {cost != null && (
-          <span style={{ color: colors.faint }}> · {cost}{maxChars ? ` of ${maxChars}` : ''} inline characters</span>
+          <span style={{ color: colors.faint }}> · {cost}{extraChars ? ` + ${extraChars}` : ''}{maxChars ? ` of ${maxChars}` : ''} inline characters</span>
         )}
         {' — '}
         {DESCRIPTIONS[current]}

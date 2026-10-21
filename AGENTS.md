@@ -13,7 +13,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 | CLI (`start`, `stop`, `scan`, `setup`, `update`) — package `cactus` = directory `src/` | `src/cli.py` |
 | Config file, host layout under `~/.cactus` | `src/config.py`, `examples/cactus.yaml` |
 | Session lifecycle: assume, deliver, rotate, requests, revoke, stop | `src/session.py` (the centre), `credentials.py`, `revoke.py` |
-| Session policies, escalation guard | `policies.py`, `escalation.py` |
+| Session policies, escalation and exfiltration guards | `policies.py`, `escalation.py`, `exfiltration.py` |
 | Permission requests (`cactus-perm`) and their checks | `permissions.py`, `container-bin/cactus-perm`, `policycheck.py` (Access Analyzer), `review.py` (AI review) |
 | What the container sees | `devcontainer.py`, `devcontainer-image/Dockerfile` (+ `ssh/sshd_config`), `context.py` (the managed instructions) |
 | Agents (Claude Code, Codex: extension, state, managed files, sign-in), editors (VS Code, Cursor, Kiro), platform | `agents.py`, `login.py`, `launcher.py`, `sshremote.py` (Kiro over SSH through `docker exec`), `host.py` |

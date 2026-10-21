@@ -252,6 +252,25 @@ def test_escalation_slider_in_the_form(session_form, expect):
     expect(command).not_to_contain_text("-g ")
 
 
+def test_exfiltration_guard_in_the_form(session_form, expect):
+    page = session_form
+    command = open_advanced(page)
+    launch_tab(page, "AWS")
+    choice = page.get_by_label("Exfiltration guard (-x)", exact=True)
+    expect(choice.locator("option:checked")).to_have_text("Off (config default)")
+    expect(command).not_to_contain_text("-x ")
+    guard = page.get_by_role("group", name="Escalation guard (-g)", exact=True)
+    expect(guard).not_to_contain_text(" + ")
+
+    choice.select_option("true")
+    expect(command).to_contain_text("-x true")
+    # Its characters count with the escalation guard's, against the same limit.
+    expect(guard).to_contain_text(re.compile(r"\d+ \+ \d+ of 2048 inline characters"))
+
+    choice.select_option("")
+    expect(command).not_to_contain_text("-x ")
+
+
 def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, watch, keep_files):
     page = session_form
     saved = server.home / ".cactus" / "policies" / "ui-test-policy.json"

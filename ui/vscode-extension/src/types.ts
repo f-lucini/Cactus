@@ -96,6 +96,7 @@ export interface StartSessionOptions {
   policy_files?: string[];  // [PROFILE=]PATH
   roles?: string[];         // ROLE, every profile's
   no_role?: boolean | null; // -n: every profile assumes its own role
+  direct?: boolean | null;  // --direct: every profile's own credentials, no session policy (discouraged)
   region?: string | null;
   ask_access?: boolean | null;
   agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)

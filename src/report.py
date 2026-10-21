@@ -1049,6 +1049,9 @@ def build_evidence(meta: SessionMetadata, chat: dict[str, Any], events: list[dic
         "findings": findings,
         "observed_policy": observed_policy(events),
     }
+    if meta.direct:
+        # The profiles' own credentials, with no session policy: what they did is not bounded by Cactus.
+        evidence["session"]["direct_credentials"] = list(meta.direct)
     if journal is not None:
         # For the analysis to weigh (journal_evidence), not a finding.
         evidence["journal"] = journal
@@ -1418,6 +1421,10 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
         print(f"Identity: {identity.describe()}")
     for conflict in identity.conflicts:
         print(f"  IDENTITY CONFLICT: {conflict}")
+    if aws and meta.direct:
+        print(f"Direct credentials (no session policy, not revocable): {', '.join(meta.direct)}. Their events are "
+              f"found by access key; no AssumeRole of Cactus's issued them, so the user comes from the host's "
+              f"record, not from CloudTrail.")
 
     requests = read_log(layout.permission_log(session_id))
     if requests:

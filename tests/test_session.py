@@ -259,6 +259,40 @@ class TestLifecycle:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
 
+    def test_exfiltration_guard_adds_its_denies_for_the_profiles_account(self, monkeypatch, quiet_host, layout,
+                                                                          workspace):
+        """exfiltration_guard: the three statements, written for the account the profile is in."""
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(exfiltration_guard=True), workspace, layout,
+                               options=start_options(str(workspace), exfiltration_guard=True))
+        session.start()
+        try:
+            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole", "CactusDenyExfilWrite",
+                                                 "CactusDenyExfilShare", "CactusDenyExfilFn"]
+            assert inline[1]["Condition"] == {"StringNotEqualsIfExists": {"aws:ResourceAccount": "123456789012"}}
+            meta = load_metadata(session.session_dir)
+            assert meta.start_options["exfiltration_guard"] is True
+            assert meta.session_policies["default"]["inline"]["Statement"][-1]["Sid"] == "CactusDenyExfilFn"
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000001")
+            session.stop()
+
+    def test_the_raised_medium_guard_keeps_the_exfiltration_denies(self, monkeypatch, quiet_host, layout, workspace):
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: ["iam:PassRole"])
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        session = make_session(Config(exfiltration_guard=True), workspace, layout)
+        session.start()
+        try:
+            sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            assert sids == ["CactusDenyMedium", "CactusDenyExfilWrite", "CactusDenyExfilShare", "CactusDenyExfilFn"]
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000001")
+            session.stop()
+
     def test_a_remote_instance_in_the_same_account_is_denied(self, monkeypatch, quiet_host, layout, workspace):
         """remotehost.py: the profiles of the instance's account get the deny on it; other accounts do not."""
         from cactus.remote import instance_deny_statements
@@ -2821,3 +2855,134 @@ def test_extra_context_reaches_the_agent(tmp_path, layout):
     session._write_managed()
     text = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
     assert text.startswith(f"# Session {session.session_id}") and "Your replies go to the user's phone" in text
+
+
+def direct_credentials(access_key, minutes=60):
+    """A direct profile's credentials as botocore resolves an SSO permission set: temporary, with an expiration."""
+    from datetime import timedelta
+
+    from botocore.credentials import RefreshableCredentials
+    expiry = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+    return RefreshableCredentials.create_from_metadata(
+        {"access_key": access_key, "secret_key": "s" * 40, "token": "t" * 40, "expiry_time": expiry},
+        refresh_using=lambda: None, method="sso")
+
+
+class TestDirectCredentials:
+    """`direct` (discouraged): the profile's own credentials reach the container as they are."""
+
+    CALLER = "arn:aws:sts::222222222222:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"
+
+    def start(self, monkeypatch, layout, workspace, config, others=None):
+        """Every new boto3 session on the direct profile resolves new credentials (a new GetRoleCredentials)."""
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        stubber.add_response("get_caller_identity", {"Account": "222222222222", "Arn": self.CALLER, "UserId": "u"})
+        stubber.activate()
+        issued = []
+
+        def clients(profile):
+            if others and profile in others:
+                return others[profile]
+            issued.append(f"ASIADIRECT{len(issued):07d}")
+            return {"sts": sts, "credentials": direct_credentials(issued[-1])}  # no iam: none may be called
+        use_aws(monkeypatch, clients)
+        session = make_session(config, workspace, layout)
+        session.start()
+        return session, stubber, issued
+
+    def test_the_profile_credentials_as_they_are(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        session, stubber, issued = self.start(monkeypatch, layout, workspace,
+                                              perm_config(profiles=["acme-dev"], direct=["acme-*"]))
+        try:
+            creds = json.loads((session.aws_dir / "acme-dev.json").read_text())
+            assert creds["AccessKeyId"] == issued[-1] and creds["SessionToken"] == "t" * 40
+            stubber.assert_no_pending_responses()  # no AssumeRole: the stub would have refused it
+            state = session._states[0]
+            assert state.direct and state.account_id == "222222222222" and state.policy.inline_document == ""
+            out = capsys.readouterr().out
+            assert "DIRECT CREDENTIALS (discouraged): acme-dev" in out
+            assert "no permission requests" in out and "no revocation" in out
+            assert f"{PERM_COMMAND}: disabled (direct credentials only" in out
+            # No request channel and no managed instructions: nothing could be granted.
+            assert session._channel is None and session.config.ask_access is False
+            assert not (layout.context_dir(session.session_id) / CONTEXT_FILE).exists()
+            meta = load_metadata(session.session_dir)
+            assert meta.direct == ["acme-dev"] and meta.session_policies == {}
+            assert meta.roles == {"acme-dev": self.CALLER} and meta.caller_arns == {"acme-dev": self.CALLER}
+            assert meta.source_identities == {"acme-dev": None} and meta.access_keys == {"acme-dev": [issued[-1]]}
+            assert session_module.permission_summary(meta) == ["acme-dev=direct"]
+        finally:
+            session.stop()
+        assert "Cactus cannot revoke them; a copy stays valid until" in capsys.readouterr().out
+
+    def test_renewed_from_the_profile(self, monkeypatch, quiet_host, layout, workspace):
+        session, _, issued = self.start(monkeypatch, layout, workspace,
+                                        Config(profiles=["acme-dev"], direct=["*"], debug_renewal_seconds=7200))
+        try:
+            first = issued[-1]
+            assert session._renew_credentials() is not None
+            assert issued[-1] != first
+            assert json.loads((session.aws_dir / "acme-dev.json").read_text())["AccessKeyId"] == issued[-1]
+            assert session.metadata.access_keys["acme-dev"] == [first, issued[-1]]
+        finally:
+            session.stop()
+
+    def test_unchanged_credentials_are_not_a_renewal(self, monkeypatch, quiet_host, layout, workspace):
+        session, _, _ = self.start(monkeypatch, layout, workspace,
+                                   Config(profiles=["acme-dev"], direct=["*"], debug_renewal_seconds=7200))
+        try:
+            same = session._states[0].credentials
+            monkeypatch.setattr(session_module, "profile_credentials", lambda _s: same)
+            assert session._renew_credentials() is None
+        finally:
+            session.stop()
+
+    def test_revoking_says_they_stay_valid(self, monkeypatch, quiet_host, layout, workspace):
+        session, _, _ = self.start(monkeypatch, layout, workspace, Config(profiles=["acme-dev"], direct=["*"]))
+        try:
+            [warning] = session.revoke_credentials()
+            assert "direct credentials cannot be revoked: a copy stays valid until" in warning
+            assert not (session.aws_dir / "acme-dev.json").exists()
+        finally:
+            session.stop()
+
+    def test_long_term_keys_are_refused(self, monkeypatch, quiet_host, layout, workspace):
+        from botocore.credentials import Credentials
+
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        stubber.add_response("get_caller_identity", {"Account": "222222222222", "UserId": "u",
+                                                     "Arn": "arn:aws:iam::222222222222:user/jane.doe"})
+        stubber.activate()
+        use_aws(monkeypatch, lambda p: {"sts": sts, "credentials": Credentials("AKIAEXAMPLE", "s" * 40)})
+        session = make_session(Config(profiles=["legacy"], direct=["*"]), workspace, layout)
+        try:
+            with pytest.raises(SessionError, match="long-term"):
+                session.start()
+        finally:
+            session.stop()
+
+    def test_next_to_a_cactus_role_profile(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """The other profile keeps its role, policy and requests; a request for the direct one is refused."""
+        sts, stubber = stubbed_sts()
+        session, _, _ = self.start(monkeypatch, layout, workspace,
+                                   perm_config(profiles=["dev", "acme-dev"], direct=["acme-*"]),
+                                   others={"dev": {"sts": sts}})
+        try:
+            assert [s.direct for s in session._states] == [False, True]
+            assert json.loads((session.aws_dir / "dev.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
+            assert session._channel is not None
+            text = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            assert "| `acme-dev` | 222222222222 | the profile's own credentials | none | - |" in text
+            assert "no permission request can be made for it" in text and '{"profile": "dev",' in text
+            drop_request(session, "300", {**REQUEST, "profile": "acme-dev"})
+            session.handle_requests(prompt_input=answers())
+            response = read_response(session, "300")
+            assert response["status"] != "approved" and "runs on its own credentials (direct)" in response["message"]
+            meta = load_metadata(session.session_dir)
+            assert list(meta.session_policies) == ["dev"] and meta.direct == ["acme-dev"]
+            assert session_module.permission_summary(meta) == ["dev=ReadOnlyAccess", "acme-dev=direct"]
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()

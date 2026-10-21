@@ -110,10 +110,13 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [noAws, setNoAws] = useState(initialOptions?.no_aws === true);
   const [roleName, setRoleName] = useState('');
   const [noRole, setNoRole] = useState(initialOptions?.no_role === true);
+  // --direct (discouraged): every profile's own credentials, with no role and no session policy.
+  const [direct, setDirect] = useState(initialOptions?.direct === true);
   const [region, setRegion] = useState(initialOptions?.region || '');
   // '': the config's (sent as null, so the command says nothing about it).
   const [askAccess, setAskAccess] = useState<'' | 'true' | 'false'>(initialOptions?.ask_access == null ? '' : initialOptions.ask_access ? 'true' : 'false');
   const [escalation, setEscalation] = useState<EscalationLevel | null>(initialOptions?.escalation_guard || null);
+  const [exfiltration, setExfiltration] = useState<'' | 'true' | 'false'>(initialOptions?.exfiltration_guard == null ? '' : initialOptions.exfiltration_guard ? 'true' : 'false');
   const [egress, setEgress] = useState<EgressMode | ''>(initialOptions?.egress || '');
   // [] = the default agents (the config's, else those of the editor); ['none'] = none, the editor's
   // own AI only; otherwise the ones ticked, the first being the primary one.
@@ -247,7 +250,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     const permissions: string[] = [];
     const policyFiles: string[] = [];
     const roles: string[] = [];
+    // Direct: the profiles alone, as --direct refuses a role or a policy next to it.
+    const directOn = direct || Boolean(config?.direct?.includes('*'));
     for (const e of entries) {
+      if (directOn) { permissions.push(e.name); continue; }
       const policies = e.policy === '' ? [] : e.policy === CUSTOM ? e.custom.split(',').map((x) => x.trim()).filter(Boolean) : [e.policy];
       const head = e.role.trim() ? `${e.name}:${e.role.trim()}` : e.name;
       // -n already gives every profile its own role: /n only to name a role or a source.
@@ -256,8 +262,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       for (const p of policies) permissions.push(`${head}=${p}${tail}`);
       if (e.inlineFile.trim()) policyFiles.push(`${e.name}=${e.inlineFile.trim()}`);
     }
-    if (globalPolicyFile.trim()) policyFiles.push(globalPolicyFile.trim());
-    if (roleName.trim() && !noRole) roles.unshift(roleName.trim());
+    if (globalPolicyFile.trim() && !directOn) policyFiles.push(globalPolicyFile.trim());
+    if (roleName.trim() && !noRole && !directOn) roles.unshift(roleName.trim());
     // The allowlist's hosts mean nothing to an open session: not sent then.
     const allowlist = (egress || config?.egress?.mode) === 'allowlist';
     return {
@@ -269,10 +275,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       no_aws: noAws,
       policy_files: noAws ? [] : policyFiles,
       roles,
-      no_role: noRole && !noAws ? true : null,
+      no_role: noRole && !noAws && !directOn ? true : null,
+      direct: direct && !noAws ? true : null,
       region: region.trim() || null,
       ask_access: askAccess === '' ? null : askAccess === 'true',
       escalation_guard: escalation,
+      exfiltration_guard: exfiltration === '' ? null : exfiltration === 'true',
       egress: egress || null,
       agent: agents.length === 0 ? null : agents.length === 1 ? agents[0] : agents,
       ide: ide || null,
@@ -306,7 +314,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       git_clone: gitClone === '' ? null : gitClone === 'true',
       git_push_branches: gitPushBranches,
     };
-  }, [entries, noAws, noRole, workspace, roleName, region, askAccess, escalation, egress, agents, ide, attach, extensions, tools, reportAfter, monitorEvery,
+  }, [entries, noAws, noRole, direct, workspace, roleName, region, askAccess, escalation, exfiltration, egress, agents, ide, attach, extensions, tools, reportAfter, monitorEvery,
       tokenBudget, awsBudget, launchIde, remote, task, newFolder, onNewFolder, template, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
       gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts]);
 
@@ -460,12 +468,17 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // shown once: struck in the allowed list, where ↺ gives it back.
   const shownInDeny = (h: string) => !egressBuiltin.includes(h);
   const allowlistOn = (egress || config?.egress?.mode) === 'allowlist';
+  const exfiltrationOn = exfiltration ? exfiltration === 'true' : Boolean(config?.exfiltration_guard);
   const cloneOn = gitClone ? gitClone === 'true' : Boolean(config?.git?.clone);
   const configBranches = config?.git?.push_branches || ['agent/*'];
 
+  // --direct, chosen here or by the config for every profile (`direct: true`).
+  const directByConfig = Boolean(config?.direct?.includes('*'));
+  const directAll = direct || directByConfig;
+
   // What each tab changes from the config: its count, and Reset all.
   const changed: Record<Tab, number> = {
-    aws: [roleName.trim(), noRole, region.trim(), askAccess, escalation, globalPolicyFile.trim()].filter(Boolean).length,
+    aws: [roleName.trim(), noRole, direct, region.trim(), askAccess, exfiltration, escalation, globalPolicyFile.trim()].filter(Boolean).length,
     container: [extensions.length, tools.length, !launchIde, fieldSettings.agent_cli].filter(Boolean).length,
     network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, fieldSettings['egress.analysis']].filter(Boolean).length,
     git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
@@ -474,7 +487,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   };
   const changedTotal = Object.values(changed).reduce((a, b) => a + b, 0);
   const resetAll = () => {
-    setRoleName(''); setNoRole(false); setRegion(''); setAskAccess(''); setEscalation(null); setGlobalPolicyFile('');
+    setRoleName(''); setNoRole(false); setDirect(false); setRegion(''); setAskAccess(''); setExfiltration(''); setEscalation(null); setGlobalPolicyFile('');
     setExtensions([]); setTools([]); setLaunchIde(true);
     setEgress(''); setEgressAllow([]); setEgressDeny([]); setEgressUndeny([]); setEgressPackages('');
     setGitIdentity(''); setGitName(''); setGitEmail(''); setGitHostConfig([]); setGitCredentials(null); setGitTokens([]); setGitSshKey(true);
@@ -734,11 +747,21 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 <Field label="IAM role, every profile (-r)">
                   {(id) => (
                     <>
-                      <input id={id} style={s.input} placeholder={noRole ? "each profile's own role" : config?.role_name || 'CactusAgentRole'} value={roleName} disabled={noRole} onChange={(e) => setRoleName(e.target.value)} />
+                      <input id={id} style={s.input} placeholder={directAll ? "each profile's own credentials" : noRole ? "each profile's own role" : config?.role_name || 'CactusAgentRole'} value={roleName} disabled={noRole || directAll} onChange={(e) => setRoleName(e.target.value)} />
                       <label style={{ ...s.row, gap: 6, marginTop: 6, cursor: 'pointer' }} title="Every profile assumes the role it switches to (role_arn, from its source_profile) with the session policy, without the cactus role: no ceiling but those roles' own permissions. Not for SSO profiles.">
-                        <input type="checkbox" checked={noRole} onChange={(e) => setNoRole(e.target.checked)} />
+                        <input type="checkbox" checked={noRole && !directAll} disabled={directAll} onChange={(e) => setNoRole(e.target.checked)} />
                         <span>Each profile's own role (<code style={s.mono}>-n</code>)</span>
                       </label>
+                      <label style={{ ...s.row, gap: 6, marginTop: 6, cursor: 'pointer' }} title="Discouraged: each profile's own credentials, as they are: no session policy, no permission requests, no revocation.">
+                        <input type="checkbox" checked={directAll} disabled={directByConfig} onChange={(e) => setDirect(e.target.checked)} />
+                        <span>Each profile's own credentials (<code style={{ ...s.mono, whiteSpace: 'nowrap' }}>--direct</code>){directByConfig ? ' (config default)' : ''}</span>
+                      </label>
+                      {directAll && !noAws && (
+                        <div style={{ ...styles.guardWarning, marginTop: 6 }}>
+                          <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
+                          <span>Discouraged: no session policy, no permission requests, no revocation.</span>
+                        </div>
+                      )}
                     </>
                   )}
                 </Field>
@@ -749,6 +772,17 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   {(id) => (
                     <DefaultSelect id={id} value={askAccess} onChange={(v) => setAskAccess(v as '' | 'true' | 'false')}
                       configValue={config ? String(config.ask_access) : 'true'} options={ON_OFF} />
+                  )}
+                </Field>
+                <Field label="Exfiltration guard (-x)">
+                  {(id) => (
+                    <>
+                      <DefaultSelect id={id} value={exfiltration} onChange={(v) => setExfiltration(v as '' | 'true' | 'false')}
+                        configValue={config ? String(config.exfiltration_guard) : 'false'} options={ON_OFF} />
+                      {exfiltrationOn && config && (
+                        <div style={styles.chars}>{config.defaults.exfiltration_cost} of {config.defaults.inline_policy_max_chars} inline characters</div>
+                      )}
+                    </>
                   )}
                 </Field>
               </div>
@@ -769,6 +803,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   levels={config?.defaults.escalation_levels || SESSION_LEVELS}
                   defaultLevel={config?.escalation_guard.level || 'off'}
                   costs={config?.defaults.escalation_costs}
+                  extraChars={exfiltrationOn ? config?.defaults.exfiltration_cost : undefined}
                   maxChars={config?.defaults.inline_policy_max_chars}
                 />
               </Field>
@@ -1120,6 +1155,7 @@ const styles: Record<string, CSSProperties> = {
   grid2: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0 16px' },
   grid2Tight: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 },
   grid3: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0 16px' },
+  chars: { fontSize: 12, color: colors.faint, marginTop: 4 },
   guardWarning: {
     display: 'flex',
     gap: 8,

@@ -159,6 +159,10 @@ DEFAULT_ESCALATION_LEVEL = "low"
 ESCALATION_LEVELS = ("low", "medium", "high")
 SESSION_ESCALATION_LEVELS = ("off", *ESCALATION_LEVELS)
 DEFAULT_SESSION_ESCALATION = "off"
+# Exfiltration guard: denies against moving data out of the account through
+# AWS APIs, added to every session's inline policy (exfiltration.py). Off by
+# default: it also blocks bucket policies and other sharing that IaC writes.
+DEFAULT_EXFILTRATION_GUARD = False
 
 # IAM Access Analyzer checks run on a permission request before it is shown for
 # approval (see policycheck.py). ValidatePolicy is on by default: it is a free,
@@ -323,9 +327,10 @@ def session_extensions(agents: Sequence[Agent], editor: Optional[Editor], extens
                                *added(extensions)]))
 
 KNOWN_KEYS = {
-    "source_profile", "profiles", "role_name", "roles", "no_role", "region", "debug_renewal_seconds", "policies",
+    "source_profile", "profiles", "role_name", "roles", "no_role", "direct", "region", "debug_renewal_seconds", "policies",
     "analysis",
-    "ask_access", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "default_profile",
+    "ask_access", "agent_cli", "escalation_guard", "exfiltration_guard", "editor", "extensions", "tools",
+    "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
     "assistant", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
 }
@@ -851,12 +856,19 @@ class Config:
     # cactus role: no role deployed, and no ceiling but that role's own policy
     # (`-n`, `/n`). First match wins.
     no_role: list[OwnRole] = field(default_factory=list)
+    # Profiles (globs) whose own credentials reach the container as they are
+    # (`--direct`, `/d`, `direct:`): no role assumed, so no session policy, no
+    # permission requests and no revocation. Discouraged; before `no_role`
+    # and `roles` when both match.
+    direct: list[str] = field(default_factory=list)
     region: Optional[str] = None
     # Renew when fewer than this many seconds remain (debug aid for testing rotation).
     debug_renewal_seconds: Optional[int] = None
     policies: PoliciesConfig = field(default_factory=PoliciesConfig)
     analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
     escalation_guard: EscalationConfig = field(default_factory=EscalationConfig)
+    # The exfiltration guard's denies in every profile's session policy (exfiltration.py).
+    exfiltration_guard: bool = DEFAULT_EXFILTRATION_GUARD
     policy_validation: PolicyCheckConfig = field(default_factory=PolicyCheckConfig)
     logging_account: LoggingAccountConfig = field(default_factory=LoggingAccountConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
@@ -959,7 +971,11 @@ class Config:
 
     def uses_profile_role(self, profile: str) -> bool:
         """True when the (concrete) host profile assumes its own role instead of the cactus role (`no_role`)."""
-        return self.own_role(profile) is not None
+        return not self.is_direct(profile) and self.own_role(profile) is not None
+
+    def is_direct(self, profile: str) -> bool:
+        """True when the (concrete) host profile's own credentials reach the container as they are (`direct`)."""
+        return any(fnmatch.fnmatchcase(profile, pattern) for pattern in self.direct)
 
     def keep_git_tokens(self, hosts: Iterable[str]) -> None:
         """
@@ -1038,6 +1054,8 @@ class Config:
                 every = [r for r in given if r == EVERY_OWN_ROLE]
                 given = [r for r in given if r != EVERY_OWN_ROLE]
                 value = list(dict.fromkeys([*given, *_parse_no_role(data.get("no_role")), *every]))
+            if key == "direct" and isinstance(value, list):
+                value = list(dict.fromkeys([*value, *_parse_direct(data.get("direct"))]))  # -p PROFILE/d adds to the file's
             if key == "egress" and isinstance(value, str) and isinstance(data.get("egress"), dict):
                 value = {**data["egress"], "mode": value}  # --egress sets the mode, the file keeps its hosts
             if key in ("analysis", "budget") and isinstance(value, dict) and isinstance(data.get(key), dict):
@@ -1100,6 +1118,9 @@ class Config:
         if "no_role" in data:
             config.no_role = _parse_no_role(data["no_role"])
 
+        if "direct" in data:
+            config.direct = _parse_direct(data["direct"])
+
         if "region" in data:
             value = data["region"]
             if value is not None and (not isinstance(value, str) or not REGION_PATTERN.match(value)):
@@ -1120,6 +1141,11 @@ class Config:
 
         if "escalation_guard" in data:
             config.escalation_guard = _parse_escalation(data["escalation_guard"])
+
+        if data.get("exfiltration_guard") is not None:
+            if not isinstance(data["exfiltration_guard"], bool):
+                raise ValueError("exfiltration_guard must be true or false")
+            config.exfiltration_guard = data["exfiltration_guard"]
 
         if "ask_access" in data:
             if not isinstance(data["ask_access"], bool):
@@ -1298,6 +1324,19 @@ def _parse_own_role(entry: Any) -> OwnRole:
     return OwnRole(entry["profile"], role or None, source or None)
 
 
+def _parse_direct(value: Any) -> list[str]:
+    """`direct:` - true (every profile), false, or a list of profile names or globs."""
+    if value is None or value is False:
+        return []
+    if value is True:
+        return ["*"]
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(v, str) and PROFILE_GLOB_PATTERN.match(v) for v in value):
+        raise ValueError("direct must be true, false, or a list of profile names or globs")
+    return list(dict.fromkeys(value))
+
+
 def split_profile_prefix(value: str) -> tuple[Optional[str], str]:
     """
     `PROFILE=VALUE` -> (profile glob, value); a bare VALUE -> (None, value).
@@ -1336,17 +1375,22 @@ def parse_role_args(values: list[str]) -> Optional[str]:
 # policy, and only the last "/n" counts. '/' is in no profile or role name.
 NO_ROLE_SUFFIX = "/n"
 NO_ROLE_SUFFIX_PATTERN = re.compile(r"/n(?:@(?P<source>[^/]*))?$")
+# `-p PROFILE/d`: the profile's own credentials, as they are (`direct`): no
+# role, no policy, so nothing else may come with it. A policy ending in "/d"
+# is read as this suffix and then refused, never taken silently.
+DIRECT_SUFFIX = "/d"
 
 
 @dataclass
 class PermissionArg:
-    """One `-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]`."""
+    """One `-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]`, or `-p PROFILE/d`."""
 
     profile: str
     role: Optional[str] = None
     policy: Optional[str] = None
     no_role: bool = False
     source: Optional[str] = None
+    direct: bool = False
 
 
 def parse_permission_arg(value: str) -> PermissionArg:
@@ -1360,10 +1404,19 @@ def parse_permission_arg(value: str) -> PermissionArg:
     The profile part ends at the first '=', so a policy may hold ':' and '='
     (ARNs, IAM names).
 
+    `PROFILE/d` (direct) delivers the profile's own credentials, with no
+    role and no policy: nothing else may come with it.
+
     Raises:
         ValueError: a part that is not a valid profile glob, role name or
-            source profile name.
+            source profile name; a role, policy or /n with /d.
     """
+    if value.endswith(DIRECT_SUFFIX):
+        profile = value[:-len(DIRECT_SUFFIX)]
+        if not PROFILE_GLOB_PATTERN.match(profile):
+            raise ValueError(f"-p {value!r}: {DIRECT_SUFFIX} gives the profile's own credentials, with no role, "
+                             f"session policy or {NO_ROLE_SUFFIX}: write -p PROFILE{DIRECT_SUFFIX} alone")
+        return PermissionArg(profile, direct=True)
     suffix = NO_ROLE_SUFFIX_PATTERN.search(value)
     no_role, source = suffix is not None, suffix and suffix.group("source")
     rest = value[:suffix.start()] if suffix else value
@@ -1447,6 +1500,55 @@ def session_roles(role_values: list[str], permission_values: list[str], no_role:
                          "does not apply; give one or the other (or -p PROFILE:ROLE/n, a role of that "
                          "profile's account without the cactus role)")
     return role_name, named, ([*own, EVERY_OWN_ROLE] if no_role else own) or None
+
+
+def session_direct(role_values: list[str], permission_values: list[str], no_role: bool = False,
+                   direct: bool = False) -> Optional[list[str]]:
+    """
+    The profiles of one start whose own credentials reach the container
+    (`-p PROFILE/d`, `--direct` for every profile), or None when nothing asks
+    for it, so the config's stay. A direct profile has no role and no session
+    policy, so a role or policy named for it is refused rather than ignored.
+
+    Raises:
+        ValueError: --direct with -r, -n or a role or policy in -p; a
+            profile given with /d and, in another -p, a role, policy or /n.
+    """
+    args = [parse_permission_arg(v) for v in permission_values]
+    if direct:
+        named = [a for a in args if a.role or a.policy or a.no_role]
+        if role_values or no_role or named:
+            raise ValueError("--direct gives every profile its own credentials, with no role and no session "
+                             "policy: -r, -n and -p PROFILE:ROLE, =POLICY or /n do not apply; give one or the other")
+        return ["*"]
+    chosen = [a.profile for a in args if a.direct]
+    for arg in args:
+        if arg.profile in chosen and (arg.role or arg.policy or arg.no_role):
+            raise ValueError(f"-p {arg.profile}{DIRECT_SUFFIX}: a direct profile has no role and no session "
+                             f"policy; -p {arg.profile} with a role, policy or {NO_ROLE_SUFFIX} does not apply")
+    return list(dict.fromkeys(chosen)) or None
+
+
+def refuse_direct_policies(config: "Config", permission_values: list[str], policy_files: list[str]) -> None:
+    """
+    A role, policy or /n given on the command line for a profile the
+    configuration makes direct (`direct:`): refused, as with /d, rather than
+    left out without a word. The file's own `policies:` simply do not apply
+    to a direct profile.
+
+    Raises:
+        ValueError: such a -p or --policy-file.
+    """
+    for arg in map(parse_permission_arg, permission_values):
+        if not arg.direct and (arg.role or arg.policy or arg.no_role) and config.is_direct(arg.profile):
+            raise ValueError(f"-p {arg.profile}: the configuration gives it its own credentials (direct), with no "
+                             f"role and no session policy; give it without a role, policy or {NO_ROLE_SUFFIX}, or "
+                             f"take it out of `direct`")
+    for value in policy_files:
+        profile, _ = split_profile_prefix(value)
+        if config.is_direct(profile or "*"):
+            raise ValueError(f"--policy-file {value!r}: {profile or 'every profile'} has its own credentials "
+                             f"(direct), with no session policy to add a file to")
 
 
 def apply_cli_policies(

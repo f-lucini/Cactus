@@ -26,7 +26,7 @@ aws sts get-caller-identity --profile <name>      # the permission set or ARN th
 cactus setup -p <name>=poweruser      # =readonly for a read-only ceiling; -t <permission set> to trust another one
 ```
 
-Answer `y`. This creates `CactusAgentRole`, all Cactus needs in AWS; its policy is the **ceiling**, the most any session can do there. Organizations and other ways: [Setting up AWS](aws-setup.md). No role at all: [not recommended](cli.md#without-the-cactus-role).
+Answer `y`. This creates `CactusAgentRole`, all Cactus needs in AWS; its policy is the **ceiling**, the most any session can do there. Organizations and other ways: [Setting up AWS](aws-setup.md). No role at all: [not recommended](cli.md#without-the-cactus-role), an administrator role or, always discouraged, the profile's own credentials.
 
 ## Step 4: Start a session
 

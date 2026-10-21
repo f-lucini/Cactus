@@ -29,6 +29,8 @@ const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
 const IAM_ACTION = /^[a-zA-Z0-9-]{1,64}:[a-zA-Z0-9]{1,128}$/;
 // git.push_branches: a branch name or glob (config.py, PUSH_BRANCH_PATTERN).
 const BRANCH_GLOB = /^[A-Za-z0-9._*?][A-Za-z0-9._/*?-]{0,199}$/;
+// A host profile name or glob, as src/config.py's PROFILE_GLOB_PATTERN.
+const PROFILE_GLOB = /^[A-Za-z0-9*?[\]!][A-Za-z0-9._@*?[\]!-]{0,63}$/;
 // allowed_tools: a tool name as the agents' hooks give it, or a glob (config.py, AGENT_TOOL_PATTERN).
 const TOOL_NAME = /^[A-Za-z0-9_.:*?[\]-]{1,128}$/;
 // What switching the list on starts from: Claude Code's file and shell tools.
@@ -42,9 +44,9 @@ export type SectionId = 'aws' | 'policies' | 'requests' | 'agents' | 'network' |
 /** Each section: its title, the guide page that explains it, the keys it edits (for its unsaved mark) and its page. */
 export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: string[][]; page: string }> = {
   aws: { title: 'AWS access', doc: 'cli#working-with-several-accounts', page: '#/settings/aws',
-    paths: [['profiles'], ['role_name'], ['default_profile'], ['region'], ['roles'], ['no_role']] },
+    paths: [['profiles'], ['role_name'], ['default_profile'], ['region'], ['roles'], ['no_role'], ['direct']] },
   policies: { title: 'Session policies', doc: 'session-policies', page: '#/permissions/configure',
-    paths: [['policies'], ['escalation_guard']] },
+    paths: [['policies'], ['exfiltration_guard'], ['escalation_guard']] },
   requests: { title: 'Permission requests', doc: 'permission-requests', page: '#/permissions/configure',
     paths: [['ask_access'], ['editor'], ['policy_validation']] },
   agents: { title: 'Agent, editor and container', doc: 'agents-and-editors', page: '#/sessions/configure',
@@ -69,7 +71,9 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
 export const KEY_TITLES: Record<string, string> = {
   profiles: 'AWS profiles', role_name: 'Role assumed', default_profile: 'Default profile', region: 'Region',
   roles: 'Role per profile', no_role: 'Profiles that assume their own role',
-  'policies.default': 'Default session policy', 'policies.rules': 'Policy rules', escalation_guard: 'Escalation guard',
+  direct: 'Profiles on their own credentials',
+  'policies.default': 'Default session policy', 'policies.rules': 'Policy rules', exfiltration_guard: 'Exfiltration guard',
+  escalation_guard: 'Escalation guard',
   ask_access: 'Permission requests', editor: 'Editor for requests',
   'policy_validation.validate': 'Validate requests', 'policy_validation.auto_fix': 'Fix requests automatically',
   'policy_validation.check_access_not_granted': 'Check access not granted', 'policy_validation.critical_actions': 'Critical actions',
@@ -221,6 +225,7 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
       />
     );
   };
+  const exfiltrationOn = Boolean(getPath(data, ['exfiltration_guard']) ?? config.exfiltration_guard);
   const bool = (path: string[], effective: boolean) => (id: string) => (
     <BoolSelect id={id} value={getPath(data, path) as boolean | undefined} effective={effective} onChange={(v) => set(path, v)} />
   );
@@ -258,6 +263,20 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
               </>
             )}
           </KeyField>
+          <KeyField label="direct" hint="Discouraged: no session policy, requests or revocation.">
+            {(id) => (
+              <>
+                <label style={{ ...s.checkbox, marginBottom: 8 }}>
+                  <input type="checkbox" checked={data.direct === true} onChange={(e) => set(['direct'], e.target.checked ? true : undefined)} />
+                  Every profile
+                </label>
+                {data.direct !== true && (
+                  <ListEditor id={id} fixed={[]} value={asList(data.direct)} onChange={(v) => set(['direct'], v.length ? v : undefined)}
+                    placeholder="legacy-*" emptyLabel="none" pattern={PROFILE_GLOB} hint="a profile name or glob" />
+                )}
+              </>
+            )}
+          </KeyField>
         </More>
       </Section>
 
@@ -285,6 +304,10 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
           ))}
           <Button small onClick={() => setRules([...rules, { match: [], managed: [], inline: null }])}>+ Add rule</Button>
         </KeyField>
+        <KeyField label="exfiltration_guard"
+          hint={exfiltrationOn ? `${d.exfiltration_cost} of ${d.inline_policy_max_chars} inline characters` : undefined}>
+          {bool(['exfiltration_guard'], config.exfiltration_guard)}
+        </KeyField>
         <KeyField label="escalation_guard" hint="A session can pick another level.">
           <EscalationSlider
             value={sessionLevel(data.escalation_guard)}
@@ -292,6 +315,7 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
             levels={d.escalation_levels}
             defaultLevel={config.escalation_guard.level}
             costs={d.escalation_costs}
+            extraChars={exfiltrationOn ? d.exfiltration_cost : undefined}
             maxChars={d.inline_policy_max_chars}
           />
         </KeyField>

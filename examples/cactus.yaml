@@ -41,6 +41,14 @@ no_role: false
 #   - "acme-*-admin"
 #   - {profile: "acme-*", role: OrganizationAccountAccessRole, source: acme-management}
 
+# Profiles whose own credentials (an SSO permission set's, typically) reach
+# the container as they are, with no role assumed: true, or a list of profile
+# globs; before no_role and roles. Always discouraged: no session policy, no
+# permission requests, no revocation (docs/cli.md, "The profile's own
+# credentials"). CLI: --direct, -p PROFILE/d
+direct: false
+#   - "legacy-*"
+
 # Region of the STS calls; null: each profile's own. CLI: --region
 region: null
 
@@ -62,6 +70,13 @@ policies:
   #   - match: ["dev-*", "sandbox"]
   #     managed: [ReadOnlyAccess, AWSLambda_FullAccess]
   #     inline: ~/.cactus/policies/dev-extra.json
+
+# Exfiltration guard: denies against moving data out of the account through
+# AWS (writes to other accounts' resources; bucket policies and ACLs, shared
+# snapshots and images, RAM shares, Lambda permissions for other accounts).
+# A mitigation, not a perimeter; it also blocks IaC that writes bucket
+# policies. CLI: -x true|false
+exfiltration_guard: false
 
 # Privilege-escalation guard, a deny set added to every session policy:
 #   off     only the deny on sts:AssumeRole*

@@ -347,6 +347,9 @@ function SessionCard({
           <span style={{ ...styles.statusChip, ...(isActive ? styles.statusChipActive : {}) }}>{session.status}</span>
           {session.has_pending_permissions && <span style={s.badge}>⚠️ permission request</span>}
           <GuardRaisedBadge guardRaised={session.guard_raised} />
+          {(session.direct || []).length > 0 && (
+            <span style={s.badge} title={`Own credentials on ${session.direct!.join(', ')}: no session policy, not revocable`}>⚠️ direct</span>
+          )}
         </div>
         {isActive && (
           <Button small kind="danger" onClick={(e) => { e.stopPropagation(); onStop(); }}>
@@ -491,6 +494,16 @@ function SessionDetailView({
           {detail.pending_permissions.map((req) => (
             <PermissionRequestCard key={req.id} request={req} onRespond={(action, edited) => onPermissionResponse(detail.session_id, req.id, action, edited)} />
           ))}
+        </>
+      )}
+
+      {(detail.direct || []).length > 0 && (
+        <>
+          <h4 style={s.h4}>⚠️ Direct credentials</h4>
+          <p style={{ fontSize: 13 }}>
+            <span style={s.mono}>{detail.direct!.join(', ')}</span>: the profile's own credentials, with no session
+            policy, no permission requests and no revocation. A copy stays valid until it expires, even after the stop.
+          </p>
         </>
       )}
 

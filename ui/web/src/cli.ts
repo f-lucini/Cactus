@@ -21,7 +21,9 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   else for (const p of options.permissions || []) parts.push('-p', shellQuote(p));
   for (const r of options.roles || []) parts.push('-r', shellQuote(r));
   if (options.no_role) parts.push('-n');
+  if (options.direct) parts.push('--direct');
   if (options.ask_access != null) parts.push('-a', String(options.ask_access));
+  if (options.exfiltration_guard != null) parts.push('-x', String(options.exfiltration_guard));
   if (options.escalation_guard) parts.push('-g', options.escalation_guard);
   // A -s item of a section with an option of its own is shown as that option's item, as src/cli.py reads it.
   const settings = settingItems(options);

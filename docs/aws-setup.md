@@ -1,6 +1,6 @@
 # Setting up AWS
 
-Cactus needs one IAM role in each account the agent works in; its policy is the **ceiling**, the most any session can do there. `cactus setup` shows its plan and deploys on `y`; run it again to apply changes (a failed first deployment is deleted and retried).
+Cactus needs one IAM role in each account the agent works in; its policy is the **ceiling**, the most any session can do there. Without it, [not recommended](cli.md#without-the-cactus-role): an administrator role, or the profile's own credentials, with no session policy. `cactus setup` shows its plan and deploys on `y`; run it again to apply changes (a failed first deployment is deleted and retried).
 
 <!-- cards -->
 - 🪪 [One account](#one-account): one stack, for you or your sandbox.

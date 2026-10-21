@@ -72,6 +72,7 @@ from .egress import (
 )
 from .escalation import (ASSUME_ROLE_DENY_SID, ESCALATION_LEVELS_ORDER, ROLE_PROTECTION_CHECKED, ROLE_PROTECTION_SID,
                          broad_iam_actions, guard_level, inline_deny_statements, role_protection_deny)
+from .exfiltration import exfiltration_deny
 from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
 from .gitclone import (
     CloneError,
@@ -225,6 +226,9 @@ class SessionMetadata:
     egress: dict[str, Any] = field(default_factory=dict)
     # The RoleSessionName the roles were assumed with (`session_role_name`).
     role_session_name: str = ""
+    # The profiles whose own credentials reached the container as they are
+    # (`direct`): no role assumed, no session policy, nothing revocable.
+    direct: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -265,8 +269,10 @@ def start_options(
     roles: Optional[list[str]] = None,
     no_role: Optional[bool] = None,
     region: Optional[str] = None,
+    direct: Optional[bool] = None,
     ask_access: Optional[bool] = None,
     escalation_guard: Optional[str] = None,
+    exfiltration_guard: Optional[bool] = None,
     extensions: Optional[list[str]] = None,
     tools: Optional[list[str]] = None,
     launch_ide: bool = True,
@@ -297,9 +303,9 @@ def start_options(
         if value:
             record[key] = list(value)
     for key, value in (
-        ("region", region), ("no_aws", no_aws), ("no_role", no_role), ("ask_access", ask_access),
-        ("escalation_guard", escalation_guard), ("config_path", config_path), ("org", org), ("egress", egress),
-        ("report_after", report_after), ("monitor_every", monitor_every), ("agent", agent), ("ide", ide), ("attach", attach),
+        ("region", region), ("no_aws", no_aws), ("no_role", no_role), ("direct", direct), ("ask_access", ask_access),
+        ("escalation_guard", escalation_guard), ("exfiltration_guard", exfiltration_guard),
+        ("config_path", config_path), ("org", org), ("egress", egress), ("report_after", report_after), ("monitor_every", monitor_every), ("agent", agent), ("ide", ide), ("attach", attach),
         ("git_credentials", git_credentials), ("token_budget", token_budget), ("aws_budget", aws_budget),
     ):
         if value is not None:
@@ -569,6 +575,9 @@ class ProfileState:
     # A `no_role` entry's role that the profile's own credentials are not: the
     # host's IAM calls on the session's role assume it (`role_session`).
     host_role: Optional[ProfileRole] = None
+    # `direct`: the profile's own credentials, resolved on the host and
+    # delivered as they are; `params.role_arn` is then the caller's ARN.
+    direct: bool = False
 
 
 @dataclass
@@ -607,10 +616,31 @@ def without_statements(statements: list[dict[str, Any]], removed: list[dict[str,
     return remaining
 
 
+# What a direct profile's row says in the role column (the policy table, the managed instructions).
+DIRECT_ROLE = "its own credentials"
+
+
+def direct_warning(profiles: list[str]) -> str:
+    """The start's warning for the profiles whose own credentials reach the container (`direct`)."""
+    return (f"DIRECT CREDENTIALS (discouraged): {', '.join(profiles)} reach the container with the profile's own "
+            f"credentials, as they are. No session policy, no escalation guard, no permission requests, and no "
+            f"revocation: a copy stays valid until it expires, even after the stop. The agent can do whatever "
+            f"the profile can. Prefer a deployed cactus role (cactus setup).")
+
+
+def direct_validity(state: ProfileState) -> str:
+    """How long a direct profile's last credentials stay valid, whatever the session does."""
+    until = state.credentials.expiration.astimezone().strftime("%Y-%m-%d %H:%M %Z") if state.credentials else "they expire"
+    return f"a copy stays valid until {until}"
+
+
 def format_policy_table(states: list[ProfileState]) -> list[str]:
     """profile -> account -> role -> managed policies -> inline file, for the confirmation prompt."""
     rows = [("Profile", "Account", "Role", "Session policies (managed)", "Inline")]
     for state in states:
+        if state.direct:
+            rows.append((state.name, state.account_id, DIRECT_ROLE, "NONE (direct)", "-"))
+            continue
         role = state.params.role_arn.rsplit("/", 1)[-1]
         managed = ", ".join(describe_managed(a) for a in state.policy.managed_arns) or "-"
         rows.append((state.name, state.account_id, role, managed, describe_inline(state.policy)))
@@ -813,12 +843,13 @@ class Session:
         # touches AWS if one of them is wrong.
         try:
             profiles = expand_profiles(self.config.profiles, self._available_profiles())
-            specs = {p: select_spec(p, self.config.policies) for p in profiles}
+            # A direct profile gets no session policy: the configured one does not apply.
+            specs = {p: select_spec(p, self.config.policies) for p in profiles if not self.config.is_direct(p)}
             for spec in specs.values():
                 if spec.inline_file:
                     load_inline_file(spec.inline_file)
             # Statements granted with `A` in earlier sessions on this workspace.
-            grants = {p: load_grants(self.layout.workspace_policy_file(self.ws_hash, p)) for p in profiles}
+            grants = {p: load_grants(self.layout.workspace_policy_file(self.ws_hash, p)) for p in specs}
         except PolicyError as e:
             raise SessionError(str(e)) from e
         if self.config.auth.bedrock and self.config.auth.agent_profile in profiles:
@@ -833,6 +864,9 @@ class Session:
 
         # Identity and policy per profile. Still no credentials issued.
         for profile in profiles:
+            if profile not in specs:
+                self._states.append(self._prepare_direct(profile))
+                continue
             self._states.append(self._prepare_profile(profile, specs[profile], grants[profile]))
             if grants[profile]:
                 self.grants.append(Grant(
@@ -848,10 +882,15 @@ class Session:
         for state in self._states:
             for warning in state.policy.warnings:
                 print(f"  Warning [{state.name}]: {warning}")
+        if self.metadata.direct:
+            print(f"\n{'!' * 78}\n{direct_warning(self.metadata.direct)}\n{'!' * 78}")
         if not self._confirm("Start the session with these policies?"):
             raise SessionError("aborted by the user")
 
         for state in self._states:
+            if state.direct:
+                self._assume(state)
+                continue
             self._prune_revocations(state)
             print(f"Assuming {state.params.role_arn} as {state.params.session_name}")
             try:
@@ -880,7 +919,11 @@ class Session:
         # channel: the directories must exist before the container starts, or
         # Docker creates them as root.
         self._start_agent_profile()
-        if self.config.ask_access:
+        if self.config.ask_access and all(s.direct for s in self._states):
+            # Nothing to add a grant to: each profile is its own credentials, with no session policy.
+            self.config.ask_access = False
+            print(f"{PERM_COMMAND}: disabled (direct credentials only: no session policy to grant anything in)")
+        elif self.config.ask_access:
             self._open_channel()
             if self.checks_enabled and not self.config.analysis.bedrock:  # Nova needs no container
                 self._prepare_review_sandbox()
@@ -1204,6 +1247,9 @@ class Session:
             delete_credential_files(self.aws_dir)
             remove_git_tokens(self.layout.git_dir(self.session_id))
         print("Credential files deleted.")
+        for state in self._states:
+            if state.direct and state.credentials:
+                print(f"[{state.name}] direct credentials: Cactus cannot revoke them; {direct_validity(state)}.")
         try:
             self._sync_login()  # a refresh in the last second must reach the shared copy
             self._report_git_findings()
@@ -1265,7 +1311,7 @@ class Session:
         cannot tell, the profile stays and the AssumeRole decides.
         """
         rule = self.config.own_role(profile)
-        if not rule or rule.source != profile or not rule.role:
+        if not rule or rule.source != profile or not rule.role or self.config.is_direct(profile):
             return False
         try:
             boto3.Session(profile_name=profile, region_name=self.config.region).client("iam").get_role(
@@ -1321,7 +1367,7 @@ class Session:
             iam = (role_session(host_role, self.session_id, self.config.region) if host_role else boto_session).client("iam")
         try:
             policy = resolve_policy(spec, account_id, iam, grants,
-                                    self._deny_statements + self.extra_deny.get(account_id, []))
+                                    self._deny_statements + self._account_deny(account_id))
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
 
@@ -1358,6 +1404,66 @@ class Session:
         self.metadata.session_policies[profile] = policy.to_dict()
         return state
 
+    @staticmethod
+    def _direct_session(profile: str, region: Optional[str]) -> Any:
+        """A new boto3 session on a direct profile: its credentials resolved afresh, as any AWS tool would."""
+        return boto3.Session(profile_name=profile, region_name=region)
+
+    def _prepare_direct(self, profile: str) -> ProfileState:
+        """
+        `direct` (discouraged): the profile's own credentials - an IAM
+        Identity Center permission set's, a role_arn profile's, a
+        credential_process's - resolved on the host and delivered as they
+        are. The one exception to session-policy-narrowed credentials,
+        chosen by the user for an account without a cactus role or an
+        administrator role to assume: no role is assumed, so there is no
+        session policy, nothing to grant and nothing to revoke. Only
+        expiring credentials are delivered (profile_credentials refuses
+        long-term keys). Nothing is issued here; `_assume` resolves them.
+        """
+        boto_session = self._direct_session(profile, self.config.region)
+        try:
+            identity = boto_session.client("sts").get_caller_identity()
+        except (ClientError, BotoCoreError) as e:
+            if _sso_expired(e):
+                raise SessionError(f"your AWS SSO session for profile {profile!r} has expired. Run: aws sso login") from e
+            raise
+        print(f"[{profile}] caller: {identity['Arn']}, DIRECT: these credentials reach the container as they are "
+              f"(no role assumed, no session policy)")
+        state = ProfileState(
+            name=profile, sts=None, account_id=identity["Account"], caller_arn=identity["Arn"],
+            region=boto_session.region_name or "us-east-1",
+            policy=ResolvedPolicy(managed_arns=[], inline_document="", deny_statements=[]),
+            params=AssumeRoleParams(role_arn=identity["Arn"], session_name=""),
+            direct=True,
+        )
+        self.metadata.profiles.append(profile)
+        self.metadata.accounts.append(state.account_id)
+        self.metadata.roles[profile] = identity["Arn"]
+        self.metadata.regions[profile] = state.region
+        self.metadata.direct.append(profile)
+        return state
+
+    def _refresh_direct(self, state: ProfileState) -> bool:
+        """
+        A direct profile's credentials, resolved again from a new session (an
+        SSO permission set's are fetched again with the host's SSO login).
+        False when they are the ones the container already has.
+        """
+        try:
+            credentials = profile_credentials(self._direct_session(state.name, self.config.region))
+        except ValueError as e:
+            raise SessionError(f"profile {state.name!r} (direct): {e}") from e
+        if state.credentials and credentials.access_key_id == state.credentials.access_key_id:
+            return False
+        state.credentials = credentials
+        self.metadata.access_key_ids.append(credentials.access_key_id)
+        self.metadata.access_keys.setdefault(state.name, []).append(credentials.access_key_id)
+        self.metadata.source_identities[state.name] = None
+        self.metadata.caller_arns[state.name] = state.caller_arn
+        print(f"  [{state.name}] direct credentials obtained, expire at {credentials.expiration} (cannot be revoked)")
+        return True
+
     def _guard_broad_profiles(self) -> None:
         """
         What each profile's role allows and denies on its own, read before any
@@ -1387,7 +1493,8 @@ class Session:
         level = self.config.escalation_guard.session_level
         broad: dict[str, list[str]] = {}
         self_denies: dict[str, set[str]] = {}
-        for state in self._states:
+        guarded = [s for s in self._states if not s.direct]  # a direct profile has no session policy to deny in
+        for state in guarded:
             # Two checks, each a safety net on its own: neither may stop a start.
             try:
                 self_denies[state.name] = role_self_denies(self._iam_client(state), state.params.role_arn)
@@ -1412,8 +1519,8 @@ class Session:
             if not raised:
                 print("Escalation guard left as configured; the roles themselves cannot be changed by the session.")
         medium = inline_deny_statements("medium", enabled=True)
-        for state in self._states:
-            deny = [*medium, *self.extra_deny.get(state.account_id, [])] if raised and state.name in broad \
+        for state in guarded:
+            deny = [*medium, *self._account_deny(state.account_id)] if raised and state.name in broad \
                 else list(state.policy.deny_statements)
             denied = self_denies.get(state.name)
             role_kept = denied is not None and set(ROLE_PROTECTION_CHECKED) <= denied
@@ -1436,6 +1543,15 @@ class Session:
             self.metadata.guard_raised = broad
             print(f"Escalation guard medium enabled on: {', '.join(broad)}")
 
+    def _account_deny(self, account_id: str) -> list[dict[str, Any]]:
+        """
+        The denies that depend on the profile's account, after the guard's: the
+        exfiltration guard's (written for that account) and the remote
+        instances' (`extra_deny`).
+        """
+        own = exfiltration_deny(account_id) if self.config.exfiltration_guard else []
+        return [*own, *self.extra_deny.get(account_id, [])]
+
     def _confirm(self, question: str, default: bool = False) -> bool:
         if self.assume_yes:
             return True
@@ -1445,10 +1561,11 @@ class Session:
             raise SessionError("no terminal to confirm the policies on; pass --yes to skip the prompt") from None
         return answer in ("y", "yes") or (default and not answer)
 
-    def _assume(self, state: ProfileState) -> None:
+    def _assume(self, state: ProfileState) -> bool:
         """
         AssumeRole for one profile, asking STS to stamp the caller's identity on
-        the session.
+        the session. True when new credentials were issued (a direct profile's
+        may be unchanged: `_refresh_direct`).
 
         A source identity is the only part of a session's identity that the
         session itself cannot choose, so it is worth asking for; but setting one
@@ -1460,6 +1577,8 @@ class Session:
         refusal the parameter is dropped for good, so renewals and grants do not
         pay for it again.
         """
+        if state.direct:
+            return self._refresh_direct(state)
         try:
             state.credentials = assume_role(state.sts, state.params)
         except ClientError as e:
@@ -1488,6 +1607,7 @@ class Session:
             print(f"  Warning [{state.name}]: session policy uses {size}% of the packed size limit")
         stamped = f", source identity {state.credentials.source_identity}" if state.credentials.source_identity else ""
         print(f"  [{state.name}] credentials obtained, expire at {state.credentials.expiration}{stamped}")
+        return True
 
     def _write_credentials(self) -> None:
         if self._stopped:
@@ -1534,7 +1654,8 @@ class Session:
         local = expires_at.astimezone().strftime("%H:%M")
         title = f"AWS SSO login for {', '.join(profiles)} ends in {minutes} min ({local})"
         print(f"\n{title}. Run `{command}`: the session's credentials are renewed as soon as you do; "
-              f"otherwise they stop renewing and lapse within the hour.")
+              f"otherwise they stop renewing and lapse within the hour"
+              f"{' (direct profiles: when their own credentials expire)' if set(profiles) & set(self.metadata.direct) else ''}.")
         publish(Notification(session_id=self.session_id, severity="medium", kind="login", title=title,
                              reasons=[f"Run: {command}", "The session's credentials are renewed as soon as you do."],
                              workspace=self.workspace_path), self.layout.notifications)
@@ -1553,8 +1674,7 @@ class Session:
                     if item is self._agent_profile:
                         if self._renew_agent_profile():
                             renewed.append(item.name)
-                    else:
-                        self._assume(item)
+                    elif self._assume(item):
                         renewed.append(item.name)
                 except Exception as e:
                     print(f"\nCannot renew credentials for {item.name}: {e}")
@@ -1633,8 +1753,7 @@ class Session:
                     if item is self._agent_profile:
                         renewed = self._renew_agent_profile() or renewed
                     else:
-                        self._assume(item)
-                        renewed = True
+                        renewed = self._assume(item) or renewed
                 except Exception as e:  # botocore raises RuntimeError too: one failure must not lose the others' renewal
                     if _sso_expired(e):
                         print(f"\nCannot renew credentials for {item.name}: your AWS SSO session has expired.")
@@ -2100,7 +2219,11 @@ class Session:
             raise RequestError(incoming.error)
         if self.credentials_revoked:
             raise RequestError("the user revoked this session's AWS credentials; nothing can be granted")
-        request = parse_request(incoming.id, incoming.data, [s.name for s in self._states])
+        direct = [s.name for s in self._states if s.direct]
+        if isinstance(incoming.data, dict) and incoming.data.get("profile") in direct:
+            raise RequestError(f"profile {incoming.data['profile']} runs on its own credentials (direct): it has no "
+                               f"session policy, so nothing can be granted on it")
+        request = parse_request(incoming.id, incoming.data, [s.name for s in self._states if not s.direct])
         state = next(s for s in self._states if s.name == request.profile)
         mine = {g.id: g for g in self.grants if g.profile == state.name}
         removed = [mine[i] for i in request.remove if i in mine]
@@ -2603,6 +2726,8 @@ class Session:
 
     def _revoke_older_credentials(self, state: ProfileState, cutoff: datetime) -> Optional[str]:
         """Deny this session's credentials issued before `cutoff`; a warning when that fails."""
+        if state.direct:
+            return f"[{state.name}] direct credentials cannot be revoked: {direct_validity(state)}"
         role_name = state.params.role_arn.rsplit("/", 1)[-1]
         try:
             with role_lock(self.layout.base, state.params.role_arn):
@@ -3054,9 +3179,12 @@ def permission_summary(meta: SessionMetadata) -> list[str]:
     not part of it. Falls back to the requested `-p` values for a session that
     never got as far as resolving its policies; [] means no AWS access.
     """
-    if meta.session_policies:
+    if meta.session_policies or meta.direct:
         entries = []
         for profile in meta.profiles or list(meta.session_policies):
+            if profile in meta.direct:
+                entries.append(f"{profile}=direct")
+                continue
             policy = meta.session_policies.get(profile) or {}
             parts = [describe_managed(arn) for arn in policy.get("managed") or []]
             if policy.get("inline_file"):

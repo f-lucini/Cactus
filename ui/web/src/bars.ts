@@ -89,6 +89,8 @@ export function permissionsBar(config: ConfigResponse): BarItem[] {
   return [
     withStart(pathItem('ask', 'Permission requests', ['ask_access'], config.ask_access, ON_OFF, toBool),
       (v) => ({ ask_access: v === 'true' })),
+    withStart(pathItem('exfil', 'Exfiltration guard', ['exfiltration_guard'], config.exfiltration_guard, ON_OFF, toBool),
+      (v) => ({ exfiltration_guard: v === 'true' })),
     withStart(pathItem('guard', 'Escalation guard', ['escalation_guard'], config.escalation_guard.level,
       config.defaults.escalation_levels.map((l) => ({ value: l, label: l[0].toUpperCase() + l.slice(1) }))),
       (v) => ({ escalation_guard: v as StartSessionOptions['escalation_guard'] })),

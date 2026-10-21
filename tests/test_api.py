@@ -603,7 +603,7 @@ class TestOriginAndHost:
             "policy_files": [f"prod={tmp_path / 'inline.json'}"],
             "roles": ["MyRole"],
             "region": "eu-west-1", "ask_access": False, "launch_ide": False,
-            "escalation_guard": "medium", "extensions": ["ms-python.python"], "tools": ["jq"],
+            "escalation_guard": "medium", "exfiltration_guard": True, "extensions": ["ms-python.python"], "tools": ["jq"],
         })
         assert r.status_code == 202, r.text
         assert ws.is_dir()
@@ -615,14 +615,14 @@ class TestOriginAndHost:
         assert config.policies.rules[0].match == ["dev"]
         assert config.policies.rules[0].spec.managed == ["poweruser", "AWSLambda_FullAccess"]
         assert config.policies.inline_overrides == {"prod": tmp_path / "inline.json"}
-        assert config.escalation_guard.session_level == "medium"
+        assert config.escalation_guard.session_level == "medium" and config.exfiltration_guard is True
         assert config.extensions == ["ms-python.python"] and config.tools == ["jq"]
         # What "start again" will post: the options as given, nothing the config decided
         assert seen["options"] == r.json()["options"] == {
             "workspace": str(ws), "launch_ide": False,
             "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod:ProdRole"],
             "policy_files": [f"prod={tmp_path / 'inline.json'}"], "roles": ["MyRole"],
-            "region": "eu-west-1", "ask_access": False, "escalation_guard": "medium",
+            "region": "eu-west-1", "ask_access": False, "escalation_guard": "medium", "exfiltration_guard": True,
             "extensions": ["ms-python.python"], "tools": ["jq"],
         }
 
@@ -636,6 +636,26 @@ class TestOriginAndHost:
         assert r.status_code == 400 and "not a valid package name" in r.json()["detail"]
         r = client.post("/api/sessions", json={"workspace": "relative/path"})
         assert r.status_code == 422
+
+    def test_start_session_direct(self, client, monkeypatch, tmp_path):
+        """`direct` (--direct) and -p PROFILE/d: the profiles' own credentials; a policy with them is refused."""
+        seen = {}
+
+        def fake_start(workspace, config, launch_ide, config_path=None, options=None):
+            seen.update(config=config, options=options)
+            return "cactus-0123456789abcdef"
+
+        monkeypatch.setattr(sm_module._manager, "start_session", fake_start)
+        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
+        ws = tmp_path / "project"
+        ws.mkdir()
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev"], "direct": True})
+        assert r.status_code == 202, r.text
+        assert seen["config"].direct == ["*"] and seen["options"]["direct"] is True
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev/d", "dev"]})
+        assert r.status_code == 202 and seen["config"].direct == ["acme-dev"] and "direct" not in seen["options"]
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["dev=readonly"], "direct": True})
+        assert r.status_code == 400 and "--direct" in r.json()["detail"]
 
     def test_start_session_without_aws(self, client, monkeypatch, tmp_path):
         """`no_aws` (the UI's checkbox, `-p none` on the CLI) beats the config file's profiles."""
@@ -1181,6 +1201,8 @@ class TestOriginAndHost:
         assert body["role_name"] == "CactusAgentRole" and body["defaults"]["escalation_levels"] == ["off", "low", "medium", "high"]
         assert body["defaults"]["escalation_costs"]["high"] <= body["defaults"]["escalation_budgets"]["high"] == 1024
         assert body["escalation_guard"] == {"level": "off"} and body["tools"] == []
+        assert body["exfiltration_guard"] is False and body["defaults"]["exfiltration_guard"] is False
+        assert body["defaults"]["exfiltration_cost"] <= body["defaults"]["exfiltration_budget"] == 768
         assert body["defaults"]["builtin_tools"] == ["aws-cli", "terraform", "git", "python3", "pip"]
         assert body["defaults"]["builtin_extensions"] == ["anthropic.claude-code", "ms-vscode.live-server"]
         assert any(p["value"] == "PowerUserAccess" for p in body["defaults"]["common_policies"])

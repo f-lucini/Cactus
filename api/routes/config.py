@@ -5,6 +5,7 @@ or as text), host profiles, and inline policies pasted in the UI.
 
 import hashlib
 import json
+import shutil
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Optional
@@ -47,6 +48,7 @@ from cactus.config import (
     DEFAULT_CRITICAL_ACTIONS,
     DEFAULT_MONITOR_MINUTES,
     DEFAULT_ORGS_DIR,
+    DEFAULT_EXFILTRATION_GUARD,
     DEFAULT_ROLE_NAME,
     DEFAULT_SESSION_ESCALATION,
     DEFAULT_SESSION_POLICY_ARN,
@@ -68,6 +70,7 @@ from cactus.agents import AGENTS, AUTH_LOGIN, AUTH_MODES, DEFAULT_AGENT
 from cactus.launcher import DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, attached
 from cactus.credentials import atomic_write
 from cactus.escalation import LEVEL_BUDGETS, level_costs
+from cactus.exfiltration import EXFILTRATION_BUDGET, exfiltration_cost
 from cactus.policies import INLINE_POLICY_MAX_CHARS, PolicyError, validate_inline_document
 
 from ..models import (
@@ -168,6 +171,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "orgs_dir": str(DEFAULT_ORGS_DIR),
     "escalation_guard": {"level": DEFAULT_SESSION_ESCALATION},
+    "exfiltration_guard": DEFAULT_EXFILTRATION_GUARD,
     "analysis_levels": list(ANALYSIS_LEVELS),
     "analysis_engines": list(ANALYSIS_ENGINES),
     # What a session policy can carry, and what each level costs of the 2048
@@ -175,6 +179,8 @@ DEFAULTS: dict[str, Any] = {
     "escalation_levels": list(SESSION_ESCALATION_LEVELS),
     "escalation_costs": level_costs(),
     "escalation_budgets": dict(LEVEL_BUDGETS),
+    "exfiltration_cost": exfiltration_cost(),
+    "exfiltration_budget": EXFILTRATION_BUDGET,
     "inline_policy_max_chars": INLINE_POLICY_MAX_CHARS,
     "auth": {"mode": AUTH_LOGIN, "agent_profile": None, "region": None, "model": None},
     "auth_modes": list(AUTH_MODES),
@@ -303,6 +309,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         profiles=config.profiles,
         role_name=config.role_name,
         roles=config.roles,
+        direct=config.direct,
         region=config.region,
         ask_access=config.ask_access,
         allowed_tools=config.allowed_tools,
@@ -337,6 +344,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
             "region": config.analysis.region,
         },
         escalation_guard={"level": config.escalation_guard.session_level},
+        exfiltration_guard=config.exfiltration_guard,
         policy_validation={
             "validate": config.policy_validation.validate,
             "auto_fix": config.policy_validation.auto_fix,

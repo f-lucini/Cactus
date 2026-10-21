@@ -440,14 +440,16 @@ async function pickAgentAndEditor(
 /** The role step's prompt: a role for every profile, or -n for each profile's own (one profile's: PROFILE:ROLE or PROFILE/n with its profile). */
 function ROLE_PROMPT(roleName: string | undefined): string {
   return `Role name assumed in every account; empty keeps the config's (${roleName || 'CactusAgentRole'}). `
-    + "-n: each profile's own role (its role_arn), no cactus role: not recommended, not for SSO profiles.";
+    + "-n: each profile's own role (its role_arn), no cactus role: not recommended, not for SSO profiles. "
+    + "--direct: each profile's own credentials, no session policy, requests or revocation: discouraged.";
 }
 
-/** The answer to the role step: -n, a role name, or nothing (the config's). */
+/** The answer to the role step: -n, --direct, a role name, or nothing (the config's). */
 function setRole(options: StartSessionOptions, answer: string): void {
   const value = answer.trim();
   options.no_role = value === '-n' ? true : null;
-  options.roles = value && value !== '-n' ? [value] : [];
+  options.direct = value === '--direct' ? true : null;
+  options.roles = value && value !== '-n' && value !== '--direct' ? [value] : [];
 }
 
 /** The equivalent terminal command, shown while starting: the options this wizard sets, in the order cactus start -h lists them. */
@@ -457,6 +459,7 @@ export function describeOptions(o: StartSessionOptions): string {
   else for (const p of o.permissions || []) parts.push('-p', p);
   for (const r of o.roles || []) parts.push('-r', r);
   if (o.no_role) parts.push('-n');
+  if (o.direct) parts.push('--direct');
   if (o.ask_access != null) parts.push('-a', String(o.ask_access));
   if (o.config_path) parts.push('-c', o.config_path);
   if (o.create_workspace) parts.push('-y');
@@ -533,7 +536,7 @@ export async function editSessionOptions(
   }
 
   // Edit role
-  const rolesDesc = options.no_role ? "each profile's own role (-n)" : (options.roles || []).join(', ') || config?.role_name || 'CactusAgentRole';
+  const rolesDesc = options.direct ? "each profile's own credentials (--direct)" : options.no_role ? "each profile's own role (-n)" : (options.roles || []).join(', ') || config?.role_name || 'CactusAgentRole';
   const rolePick = await vscode.window.showQuickPick([
     { label: `$(check) Keep current: ${rolesDesc}`, value: 'keep' },
     { label: '$(edit) Change role…', value: 'edit' },
@@ -546,7 +549,7 @@ export async function editSessionOptions(
       title: 'IAM role (-r)',
       prompt: ROLE_PROMPT(config?.role_name),
       placeHolder: config?.role_name || 'CactusAgentRole',
-      value: options.no_role ? '-n' : (options.roles || [])[0] || '',
+      value: options.direct ? '--direct' : options.no_role ? '-n' : (options.roles || [])[0] || '',
     });
     if (role === undefined) {
       return undefined;

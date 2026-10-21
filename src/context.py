@@ -56,10 +56,15 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "|---|---|---|---|---|",
     ]
     for state in states:
+        if getattr(state, "direct", False):
+            lines.append(f"| `{state.name}` | {state.account_id} | the profile's own credentials | none | - |")
+            continue
         role = state.params.role_arn.rsplit("/", 1)[-1]
         managed = ", ".join(describe_managed(a) for a in state.policy.managed_arns) or "-"
         lines.append(f"| `{state.name}` | {state.account_id} | {role} | {managed} | {describe_inline(state.policy)} |")
-    first = states[0].name if states else "default"
+    direct = [s.name for s in states if getattr(s, "direct", False)]
+    requestable = [s for s in states if not getattr(s, "direct", False)]
+    first = requestable[0].name if requestable else states[0].name if states else "default"
     names = ", ".join(f"`{s.name}`" for s in states) or f"`{first}`"
     if default_profile:
         selection = (
@@ -77,6 +82,12 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         selection += (
             f"\n- `{agent_profile}`, also in `~/.aws/config`, is {agent_title}'s own access to its model on Amazon "
             "Bedrock, not part of this session's AWS access: never use it for AWS work."
+        )
+    if direct:
+        selection += (
+            f"\n- {', '.join(f'`{n}`' for n in direct)}: the profile's own credentials, with no session policy, "
+            f"so no permission request can be made for {'it' if len(direct) == 1 else 'them'}. The rules below "
+            "apply all the same: do only what the task needs."
         )
     lines += [
         "",

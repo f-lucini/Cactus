@@ -20,6 +20,8 @@ from cactus.config import (
     apply_cli_policies,
     parse_permission_args,
     read_active_org,
+    refuse_direct_policies,
+    session_direct,
     session_roles,
 )
 from cactus import timeline
@@ -130,6 +132,8 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     profiles, permissions = parse_permission_args([] if no_aws else request.permissions)
     role_name, roles, no_role = session_roles(request.roles, [] if no_aws else request.permissions,
                                               bool(request.no_role))
+    direct = session_direct(request.roles, [] if no_aws else request.permissions, bool(request.no_role),
+                            bool(request.direct) and not no_aws)
     config_path = Path(request.config_path) if request.config_path else None
     config = Config.load(
         config_path=config_path,
@@ -138,14 +142,16 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
-            "role_name": role_name, "roles": roles or None, "no_role": no_role,
+            "role_name": role_name, "roles": roles or None, "no_role": no_role, "direct": direct,
             "region": request.region, "ask_access": request.ask_access,
-            "escalation_guard": request.escalation_guard, "egress": request.egress,
+            "escalation_guard": request.escalation_guard, "exfiltration_guard": request.exfiltration_guard,
+            "egress": request.egress,
             "extensions": request.extensions or None, "tools": request.tools or None,
             "analysis": analysis_overrides(request.report_after, request.monitor_every), "agent": request.agent, "ide": request.ide,
             "attach": request.attach, "budget": budget_overrides(request.token_budget, request.aws_budget),
         },
     )
+    refuse_direct_policies(config, [] if no_aws else request.permissions, request.policy_files)
     if permissions or request.policy_files:
         config.policies = apply_cli_policies(config.policies, permissions, request.policy_files)
     keep_git_tokens(config, request)
@@ -153,9 +159,10 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     options = start_options(
         str(workspace), permissions=request.permissions, no_aws=no_aws or None,
         policy_files=request.policy_files,
-        roles=request.roles, no_role=request.no_role or None, region=request.region,
+        roles=request.roles, no_role=request.no_role or None, direct=request.direct or None, region=request.region,
         ask_access=request.ask_access,
-        escalation_guard=request.escalation_guard, extensions=request.extensions, tools=request.tools,
+        escalation_guard=request.escalation_guard, exfiltration_guard=request.exfiltration_guard,
+        extensions=request.extensions, tools=request.tools,
         egress=request.egress, report_after=request.report_after, monitor_every=request.monitor_every,
         agent=request.agent, ide=request.ide, attach=request.attach, settings=request.settings,
         token_budget=request.token_budget, aws_budget=request.aws_budget,

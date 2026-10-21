@@ -96,6 +96,9 @@ class StartSessionRequest(BaseModel):
     no_role: Optional[bool] = Field(
         None, description="--no-role: every profile assumes its own role (role_arn from source_profile), "
                           "not the cactus role")
+    direct: Optional[bool] = Field(
+        None, description="--direct (discouraged): every profile's own credentials reach the container as they "
+                          "are: no session policy, no permission requests, no revocation")
     region: Optional[str] = Field(None, description="--region")
     ask_access: Optional[bool] = Field(None, description="--ask-access: the agent's managed instructions and cactus-perm (default from config)")
     agent: Optional[Union[str, list[str]]] = Field(
@@ -105,6 +108,9 @@ class StartSessionRequest(BaseModel):
     attach: Optional[str] = Field(None, description="--attach ssh|dev-container: how the editor attaches (default from config)")
     escalation_guard: Optional[str] = Field(
         None, description="-g, --escalation-guard off|low|medium|high: denies added to this session's inline policy (default from config)",
+    )
+    exfiltration_guard: Optional[bool] = Field(
+        None, description="-x, --exfiltration-guard: denies against moving data out of the account through AWS (default from config)",
     )
     egress: Optional[str] = Field(
         None, description="--egress open|allowlist: outbound network access of the container (default from config)",
@@ -356,6 +362,8 @@ class SessionSummary(BaseModel):
     # profile -> IAM escalation actions its effective permissions allowed, for
     # the profiles whose escalation guard was raised to medium at start.
     guard_raised: dict[str, list[str]] = {}
+    # The profiles whose own credentials reached the container (`direct`): no session policy, not revocable.
+    direct: list[str] = []
 
 
 class PermissionRequestInfo(BaseModel):
@@ -416,6 +424,7 @@ class SessionDetail(BaseModel):
     attach: Optional[str] = None
     error: Optional[str] = None
     guard_raised: dict[str, list[str]] = {}  # as in SessionSummary
+    direct: list[str] = []  # as in SessionSummary
     # The `cactus start` options recorded at start (None for sessions older
     # than the record); what "start again" posts to /sessions/{id}/restart.
     start_options: Optional[dict[str, Any]] = None
@@ -507,6 +516,8 @@ class ConfigResponse(BaseModel):
     profiles: list[str]
     role_name: str
     roles: dict[str, str]
+    # `direct`: the profile globs whose own credentials reach the container (discouraged).
+    direct: list[str] = []
     region: Optional[str]
     ask_access: bool
     # The tools the agent may call (names or globs); None: every tool.
@@ -531,6 +542,7 @@ class ConfigResponse(BaseModel):
     policies: dict[str, Any]
     analysis: dict[str, Any]
     escalation_guard: dict[str, Any]
+    exfiltration_guard: bool = False
     # IAM Access Analyzer checks run before a permission request is approved.
     policy_validation: dict[str, Any] = {}
     # The organization's log archive account: Athena over the organizational

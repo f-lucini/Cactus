@@ -413,6 +413,37 @@ class TestCommands:
         assert main(["start", str(tmp_path), "-w", "tool=Not a package"]) == 1
         assert "not a valid package name" in capsys.readouterr().err
 
+    def test_exfiltration_guard_flag_reaches_the_config_and_the_record(self, monkeypatch, tmp_path, capsys):
+        seen = []
+
+        class FakeSession:
+            def __init__(self, config, workspace, **kwargs):
+                seen.append((config, kwargs["options"]))
+
+            def start(self):
+                raise SessionError("stop here")
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(cli, "Session", FakeSession)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("exfiltration_guard: true\n")
+        main(["start", str(tmp_path), "-c", str(cfg)])
+        assert seen[-1][0].exfiltration_guard is True and "exfiltration_guard" not in seen[-1][1]
+        main(["start", str(tmp_path), "-c", str(cfg), "-x", "false"])
+        assert seen[-1][0].exfiltration_guard is False and seen[-1][1]["exfiltration_guard"] is False
+        plain = tmp_path / "plain.yaml"
+        plain.write_text("region: eu-west-1\n")
+        main(["start", str(tmp_path), "-c", str(plain)])
+        assert seen[-1][0].exfiltration_guard is False
+        main(["start", str(tmp_path), "-c", str(plain), "--exfiltration-guard", "true"])
+        assert seen[-1][0].exfiltration_guard is True and seen[-1][1]["exfiltration_guard"] is True
+        # A start option: `cactus -x true WS` is `cactus start -x true WS`, its value not taken for the workspace.
+        assert normalize_argv(["-x", "true", str(tmp_path)]) == ["start", "-x", "true", str(tmp_path)]
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["start", "ws", "-x", "maybe"])
+
     def test_set_and_git_token_reach_the_config_and_the_record(self, monkeypatch, tmp_path, capsys):
         seen = []
 
@@ -603,6 +634,37 @@ class TestCommands:
         assert "-n assumes each profile's own role" in capsys.readouterr().err
         assert main(["start", str(tmp_path), "-p", "dev:Role", "-p", "dev:Other"]) == 1
         assert "two roles" in capsys.readouterr().err
+
+    def test_start_direct(self, monkeypatch, tmp_path, capsys):
+        """-p PROFILE/d and --direct: the profiles' own credentials; a role or policy with them is refused."""
+        seen = []
+
+        class FakeSession:
+            def __init__(self, config, workspace, launch_ide=True, assume_yes=False, config_path=None, options=None):
+                seen.append((config, options))
+
+            def start(self):
+                pass
+
+            def wait(self):
+                pass
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(cli, "Session", FakeSession)
+        assert main(["start", str(tmp_path), "-y", "--no-ide", "-p", "acme-dev/d", "-p", "dev=readonly"]) == 0
+        config, options = seen.pop()
+        assert config.profiles == ["acme-dev", "dev"] and config.direct == ["acme-dev"]
+        assert config.is_direct("acme-dev") and not config.is_direct("dev")
+        assert options["permissions"] == ["acme-dev/d", "dev=readonly"] and "direct" not in options
+        assert main(["start", str(tmp_path), "-y", "--no-ide", "-p", "a", "--direct"]) == 0
+        config, options = seen.pop()
+        assert config.direct == ["*"] and options["direct"] is True
+        assert main(["start", str(tmp_path), "-p", "dev=readonly", "--direct"]) == 1
+        assert "--direct gives every profile its own credentials" in capsys.readouterr().err
+        assert main(["start", str(tmp_path), "-p", "dev=readonly/d"]) == 1
+        assert "/d alone" in capsys.readouterr().err
 
     def test_start_reports_session_errors_and_cleans_up(self, monkeypatch, tmp_path, capsys):
         events = []

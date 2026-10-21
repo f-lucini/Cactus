@@ -430,6 +430,7 @@ class SessionManager:
                     **self._agents_and_editor(managed.session.metadata if managed.session else None),
                     error=managed.error,
                     guard_raised=managed.session.metadata.guard_raised if managed.session else {},
+                    direct=list(managed.session.metadata.direct) if managed.session else [],
                 )
                 is_live = managed.status in (SessionStatus.STARTING, SessionStatus.RUNNING, SessionStatus.STOPPING)
                 (live if is_live else finished).append(summary)
@@ -450,6 +451,7 @@ class SessionManager:
                 has_pending_permissions=False,
                 **self._agents_and_editor(meta),
                 guard_raised=meta.guard_raised,
+                direct=list(meta.direct),
             ))
 
         newest_first = lambda s: s.start_time or ""  # noqa: E731
@@ -544,6 +546,7 @@ class SessionManager:
             **self._agents_and_editor(managed.session.metadata if managed.session else None),
             error=managed.error,
             guard_raised=managed.session.metadata.guard_raised if managed.session else {},
+            direct=list(managed.session.metadata.direct) if managed.session else [],
             start_options=managed.session.metadata.start_options if managed.session else None,
             budget=load_usage(managed.session.session_dir) if managed.session else None,
             resume=resume_state(managed.session.session_dir) if managed.session else None,
@@ -574,6 +577,7 @@ class SessionManager:
             git_findings=meta.git_findings,
             **self._agents_and_editor(meta),
             guard_raised=meta.guard_raised,
+            direct=list(meta.direct),
             start_options=meta.start_options,
             budget=load_usage(self._layout.session_dir(meta.session_id)),
             resume=resume_state(self._layout.session_dir(meta.session_id)),

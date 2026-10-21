@@ -66,7 +66,7 @@ The address names the page and tab (`#/remote/configure`), for bookmarks and lin
 - **Workspace**, **coding agents**, **editor** and how it **attaches** ([how](agents-and-editors.md#how-the-editor-attaches)). Remote: **A remote instance** (your folder goes) or **Remote, on a new folder** (nothing of yours goes), with **Template**, **Task** and **Check what is sent**.
 - **Configuration**: an organization (`--org`), or **Main config only** (`--org ''`).
 - **AWS profiles**, each with a [session policy](session-policies.md); **Role and inline policy per profile** adds roles, inline policy files, **The profile's own role** (`/n`) and **Assumed from** (`/n@SOURCE`) ([from a management profile](cli.md#from-a-management-profile)).
-- **Launch options**: every other `cactus start` option in tabs (AWS, Container, Network, Git, Scans and budget, More), for this session only: an empty field keeps the configuration's value, **Reset all** goes back.
+- **Launch options**: every other `cactus start` option in tabs (AWS, Container, Network, Git, Scans and budget, More), for this session only: an empty field keeps the configuration's value, **Reset all** goes back. In AWS, **Each profile's own credentials** (`--direct`) is [discouraged](cli.md#the-profiles-own-credentials): a session that uses it is marked *direct*.
 
 Local lists running sessions, then each workspace's latest run. Details show access, credential expiry, [budget](budget.md) use, the agent's usage limit, the git review, and *Stop*, *Start again*, **Continue on a remote instance…**.
 

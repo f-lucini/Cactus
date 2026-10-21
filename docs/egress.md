@@ -95,7 +95,7 @@ A refused connection gets HTTP `403` with the reason (`example.org is not reacha
 - **Every entry you add is a way out**, `undeny` and `*.domain` most of all. With `upstream`, your proxy checks where names lead.
 - **No DNS out**: a lookup cannot carry data, even on Docker Engine older than 26.0.0, 25.0.4 or 23.0.11 ([CVE-2024-29018](https://nvd.nist.gov/vuln/detail/CVE-2024-29018)); update Docker anyway.
 - **Allowed services are still a way out**: the proxy sees host names, not content. Anyone can own an S3 bucket; a request can name another site on the same CDN.
-- **Copies inside AWS bypass the proxy**: add a [data perimeter](session-policies.md#keeping-data-in-your-accounts). Presigned URLs, or keys the agent was handed, look like any AWS call.
+- **Copies inside AWS bypass the proxy**: turn on the [exfiltration guard](session-policies.md#exfiltration-guard), or add a [data perimeter](session-policies.md#keeping-data-in-your-accounts). Presigned URLs, or keys the agent was handed, look like any AWS call.
 - **A tool that ignores `HTTPS_PROXY`** gets no connection.
 
 ## How it works

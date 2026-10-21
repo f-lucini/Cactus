@@ -47,7 +47,9 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 | `-p`, `--permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]` | A profile and its session policy. Repeatable ([below](#the--p-option)) |
 | `-r`, `--role ROLE` | The role assumed in every profile (default `CactusAgentRole`) |
 | `-n`, `--no-role` | Every profile assumes its own role ([without the cactus role](#without-the-cactus-role)); `no_role` entries and `-p …/n@SOURCE` keep theirs |
+| `--direct` | Discouraged: every profile's own credentials, with no session policy, permission requests or revocation ([the profile's own credentials](#the-profiles-own-credentials)) |
 | `-a`, `--ask-access true\|false` | Let the agent [ask for permissions](permission-requests.md) (default `true`) |
+| `-x`, `--exfiltration-guard true\|false` | The [exfiltration guard](session-policies.md#exfiltration-guard) (default `false`) |
 | `-g`, `--escalation-guard off\|low\|medium\|high` | The [escalation guard](session-policies.md#escalation-guard) |
 | `-b`, `--budget KEY=VALUE,…` | [Budget](budget.md): `tokens=N`, `aws=USD` (needs live monitoring), `0` for none; `enforce=true` stops the session or its AWS access instead of alerting |
 | `-w`, `--with KEY=VALUE,…` | `tool=PACKAGE` (Ubuntu, in the [tools image](container.md)), `ext=publisher.name`; `tool=-terraform`, `tool=-aws-cli`, `ext=-ms-vscode.live-server` leave a built-in one out |
@@ -74,6 +76,7 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 - **=POLICY**: `readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`, a managed policy name or an ARN, within the role's ceiling. Without it, the configuration's (`ReadOnlyAccess` by default).
 - **:ROLE**: the role to assume in that account instead of `CactusAgentRole`.
 - **/n**: the profile's own role, or with `:ROLE` that role of its account; **/n@SOURCE**: assumed from host profile `SOURCE` ([without the cactus role](#without-the-cactus-role)).
+- **/d**: alone (`-p PROFILE/d`), the profile's own credentials, with no role or policy. Discouraged ([the profile's own credentials](#the-profiles-own-credentials)).
 
 ### The --git option
 
@@ -207,7 +210,36 @@ Design: [Sessions side by side](design/container.md#sessions-side-by-side).
 
 ## Without the cactus role
 
-**Recommended: a [deployed cactus role](aws-setup.md)**, whose ceiling no session can pass. With administrator access from the management account, a session can instead assume an administrator role of each account (`OrganizationAccountAccessRole`, `AWSControlTowerExecution`):
+**Recommended: a [deployed cactus role](aws-setup.md)**, whose ceiling no session can pass. Without one, two ways, both with less protection.
+
+### The profile's own credentials
+
+> **Warning** Always discouraged. The agent gets the profile's own credentials, as they are: whatever the profile can do, the agent can.
+
+For an account where you have no cactus role and no administrator role to assume, typically a permission set you sign in to with `aws sso login`. Any profile whose credentials expire works (SSO, `role_arn`, `credential_process`); long-term access keys are refused.
+
+```bash
+cactus ~/proj -p acme-dev/d            # this profile
+cactus ~/proj -p 'acme-*' --direct     # every profile
+```
+
+What the session lacks, and the start says so in the terminal and the Web UI:
+
+- **No session policy**: no `=POLICY`, no `--policy-file`, no [escalation](session-policies.md#escalation-guard) or [exfiltration guard](session-policies.md#exfiltration-guard). A role, policy or `/n` given for the profile is refused; the configuration's `policies:` do not apply to it.
+- **No [permission requests](permission-requests.md)**: there is nothing to add a grant to. With direct profiles only, `cactus-perm` is not in the container.
+- **No revocation**: revoking deletes the credential files, but a copy stays valid until it expires (up to the permission set's session duration, often hours), even after the stop, which prints that time.
+- **The user in reports comes from the host's record**: no AssumeRole of Cactus's issues the keys, so no source identity. CloudTrail events are still found by access key.
+- **Local sessions only**: [remote sessions](remote.md) refuse it.
+
+The credentials are resolved on the host, written as the other profiles' are and renewed by the same rotation; your `~/.aws` and SSO cache stay on the host. In the configuration, `direct: true` or a list of profile globs; it comes before `no_role` and `roles`.
+
+```yaml
+direct: ["legacy-*"]
+```
+
+### An administrator role
+
+With administrator access from the management account, a session can instead assume an administrator role of each account (`OrganizationAccountAccessRole`, `AWSControlTowerExecution`):
 
 > **Warning** There is no ceiling but that role, usually administrator: an approved [request](permission-requests.md) can grant anything it can do. The session policy always denies `sts:AssumeRole*`; when the role can rewrite IAM, Cactus offers the `medium` [escalation guard](session-policies.md#escalation-guard). Revoking works as on a cactus role.
 
@@ -221,7 +253,7 @@ source_profile = acme-management
 
 `-p acme-dev-admin=readonly/n` for this profile, `-n` for every profile. Identity Center profiles (`sso_session`, `sso_role_name`) have no such role (theirs trusts only SSO): name one with `:ROLE` and `@SOURCE`, below. Profiles with `mfa_serial` or `credential_source` are not supported.
 
-### From a management profile
+#### From a management profile
 
 No `role_arn` profile per account: name the role with `:ROLE` and the host profile that assumes it with `/n@SOURCE`.
 
