@@ -75,6 +75,9 @@ DEFAULT_MESSAGE = ("Your usage limit has reset. Carry on with the task where you
                    "say so briefly.")
 RESUME_FILE = "resume.json"
 REQUEST_FILE = "resume-request.json"
+MAX_MESSAGE_CHARS = 4000
+# A new session's first instruction waits this long for its container (the editor may still be starting it).
+CONTAINER_WAIT = 15 * 60
 CHECK_SECONDS = 5
 SCAN_SECONDS = 15
 MAX_READ_PER_PASS = 8 * 1024 * 1024
@@ -545,6 +548,8 @@ class ResumeState:
     at: Optional[str] = None  # when it resumes, UTC ISO; None: not set
     by: str = ""  # who set it: "auto" (resume.local / resume.remote), "user", or where the user was ("phone")
     auto: bool = False
+    message: str = ""  # the instruction the user scheduled; empty: resume.message
+    fresh: bool = False  # a new conversation (a scheduled session's first instruction), not the latest one
     status: str = "idle"  # idle | waiting (a limit, nothing set) | scheduled | resuming | resumed | failed | cancelled
     detail: str = ""
     updated: str = ""
@@ -564,26 +569,45 @@ def load_state(session_dir: Path) -> Optional[dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def write_request(session_dir: Path, action: str, at: Optional[datetime] = None, by: str = "user") -> None:
+def write_request(session_dir: Path, action: str, at: Optional[datetime] = None, by: str = "user",
+                  message: str = "", fresh: bool = False) -> None:
     """
     What the Web UI, the CLI or the phone asks of a running local session
     (`schedule` at a time, `now`, `cancel`): a file its own process reads,
     whichever process runs it (the terminal's or the Web UI server's).
+    `message` is the instruction the agent gets instead of resume.message
+    (one the user scheduled); `fresh` starts a new conversation with it (a
+    scheduled session's first instruction) instead of the latest one.
     """
     if action not in ("schedule", "now", "cancel"):
         raise ValueError(f"unknown resume action {action!r}")
     if action == "schedule" and at is None:
         raise ValueError("a time is needed")
-    atomic_write(session_dir / REQUEST_FILE, json.dumps({"action": action, "at": _iso(at), "by": by[:20]}), 0o600)
+    if len(message) > MAX_MESSAGE_CHARS:
+        raise ValueError(f"the instruction is longer than {MAX_MESSAGE_CHARS} characters")
+    atomic_write(session_dir / REQUEST_FILE, json.dumps({"action": action, "at": _iso(at), "by": by[:20],
+                                                         "message": message.strip(), "fresh": bool(fresh)}), 0o600)
 
 
-def take_request(session_dir: Path, now: Optional[datetime] = None) -> Optional[tuple[str, Optional[datetime], str]]:
+@dataclass
+class Request:
+    """A request taken from the file: what, when, by whom, and the instruction it carries."""
+
+    action: str
+    at: Optional[datetime]
+    by: str
+    message: str = ""
+    fresh: bool = False
+
+
+def take_request(session_dir: Path, now: Optional[datetime] = None) -> Optional[Request]:
     """The request written there, once (the file goes); None, or one that does not read, is nothing."""
     path = session_dir / REQUEST_FILE
     if not path.exists():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8")[:4096]) if not path.is_symlink() else None
+        data = json.loads(path.read_text(encoding="utf-8")[:4 * MAX_MESSAGE_CHARS + 1024]) \
+            if not path.is_symlink() else None
     except (OSError, ValueError):
         data = None
     path.unlink(missing_ok=True)
@@ -600,7 +624,8 @@ def take_request(session_dir: Path, now: Optional[datetime] = None) -> Optional[
             return None
         at = max(at, now)
     by = re.sub(r"[^a-z-]", "", str(data.get("by") or "user"))[:20] or "user"
-    return data["action"], at, by
+    message = data.get("message") if isinstance(data.get("message"), str) else ""
+    return Request(data["action"], at, by, message.strip()[:MAX_MESSAGE_CHARS], data.get("fresh") is True)
 
 
 class LimitWatch:
@@ -621,6 +646,9 @@ class LimitWatch:
         self.state = ResumeState(auto=self.config.local)
         self.hit: Optional[LimitHit] = None
         self.resume_at: Optional[datetime] = None
+        # The instruction the user scheduled (else resume.message), and whether it starts a new conversation.
+        self.message = ""
+        self.fresh = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -652,15 +680,17 @@ class LimitWatch:
                 self.on_hit(hit, now)
         request = take_request(self.session.session_dir, now)
         if request:
-            action, at, by = request
-            if action == "cancel":
-                self.cancel(by)
+            if request.action == "cancel":
+                self.cancel(request.by)
             else:
-                self.schedule(at if action == "schedule" else now, by)
+                self.schedule(request.at if request.action == "schedule" else now, request.by,
+                              message=request.message, fresh=request.fresh)
         with self._lock:
             due = self.resume_at is not None and now >= self.resume_at
             hit = self.hit
-        if self.resume_at and hit and self.scanner.went_on_since(hit.agent, self.scanner.last_met.get(hit.key, hit.seen_at)):
+        # Only the limit's resume is moot once the conversation went on: an instruction the user set is still wanted.
+        if self.resume_at and hit and not self.message \
+                and self.scanner.went_on_since(hit.agent, self.scanner.last_met.get(hit.key, hit.seen_at)):
             self.cancel("activity", detail="the conversation went on in the editor before the resume")
             return
         if due:
@@ -703,39 +733,52 @@ class LimitWatch:
         publish(notification, self.session.layout.notifications)
         self.on_alert(notification)
 
-    def schedule(self, at: datetime, by: str, announce: bool = True) -> None:
+    def schedule(self, at: datetime, by: str, announce: bool = True, message: str = "", fresh: bool = False) -> None:
         with self._lock:
-            self.resume_at = at
+            self.resume_at, self.message, self.fresh = at, message, fresh
             self.state.at, self.state.by, self.state.status, self.state.detail = _iso(at), by, "scheduled", ""
+            self.state.message, self.state.fresh = message, fresh
         self._write()
         if announce:
-            print(f"\nResume: the agent resumes at {hhmm(at)} ({by}).")
+            what = "gets the scheduled instruction" if message else "resumes"
+            print(f"\nResume: the agent {what} at {hhmm(at)} ({by}).")
 
     def cancel(self, by: str, detail: str = "") -> None:
         with self._lock:
             if self.resume_at is None and self.state.status != "waiting":
                 return
-            self.resume_at = None
+            self.resume_at, self.message, self.fresh = None, "", False
             self.state.at, self.state.by, self.state.status = None, by, "cancelled"
+            self.state.message, self.state.fresh = "", False
             self.state.detail = detail or f"cancelled ({by})"
         self._write()
         print(f"\nResume: {self.state.detail}.")
 
     def resume(self) -> None:
-        """The agent's CLI in the session's container, in the conversation the limit stopped."""
+        """
+        The agent's CLI in the session's container: in the conversation the
+        limit stopped (or the folder's latest), with resume.message or the
+        instruction the user scheduled; a scheduled session's first
+        instruction in a new conversation, once its container is up.
+        """
         from .devcontainer import find_container_by_workspace
         from .notify import Notification
         from .remotehost import agent_command, run_turn
 
         with self._lock:
             self.resume_at = None
-            hit = self.hit
+            fresh, scheduled = self.fresh, self.message
+            hit = None if fresh else self.hit
+            self.message, self.fresh = "", False
             self.state.status, self.state.detail = "resuming", ""
         self._write()
         agent = hit.agent if hit else (self.session.agents[0].name if self.session.agents else
                                        own_cli(self.session))
         # Labelled by the workspace (with git.clone the folder it opens is the session's clone).
         container = find_container_by_workspace(self.session.workspace_path)
+        deadline = time.monotonic() + CONTAINER_WAIT
+        while fresh and not container and time.monotonic() < deadline and not self._stop.wait(10):
+            container = find_container_by_workspace(self.session.workspace_path)
         if not container or agent not in _CLI_SEARCH:
             self._ended(False, "the session's container is not running" if not container else
                         f"{agent or 'this AI'} cannot be resumed by cactus")
@@ -747,19 +790,22 @@ class LimitWatch:
                         f"{_title(agent)}'s CLI is not in the container: set agent_cli: true, or open the "
                         f"session's editor once (its extension brings one)")
             return
-        message = self.config.message or DEFAULT_MESSAGE
+        message = scheduled or self.config.message or DEFAULT_MESSAGE
         permissions = "all" if self.config.permissions == "all" else "edits"
         # Kiro's CLI resumes the folder's latest conversation by itself; Cursor's, with --continue below.
-        thread = (hit.thread_id if hit else None) or ("last" if agent == "kiro" else None)
+        thread = (hit.thread_id if hit else None) or ("last" if agent == "kiro" and not fresh else None)
         command = agent_command(agent, container, f"/workspaces/{Path(self.session.folder).name}", thread,
                                 permissions, self.session.config.models.get(agent))
         command[command.index(container) + 1] = binary
-        if agent == "cursor" and not thread:
+        if fresh:
+            pass  # a new conversation: the CLI's own default
+        elif agent == "cursor" and not thread:
             command = command[:-1] + ["--continue", command[-1]]
         elif agent in ("claude-code", "codex") and not thread:
             # No conversation to name: the folder's latest one.
             command = command + ["--continue"] if agent == "claude-code" else command[:-1] + ["resume", "--last", "-"]
-        print(f"\nResume: {_title(agent)} resumes now, in its container.")
+        print(f"\nResume: {_title(agent)} {'gets the scheduled instruction' if scheduled else 'resumes'} now, "
+              f"in its container.")
         turn = run_turn(agent, command, message, 6 * 3600, **({"run": self.run} if self.run else {}))
         # Kiro's CLI can end a turn its limit stopped as a success, in its own words.
         again = text_hit(agent, "\n".join(p for p in (turn.reply, turn.detail) if p), thread) \
@@ -769,8 +815,10 @@ class LimitWatch:
             self.on_hit(again)
             return
         self._ended(turn.ok, "" if turn.ok else (turn.detail or "the turn ended with a problem")[:300])
+        title = (f"{_title(agent)} ran the scheduled instruction" if scheduled
+                 else f"{_title(agent)} resumed" + (" after its usage limit" if hit else ""))
         self._tell(Notification(session_id=self.session.session_id, severity="info", kind="resume",
-                                title=f"{_title(agent)} resumed" + (" after its usage limit" if hit else ""),
+                                title=title,
                                 reasons=["It finished the turn: open its conversation in the editor to see it."
                                          if agent not in ("kiro", "cursor") else
                                          "It finished the turn: its CLI's conversation goes on with it (--resume)."

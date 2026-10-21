@@ -353,9 +353,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     schedule = _command(sub, "schedule", help=COMMAND_HELP["schedule"][1],
                         usage="cactus schedule [list | run | cancel <job>]",
-                        description="The remote sessions scheduled to continue (cactus continue --at), and with\n"
-                                    "`run`, the process that runs them: it also reads your cactus chat's commands\n"
-                                    "(channel.commands). The Web UI's server (cactus-ui) does the same while it runs.",
+                        description="The remote sessions scheduled to continue (cactus continue --at), the new\n"
+                                    "sessions scheduled in the Web UI (Schedule > New), and with `run`, the process\n"
+                                    "that runs them (remote starts only: a local one needs the Web UI's server); it\n"
+                                    "also reads your cactus chat's commands (channel.commands). The Web UI's server\n"
+                                    "(cactus-ui) does the same while it runs.",
                         epilog="Docs: docs/remote.md")
     schedule.add_argument("action", nargs="?", default="list", choices=("list", "run", "cancel"), metavar="action")
     schedule.add_argument("job", nargs="?", help="cancel: the job's id, or its remote session's")
@@ -721,10 +723,11 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         if not args.job:
             raise ValueError("cancel: the job's id, or its remote session's")
         job = cancel_job(layout, args.job)
-        print(f"Cancelled {job.id} (continue {job.target})." if job else "No such scheduled job.")
+        print(f"Cancelled {job.id} ({_job_what(job)})." if job else "No such scheduled job.")
         return 0 if job else 1
     if args.action == "run":
-        runner = Runner(layout, lambda: Config.load(config_path=args.config, org=selected_org(args)))
+        runner = Runner(layout, lambda: Config.load(config_path=args.config, org=selected_org(args)),
+                        start_session=_remote_starts())
         if not runner.acquire():
             print("Another cactus process runs the schedule already (cactus-ui, or another cactus schedule run).",
                   file=sys.stderr)
@@ -745,9 +748,26 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         print("Nothing scheduled.")
         return 0
     for job in sorted(jobs, key=lambda j: j.at):
-        print(f"  {job.id}  {job.status:<9}  continue {job.target}  at {hhmm(job.when)}"
+        print(f"  {job.id}  {job.status:<9}  {_job_what(job)}  at {hhmm(job.when)}"
               + (f"  ({job.detail})" if job.detail else ""))
     return 0
+
+
+def _job_what(job: Any) -> str:
+    return f"start {job.where} {job.target}" if job.kind == "start" else f"continue {job.target}"
+
+
+def _remote_starts() -> Optional[Callable[..., str]]:
+    """
+    The scheduled new sessions this runner can start: the remote ones, with
+    the Web UI's parser of their options (installed with cactus[ui]). A local
+    one fails with why: only the Web UI's server answers its requests.
+    """
+    try:
+        from api.schedule_runner import start_session
+    except ImportError:
+        return None
+    return lambda job, say: start_session(job, say, local=False)
 
 
 def continue_locally_started(config: Config, layout: Layout, workspace: Path) -> Callable[[], Any]:

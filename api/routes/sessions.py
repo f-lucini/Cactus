@@ -266,11 +266,14 @@ class ResumeRequest(BaseModel):
     action: str = Field("schedule", pattern="^(schedule|now|cancel)$",
                         description="schedule (at `at`, or when the limit resets), now, or cancel")
     at: Optional[str] = Field(None, max_length=40, description="HH:MM, +2h, or an ISO date and time")
+    message: str = Field("", max_length=4000, description="The agent's instruction (default: resume.message), in "
+                                                          "its latest conversation")
 
 
 @router.post(
     "/{session_id}/resume",
-    summary="Resume an agent stopped at its usage limit (limits.py), at a time, now, or cancel the resume",
+    summary="Resume a session's agent (limits.py) at a time, now, or cancel: after its usage limit, or with an "
+            "instruction of the user's",
     description="Written for the session's own process, which applies it within seconds, whichever process runs "
                 "it (this server or a terminal).",
 )
@@ -288,15 +291,17 @@ def resume_session(session_id: str, request: ResumeRequest) -> dict[str, Any]:
             write_request(session_dir, "cancel", by="web")
             return {"status": "cancelling"}
         if request.action == "now":
-            write_request(session_dir, "now", by="web")
+            write_request(session_dir, "now", by="web", message=request.message)
             return {"status": "resuming"}
+        if request.message and not request.at:
+            raise ValueError("an instruction is scheduled at a time (at)")
         if request.at:
             at = parse_when(request.at)
         else:
             limit = (load_state(session_dir) or {}).get("limit") or {}
             resets = datetime.fromisoformat(limit["resets_at"]) if limit.get("resets_at") else None
             at = LimitHit(agent=str(limit.get("agent", "")), resets_at=resets).resume_at()
-        write_request(session_dir, "schedule", at, by="web")
+        write_request(session_dir, "schedule", at, by="web", message=request.message)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     return {"status": "scheduled", "at": at.isoformat(timespec="seconds"), "local": hhmm(at)}

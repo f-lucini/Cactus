@@ -249,3 +249,63 @@ def test_resume_a_local_session(client, layout):
     assert json.loads((session_dir / "resume-request.json").read_text())["action"] == "cancel"
     assert client.post("/api/sessions/cactus-0123456789abcdef/resume", json={"action": "explode"}).status_code == 422
     assert client.post("/api/sessions/nope-000/resume", json={"action": "now"}).status_code in (400, 404)
+
+
+def test_an_instruction_is_scheduled_for_a_local_session(client, layout):
+    import json
+
+    session_dir = layout.session_dir("cactus-0123456789abcdef")
+    session_dir.mkdir(parents=True)
+    (session_dir / "meta.json").write_text("{}")
+    answer = client.post("/api/sessions/cactus-0123456789abcdef/resume",
+                         json={"action": "schedule", "at": "+2h", "message": "Run the tests"})
+    assert answer.status_code == 200
+    request = json.loads((session_dir / "resume-request.json").read_text())
+    assert request["message"] == "Run the tests" and request["fresh"] is False
+    missing = client.post("/api/sessions/cactus-0123456789abcdef/resume", json={"action": "schedule", "message": "x"})
+    assert missing.status_code == 400 and "at a time" in missing.json()["detail"]
+
+
+def test_a_new_session_is_scheduled_and_started_at_its_time(client, layout, monkeypatch, tmp_path):
+    from api import schedule_runner
+    from cactus.schedule import Runner, load_jobs
+
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    answer = client.post("/api/remote/schedule", json={"at": "+1h", "start": {
+        "workspace": str(workspace), "permissions": ["dev"], "agent": "codex", "task": "Fix the build"}})
+    assert answer.status_code == 200, answer.text
+    job = answer.json()["job"]
+    assert (job["kind"], job["where"], job["task"], job["target"]) == ("start", "local", "Fix the build", str(workspace))
+    assert "task" not in job["options"] and job["options"]["agent"] == "codex"
+    assert client.get("/api/remote/schedule").json()["jobs"][0]["id"] == job["id"]
+
+    started = {}
+
+    def fake_start(manager, **kwargs):
+        started.update(kwargs)
+        return "cactus-0123456789abcdef"
+    monkeypatch.setattr(SessionManager, "start_session", lambda self, **kw: fake_start(self, **kw))
+    monkeypatch.setattr(SessionManager, "wait_running", lambda self, session_id, timeout: True)
+    layout.session_dir("cactus-0123456789abcdef").mkdir(parents=True)
+    from cactus.config import Config
+    runner = Runner(layout, lambda: Config(), say=lambda _: None, start_session=schedule_runner.start_session)
+    from datetime import datetime, timedelta, timezone
+    runner.run_once(datetime.now(timezone.utc) + timedelta(hours=2))
+    assert started["workspace"] == str(workspace) and started["config"].agent_records[0].name == "codex"
+    import json
+    request = json.loads((layout.session_dir("cactus-0123456789abcdef") / "resume-request.json").read_text())
+    assert (request["action"], request["message"], request["fresh"]) == ("now", "Fix the build", True)
+    assert load_jobs(layout)[0].status == "done"
+
+
+def test_a_scheduled_start_is_checked_when_it_is_set(client, tmp_path):
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    remote = client.post("/api/remote/schedule", json={"at": "+1h", "start": {
+        "workspace": str(workspace), "remote": True, "permissions": ["dev"]}})
+    assert remote.status_code == 400 and "first instruction" in remote.json()["detail"]
+    far = client.post("/api/remote/schedule", json={"at": "2099-01-01T10:00", "start": {"workspace": str(workspace)}})
+    assert far.status_code == 400
+    missing = client.post("/api/remote/schedule", json={"at": "+1h", "start": {"workspace": str(tmp_path / "nope")}})
+    assert missing.status_code == 400

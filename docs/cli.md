@@ -131,7 +131,7 @@ The session's own process applies it within seconds. With Cursor or Kiro and no 
 
 ## The schedule
 
-Scheduled continuations are kept in `~/.cactus/schedule.json` and run by one cactus process on this computer: `cactus-ui`'s server, or `cactus schedule run`, which also reads your cactus chat's [commands](telegram.md#commands-in-your-cactus-chat) (`channel.commands`). `Ctrl+C` stops it.
+Scheduled continuations, and the new sessions scheduled in the Web UI ([Scheduling a session](usage-limits.md#scheduling-a-session)), are kept in `~/.cactus/schedule.json` and run by one cactus process on this computer: `cactus-ui`'s server, or `cactus schedule run`, which also reads your cactus chat's [commands](telegram.md#commands-in-your-cactus-chat) (`channel.commands`). `cactus schedule run` starts new remote sessions but not local ones: their permission requests are answered in the Web UI. `Ctrl+C` stops it.
 
 | Command | What it does |
 |---|---|

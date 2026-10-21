@@ -1,7 +1,13 @@
 """
 Scheduled starts on this computer: a remote session continued on its
 instance at a time the user chose (`cactus continue --at`, the Web UI, the
-phone), most often when its agent's usage limit resets.
+phone), most often when its agent's usage limit resets; and a new session,
+local or remote, started at a time set in the Web UI (Schedule › New), with
+the options its start form had and its first instruction.
+
+A running local session given an instruction at a time is not a job here:
+its own process holds it, as it holds the resume after a usage limit
+(limits.py), and runs it whichever process started the session.
 
 A remote session's run ends (idle, its time limit, its agent's limit, /stop)
 with its work and its agent's conversation on its stopped instance, which
@@ -23,6 +29,12 @@ is decided at run time that the user did not decide when scheduling: the
 continuation's plan is the settings', as when they continue it by hand, and
 its checks (the instance's user data, no other way in) run all the same.
 Each run's outcome is a notification (the Web UI, VS Code, the phone).
+
+A new session is started by the Web UI's server's runner (api/schedule_runner.py,
+`start_session`): its options are read with the start form's own parser, so
+the checks of a start made by hand apply, then. A local one needs that
+server, where its permission requests are answered; `cactus schedule run`
+starts the remote ones only, and says so for a local one.
 """
 
 import fcntl
@@ -48,7 +60,9 @@ MAX_LATE = timedelta(hours=24)
 HORIZON = timedelta(days=8)
 TICK_SECONDS = 30
 MAX_LOG_LINES = 400
-JOB_KINDS = ("continue",)
+JOB_KINDS = ("continue", "start")
+WHERES = ("local", "remote")
+MAX_OPTIONS_BYTES = 64 * 1024
 STATUSES = ("scheduled", "running", "done", "failed", "missed", "cancelled")
 JOB_ID = re.compile(r"^j[0-9a-f]{8}$")
 
@@ -63,11 +77,11 @@ def _iso(moment: datetime) -> str:
 
 @dataclass
 class Job:
-    """One scheduled start: what (a remote session continued), when, by whom, with what instruction."""
+    """One scheduled start: what (a remote session continued, a new session), when, by whom, with what instruction."""
 
     id: str
     kind: str
-    target: str  # the remote session's id
+    target: str  # continue: the remote session's id; start: the workspace (or the new folder's name)
     at: str  # UTC ISO
     task: str = ""
     by: str = "cli"  # where it was scheduled: cli, web, phone
@@ -76,6 +90,9 @@ class Job:
     finished: str = ""
     detail: str = ""
     config: Optional[str] = None  # the config file it was scheduled with (cactus continue -c), else the default
+    where: str = ""  # start: local or remote
+    options: Optional[dict[str, Any]] = None  # start: the Web UI's start request (api/models.py StartSessionRequest)
+    started: str = ""  # start: the session it started (its id)
 
     @property
     def when(self) -> datetime:
@@ -157,6 +174,34 @@ def add_job(layout: Layout, target: str, at: datetime, task: str = "", by: str =
     return job
 
 
+def add_start_job(layout: Layout, at: datetime, where: str, options: dict[str, Any], target: str, task: str = "",
+                  by: str = "web", now: Optional[datetime] = None) -> Job:
+    """
+    Start a new session at `at`, with the start form's `options` (checked by
+    the caller with the form's own parser, and again when it runs). Several
+    may wait, even on one workspace: the second finds the first running and
+    fails, as a start by hand would.
+    """
+    now = now or _now()
+    if at.tzinfo is None:
+        raise ValueError("a time with its zone")
+    if at > now + HORIZON:
+        raise ValueError(f"more than {HORIZON.days} days away")
+    if where not in WHERES:
+        raise ValueError(f"where: local or remote, not {where!r}")
+    if len(json.dumps(options)) > MAX_OPTIONS_BYTES:
+        raise ValueError("the session's options are too long")
+    with _locked(layout):
+        jobs = load_jobs(layout)
+        if sum(j.status == "scheduled" for j in jobs) >= MAX_JOBS:
+            raise ValueError(f"{MAX_JOBS} starts are waiting already")
+        job = Job(id=f"j{secrets.token_hex(4)}", kind="start", target=target[:400], at=_iso(max(at, now)),
+                  task=task.strip()[:20000], by=re.sub(r"[^a-z]", "", by)[:10] or "web", created=_iso(now),
+                  where=where, options=dict(options))
+        save_jobs(layout, jobs + [job])
+    return job
+
+
 def cancel_job(layout: Layout, job_or_target: str) -> Optional[Job]:
     """A waiting job, by its id or its session's: cancelled. None when there was none."""
     with _locked(layout):
@@ -206,11 +251,14 @@ class Runner:
     """
 
     def __init__(self, layout: Layout, load_config: Callable[[], Config], say: Callable[[str], None] = print,
-                 continue_session: Optional[Callable[..., Any]] = None):
+                 continue_session: Optional[Callable[..., Any]] = None,
+                 start_session: Optional[Callable[[Job, Callable[[str], None]], str]] = None):
         self.layout = layout
         self.load_config = load_config
         self.say = say
         self._continue = continue_session
+        # A new session's start (api/schedule_runner.py): returns the id of the session it started.
+        self._start = start_session
         self._lock_handle: Any = None
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -258,8 +306,9 @@ class Runner:
                 _update(self.layout, job.id, status="missed", finished=_iso(now),
                         detail=f"not run: cactus was not running within {int(MAX_LATE.total_seconds() // 3600)} "
                                f"hours of its time")
+                again = "Start it now" if job.kind == "start" else "Continue it now from Sessions"
                 self._tell(job, "missed", [f"It was due at {job.when.astimezone():%a %d %b %H:%M}; nothing ran it "
-                                           f"in time. Continue it now from Sessions, or schedule it again."])
+                                           f"in time. {again}, or schedule it again."])
                 continue
             self.run_job(job, late=now - job.when > timedelta(minutes=5))
             ran.append(job)
@@ -280,31 +329,48 @@ class Runner:
                 pass
             self.say(line)
 
+        started = ""
         try:
-            config = Config.load(config_path=Path(job.config)) if job.config else self.load_config()
-            (self._continue or continue_session)(config, self.layout, job.target, job.task,
-                                                 confirm_send=lambda _plan: True, say=say)
+            if job.kind == "start":
+                if self._start is None:
+                    raise ValueError("a scheduled session starts only while the Web UI's server (cactus-ui) runs the "
+                                     "schedule")
+                started = self._start(job, say)
+            else:
+                config = Config.load(config_path=Path(job.config)) if job.config else self.load_config()
+                (self._continue or continue_session)(config, self.layout, job.target, job.task,
+                                                     confirm_send=lambda _plan: True, say=say)
         except (RemoteError, ValueError, OSError) as e:
             self._failed(job, str(e))
         except Exception as e:  # botocore's errors, an SSH failure: the job's outcome, never the runner's end
             self._failed(job, f"{type(e).__name__}: {e}")
         else:
-            _update(self.layout, job.id, status="done", finished=_iso(_now()),
+            _update(self.layout, job.id, status="done", finished=_iso(_now()), started=started,
                     detail="ran late: cactus was not running at its time" if late else "")
-            self._tell(job, "done", ["It is running again on its instance"
-                                     + (" (late: cactus was not running at its time)." if late else ".")])
+            job.started = started
+            done = ("It started" + (f" ({started})" if started else "")) if job.kind == "start" \
+                else "It is running again on its instance"
+            self._tell(job, "done", [done + (" (late: cactus was not running at its time)." if late else ".")])
 
     def _failed(self, job: Job, error: str) -> None:
         _update(self.layout, job.id, status="failed", finished=_iso(_now()), detail=error[:500])
-        self._tell(job, "failed", [f"It could not be continued: {error[:280]}"])
+        self._tell(job, "failed", [f"It could not be {'started' if job.kind == 'start' else 'continued'}: "
+                                   f"{error[:280]}"])
 
     def _tell(self, job: Job, outcome: str, reasons: list[str]) -> None:
         from .notify import Notification, publish
 
-        title = {"done": f"Remote session {job.target} continued as scheduled",
-                 "failed": f"Remote session {job.target}: the scheduled continuation failed",
-                 "missed": f"Remote session {job.target}: the scheduled continuation was missed"}[outcome]
-        publish(Notification(session_id=job.target, severity="info" if outcome == "done" else "medium",
+        if job.kind == "start":
+            name = f"The {job.where} session on {Path(job.target).name or job.target}"
+            title = {"done": f"{name} started as scheduled",
+                     "failed": f"{name}: the scheduled start failed",
+                     "missed": f"{name}: the scheduled start was missed"}[outcome]
+        else:
+            title = {"done": f"Remote session {job.target} continued as scheduled",
+                     "failed": f"Remote session {job.target}: the scheduled continuation failed",
+                     "missed": f"Remote session {job.target}: the scheduled continuation was missed"}[outcome]
+        session_id = job.started or (job.target if job.kind == "continue" else "")
+        publish(Notification(session_id=session_id, severity="info" if outcome == "done" else "medium",
                              kind="schedule", title=title, reasons=reasons), self.layout.notifications)
         self._tell_phone(f"cactus · {title}.\n{reasons[0][:400]}")
 

@@ -194,7 +194,41 @@ def continue_remote(remote_id: str, request: ContinueRequest) -> dict[str, Any]:
     return {"remote_id": remote_id, "status": "continuing"}
 
 
-@router.get("/schedule", summary="What is scheduled to continue (cactus continue --at, the Web UI, the phone)")
+class ScheduleStartRequest(BaseModel):
+    at: str = Field(..., min_length=1, max_length=40, description="HH:MM, +2h or an ISO date and time")
+    start: StartSessionRequest = Field(..., description="The session, as the start form sends it")
+
+
+@router.post("/schedule", summary="Start a new session, local or remote, at a time (Schedule › New)")
+def schedule_start(request: ScheduleStartRequest) -> dict[str, Any]:
+    from cactus.limits import hhmm, parse_when
+    from cactus.schedule import add_start_job
+
+    from .sessions import session_config
+
+    start = request.start
+    try:
+        at = parse_when(request.at)
+        # The form's own checks now; they run again when it starts, on the settings of then.
+        workspace, config, _options, _path = session_config(start)
+        task = (start.task or "").strip()
+        if start.remote:
+            chosen = config.remote.template_named(start.template)
+            if not task and not (chosen and chosen.task):
+                raise ValueError("a remote session needs the agent's first instruction (task)")
+            if start.continue_session:
+                raise ValueError("a scheduled start carries no local conversation on")
+        elif start.template or start.new_folder:
+            raise ValueError("template and new_folder are for remote sessions")
+        options = start.model_dump(exclude={"task"}, exclude_none=True)
+        job = add_start_job(_layout(), at, "remote" if start.remote else "local", options,
+                            start.new_folder or str(workspace), task, by="web")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return {"status": "scheduled", "job": asdict(job), "local": hhmm(job.when)}
+
+
+@router.get("/schedule", summary="What is scheduled (cactus continue --at, the Web UI, the phone)")
 def list_schedule() -> dict[str, Any]:
     from cactus.schedule import load_jobs
 

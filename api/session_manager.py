@@ -433,6 +433,8 @@ class SessionManager:
                     direct=list(managed.session.metadata.direct) if managed.session else [],
                 )
                 is_live = managed.status in (SessionStatus.STARTING, SessionStatus.RUNNING, SessionStatus.STOPPING)
+                if is_live and managed.session:
+                    summary.resume = resume_state(managed.session.session_dir)
                 (live if is_live else finished).append(summary)
 
         known = {s.session_id for s in live + finished}
@@ -660,6 +662,19 @@ class SessionManager:
         thread.start()
 
         return session.session_id
+
+    def wait_running(self, session_id: str, timeout: float) -> bool:
+        """Wait until the session runs (True), or ended, failed or took longer than `timeout` (False)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._lock:
+                managed = self._sessions.get(session_id)
+            if managed is None or managed.status in (SessionStatus.ERROR, SessionStatus.STOPPING, SessionStatus.STOPPED):
+                return False
+            if managed.status == SessionStatus.RUNNING:
+                return True
+            time.sleep(2)
+        return False
 
     def _run_session(self, managed: ManagedSession) -> None:
         """Run a session in a background thread."""

@@ -11,7 +11,7 @@ from cactus.agents import CLAUDE_CODE, CODEX
 from cactus.config import Config, Layout, parse_resume
 from cactus.limits import (RESUME_MARGIN, UNKNOWN_RESET_WAIT, LimitHit, LimitScanner, LimitWatch, claude_hit,
                            codex_hit, codex_window_reset, load_state, looks_like_limit, parse_when, reset_from_text,
-                           take_request, text_hit, write_request)
+                           take_request, text_hit, write_request, Request)
 from cactus.notify import read_notifications
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=timezone.utc)  # 14:00 in Rome
@@ -186,8 +186,12 @@ def test_parse_when():
 
 def test_requests_are_taken_once_and_checked(tmp_path):
     write_request(tmp_path, "schedule", NOW + timedelta(hours=1), by="web")
-    assert take_request(tmp_path, NOW) == ("schedule", NOW + timedelta(hours=1), "web")
+    assert take_request(tmp_path, NOW) == Request("schedule", NOW + timedelta(hours=1), "web")
     assert take_request(tmp_path, NOW) is None
+    write_request(tmp_path, "now", by="web", message="  Run the tests  ", fresh=True)
+    assert take_request(tmp_path, NOW) == Request("now", None, "web", "Run the tests", True)
+    with pytest.raises(ValueError):
+        write_request(tmp_path, "now", message="x" * 5000)
     (tmp_path / "resume-request.json").write_text(json.dumps({"action": "rm -rf", "at": None}))
     assert take_request(tmp_path, NOW) is None
     (tmp_path / "resume-request.json").write_text(json.dumps({"action": "schedule", "at": "2030-01-01T00:00:00+00:00"}))
@@ -281,6 +285,40 @@ def test_the_user_schedules_from_another_process(watch):
     assert b"usage limit has reset" in stdin
     assert load_state(session.session_dir)["status"] == "resumed"
     assert alerts[-1].kind == "resume"
+
+
+def test_a_scheduled_instruction_goes_to_the_latest_conversation(watch):
+    session, w, alerts, calls = watch()
+    write_request(session.session_dir, "schedule", NOW + timedelta(minutes=30), by="web", message="Update the docs")
+    w.tick(NOW, scan=False)
+    state = load_state(session.session_dir)
+    assert state["status"] == "scheduled" and state["message"] == "Update the docs"
+    w.tick(NOW + timedelta(minutes=31), scan=False)
+    (command, stdin), = calls
+    assert stdin == b"Update the docs" and "--continue" in command
+    assert alerts[-1].title == "Claude Code ran the scheduled instruction"
+    assert load_state(session.session_dir)["status"] == "resumed"
+
+
+def test_a_scheduled_instruction_outlives_activity_in_the_editor(watch):
+    session, w, alerts, calls = watch()
+    hit_in(session)
+    w.tick(NOW, scan=True)
+    write_request(session.session_dir, "schedule", NOW + timedelta(minutes=90), by="web", message="Go on with step 2")
+    w.tick(NOW, scan=False)
+    append(session.home / "projects" / "-workspaces-demo" / f"{THREAD}.jsonl",
+           {"type": "assistant", "timestamp": (NOW + timedelta(minutes=5)).isoformat(),
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}})
+    w.tick(NOW + timedelta(minutes=10), scan=True)
+    assert w.resume_at is not None
+
+
+def test_a_new_sessions_first_instruction_starts_a_new_conversation(watch):
+    session, w, alerts, calls = watch()
+    write_request(session.session_dir, "now", by="schedule", message="Fix the build", fresh=True)
+    w.tick(NOW, scan=False)
+    (command, stdin), = calls
+    assert stdin == b"Fix the build" and "--continue" not in command and "--resume" not in command
 
 
 def test_resume_local_schedules_by_itself_and_can_be_cancelled(watch):

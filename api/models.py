@@ -364,6 +364,8 @@ class SessionSummary(BaseModel):
     guard_raised: dict[str, list[str]] = {}
     # The profiles whose own credentials reached the container (`direct`): no session policy, not revocable.
     direct: list[str] = []
+    # A live session's resume (resume.json, src/limits.py): a usage limit's, or an instruction the user scheduled.
+    resume: Optional[dict[str, Any]] = None
 
 
 class PermissionRequestInfo(BaseModel):

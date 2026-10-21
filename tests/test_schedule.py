@@ -333,3 +333,53 @@ def test_resume_a_local_session_from_the_chat(phone, layout, monkeypatch):
     assert request["action"] == "schedule" and request["by"] == "phone" and "resumes at" in chat.sent[-1][0]
     commands.on_event(text("/resume L9"))
     assert "/sessions lists them" in chat.sent[-1][0]
+
+
+# --- new sessions started at a time (Schedule › New) ------------------------------------------
+
+
+def test_a_new_session_starts_at_its_time_with_its_options(layout):
+    from cactus.schedule import add_start_job
+
+    job = add_start_job(layout, NOW + timedelta(hours=1), "local", {"workspace": "/home/u/proj", "agent": "codex"},
+                        "/home/u/proj", "Fix the build", now=NOW)
+    assert (job.kind, job.where, job.task) == ("start", "local", "Fix the build")
+    started = []
+
+    def fake_start(job_, say):
+        started.append((job_.options["agent"], job_.task))
+        return "cactus-0123456789abcdef"
+    runner = Runner(layout, lambda: Config(), say=lambda _: None, start_session=fake_start)
+    runner.run_once(NOW + timedelta(minutes=30))
+    assert started == []
+    runner.run_once(NOW + timedelta(minutes=61))
+    assert started == [("codex", "Fix the build")]
+    done, = load_jobs(layout)
+    assert done.status == "done" and done.started == "cactus-0123456789abcdef"
+    note = read_notifications(layout.notifications)[-1]
+    assert note["title"] == "The local session on proj started as scheduled"
+    assert note["session_id"] == "cactus-0123456789abcdef"
+
+
+def test_without_a_starter_a_scheduled_start_says_where_it_runs(layout):
+    from cactus.schedule import add_start_job
+
+    add_start_job(layout, NOW, "local", {"workspace": "/home/u/proj"}, "/home/u/proj", now=NOW)
+    Runner(layout, lambda: Config(), say=lambda _: None).run_once(NOW + timedelta(minutes=1))
+    failed, = load_jobs(layout)
+    assert failed.status == "failed" and "cactus-ui" in failed.detail
+
+
+def test_start_jobs_are_checked(layout):
+    from cactus.schedule import add_start_job
+
+    with pytest.raises(ValueError, match="days away"):
+        add_start_job(layout, NOW + timedelta(days=30), "local", {}, "/x", now=NOW)
+    with pytest.raises(ValueError, match="local or remote"):
+        add_start_job(layout, NOW, "moon", {}, "/x", now=NOW)
+    with pytest.raises(ValueError, match="too long"):
+        add_start_job(layout, NOW, "local", {"settings": ["x" * 70_000]}, "/x", now=NOW)
+    # Two starts wait side by side, even on one workspace: they do not replace each other.
+    add_start_job(layout, NOW, "local", {}, "/x", now=NOW)
+    add_start_job(layout, NOW, "remote", {}, "/x", now=NOW)
+    assert len([j for j in load_jobs(layout) if j.status == "scheduled"]) == 2
