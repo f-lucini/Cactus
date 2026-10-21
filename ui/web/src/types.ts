@@ -349,7 +349,7 @@ export interface PolicyOption {
 
 export interface DocSummary {
   name: string;
-  /** The index groups pages by section: Overview, Get started, the four pillars (Permissions, Observability, Governance, Sessions), Reference, Architecture and design, Contribute. */
+  /** The index groups pages by section: Overview, Get started, the three pillars (Permissions and oversight, Governance, Sessions), Reference, Architecture and design, Contribute. */
   section: string;
   title: string;
   available: boolean;

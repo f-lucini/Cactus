@@ -10,7 +10,7 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 
 > **Least privilege, enforced:** the agent is technically unable to use AWS permissions the task does not need.
 
-## Permissions
+## Permissions and oversight
 
 <!-- cards -->
 - 🪪 [Only the accounts you choose](docs/session-policies.md#only-the-accounts-you-choose): a session sees the profiles you name, never the other accounts and roles your SSO sign-in gives you.
@@ -46,20 +46,14 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 📱 [Telegram](docs/telegram.md): notifications, approvals, AWS sign-in on your phone, voice messages. *Experimental.*
 - 🖥️ [Web UI, VS Code and terminal](docs/ui.md): start sessions, answer requests, read reports, from the page, your editor or [the `cactus` command](docs/cli.md).
 
-<p>
-<img src="docs/images/session-chat-android.png" alt="A remote session's chat on a phone: the agent's reply and Allow / Always / Deny buttons" width="330">
-&nbsp;
-<img src="docs/images/companion-request.png" alt="The companion on a phone: an AWS sign-in request showing your phrase and portal" width="250">
-</p>
-
-Cactus runs on your machine; in AWS it needs only the role. It works alongside your organization's guardrails, not instead of them, and does not replace a review of the code the agent writes: [Security at a glance](docs/security.md).
+Cactus runs on your machine; in AWS it needs only the role. It works alongside your organization's guardrails, not instead of them, and does not replace a review of the code the agent writes: [Security invariants](docs/design/overview.md#security-invariants).
 
 ## Where to start
 
 <!-- cards -->
 - ⌨️ [Getting started](docs/getting-started.md): install, deploy the role, run a first session, in about 15 minutes.
 - 🪪 [Setting up AWS](docs/aws-setup.md): one account, or a whole organization.
-- 🛡️ [Security at a glance](docs/security.md): what Cactus protects, what it does not, what each setting changes.
+- 🔐 [Session policies](docs/session-policies.md): what a session may do in AWS, and how you choose it.
 - ⚙️ [Configuration](docs/configuration.md): every setting, with its default.
 
 In the Web UI, the help assistant at the bottom of the sidebar answers questions from these pages. How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Development](docs/development.md) and [Contributing](docs/contributing.md). New releases: [Updating](docs/updating.md) (`cactus update` checks the signature and asks first). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).

@@ -2,7 +2,7 @@
 
 What happens inside, and why it is built this way.
 
-- **What it is for.** Each developer controls their own sessions: the agent's AWS access, and what it may ask for, reach and spend. Cactus enforces no policy centrally: your organization's guardrails (SCPs, permission sets, managed settings) stay, and Cactus works alongside them.
+- **What it is for.** Each developer controls their own sessions: the agent's AWS access, and what it may ask for, reach and spend. Cactus enforces no policy centrally: your organization's guardrails (SCPs, permission sets, managed settings) stay, and Cactus works alongside them. Nor does it review the code the agent writes: review it as any change.
 - **Simple, but secure.** Host and container talk through files in two directories, not a service; the only listener added is the Web UI's, on loopback. The host decides, everything the container writes is hostile input, and what cannot be set up or checked fails closed.
 
 <!-- cards -->

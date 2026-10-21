@@ -68,20 +68,20 @@ cactus scan <session id>       # what the agent asked and did, and anything risk
 
 <!-- cards -->
 - 🔐 **AWS**: read-only access in the accounts you named, within the ceiling, rotated hourly. The agent can ask for more; only you approve.
-- 🧱 **Your machine**: the agent sees the workspace and its own home. Never your `~/.aws`, SSO login, SSH agent or git credentials, unless you [attach with Dev Containers](agents-and-editors.md#with-dev-containers).
+- 🧱 **Your machine**: the agent sees the workspace and its own home. Never your `~/.aws`, SSO login or other folders.
 - 🌿 **Git**: your name and email; no push until you give it a [token](git.md).
 - 🌐 **Network**: open, until you turn on the [allowlist](egress.md#turning-on-the-allowlist).
 - 📜 **The record**: every prompt and tool call kept on your machine before it runs; AWS calls in CloudTrail. No [budget](budget.md) until you set one.
+- 🖥️ **The Web UI**: `cactus-ui` shows the same sessions, requests and reports in your browser ([Using the Web UI](ui.md#using-the-web-ui)).
 
-What this protects and what it does not: [Security at a glance](security.md).
+What Cactus promises, whatever the agent does: [Security invariants](design/overview.md#security-invariants).
 
 ## Next steps
 
 <!-- cards -->
-- 🔐 [Permissions](session-policies.md): what a session may do, and how it asks for more.
-- 🔍 [Observability](reports.md): reports, live alerts and the chat journal.
+- 🔐 [Permissions and oversight](session-policies.md): what a session may do, how it asks for more, and the reports, live alerts and chat journal on what it did.
 - 🛡️ [Governance](budget.md): budget, network, git and the agent's tools.
-- ☁️ [Sessions](remote.md): remote sessions, usage limits, Telegram, the Web UI.
+- ☁️ [Sessions](remote.md): remote sessions, usage limits, Telegram, the terminal.
 
 ## Installing by hand
 
