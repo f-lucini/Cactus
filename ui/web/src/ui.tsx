@@ -325,7 +325,9 @@ export function Modal({ title, onClose, children, width, side }: { title: string
           <h3 id={titleId} style={{ ...s.h3, margin: 0 }}>{title}</h3>
           <Button kind="link" onClick={onClose} aria-label="Close">✕</Button>
         </div>
-        <div style={{ overflowY: 'auto', overscrollBehavior: 'contain', flex: 1 }}>
+        {/* A side panel's body spans its full width (the padding moved inside), so content may bleed to the
+            edges (the session form's launch options) without the scrolling box clipping it. */}
+        <div style={{ overflowY: 'auto', overscrollBehavior: 'contain', flex: 1, ...(side ? styles.sideBody : {}) }}>
           {children}
         </div>
       </div>
@@ -472,6 +474,7 @@ export function PageTabs({ page, tabs, current, label }: { page: string; tabs: P
 
 const styles: Record<string, React.CSSProperties> = {
   side: { height: '100vh', maxHeight: '100vh', maxWidth: '100vw', borderRadius: 0, borderTop: 'none', borderBottom: 'none', borderRight: 'none', padding: '18px 22px' },
+  sideBody: { margin: '0 -22px', padding: '0 22px' },
   tabs: { display: 'flex', flexWrap: 'wrap', gap: 22, borderBottom: `1px solid ${colors.border}`, marginBottom: 16 },
   tab: {
     display: 'inline-flex', alignItems: 'center', gap: 6, padding: '10px 2px', marginBottom: -1, fontSize: 14, fontWeight: 600,

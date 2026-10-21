@@ -242,6 +242,8 @@ export interface ChannelConfig {
   companion_paired?: boolean;
   /** The session bots the cactus bot made (src/sessionbots.py), by username. */
   session_bots?: string[];
+  /** qrencode is installed on this computer: the companion's pairing (a QR code) needs it. */
+  qrencode?: boolean;
 }
 
 /** budget: in the config file (null: no limit). */

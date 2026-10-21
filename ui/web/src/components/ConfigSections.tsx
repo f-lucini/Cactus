@@ -52,7 +52,7 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
   network: { title: 'Network', doc: 'egress', page: '#/guardrails/network', paths: [['egress']] },
   git: { title: 'Git', doc: 'git', page: '#/guardrails/git', paths: [['git']] },
   tools: { title: "Agent's tools", doc: 'container#limiting-the-agents-tools', page: '#/guardrails/tools', paths: [['allowed_tools']] },
-  monitoring: { title: 'Live monitoring and budget', doc: 'reports', page: '#/monitoring/configure',
+  monitoring: { title: 'Live monitoring and budget', doc: 'reports', page: '#/reports/configure',
     paths: [['analysis', 'monitor_minutes'], ['analysis', 'notify'], ['budget']] },
   analysis: { title: 'Reports', doc: 'reports', page: '#/reports/configure',
     paths: [['analysis', 'auto_minutes'], ['analysis', 'level'], ['analysis', 'engine'], ['analysis', 'profile'], ['analysis', 'region'], ['logging_account']] },

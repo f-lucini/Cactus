@@ -1,6 +1,8 @@
 /**
- * Reports page: a scan per session (`cactus scan`) and the report it wrote,
- * laid out by ReportView (the verdict, the counts, what to review, sections).
+ * Reports page: what the sessions did in AWS and what they do now.
+ * Reports: a scan per session (`cactus scan`) and the report it wrote, laid
+ * out by ReportView (the verdict, the counts, what to review, sections).
+ * Monitoring: the alerts and the running sessions' budgets (MonitoringTab).
  */
 
 import { useEffect, useState, type CSSProperties } from 'react';
@@ -12,6 +14,7 @@ import { ConfigureTab } from '../components/ConfigSections';
 import { useConfig } from '../configStore';
 import { reportsBar } from '../bars';
 import { ReportView } from '../components/ReportView';
+import { MonitoringTab } from '../components/MonitoringTab';
 import { verdictTone } from '../report';
 import { agentsAndEditor } from '../cli';
 
@@ -27,11 +30,14 @@ const LEVELS: { value: Level; label: string }[] = [
 /** `#/reports/<session id>`: the report open in the page, so a reload or a link keeps it. */
 function idFromHash(): string | null {
   const m = /^#\/?reports\/([\w-]+)/.exec(window.location.hash);
-  return m && m[1] !== 'configure' ? m[1] : null;
+  return m && !(TABS as readonly string[]).includes(m[1]) ? m[1] : null;
 }
 
-export function ReportsPage() {
-  const tab = useHashTab(['reports', 'configure'] as const);
+const TABS = ['reports', 'monitoring', 'configure'] as const;
+
+/** `refreshKey`: bumped by a live-monitor alert; `alerts`: the unread ones, counted on the Monitoring tab. */
+export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: number; alerts?: number }) {
+  const tab = useHashTab(TABS);
   const store = useConfig();
   const [reports, setReports] = useState<ReportSummary[]>([]);
   const [selectedId, setSelectedIdState] = useState<string | null>(idFromHash);
@@ -49,6 +55,17 @@ export function ReportsPage() {
     // The address follows the selection without a history entry per click.
     window.history.replaceState(null, '', `#/reports/${id}`);
   };
+
+  // An alert's "Open report" (this page's Monitoring tab, or the banner) changes the address, not the page.
+  useEffect(() => {
+    const onHash = () => {
+      const id = idFromHash();
+      if (id) setSelectedIdState(id);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  const openReport = (id: string) => { window.location.hash = `#/reports/${id}`; };
 
   // Load reports list on mount and periodically; more often while a scan runs, to show how it ends.
   const busy = reports.some((r) => r.scan && ['queued', 'running'].includes(r.scan.status));
@@ -95,8 +112,6 @@ export function ReportsPage() {
     }
   };
 
-  if (loading) return <div style={s.empty}>Loading…</div>;
-
   const query = filter.trim().toLowerCase();
   const shown = query
     ? reports.filter((r) => [r.workspace, r.session_id, r.verdict, ...r.profiles].some((v) => v?.toLowerCase().includes(query)))
@@ -104,20 +119,25 @@ export function ReportsPage() {
 
   return (
     <div>
-      <PageHeader title="Reports" subtitle="What each session did in AWS, next to what you asked for.">
+      <PageHeader title="Reports" subtitle="What each session did in AWS, next to what you asked for, and what the running ones spend.">
+        {tab === 'reports' && <>
         <label htmlFor="report-level" style={s.muted}>Level</label>
         <select id="report-level" style={{ ...s.input, width: 'auto' }} value={level} onChange={(e) => setLevel(e.target.value as Level)}>
           {LEVELS.map((l) => (
             <option key={l.value} value={l.value}>{l.label}</option>
           ))}
         </select>
+        </>}
       </PageHeader>
 
-      {store.config && <ContextBar page="reports" label="Report settings" items={reportsBar(store.config, store.original)} />}
+      {store.config && <ContextBar page="reports" label="Report and monitoring settings" items={reportsBar(store.config, store.original)} />}
       <PageTabs page="reports" label="Reports views" current={tab}
-        tabs={[{ id: 'reports', label: 'Reports' }, { id: 'configure', label: 'Configure' }]} />
+        tabs={[{ id: 'reports', label: 'Reports' }, { id: 'monitoring', label: 'Monitoring', count: alerts },
+          { id: 'configure', label: 'Configure' }]} />
 
-      {tab === 'configure' ? <ConfigureTab sections={['analysis']} /> : <>
+      {tab === 'configure' ? <ConfigureTab sections={['analysis', 'monitoring']} />
+        : tab === 'monitoring' ? <MonitoringTab refreshKey={refreshKey} onOpenReport={openReport} />
+        : loading ? <div style={s.empty}>Loading…</div> : <>
 
       {error && <div style={s.error}>{error}</div>}
       {notice && (

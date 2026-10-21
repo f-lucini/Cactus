@@ -15,12 +15,17 @@ import { useState } from 'react';
 import * as api from '../api';
 import { Button, colors, s } from '../ui';
 
-export function ChannelSetup({ paired, authenticator, companionPaired, sessionBots }: {
+/** How to install qrencode, on Linux or WSL and on macOS. */
+const QRENCODE_INSTALL = <><code>sudo apt install qrencode</code>, on macOS <code>brew install qrencode</code></>;
+
+export function ChannelSetup({ paired, authenticator, companionPaired, sessionBots, qrencode }: {
   paired: boolean;
   authenticator: boolean;
   companionPaired: boolean;
   /** The session bots made so far (one per remote session running at once). */
   sessionBots: string[];
+  /** qrencode is installed: without it the companion's code (a QR code only) cannot be shown. */
+  qrencode: boolean;
 }) {
   const [isPaired, setPaired] = useState(paired);
   const [hasAuthenticator, setAuthenticator] = useState(authenticator);
@@ -113,8 +118,8 @@ export function ChannelSetup({ paired, authenticator, companionPaired, sessionBo
               src={`data:image/svg+xml;utf8,${encodeURIComponent(seed.qr_svg)}`} />
           ) : (
             <div style={s.hint}>
-              To scan it as a QR code instead, install qrencode on this computer (<code>apt install qrencode</code>,
-              {' '}<code>brew install qrencode</code>) and choose <b>Cancel</b>, then <b>Set it up</b> again.
+              To scan it as a QR code instead, install qrencode on this computer ({QRENCODE_INSTALL})
+              {' '}and choose <b>Cancel</b>, then <b>Set it up</b> again.
             </div>
           )}
           <div style={{ ...s.mono, fontSize: 15, letterSpacing: 1, margin: '6px 0' }}>{seed.key}</div>
@@ -136,7 +141,12 @@ export function ChannelSetup({ paired, authenticator, companionPaired, sessionBo
         <span style={{ fontSize: 13 }}>
           {hasCompanion ? 'Companion paired.' : 'No companion yet: it signs you in to AWS on your mobile device.'}
         </span>
-        {!companionCode && isPaired && (
+        {!companionCode && isPaired && !qrencode && (
+          <span style={{ ...s.hint, marginTop: 0 }}>
+            Pairing it shows a QR code: install qrencode ({QRENCODE_INSTALL}), then reload this page.
+          </span>
+        )}
+        {!companionCode && isPaired && qrencode && (
           <>
             <Button kind="outline" small disabled={busy} onClick={() => showCompanion(false)}>
               {hasCompanion ? 'Show its code' : 'Pair the companion'}

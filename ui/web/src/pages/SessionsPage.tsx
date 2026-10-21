@@ -276,7 +276,7 @@ export function SessionsPage() {
             its conversation with this instruction. You follow it from your mobile device, and bring its work back here.
           </p>
           <textarea style={{ ...s.input, minHeight: 110, resize: 'vertical' }} value={continuing.task} autoFocus
-            placeholder="Go on with the migration; when the tests pass, sum up what is left in NOTES.md"
+            placeholder="Go on with the task; when the tests pass, sum up what is left in NOTES.md"
             onChange={(e) => setContinuing({ ...continuing, task: e.target.value })} />
           {continuing.error && <div style={{ ...s.error, marginTop: 8 }}>{continuing.error}</div>}
           <div style={{ ...s.row, justifyContent: 'flex-end', marginTop: 12 }}>

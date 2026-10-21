@@ -66,8 +66,7 @@ const WEB_UI_PAGES: { group: string; pages: [string, string, string][] }[] = [
     ['Guardrails', '#/guardrails', 'Network, git, the agent\'s tools'],
   ] },
   { group: 'Observability', pages: [
-    ['Monitoring', '#/monitoring', 'Alerts and budgets of running sessions'],
-    ['Reports', '#/reports', 'What each session did in AWS'],
+    ['Reports', '#/reports', 'What each session did in AWS; alerts and budgets'],
     ['Mobile', '#/mobile', 'Telegram, phone sign-in'],
   ] },
   { group: 'Other', pages: [

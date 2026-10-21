@@ -57,8 +57,7 @@ const ELSEWHERE: { title: string; href: string; where: string }[] = [
   { title: 'Usage limits', href: '#/schedule/configure', where: 'Schedule › Configure' },
   { title: 'Policies, requests', href: '#/permissions/configure', where: 'Permissions › Configure' },
   { title: 'Network, git, tools', href: '#/guardrails', where: 'Guardrails' },
-  { title: 'Live monitoring, budget', href: '#/monitoring/configure', where: 'Monitoring › Configure' },
-  { title: 'Reports', href: '#/reports/configure', where: 'Reports › Configure' },
+  { title: 'Reports, live monitoring, budget', href: '#/reports/configure', where: 'Reports › Configure' },
   { title: 'Mobile', href: '#/mobile/configure', where: 'Mobile › Configure' },
 ];
 

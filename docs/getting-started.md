@@ -85,7 +85,7 @@ What this protects and what it does not: [Security at a glance](security.md).
 
 ## Installing by hand
 
-You need the AWS CLI v2 (`aws --version`); a container engine the `docker` CLI reaches (`docker run --rm hello-world`; [Platforms](platforms.md)); VS Code with [Remote - SSH](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh), or Cursor or Kiro with theirs ([which](agents-and-editors.md#how-the-editor-attaches)), its command on the `PATH` of the shell you will use (`code --version`); Node.js for the Dev Containers CLI (`npm install -g @devcontainers/cli`); the OpenSSH client; Python 3.10+ with `venv` (`sudo apt install python3-venv` on Debian and Ubuntu). On Windows, all but the editor go inside WSL.
+You need the AWS CLI v2 (`aws --version`); a container engine the `docker` CLI reaches (`docker run --rm hello-world`; [Platforms](platforms.md)); VS Code with [Remote - SSH](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh), or Cursor or Kiro with theirs ([which](agents-and-editors.md#how-the-editor-attaches)), its command on the `PATH` of the shell you will use (`code --version`); Node.js for the Dev Containers CLI (`npm install -g @devcontainers/cli`); the OpenSSH client; Python 3.10+ with `venv` (`sudo apt install python3-venv` on Debian and Ubuntu); for the [mobile channel](telegram.md)'s QR codes, `qrencode` (`sudo apt install qrencode`, `brew install qrencode`). On Windows, all but the editor go inside WSL.
 
 ```bash
 git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus

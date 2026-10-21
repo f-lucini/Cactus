@@ -14,7 +14,6 @@ import { RemotePage } from './pages/RemotePage';
 import { SchedulePage } from './pages/SchedulePage';
 import { PermissionsPage } from './pages/PermissionsPage';
 import { GuardrailsPage } from './pages/GuardrailsPage';
-import { MonitoringPage } from './pages/MonitoringPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { MobilePage } from './pages/MobilePage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -32,7 +31,7 @@ import { authHeaders } from './auth';
 import { applyTheme, colors, loadThemeMode, resolveTheme, s, saveThemeMode, type ThemeMode } from './ui';
 import type { NotificationRecord, PermissionRequestInfo, WSEvent } from './types';
 
-const PAGES = ['sessions', 'remote', 'schedule', 'permissions', 'guardrails', 'monitoring', 'reports', 'mobile',
+const PAGES = ['sessions', 'remote', 'schedule', 'permissions', 'guardrails', 'reports', 'mobile',
   'settings', 'docs', 'updates'] as const;
 type Page = typeof PAGES[number];
 
@@ -54,7 +53,6 @@ const NAV: { group?: string; items: { to: Page; label: string; icon: ReactNode }
     { to: 'guardrails', label: 'Guardrails', icon: <IconLock /> },
   ] },
   { group: 'Observability', items: [
-    { to: 'monitoring', label: 'Monitoring', icon: <IconPulse /> },
     { to: 'reports', label: 'Reports', icon: <IconDoc /> },
     { to: 'mobile', label: 'Mobile', icon: <IconPhone /> },
   ] },
@@ -69,6 +67,10 @@ const NAV: { group?: string; items: { to: Page; label: string; icon: ReactNode }
 const ACRONYM_LINE1 = 'Coding Agents Cloud';
 const ACRONYM_LINE2 = 'Temporary User Sessions';
 
+function alertsTabOpen(): boolean {
+  return /^#\/?reports\/monitoring(?:[/?#]|$)/.test(window.location.hash);
+}
+
 function pageFromHash(): Page {
   const h = window.location.hash.replace(/^#\/?/, '').split(/[/?#]/)[0] as Page;
   return PAGES.includes(h) ? h : 'sessions';
@@ -76,10 +78,12 @@ function pageFromHash(): Page {
 
 export function App() {
   const [page, setPage] = useState<Page>(pageFromHash);
+  // The alerts are listed on Reports › Monitoring: the banner stays off there only.
+  const [alertsListed, setAlertsListed] = useState(alertsTabOpen);
   const [serverStatus, setServerStatus] = useState<'checking' | 'online' | 'offline' | 'signed-out'>('checking');
   const [apiRevision, setApiRevision] = useState<number | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
-  // Unread notices: the alerts (Monitoring) and the usage limits and what was scheduled (Schedule).
+  // Unread notices: the alerts (Reports › Monitoring) and the usage limits and what was scheduled (Schedule).
   const [notices, setNotices] = useState({ alerts: 0, limits: 0 });
   // Bumped by a live-monitor alert, so the banner reloads at once instead of at its next poll.
   const [alertsVersion, setAlertsVersion] = useState(0);
@@ -87,7 +91,10 @@ export function App() {
   const { permission, requestPermission, showNotification } = useNotifications();
 
   useEffect(() => {
-    const onHash = () => setPage(pageFromHash());
+    const onHash = () => {
+      setPage(pageFromHash());
+      setAlertsListed(alertsTabOpen());
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -221,7 +228,7 @@ export function App() {
 
   const badges: Partial<Record<Page, { n: number; tone: 'warning' | 'danger' | 'info' }>> = {
     permissions: { n: pendingCount, tone: 'warning' },
-    monitoring: { n: notices.alerts, tone: 'danger' },
+    reports: { n: notices.alerts, tone: 'danger' },
     schedule: { n: notices.limits, tone: 'info' },
   };
 
@@ -270,8 +277,8 @@ export function App() {
             <code>cactus-ui</code> again — and reload this page.
           </div>
         )}
-        {/* Shows only when an alert is unread; Monitoring lists them itself. */}
-        {page !== 'monitoring' && (
+        {/* Shows only when an alert is unread; Reports › Monitoring lists them itself. */}
+        {!alertsListed && (
           <NotificationBanner refreshKey={alertsVersion} onOpenReports={(id) => { window.location.hash = `#/reports/${id}`; }} />
         )}
         {/* Shows only when a newer release is known and not dismissed. */}
@@ -282,8 +289,7 @@ export function App() {
           {page === 'schedule' && <SchedulePage />}
           {page === 'permissions' && <PermissionsPage />}
           {page === 'guardrails' && <GuardrailsPage />}
-          {page === 'monitoring' && <MonitoringPage refreshKey={alertsVersion} />}
-          {page === 'reports' && <ReportsPage />}
+          {page === 'reports' && <ReportsPage refreshKey={alertsVersion} alerts={notices.alerts} />}
           {page === 'mobile' && <MobilePage />}
           {page === 'settings' && <SettingsPage />}
           {page === 'docs' && <DocsPage />}
@@ -520,14 +526,6 @@ function IconLock() {
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
       <rect x="3" y="7" width="10" height="7.5" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
       <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.4" />
-    </svg>
-  );
-}
-
-function IconPulse() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-      <path d="M1.5 8.5h3l2-5 3 9 2-4h3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

@@ -120,7 +120,8 @@ export function guardrailsBar(config: ConfigResponse): BarItem[] {
   ];
 }
 
-export function monitoringBar(config: ConfigResponse): BarItem[] {
+/** Live monitoring and the budget: on the Reports page, after the scans' own items. */
+function monitoringItems(config: ConfigResponse): BarItem[] {
   const b = config.budget;
   return [
     withStart(pathItem('every', 'Live checks', ['analysis', 'monitor_minutes'], config.analysis.monitor_minutes,
@@ -148,6 +149,7 @@ export function reportsBar(config: ConfigResponse, data: Data): BarItem[] {
     pathItem('engine', 'Model', ['analysis', 'engine'], String(getPath(data, ['analysis', 'engine']) ?? ''),
       [{ value: '', label: "The session's agent" },
         ...config.defaults.analysis_engines.map((m) => ({ value: m, label: ENGINE_LABELS[m] }))], (v) => v || undefined),
+    ...monitoringItems(config),
   ];
 }
 
@@ -163,7 +165,7 @@ export function mobileBar(config: ConfigResponse): BarItem[] {
 }
 
 /** The bars whose choices reach a session started from the Web UI: the sessions' own, then the shared ones. */
-const SHARED = ['permissions', 'guardrails', 'monitoring', 'reports'] as const;
+const SHARED = ['permissions', 'guardrails', 'reports'] as const;
 
 /**
  * What the bars' choices change for a session started here, local or remote:
@@ -174,7 +176,7 @@ export function startOptions(config: ConfigResponse, file: Data, choices: Choice
     sessions: where === 'local' ? localBar(config, file) : [],
     remote: where === 'remote' ? remoteBar(config) : [],
     permissions: permissionsBar(config), guardrails: guardrailsBar(config),
-    monitoring: monitoringBar(config), reports: reportsBar(config, file),
+    reports: reportsBar(config, file),
   };
   const options: Partial<StartSessionOptions> = {};
   const settings: string[] = [];

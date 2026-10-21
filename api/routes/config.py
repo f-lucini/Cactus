@@ -210,7 +210,8 @@ def channel_status(kind: Optional[str]) -> dict[str, Any]:
     """
     Whether the channel is paired, has an authenticator and a paired
     companion, and its session bots, from the files `cactus channel setup`,
-    `companion` and the remote sessions write.
+    `companion` and the remote sessions write; and whether qrencode is
+    installed, which the companion's pairing needs (its code is a QR code).
     """
     from cactus.channel import ChannelStore, providers
     from cactus.companion import Pairing
@@ -220,7 +221,7 @@ def channel_status(kind: Optional[str]) -> dict[str, Any]:
     services = [providers()[kind]] if kind in providers() else list(providers().values())
     return {"paired": any(store.paired(s) for s in services), "authenticator": store.totp_seed() is not None,
             "companion_paired": Pairing.load(store.dir) is not None,
-            "session_bots": [b.username for b in bots(store)]}
+            "session_bots": [b.username for b in bots(store)], "qrencode": shutil.which("qrencode") is not None}
 
 
 def _target(org: Optional[str]) -> Path:

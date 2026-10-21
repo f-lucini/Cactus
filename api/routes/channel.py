@@ -140,6 +140,10 @@ def send_test(request: PairingRequest) -> dict[str, str]:
     return {"sent": service.title}
 
 
+QRENCODE_MISSING = ("qrencode is not installed: the companion's code is a QR code, shown on this screen only. "
+                    "Install it (sudo apt install qrencode, or brew install qrencode on macOS), then try again.")
+
+
 def _qr_svg(text: str) -> Optional[str]:
     """
     A QR code, by qrencode when it is installed (cactus brings no QR
@@ -210,7 +214,7 @@ def companion_pairing(request: CompanionRequest) -> CompanionPairing:
                             detail="no profile of your AWS config signs in with IAM Identity Center")
     if not shutil.which("qrencode"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="install qrencode: the pairing is a QR code for this screen only")
+                            detail=QRENCODE_MISSING)
     layout = Layout()
     try:
         api, chat = cactus_bot(_store())

@@ -140,8 +140,11 @@ def test_a_new_key_that_fails_records_no_page(client, store, fake_service, monke
     monkeypatch.setattr(remotesetup, "prepare_page", lambda *a, **k: prepared.append(k) or ("https://d1.cloudfront.net/", {}))
     monkeypatch.setattr(remotesetup, "record_page", lambda layout, record: recorded.append(record))
     monkeypatch.setattr(routes.shutil, "which", lambda name: None)
-    assert client.post("/api/channel/companion", json={"new_key": True}).status_code == 400
+    missing = client.post("/api/channel/companion", json={"new_key": True})
+    assert missing.status_code == 400 and "apt install qrencode" in missing.json()["detail"]  # says how to fix it
     assert prepared == []  # checked before anything is sent
+    monkeypatch.setattr(config_routes, "Layout", lambda: layout)  # the status reads this layout, not the real home's
+    assert client.get("/api/config").json()["channel"]["qrencode"] is False  # the Mobile page says so up front
 
     def fails(api, chat, url):
         raise ChannelError("the cactus bot is down")
@@ -149,9 +152,8 @@ def test_a_new_key_that_fails_records_no_page(client, store, fake_service, monke
     monkeypatch.setattr(companion, "open_from_chat", fails)
     assert client.post("/api/channel/companion", json={"new_key": True}).status_code == 400
     assert len(prepared) == 1 and recorded == []
-    monkeypatch.setattr(config_routes, "Layout", lambda: layout)  # the status reads this layout, not the real home's
     status = client.get("/api/config").json()["channel"]
-    assert status["companion_paired"] is True
+    assert status["companion_paired"] is True and status["qrencode"] is True
 
 
 

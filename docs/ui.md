@@ -44,8 +44,7 @@ The sidebar groups the pages by purpose; the [help assistant](#the-help-assistan
 | | **Schedule** | Agents at their [usage limit](usage-limits.md), continuations set for later |
 | Governance | **Permissions** | [Permission requests](permission-requests.md), grants, [session policies](session-policies.md) |
 | | **Guardrails** | The container's [network](egress.md), [git](git.md), the agent's [allowed tools](container.md#limiting-the-agents-tools) |
-| Observability | **Monitoring** | Alerts, and running sessions' spend against their [budget](budget.md) |
-| | **Reports** | Scans and [reports](reports.md) |
+| Observability | **Reports** | Scans and [reports](reports.md); alerts, and running sessions' spend against their [budget](budget.md) |
 | | **Mobile** | [Telegram](telegram.md): pairing, authenticator, companion, session bots |
 | Below | **Settings** | Configuration files, AWS access, advanced keys, raw YAML, updates |
 | | **Documentation** | These pages |
@@ -54,7 +53,7 @@ A count on a page's link says something waits there: requests, alerts, usage lim
 
 ### Each page's settings
 
-- **The bar** under the title holds the page's most-changed settings (Local: agents and editor; Remote: template, instance, idle stop; Monitoring: live checks and budgets…). A choice there is not saved: the next sessions started from this window get it, shown in the start panel's fields and command. **Save as default** writes the page's choices to the file (**Undo** takes it back), **Reset** drops them. Schedule's and Mobile's choices act only once saved.
+- **The bar** under the title holds the page's most-changed settings (Local: agents and editor; Remote: template, instance, idle stop; Reports: scans, live checks and budgets…). A choice there is not saved: the next sessions started from this window get it, shown in the start panel's fields and command. **Save as default** writes the page's choices to the file (**Undo** takes it back), **Reset** drops them. Schedule's and Mobile's choices act only once saved.
 - **Configure**, the page's last tab, holds the rest of its [configuration keys](configuration.md), with plain-words labels; an empty field shows the value that applies. Changes wait for **Save**, which checks the file first, and stay while you visit other pages.
 - **Configuration**, at the top of the sidebar, is the file every page edits: yours or an [organization's](cli.md#settings-per-organization).
 
@@ -92,8 +91,7 @@ Click a point to find it in the list below; lane chips, **Denials only**, the se
 
 - **Permissions**: each request with its reason, statements, warnings, review and Access Analyzer findings: **Approve**, **Always**, **Edit**, **Deny**. **Granted to running sessions** takes grants back. **Configure**: session policies, escalation guard, request checks.
 - **Guardrails**: **Network**, **Git** (identity, tokens, clone mode, branches), **Agent's tools**.
-- **Monitoring**: unread alerts, and each running session's tokens and AWS spend against its budget.
-- **Reports**: **Scan** at a level, and read the report. **Configure**: when, at which level, on which model, from which CloudTrail source.
+- **Reports**: **Scan** at a level, and read the report. **Monitoring**: the alerts, and each running session's tokens and AWS spend against its budget. **Configure**: when to scan, at which level, on which model, from which CloudTrail source; live monitoring and the budget.
 - **Mobile**: **Status** pairs Telegram, the authenticator and the companion; **Configure** says what reaches your phone.
 - **Settings**: **Configuration files** (**Use for new sessions**, a new organization, **Delete**), **AWS access**, **Advanced**, **Raw YAML**, **Updates**. **Find a setting** searches every key and opens its page.
 - **Documentation**: the search lists matching titles, then sections holding every word typed (as the start of a word).

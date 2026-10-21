@@ -546,7 +546,7 @@ class ConfigResponse(BaseModel):
     budget: dict[str, Any] = {}
     # remote: sessions on an EC2 instance (remote.py); channel: the mobile device (channel.py), with
     # `paired`, `authenticator` and `companion_paired` (whether `cactus channel setup` and `companion`
-    # were run, never their secrets).
+    # were run, never their secrets), and `qrencode` (installed: the companion's pairing needs it).
     remote: dict[str, Any] = {}
     channel: dict[str, Any] = {}
     # resume: what happens when an agent reaches its usage limit (src/limits.py): {local, remote, message, permissions}.
