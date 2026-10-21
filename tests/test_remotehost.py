@@ -1141,3 +1141,110 @@ class TestEditorCliLimits:
         h.on_turn(remotehost.Turn(ok=False, reply="You've hit your usage limit", thread_id="c-1", detail="error"))
         assert h.limit is not None and h.limit.agent == "cursor" and h.resume_at is None
         assert "Cursor's CLI reached its usage limit" in h.client.sent[-1][0]
+
+
+class TestTaskDone:
+    """The agent's last line `CACTUS: DONE` (context.remote_turn_lines): the session ends, after a while to reply."""
+
+    @pytest.mark.parametrize("reply", [
+        "Fixed the parser.\nCACTUS: DONE",
+        "Fixed the parser.\n\n  CACTUS: DONE  \n\n",
+        "Fixed the parser.\n`CACTUS: DONE`",
+        "Fixed the parser.\n**CACTUS: DONE**",
+        "Fixed the parser.\n```\nCACTUS: DONE\n```",
+        "Fixed the parser.\n\x1b[1mCACTUS: DONE\x1b[0m\n\n▸ Credits: 0.42 • Time: 12s",  # Kiro's plain text
+    ])
+    def test_the_marker_on_the_last_line(self, reply):
+        text, done = remotehost.split_done(reply)
+        assert done and text.startswith("Fixed the parser.") and "CACTUS" not in text and "```" not in text
+
+    @pytest.mark.parametrize("reply", [
+        "When it is all done I will write CACTUS: DONE.\nWhich database should I use?",
+        "CACTUS: DONE\nOne question first: which region?",
+        "Not finished: CACTUS: DONE comes later",
+        "cactus: done",
+        "",
+    ])
+    def test_anywhere_else_it_ends_nothing(self, reply):
+        assert remotehost.split_done(reply) == (reply, False)
+
+    def test_every_cli_reports_it(self):
+        claude = parse_claude(json.dumps({"type": "result", "subtype": "success", "result": "Done.\nCACTUS: DONE",
+                                          "session_id": "a"}))
+        assert claude.done and claude.reply == "Done."
+        codex = parse_codex("\n".join(json.dumps(e) for e in [
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "Step 1. CACTUS: DONE"}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "All done.\nCACTUS: DONE"}}]))
+        assert codex.done and codex.reply == "All done."
+        kiro = run_turn("kiro", ["kiro-cli"], "go", 600,
+                        lambda command, **kw: subprocess.CompletedProcess(command, 0, b"> Done.\nCACTUS: DONE\n", b""))
+        assert kiro.done and kiro.reply == "> Done."
+
+    def test_with_a_channel_it_ends_five_minutes_later(self, host):
+        h = host()
+        h.session = FakeSession()
+        ended = []
+        h.finish = ended.append
+        h.on_turn(remotehost.Turn(ok=True, reply="Fixed the parser.", done=True, seconds=60))
+        text, buttons = h.client.sent[-1]
+        assert "Task done" in text and "(in 5 min) unless you reply" in text and "Fixed the parser." in text
+        assert "CACTUS" not in text and buttons[0][0] == "End the session"
+        assert h.done_by - h.idle_since == timedelta(minutes=5) and "task is done" in h.status_text()
+        h.check_limits()
+        assert ended == []
+        h.done_by = datetime.now(timezone.utc) - timedelta(seconds=1)
+        h.check_limits()
+        assert ended == ["the agent finished the task"]
+        assert json.loads((h.root / "decisions.jsonl").read_text())["action"] == "task-done"
+
+    def test_a_reply_cancels_the_end(self, host, monkeypatch):
+        h = host()
+        h.session = FakeSession()
+        ended, started = [], []
+        h.finish = ended.append
+        h.on_turn(remotehost.Turn(ok=True, reply="Done.", done=True))
+        h.session.session_dir = h.root
+        monkeypatch.setattr(remotehost, "run_turn", lambda *a, **kw: started.append(a[2]) or remotehost.Turn(ok=True))
+        h.on_event(Event(kind="text", text="also update the README"))  # the next turn, with the end called off
+        assert h.done_by is None and h.busy
+        h.events.get(timeout=5)
+        assert started == ["also update the README"]
+        h.busy = False
+        h.check_limits()
+        assert ended == []
+
+    def test_without_a_channel_it_ends_at_once(self, host):
+        h = host()
+        h.session = FakeSession()
+        h.messenger = None
+        ended = []
+        h.finish = ended.append
+        h.on_turn(remotehost.Turn(ok=True, reply="Done.", done=True))
+        assert ended == ["the agent finished the task"]
+
+    def test_a_queued_message_or_a_limit_comes_first(self, host):
+        h = host()
+        h.session = FakeSession()
+        ended, started = [], []
+        h.finish = ended.append
+        h.start_turn = started.append
+        h.inputs = ["one more thing"]
+        h.on_turn(remotehost.Turn(ok=True, reply="Done.", done=True))
+        assert started == ["one more thing"] and h.done_by is None and "on its way" in h.client.sent[-1][0]
+        h.messenger = None
+        h.on_turn(remotehost.Turn(ok=False, reply="Done.", done=True, detail="error"))  # a failed turn
+        assert ended == []
+
+    def test_a_marker_in_the_middle_keeps_the_usual_idle_end(self, host):
+        h = host()
+        h.session = FakeSession()
+        reply, done = remotehost.split_done("CACTUS: DONE\nWhich region should I use?")
+        h.on_turn(remotehost.Turn(ok=True, reply=reply, done=done))
+        assert h.done_by is None and "Reply to go on" in h.client.sent[-1][0]
+
+    def test_the_agent_is_told_how_to_finish(self, host):
+        h = host()
+        lines = "\n".join(h.reply_context())
+        assert "`CACTUS: DONE`" in lines and "ends your turn" in lines and "may answer later" in lines
+        h.messenger = None
+        assert "Nobody can answer" in "\n".join(h.reply_context())

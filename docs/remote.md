@@ -181,7 +181,13 @@ The chat says when the limit resets ([what is covered](usage-limits.md#what-is-s
 
 ## When it ends, and bringing the work back
 
-A session ends `remote.idle_minutes` (15) after the agent's last unanswered turn, at `remote.max_hours` (8), or with `/stop`. The instance commits the work, deletes every secret, tells you and stops. The work and the conversation wait on the stopped instance, which costs only its disk.
+A session ends:
+
+- **When the agent finishes the task.** It runs with no terminal, and every reply ends its turn, so it is told to settle routine choices itself and to end its final message with the line `CACTUS: DONE` once the whole task is complete. The chat then says *Task done* and the session ends 5 minutes later (or after `remote.idle_minutes`, if shorter) unless you reply: your reply starts the next turn and calls the end off. With no chat it ends at once. A message already queued for the agent, or its usage limit, comes first.
+- **`remote.idle_minutes` (15) after the agent's last unanswered turn**, when it stopped without the line (to ask you something, or with work left).
+- **At `remote.max_hours` (8)**, or with `/stop`.
+
+The instance commits the work, deletes every secret, tells you (with the reason) and stops. The work and the conversation wait on the stopped instance, which costs only its disk.
 
 ### Continuing a session on its instance
 

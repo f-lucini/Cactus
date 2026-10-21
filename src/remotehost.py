@@ -19,7 +19,9 @@ instance, as a systemd unit, from start to shutdown:
 3. the agent's CLI in the container for each turn: the task first, then
    every message the user sends from the channel (`claude -p --resume`,
    `codex exec resume`). At the end of a turn the channel gets the agent's
-   last message (`channel.agent_replies`) or only that it finished;
+   last message (`channel.agent_replies`) or only that it finished. The
+   agent ends its final message with `CACTUS: DONE` when the whole task is
+   done (context.remote_turn_lines);
 4. permission requests on the channel, by risk: low (no warning, the checks
    found nothing) with a button; high only with a code from the
    authenticator app (`channel.totp`), sent in reply to the request's message
@@ -27,7 +29,8 @@ instance, as a systemd unit, from start to shutdown:
    Without a channel nobody can answer, and a request
    gets the answer a session with no terminal gets;
 5. the session ends at /stop, after `remote.idle_minutes` with no new input,
-   or at `remote.max_hours` (also when its credentials end, with
+   DONE_GRACE after the agent said the task is done with no reply (at once
+   without a channel), or at `remote.max_hours` (also when its credentials end, with
    `remote.end_with_credentials`); then the folder is committed on top of
    its snapshot, the secrets are deleted, the channel told, and the
    instance shuts down (it stops: `cactus stop <workspace>` brings the work back),
@@ -59,6 +62,7 @@ from . import totp
 from .channel import (CHAT_RULES, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
                       looks_like_signin_secret, message, shown_whole, untrusted)
 from .companion import REPLY_PREFIX
+from .context import DONE_MARKER
 from .journal import ASK_SECONDS, EDIT_TOOLS, written_files
 from .config import Config, Layout
 from .devcontainer import PERM_COMMAND
@@ -70,6 +74,10 @@ WARN_BEFORE_END = timedelta(minutes=30)
 TICK_SECONDS = 1.0
 MAX_QUEUED_INPUTS = 3
 MAX_REPLY_CHARS = 200_000
+# After the agent said the task is done (DONE_MARKER): how long the session waits for a reply before it ends,
+# when it has a channel to reply on (without one it ends at once). Never longer than remote.idle_minutes.
+DONE_GRACE = timedelta(minutes=5)
+DONE_REASON = "the agent finished the task"
 # Signing in on the mobile device: how long before the computer's credentials end it is asked for, how
 # often the sign-in is checked, and how often it is asked again when there is none.
 SIGN_IN_LEAD = timedelta(minutes=20)
@@ -158,13 +166,47 @@ def _hhmm(moment: datetime, zone: Any = timezone.utc) -> str:
 
 @dataclass
 class Turn:
-    """One run of the agent's CLI, and what it said last."""
+    """One run of the agent's CLI, and what it said last (`done`: it ended with DONE_MARKER, taken out of `reply`)."""
 
     ok: bool
     reply: str = ""
     thread_id: Optional[str] = None
     detail: str = ""
     seconds: float = 0.0
+    done: bool = False
+
+
+# What may wrap the marker's line: Markdown emphasis or code, a quote, and the terminal's colours (Kiro's CLI
+# prints plain text); and what may follow it: a code fence closing, Kiro's footer with the turn's credits.
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_FENCE = re.compile(r"^(`{3,}|~{3,})\w*$")
+_KIRO_FOOTER = re.compile(r"^▸\s*(Credits|Time)\b")
+
+
+def split_done(text: str) -> tuple[str, bool]:
+    """
+    The agent's reply without the done marker, and whether its last line
+    was the marker (context.remote_turn_lines). Only the last line counts:
+    the marker quoted in the middle of a reply ends nothing.
+    """
+    lines = text.rstrip().splitlines()
+    end, fence = len(lines), None
+    while end:
+        bare = _ANSI.sub("", lines[end - 1]).strip()
+        if not bare or _KIRO_FOOTER.match(bare):
+            end -= 1
+        elif _FENCE.match(bare) and fence is None:
+            end -= 1
+            fence = end
+        else:
+            break
+    if not end or _ANSI.sub("", lines[end - 1]).strip().lstrip(">").strip(" `*_") != DONE_MARKER:
+        return text, False
+    start, after = end - 1, lines[end:]
+    if fence is not None and start and _FENCE.match(_ANSI.sub("", lines[start - 1]).strip()):
+        start -= 1  # a code block of the marker alone: gone with it
+        after = [line for i, line in enumerate(after, end) if i != fence]
+    return "\n".join(lines[:start] + after).rstrip(), True
 
 
 def agent_command(agent: str, container: str, workdir: str, thread_id: Optional[str], permissions: str,
@@ -226,8 +268,9 @@ def parse_claude(stdout: str) -> Turn:
         except ValueError:
             continue
         if isinstance(data, dict) and data.get("type") == "result":
+            reply, done = split_done(str(data.get("result") or ""))
             return Turn(ok=not data.get("is_error") and data.get("subtype") == "success",
-                        reply=str(data.get("result") or "")[:MAX_REPLY_CHARS],
+                        reply=reply[:MAX_REPLY_CHARS], done=done,
                         thread_id=data.get("session_id") if isinstance(data.get("session_id"), str) else None,
                         detail=str(data.get("subtype") or ""))
     return Turn(ok=False, detail="no result from Claude Code")
@@ -249,7 +292,8 @@ def parse_codex(stdout: str) -> Turn:
         elif kind == "item.completed":
             item = event.get("item") or {}
             if item.get("type") in ("agent_message", "assistant_message") and isinstance(item.get("text"), str):
-                turn.reply, turn.ok, turn.detail = item["text"][:MAX_REPLY_CHARS], True, ""
+                reply, turn.done = split_done(item["text"])
+                turn.reply, turn.ok, turn.detail = reply[:MAX_REPLY_CHARS], True, ""
         elif kind in ("turn.failed", "error"):
             turn.ok, turn.detail = False, str(event.get("message") or (event.get("error") or {}).get("message")
                                               or kind)[:500]
@@ -272,7 +316,8 @@ def run_turn(agent: str, command: list[str], text: str, timeout: float,
     if agent in ("claude-code", "cursor"):  # Cursor's CLI prints the same result object
         turn = parse_claude(stdout)
     elif agent == "kiro":  # plain text, and the folder's last conversation to resume
-        turn = Turn(ok=result.returncode == 0, reply=stdout.strip()[-MAX_REPLY_CHARS:], thread_id="last",
+        reply, done = split_done(stdout.strip())
+        turn = Turn(ok=result.returncode == 0, reply=reply[-MAX_REPLY_CHARS:], thread_id="last", done=done,
                     detail="" if result.returncode == 0 else f"exit {result.returncode}")
     else:
         turn = parse_codex(stdout)
@@ -494,6 +539,8 @@ class RemoteHost:
         self.busy = False
         self.turns = 0
         self.idle_since: Optional[datetime] = None
+        # When the session ends after the agent said the task is done (DONE_MARKER), unless the user replies.
+        self.done_by: Optional[datetime] = None
         self.sent: dict[str, Pending] = {}
         self._request_count = 0
         self.buttons = Buttons()
@@ -812,9 +859,9 @@ class RemoteHost:
         The agent's managed instructions: how its work goes back (as files, no
         git here), and where its replies go when they go to the mobile device.
         """
-        from .context import phone_reply_lines, remote_folder_lines
+        from .context import phone_reply_lines, remote_folder_lines, remote_turn_lines
 
-        lines = remote_folder_lines()
+        lines = remote_folder_lines() + remote_turn_lines(self.messenger is not None)
         instructions = (self.data.get("template") or {}).get("instructions")
         if isinstance(instructions, str) and instructions.strip():
             lines += ["", "## From the session's template", "", instructions.strip()[:4000]]
@@ -1319,7 +1366,9 @@ class RemoteHost:
         waiting = ", ".join(p.alias for p in self.sent.values()) or "none"
         state = "working on a turn" if self.busy else "waiting for your reply"
         idle = ""
-        if not self.busy and self.idle_since:
+        if not self.busy and self.done_by:
+            idle = f" (the agent said the task is done: ends at {self._hhmm(self.done_by)} without one)"
+        elif not self.busy and self.idle_since:
             idle = f" (ends at {self._hhmm(self.idle_since + self.idle)} without one)"
         aws = "; AWS: renewed by your mobile sign-in" if self.signed_in else ""
         if not self.busy and self.resume_at:
@@ -1360,7 +1409,7 @@ class RemoteHost:
         self.start_turn(text)
 
     def start_turn(self, text: str) -> None:
-        self.busy, self.idle_since = True, None
+        self.busy, self.idle_since, self.done_by = True, None, None
         if self.native and self.turns == 0 and self.session is not None and self.session.instructions_text:
             # The editor's own CLI gets no managed instructions of cactus's: the session's rules lead its task.
             text = f"{self.session.instructions_text}\n\n# Your task\n\n{text}"
@@ -1389,7 +1438,8 @@ class RemoteHost:
         if self.session is None:
             return
         record = {"time": _now().isoformat(timespec="seconds"), "agent": self.agent, "ok": turn.ok,
-                  "seconds": int(turn.seconds), "instruction": text[-20000:], "reply": turn.reply[-20000:]}
+                  "seconds": int(turn.seconds), "instruction": text[-20000:], "reply": turn.reply[-20000:],
+                  "done": turn.done}
         try:
             with open(self.session.session_dir / "remote-turns.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps(record) + "\n")
@@ -1430,9 +1480,22 @@ class RemoteHost:
             self.thread_id = turn.thread_id
         self.last_reply = turn.reply
         minutes = int(turn.seconds // 60)
+        # The agent said the task is done: not when a message is queued for it, nor at its usage limit.
+        done = turn.done and turn.ok and hit is None and not self.inputs
+        if done:
+            self.log_decision(action="task-done", turn=self.turns)
         if self.inputs:
             self.start_turn(self.inputs.pop(0))
             head = f"Turn {self.turns} done ({minutes} min): your next message is on its way."
+        elif done and self.messenger is None:
+            self.finish(DONE_REASON)  # nobody can reply: no reason to wait
+            return
+        elif done:
+            self.idle_since = _now()
+            grace = min(DONE_GRACE, self.idle)
+            self.done_by = self.idle_since + grace
+            head = (f"Task done (turn {self.turns}, {minutes} min). The session ends at {self._hhmm(self.done_by)} "
+                    f"(in {int(grace.total_seconds() // 60)} min) unless you reply.")
         else:
             self.idle_since = _now()
             head = (f"Turn {self.turns} done ({minutes} min). Reply to go on; no reply: it ends at "
@@ -1540,7 +1603,7 @@ class RemoteHost:
         if at > self.ends_by - END_MARGIN:
             self.send(f"{self._hhmm(at)} is after this session's end ({self._hhmm(self.ends_by)}): not set.")
             return
-        self.resume_at, self.idle_since = max(at, _now()), None
+        self.resume_at, self.idle_since, self.done_by = max(at, _now()), None, None
         self.log_decision(action="resume-set", at=at.isoformat(timespec="seconds"), by=by,
                           channel_user=self.channel_user if by != "auto" else None)
         cancel = ("Cancel the resume", self.buttons.issue("resume-cancel", ""))
@@ -1799,6 +1862,8 @@ class RemoteHost:
             after = ("and the session with them" if self.config.remote.end_with_credentials
                      else "and the agent goes on without AWS access")
             self.send(f"The session's AWS credentials end at {self._hhmm(end)}, {after}.")
+        elif not self.busy and self.done_by and now >= self.done_by and self.resume_at is None and not self.inputs:
+            self.finish(DONE_REASON)
         elif not self.busy and self.idle_since and now - self.idle_since >= self.idle and self.resume_at is None:
             self.finish(f"no new input for {int(self.idle.total_seconds() // 60)} minutes")
 

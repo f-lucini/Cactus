@@ -58,8 +58,8 @@ token and pairing of the session's own bot (sessionbots.py: never the cactus
 bot's, which stays here) and the authenticator seed. The agent's login goes
 to its home on the volume while the session runs.
 
-When it ends (the agent idle for `remote.idle_minutes`, `remote.max_hours`,
-/stop), the instance commits the folder, deletes the secrets and stops
+When it ends (the agent done with its task, or idle for `remote.idle_minutes`,
+`remote.max_hours`, /stop), the instance commits the folder, deletes the secrets and stops
 itself; an OS-level shutdown, set again at every boot, stops it at
 `max_hours` whatever the session does. A stopped instance costs only its
 volume. Back at the computer, `cactus stop <workspace>` (or Bring back in the

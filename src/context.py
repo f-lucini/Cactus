@@ -17,6 +17,10 @@ from typing import Any, Optional
 from .devcontainer import PERM_COMMAND
 from .policies import describe_inline, describe_managed
 
+# A remote session's agent ends its final message with this line once the whole task is done
+# (remote_turn_lines): the instance then ends the session (remotehost.py).
+DONE_MARKER = "CACTUS: DONE"
+
 
 def render_context(session_id: str, states: list[Any], default_profile: Optional[str] = None,
                    grants: Optional[list[Any]] = None, git_remotes: Optional[dict[str, list[str]]] = None,
@@ -254,6 +258,33 @@ def remote_folder_lines() -> list[str]:
         "your changes back to the user's folder as files, and the user reviews them there. So do not run git init, "
         "commit or push here, and do not report the missing repository as a problem: edit the files, and say in your "
         "replies what you changed.",
+    ]
+
+
+def remote_turn_lines(answerable: bool) -> list[str]:
+    """
+    A remote session (remotehost.py) runs the agent's CLI one turn at a
+    time, with no terminal: a question at the end of a reply waits for an
+    answer that may never come, and only the marker tells the instance the
+    task is complete, so it can end the session instead of waiting for the
+    idle time. `answerable`: the session has a channel the user replies on.
+    """
+    who = ("The user may answer later from their mobile device, or not at all" if answerable
+           else "Nobody can answer: this session has no channel to the user")
+    return [
+        "",
+        "## You run headless, one turn at a time",
+        "",
+        "There is no terminal and nobody watching. Every reply you give ends your turn: the CLI exits and the "
+        f"session waits. {who}. So:",
+        "",
+        "- Do not stop to ask for confirmation of routine choices (names, layout, which of two reasonable "
+        "approaches, running the tests): decide, go on, and say in your final message what you chose.",
+        "- Stop only when the task is complete, or when you truly cannot go on without the user (a decision only "
+        "they can make, access you were refused): then say clearly what you need from them.",
+        f"- When the whole task is complete, end your final message with a last line that is exactly `{DONE_MARKER}`, "
+        "with nothing after it. The session then ends. Never write that line when you stop to ask for something, "
+        "when work is left, or in the middle of a message.",
     ]
 
 

@@ -31,6 +31,12 @@ File edits need no answer, except outside the folder, into the agents' and edito
 
 *Always* allows the tool for the rest of the session: one *Always* on a shell command allows every shell command. Allowing only the exact command was weighed: asking about each new command was more than anyone answers on a phone. The editors' CLIs run no hooks headless, so `ask` is refused for them. Whoever holds the chat can allow commands, as they can allow low-risk AWS requests; the container, the session policy and the egress allowlist stay the limits.
 
+### The end of the task
+
+Each turn ends when the CLI exits, whether the task is complete or the agent stopped to ask, and an idle end would keep a finished session billed for `remote.idle_minutes` more. So the agent's instructions say it runs headless (decide routine choices, ask only what only you can answer) and to end its final message with the line `CACTUS: DONE` when the whole task is complete. The host reads only the reply's last line, whatever Markdown or terminal colours wrap it, so the marker quoted in a message ends nothing; it is taken out of what the chat shows. With a chat the session waits 5 minutes for a reply, which starts a new turn and calls the end off; without one nobody could reply, so it ends at once. A queued message or the usage limit comes first.
+
+The marker is the container's writing, so it can only do what any idle end does: end the session early, its work committed and continued later. It never approves or extends anything.
+
 ## The account, the network, the instance
 
 The instances run in the account of `remote.profile`, best a sandbox of your own, in your subnet or a network Set up makes.
