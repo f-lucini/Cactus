@@ -2835,6 +2835,66 @@ class TestAgentEditorAndJournal:
         finally:
             session.stop()
 
+    def test_the_container_starts_from_the_editors_image(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """Its server and the session's extensions installed once (sshremote.ensure_editor_image)."""
+        from cactus import sshremote
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        asked = []
+        monkeypatch.setattr(sshremote, "ensure_editor_image", lambda tools, editor, extensions:
+                            asked.append((tools, editor.key, extensions)) or ("cactus-devcontainer-vscode", "built"))
+        session = make_session(Config(extensions=["hashicorp.terraform"]), workspace, layout, launch_ide=True)
+        session.start()
+        try:
+            assert asked == [("cactus-devcontainer", "vscode",
+                              ["anthropic.claude-code", "ms-vscode.live-server", "hashicorp.terraform"])]
+            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            assert devcontainer["image"] == "cactus-devcontainer-vscode"
+        finally:
+            session.stop()
+
+    @pytest.mark.parametrize("case", ["build failed", "dev-container", "no editor"])
+    def test_otherwise_the_tools_image(self, monkeypatch, quiet_host, layout, workspace, case):
+        """A failed build is a warning; Dev Containers installs its own server; no editor here, no image of it."""
+        from cactus import sshremote
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        if case == "build failed":
+            monkeypatch.setattr(sshremote, "ensure_editor_image", lambda *a: (None, "Warning: no build"))
+        else:
+            monkeypatch.setattr(sshremote, "ensure_editor_image", lambda *a: pytest.fail("no editor image"))
+        if case == "no editor":
+            monkeypatch.setattr(session_module, "editor_version", lambda editor: (None, None))
+        session = make_session(Config(attach="dev-container" if case == "dev-container" else None), workspace,
+                               layout, launch_ide=case != "no editor")
+        session.start()
+        try:
+            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            assert devcontainer["image"] == "cactus-devcontainer"
+        finally:
+            session.stop()
+
+    @pytest.mark.parametrize("locked", [True, False])
+    def test_lock_installs_locks_the_servers_extensions(self, monkeypatch, quiet_host, layout, workspace, locked):
+        """After cactus has installed the session's: nothing in the session adds or updates one."""
+        from cactus import sshremote
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        order, settings_seen = [], []
+        monkeypatch.setattr(sshremote, "prepare_editor_server", lambda c, editor, extensions, settings:
+                            order.append("prepare") or settings_seen.append(settings) or "ready")
+        monkeypatch.setattr(sshremote, "lock_extensions",
+                            lambda container, editor: order.append(("lock", container, editor.key)) or "locked")
+        session = make_session(Config(lock_installs=locked), workspace, layout, launch_ide=True)
+        session.start()
+        try:
+            assert order == (["prepare", ("lock", "container-id", "vscode")] if locked else ["prepare"])
+            assert ("extensions.autoUpdate" in settings_seen[0]) is locked
+            if locked:
+                assert settings_seen[0]["extensions.autoUpdate"] is False
+        finally:
+            session.stop()
+
     def test_with_no_editor_to_open_nothing_is_looked_at(self, monkeypatch, quiet_host, layout, workspace):
         """--no-ide, and a remote session's instance: no editor opens, so no bridge is there to warn about."""
         from cactus import bridges

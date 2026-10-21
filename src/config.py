@@ -9,8 +9,8 @@ from typing import Any, Iterable, Optional, Sequence, Union
 
 import yaml
 
-from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, CLAUDE_CODE, CODEX, DEFAULT_AGENT, NO_AGENT, Agent,
-                     agent_named, as_agents, parse_agent_names)
+from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, CLAUDE_CODE, CODEX, DEFAULT_AGENT, MCP_SERVER_NAME,
+                     NO_AGENT, Agent, McpServer, agent_named, as_agents, parse_agent_names)
 from .launcher import ATTACH_MODES, DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, Editor, editor_named
 
 
@@ -333,6 +333,7 @@ KNOWN_KEYS = {
     "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
     "assistant", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
+    "lock_installs", "mcp_servers",
 }
 
 
@@ -917,6 +918,12 @@ class Config:
     # Build the agent's CLI into the tools image (the extensions need no CLI).
     # Baked into the prebuilt image, so it costs one build, not one per start.
     agent_cli: bool = False
+    # No MCP server, hook, plugin or editor extension the session adds by
+    # itself: only what cactus gives it (agents.py, managed_files). Off by default.
+    lock_installs: bool = False
+    # The MCP servers cactus gives the agents (agents.McpServer), in the
+    # container's managed files: readable by the agent, so no secrets.
+    mcp_servers: list[McpServer] = field(default_factory=list)
     # Preferred editor for the `e` (edit) answer to a permission request. None
     # falls back to $VISUAL / $EDITOR / nano / vi (see permissions.py).
     editor: Optional[str] = None
@@ -1159,6 +1166,14 @@ class Config:
             if not isinstance(data["agent_cli"], bool):
                 raise ValueError("agent_cli must be true or false")
             config.agent_cli = data["agent_cli"]
+
+        if data.get("lock_installs") is not None:
+            if not isinstance(data["lock_installs"], bool):
+                raise ValueError("lock_installs must be true or false")
+            config.lock_installs = data["lock_installs"]
+
+        if "mcp_servers" in data:
+            config.mcp_servers = _parse_mcp_servers(data["mcp_servers"])
 
         if "agent" in data:  # one agent, or a list of them
             config.agents = parse_agent_names(data["agent"])
@@ -1851,6 +1866,60 @@ def _parse_allowed_tools(value: Any) -> Optional[list[str]]:
         if not AGENT_TOOL_PATTERN.match(name):
             raise ValueError(f"allowed_tools: {name!r} is not a tool name or glob (letters, digits, _ . : - and * ?)")
     return list(dict.fromkeys(value))
+
+
+MAX_MCP_SERVERS = 32
+ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+MCP_URL_PATTERN = re.compile(r"^https?://[^\s\x00-\x1f\x7f]{1,2000}$")
+
+
+def _parse_mcp_servers(value: Any) -> list[McpServer]:
+    """
+    `mcp_servers:` - name: {command, args, env} for a server the agent
+    starts, or name: {url} for a streamable HTTP one. Null or {}: none.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, dict):
+        raise ValueError("mcp_servers must map server names to {command, args, env} or {url}")
+    if len(value) > MAX_MCP_SERVERS:
+        raise ValueError(f"mcp_servers: at most {MAX_MCP_SERVERS} servers")
+    servers = []
+    for name, spec in value.items():
+        where = f"mcp_servers.{name}"
+        if not isinstance(name, str) or not MCP_SERVER_NAME.match(name):
+            raise ValueError(f"mcp_servers: {name!r} is not a server name (letters, digits, _ and -, at most 64)")
+        if not isinstance(spec, dict) or not spec.keys() <= {"command", "args", "env", "url"} \
+                or ("command" in spec) == ("url" in spec):
+            raise ValueError(f"{where} needs a command (with args and env) or a url, not both")
+        if "url" in spec:
+            if set(spec) != {"url"} or not isinstance(spec["url"], str) or not MCP_URL_PATTERN.match(spec["url"]):
+                raise ValueError(f"{where}.url must be an http(s) URL, alone")
+            servers.append(McpServer(name, url=spec["url"]))
+            continue
+        command = _plain_text(spec["command"], f"{where}.command", 1024)
+        args = spec.get("args") or []
+        if not isinstance(args, list) or len(args) > 64:
+            raise ValueError(f"{where}.args must be a list of at most 64 arguments")
+        args = tuple(_mcp_value(a, f"{where}.args") for a in args)
+        env = spec.get("env") or {}
+        if not isinstance(env, dict) or len(env) > 64:
+            raise ValueError(f"{where}.env must map at most 64 variable names to values")
+        for key in env:
+            if not isinstance(key, str) or not ENV_NAME_PATTERN.match(key):
+                raise ValueError(f"{where}.env: {key!r} is not a variable name")
+        pairs = tuple((key, _mcp_value(val, f"{where}.env.{key}")) for key, val in env.items())
+        servers.append(McpServer(name, command=command, args=args, env=pairs))
+    return servers
+
+
+def _mcp_value(value: Any, where: str) -> str:
+    """An argument or a variable's value: text on one line (a YAML number taken as its text)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str) or len(value) > 4096 or any(not ch.isprintable() for ch in value):
+        raise ValueError(f"{where} must be printable text on one line")
+    return value
 
 
 def _plain_text(value: Any, where: str, limit: int = 128) -> str:

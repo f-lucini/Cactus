@@ -572,6 +572,8 @@ export interface ConfigResponse {
   attach?: AttachWay;
   /** The agent's CLI baked into the image. */
   agent_cli: boolean;
+  /** No MCP server, hook, plugin or extension added inside the session. */
+  lock_installs?: boolean;
   editor: string | null;
   extensions: string[];
   tools: string[];
@@ -641,6 +643,7 @@ export interface ConfigResponse {
     ide: string;
     attach?: AttachWay;
     agent_cli: boolean;
+    lock_installs?: boolean;
     editor: string | null;
     extensions: string[];
     tools: string[];

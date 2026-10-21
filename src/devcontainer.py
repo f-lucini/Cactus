@@ -194,6 +194,8 @@ def generate_devcontainer_json(
     agents: Union[Agent, Sequence[Agent]] = CLAUDE_CODE,
     editor: Editor = VSCODE,
     record: bool = True,
+    lock_installs: bool = False,
+    image: Optional[str] = None,
 ) -> dict:
     """
     Build the devcontainer configuration for one session on a workspace.
@@ -223,6 +225,11 @@ def generate_devcontainer_json(
             SSH gets a container named after its SSH host, and the public key
             sshd accepts.
         record: the journal's channel and command (journal.py).
+        lock_installs: config `lock_installs`: the editor's own AI gets
+            its read-only MCP files too (agents.editor_ai_files).
+        image: the image to start from instead of the tools image: the
+            editor's, the tools image with its server and the session's
+            extensions installed (sshremote.ensure_editor_image).
 
     VS Code's gpg-agent and X11 forwarding is always blocked (see
     FORWARDED_SOCKETS): both are container-to-host bridges a session never
@@ -260,7 +267,8 @@ def generate_devcontainer_json(
         # Managed instructions (ask_access) and settings: the journal's hooks,
         # Bedrock, and for Codex its sandbox mode.
         mounts.append(f"source={session}/context,target={agent.managed_dir},type=bind,readonly")
-    for path, (name, _content) in editor_ai_files(editor.key, "" if ask_access else None, record).items():
+    for path, (name, _content) in editor_ai_files(editor.key, "" if ask_access else None, record,
+                                                    lock_installs).items():
         # The same for the editor's own AI, one file each where it reads them
         # (agents.py): Kiro's steering and hooks, Cursor's administrator hooks.
         mounts.append(f"source={session}/context/{name},target={path},type=bind,readonly")
@@ -371,7 +379,7 @@ def generate_devcontainer_json(
         # The name ends up in the editor's window title ("[Dev Container: ...]"),
         # which is how the tool finds this session's window to close it at stop.
         "name": f"{agents_title(agents) if agents else editor.name} Session {ws_hash}",
-        "image": devcontainer_image(agent_cli, tools, agents),
+        "image": image or devcontainer_image(agent_cli, tools, agents),
         "init": True,
         "updateRemoteUserUID": True,
         "customizations": {"vscode": {
@@ -438,6 +446,8 @@ def write_devcontainer_json(
     agents: Union[Agent, Sequence[Agent]] = CLAUDE_CODE,
     editor: Editor = VSCODE,
     record: bool = True,
+    lock_installs: bool = False,
+    image: Optional[str] = None,
 ) -> list[str]:
     """
     Write .devcontainer/devcontainer.json into the workspace.
@@ -459,7 +469,7 @@ def write_devcontainer_json(
     devcontainer_dir.mkdir(parents=True, exist_ok=True)
     config = generate_devcontainer_json(
         workspace_path, ws_hash, session_id, network, ask_access, agent_cli, extensions, tools,
-        aws_credentials, bedrock, proxy_env, cactus_home, agents, editor, record,
+        aws_credentials, bedrock, proxy_env, cactus_home, agents, editor, record, lock_installs, image,
     )
     devcontainer_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 

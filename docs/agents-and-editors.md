@@ -69,7 +69,8 @@ Cactus starts the container, installs the editor's server and the session's exte
 - **The remote platform.** On Windows the SSH extension asks each new host's platform: Cactus adds `"remote.SSH.remotePlatform": {"cactus-*": "linux"}` to VS Code's user settings (Cursor, which takes no `*`: the session's host). A settings file with comments is left alone: choose **Linux** when asked, or add the line yourself.
 - **Kiro asks to trust the remote host**, since an extension in the container can act on your machine. Answer **Trust and Connect** (*Always trust*: asked once per workspace). With **Don't Connect** nothing starts: no agent, no window closing, and Kiro's sign-in waits forever.
 - **Ports**: none forwarded on its own; use the editor's *Ports* view. The editor gets the session's editor settings.
-- **`--no-ide`** starts the container anyway. Without the editor on this machine, its server and extensions are not installed.
+- **The editor's image.** The first session (and the first after an editor update, a new tools image, other `extensions:`, or a week) builds `cactus-devcontainer…-<editor>`: the tools image with the editor's server and the session's extensions, about a minute to two, on your machine's Docker and network (`Building the VS Code image…`, then how long it took). Later sessions start from it and open in seconds; the older one is removed. If the build fails, Cactus warns and installs them in the container as before.
+- **`--no-ide`** starts the container anyway. Without the editor on this machine, its server and extensions are not installed, and no editor image is built.
 
 ### With Dev Containers
 

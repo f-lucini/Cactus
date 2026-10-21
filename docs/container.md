@@ -4,11 +4,12 @@ Every session runs in a hardened container from a **tools image**, built once on
 
 <!-- cards -->
 - 🧰 [Limit the agent's tools](#limiting-the-agents-tools): only the tools and MCP servers you list.
+- 🚫 [Lock installs](#locking-installs): MCP servers, hooks, plugins and extensions only through cactus.
 - 📦 [The tools image](#what-is-in-the-container): AWS CLI, Terraform, git, Python, the agent; built once, reused.
 - 📦 [Extensions and packages](#extensions-and-ubuntu-packages): add yours, or leave a built-in one out.
 - 🛡️ [Hardened](#security): no `sudo`, no Docker socket, read-only configuration.
 
-**In short:** `allowed_tools:` limits the agent's tools; `extensions:` and `tools:` add editor extensions and Ubuntu packages. For one session: `-w ext=…,tool=…` ([syntax](cli.md#options)).
+**In short:** `allowed_tools:` limits the agent's tools; `lock_installs: true` keeps the session from adding MCP servers, hooks, plugins and extensions, `mcp_servers:` gives it yours; `extensions:` and `tools:` add editor extensions and Ubuntu packages. For one session: `-w ext=…,tool=…` ([syntax](cli.md#options)).
 
 ## Limiting the agent's tools
 
@@ -23,6 +24,34 @@ allowed_tools: [Read, Edit, Write, Glob, Grep, Bash, TodoWrite, "mcp__github__*"
 - **MCP servers**: Claude Code starts only those listed, unless `*` or `mcp__*` could name any; the per-call check enforces the list either way.
 - **Codex and the editor's AI** follow it with their own names. Claude Code and Codex hook every call.
 
+## Locking installs
+
+Off by default, an agent can add to itself: an MCP server (`claude mcp add`, `.mcp.json`), a hook, a plugin, an editor extension. With the lock, only cactus adds them, from the config:
+
+```yaml
+lock_installs: true
+mcp_servers:
+  github:
+    url: https://api.githubcopilot.com/mcp/
+  files:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspaces"]
+    env: {LOG_LEVEL: info}
+```
+
+For one session: `-s lock_installs=true`, or *Launch options › Container* in the Web UI.
+
+| | Blocked with the lock |
+|---|---|
+| Claude Code | MCP servers but `mcp_servers` (its managed MCP file; claude.ai connectors too), hooks but cactus's, plugin marketplaces, plugins synced from the claude.ai account |
+| Codex | MCP servers but `mcp_servers` (allowlist by command and arguments, or URL), hooks but cactus's, plugins |
+| Kiro | Its user MCP file, read-only, holds `mcp_servers`; a workspace's `.kiro/settings/mcp.json` still adds its own |
+| Cursor | Every MCP call (its `beforeMCPExecution` hook refuses it); `mcp_servers` does not reach it |
+| Editor extensions | Installing or updating one inside the session (over SSH, the default: the editor server's extensions folder is read-only); `extensions:` adds them. Not with `attach: dev-container`, whose extension installs them itself |
+
+- **`mcp_servers`**: a `command` with `args` and `env`, or a `url`. Claude Code then runs only these, lock or not (its managed MCP file is exclusive); Codex adds them to its own unless locked. They are written in the container, readable by the agent: **no secrets** in `env`.
+- **Still possible**: `pip install` and `npm install` into the home, scripts the agent writes, skills and instructions it writes in its home (the [git review](git.md#protecting-your-machines-git) reports them). Only the [network allowlist](egress.md) limits downloads.
+
 ## What is in the container
 
 | Tool | Source |
@@ -34,6 +63,7 @@ allowed_tools: [Read, Edit, Write, Glob, Grep, Bash, TodoWrite, "mcp__github__*"
 | IAM Policy Autopilot | A pinned release, for least-privilege [permission requests](permission-requests.md) |
 | The agent's CLI (`claude`, `codex`) | Only with `agent_cli: true` |
 | Extensions | The agent's, Live Preview (VS Code), *Cactus session window* (closes the window at stop), yours |
+| The editor's server | Over SSH, in an image of the editor's on top of this one, with the extensions ([how](agents-and-editors.md#over-ssh)) |
 | `cactus-record` | The [journal](reports.md#the-chat-journal)'s hook, mounted read-only |
 
 It runs as `vscode`, without `sudo`; `pip install` works under `~/.local` until the container is recreated; put what every session needs in the image.
@@ -52,12 +82,13 @@ tools: [jq, ripgrep, postgresql-client]
 
 ## Rebuilding the image
 
-It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway: `docker rmi` the `cactus-devcontainer*` images and start a session (with Dev Containers, also **Rebuild Container**).
+It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway: `docker rmi` the `cactus-devcontainer*` images and start a session (with Dev Containers, also **Rebuild Container**). The editor's image (`…-vscode`, `…-cursor`, `…-kiro`) rebuilds on its own after an editor update or a new tools image, and weekly for its extensions.
 
 ## Security
 
 - **Hardened**: capabilities dropped but the few the start needs, no new privileges, no `sudo`, Docker socket, gpg-agent or display; `.devcontainer/` is read-only.
 - **What you add runs with the session's access**, and extensions can ask your editor for your accounts ([Git security](git.md#security)).
+- **The lock is the agents' own policy**: each enforces it in its managed settings, read-only in the container; what an agent does not check (Kiro's workspace MCP file, Cursor's servers) is listed above.
 - **`allowed_tools` covers hooked calls only**: the editor's own AI has weaker hooks ([The editor's own AI](agents-and-editors.md#the-editors-own-ai)).
 
 ## How it works

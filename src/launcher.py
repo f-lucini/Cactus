@@ -102,6 +102,11 @@ class Editor:
     server_command: str = ""
     cli_download: str = ""
     cli_path: str = ""
+    # Where the latest server release is named ({"version": <commit>}), when
+    # the editor's server CLI starts that one too: VS Code's agent host runs
+    # the latest release beside the editor's own, and downloads it before the
+    # server starts. The editor's image (sshremote.ensure_editor_image) holds it.
+    latest_server: str = ""
     # Not every feature and platform is checked with it (docs/agents-and-editors.md).
     experimental: bool = False
     # It brings an AI of its own: a session then needs no agent of cactus's,
@@ -138,6 +143,7 @@ VSCODE = Editor(
     server_command="code-server",
     cli_download="https://update.code.visualstudio.com/commit:${commit}/cli-alpine-${arch}/stable",
     cli_path="code-${commit}",
+    latest_server="https://update.code.visualstudio.com/api/latest/server-${os}-${arch}/stable",
     # No setting turns any of the three off: dev.containers.gitCredentialHelperConfigLocation
     # and dockerCredentialHelper only leave the helper out of the container's
     # config, and the socket still answers.

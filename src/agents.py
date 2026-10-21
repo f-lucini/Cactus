@@ -30,6 +30,17 @@ Both agents get the same two hooks (journal.py): every prompt the user sends
 and every tool call, before it runs, is recorded on the host by
 `cactus-record`, which waits until the host has copied the transcript.
 
+`lock_installs` (off by default) takes from the agent what it could add to
+itself: MCP servers, hooks and plugins. Claude Code gets `managed-mcp.json`,
+which leaves it the config's `mcp_servers` alone, and in its managed settings
+managed hooks only, no plugin marketplace and no plugins synced from the
+claude.ai account; Codex gets the same in requirements.toml (an MCP allowlist
+of the config's servers, managed hooks only, plugins off). The editor's own
+AI gets what its editor allows (editor_ai_files). The servers themselves,
+`mcp_servers`, go where each agent reads its own: `managed-mcp.json`, Codex's
+system config.toml, Kiro's user mcp.json. They are in the container, readable
+by the agent: no secrets in them.
+
 How the agent reaches its model (`auth:` in the config, one mode per user):
 
 - `login` (default): the agent's own sign-in, done once inside a container -
@@ -269,9 +280,40 @@ class BedrockAccess:
     model: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class McpServer:
+    """One of the config's `mcp_servers`: a command (stdio) or a URL (streamable HTTP)."""
+
+    name: str
+    command: Optional[str] = None
+    args: tuple[str, ...] = ()
+    env: tuple[tuple[str, str], ...] = ()
+    url: Optional[str] = None
+
+    def entry(self) -> dict[str, Any]:
+        """The server in the `mcpServers` shape Claude Code's and Kiro's files share."""
+        if self.url:
+            return {"type": "http", "url": self.url}
+        entry: dict[str, Any] = {"type": "stdio", "command": self.command, "args": list(self.args)}
+        if self.env:
+            entry["env"] = dict(self.env)
+        return entry
+
+
+# Claude Code's managed MCP file, next to its managed settings: with it, the
+# servers it lists are the only ones Claude Code runs (`claude mcp add` fails).
+CLAUDE_MANAGED_MCP = "managed-mcp.json"
+
+
+def mcp_servers_json(servers: Iterable[McpServer]) -> str:
+    """`{"mcpServers": {...}}`: Claude Code's managed-mcp.json, Kiro's mcp.json."""
+    return json.dumps({"mcpServers": {s.name: s.entry() for s in servers}}, indent=2) + "\n"
+
+
 def managed_files(agent: Agent, instructions: Optional[str] = None,
                   bedrock: Optional[BedrockAccess] = None, record: bool = True,
-                  allowed_tools: Optional[list[str]] = None, choice: Any = None) -> dict[str, str]:
+                  allowed_tools: Optional[list[str]] = None, choice: Any = None,
+                  lock_installs: bool = False, mcp_servers: Iterable[McpServer] = ()) -> dict[str, str]:
     """
     The files of the agent's managed directory for one session, by name.
 
@@ -285,9 +327,15 @@ def managed_files(agent: Agent, instructions: Optional[str] = None,
             are also the only ones it starts (mcp_servers_allowed).
         choice: the agent's `models:` entry (config.ModelChoice): the model
             and effort it starts with, as defaults the user can still change.
+        lock_installs: config `lock_installs`: no MCP server but
+            `mcp_servers`, no hook but the managed ones, no plugin.
+        mcp_servers: config `mcp_servers`. Claude Code's only way to be
+            given a command server is managed-mcp.json, which is exclusive:
+            listing servers makes them its only ones, lock or not.
     """
+    servers = list(mcp_servers)
     if agent is CODEX:
-        return _codex_files(instructions, bedrock, record, choice)
+        return _codex_files(instructions, bedrock, record, choice, lock_installs, servers)
     files = {}
     if instructions is not None:
         files[agent.instructions_file] = instructions
@@ -303,10 +351,19 @@ def managed_files(agent: Agent, instructions: Optional[str] = None,
         settings["model"] = choice.model
     if choice is not None and choice.effort:
         settings["effortLevel"] = choice.effort
-    servers = mcp_servers_allowed(allowed_tools)
-    if servers is not None:
+    allowed = mcp_servers_allowed(allowed_tools)
+    if allowed is not None:
         settings["allowManagedMcpServersOnly"] = True
-        settings["allowedMcpServers"] = [{"serverName": name} for name in servers]
+        settings["allowedMcpServers"] = [{"serverName": name} for name in allowed]
+    if lock_installs:
+        # Hooks only from this file (the journal's keep running), no plugin
+        # marketplace at all (an empty list: the official one too), and none
+        # of the plugins the claude.ai account would download.
+        settings["allowManagedHooksOnly"] = True
+        settings["strictKnownMarketplaces"] = []
+        settings["syncClaudeAiPlugins"] = False
+    if lock_installs or servers:
+        files[CLAUDE_MANAGED_MCP] = mcp_servers_json(servers)
     if settings:
         files[agent.managed_settings_file] = json.dumps(settings, indent=2) + "\n"
     return files
@@ -369,8 +426,10 @@ CODEX_SYSTEM_CONFIG = "config.toml"
 
 
 def _codex_files(instructions: Optional[str], bedrock: Optional[BedrockAccess], record: bool,
-                 choice: Any = None) -> dict[str, str]:
+                 choice: Any = None, lock_installs: bool = False,
+                 mcp_servers: Iterable[McpServer] = ()) -> dict[str, str]:
     """requirements.toml (enforced), config.toml (defaults) and the readable copy of the instructions."""
+    servers = list(mcp_servers)
     requirements = [
         "# Written by cactus for this session; the administrator's layer, which the",
         "# user's and the project's config.toml cannot override.",
@@ -384,8 +443,26 @@ def _codex_files(instructions: Optional[str], bedrock: Optional[BedrockAccess], 
         requirements.append(f"additional_developer_instructions = {toml_string(instructions)}")
     if bedrock:
         requirements += ['model_provider = "amazon-bedrock"']
+    if lock_installs:
+        # Hooks from user, project, session and plugin sources are skipped; these load.
+        requirements.append("allow_managed_hooks_only = true")
+    features = (["hooks = true"] if record else []) + (["plugins = false"] if lock_installs else [])
+    if features:
+        requirements += ["", "[features]", *features]
+    if lock_installs:
+        # An allowlist of the config's servers, by what they run (the command
+        # with each argument, exactly: the command alone would let `npx` run
+        # any package): Codex disables any other, and every one when the
+        # table is empty.
+        requirements += ["", "[mcp_servers]"]
+        for server in servers:
+            if server.url:
+                identity = f"url = {toml_string(server.url)}"
+            else:
+                args = ", ".join(f'{{ match = "exact", value = {toml_string(a)} }}' for a in server.args)
+                identity = f"command = {{ executable = {toml_string(server.command or '')}, args = [{args}] }}"
+            requirements += [f"[mcp_servers.{server.name}]", f"identity = {{ {identity} }}"]
     if record:
-        requirements += ["", "[features]", "hooks = true"]
         for event, matcher in (("UserPromptSubmit", None), ("PreToolUse", "*")):
             requirements += ["", f"[[hooks.{event}]]"]
             if matcher:
@@ -403,6 +480,15 @@ def _codex_files(instructions: Optional[str], bedrock: Optional[BedrockAccess], 
         config.append(f"model = {toml_string(choice.model)}")
     if choice is not None and choice.effort:
         config.append(f"model_reasoning_effort = {toml_string(choice.effort)}")
+    for server in servers:  # the system layer: the user's config.toml adds its own, unless locked
+        config += ["", f"[mcp_servers.{server.name}]"]
+        if server.url:
+            config.append(f"url = {toml_string(server.url)}")
+        else:
+            config += [f"command = {toml_string(server.command or '')}",
+                       f"args = [{', '.join(toml_string(a) for a in server.args)}]"]
+            if server.env:
+                config.append("env = { " + ", ".join(f"{toml_string(k)} = {toml_string(v)}" for k, v in server.env) + " }")
 
     files = {CODEX.managed_settings_file: "\n".join(requirements) + "\n",
              CODEX_SYSTEM_CONFIG: "\n".join(config) + "\n"}
@@ -439,10 +525,16 @@ KIRO_STEERING = "/home/vscode/.kiro/steering/cactus.md"
 KIRO_HOOKS = "/home/vscode/.kiro/hooks/cactus.json"
 CURSOR_HOOKS = "/etc/cursor/hooks.json"
 CURSOR_SESSION_CONTEXT = "/etc/cursor/cactus-session-start.json"
+# lock_installs: Kiro's user MCP file (a workspace's .kiro/settings/mcp.json still
+# adds its servers), and the answer Cursor's beforeMCPExecution hook gives.
+KIRO_MCP = "/home/vscode/.kiro/settings/mcp.json"
+CURSOR_MCP_REFUSAL = "/etc/cursor/cactus-mcp-refusal.json"
+LOCKED_MCP_MESSAGE = "MCP servers are locked in this session (lock_installs): only cactus adds them."
 
 
-def editor_ai_files(editor: str, instructions: Optional[str] = None,
-                    record: bool = True) -> dict[str, tuple[str, str]]:
+def editor_ai_files(editor: str, instructions: Optional[str] = None, record: bool = True,
+                    lock_installs: bool = False,
+                    mcp_servers: Iterable[McpServer] = ()) -> dict[str, tuple[str, str]]:
     """
     What the editor's own AI reads of the session, as {path in the container:
     (name in the session's context directory, content)}; mounted read-only.
@@ -453,6 +545,10 @@ def editor_ai_files(editor: str, instructions: Optional[str] = None,
     does. Cursor: the administrator's hooks file; the instructions go in as
     the additional context of its sessionStart hook, since Cursor reads
     user rules from the host's home, not the container's.
+
+    With lock_installs, Kiro's user MCP file is the config's `mcp_servers`,
+    read-only; Cursor's beforeMCPExecution hook refuses every MCP call
+    (failing closed), since its MCP files are not the container's to set.
     """
     record_command = f"{RECORD_COMMAND} {editor}"
     if editor == "kiro":
@@ -464,6 +560,8 @@ def editor_ai_files(editor: str, instructions: Optional[str] = None,
                       "action": {"type": "command", "command": record_command}, "timeout": RECORD_HOOK_TIMEOUT}
                      for what, trigger in (("prompt", "UserPromptSubmit"), ("tool call", "PreToolUse"))]
             files[KIRO_HOOKS] = ("kiro-hooks.json", json.dumps({"version": "v1", "hooks": hooks}, indent=2) + "\n")
+        if lock_installs:
+            files[KIRO_MCP] = ("kiro-mcp.json", mcp_servers_json(mcp_servers))
         return files
     if editor == "cursor":
         files, hooks = {}, {}
@@ -474,6 +572,10 @@ def editor_ai_files(editor: str, instructions: Optional[str] = None,
             files[CURSOR_SESSION_CONTEXT] = ("cursor-session-start.json",
                                              json.dumps({"additional_context": instructions}) + "\n")
             hooks["sessionStart"] = [{"type": "command", "command": f"cat {CURSOR_SESSION_CONTEXT}"}]
+        if lock_installs:
+            files[CURSOR_MCP_REFUSAL] = ("cursor-mcp-refusal.json", json.dumps(
+                {"permission": "deny", "user_message": LOCKED_MCP_MESSAGE, "agent_message": LOCKED_MCP_MESSAGE}) + "\n")
+            hooks["beforeMCPExecution"] = [{"type": "command", "command": f"cat {CURSOR_MCP_REFUSAL}", "failClosed": True}]
         if hooks:
             files[CURSOR_HOOKS] = ("cursor-hooks.json", json.dumps({"version": 1, "hooks": hooks}, indent=2) + "\n")
         return files

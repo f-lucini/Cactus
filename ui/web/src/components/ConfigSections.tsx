@@ -50,7 +50,7 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
   requests: { title: 'Permission requests', doc: 'permission-requests', page: '#/permissions/configure',
     paths: [['ask_access'], ['editor'], ['policy_validation']] },
   agents: { title: 'Agent, editor and container', doc: 'agents-and-editors', page: '#/sessions/configure',
-    paths: [['agent'], ['ide'], ['attach'], ['auth'], ['extensions'], ['tools'], ['agent_cli'], ['models']] },
+    paths: [['agent'], ['ide'], ['attach'], ['auth'], ['extensions'], ['tools'], ['agent_cli'], ['lock_installs'], ['models']] },
   network: { title: 'Network', doc: 'egress', page: '#/guardrails/network', paths: [['egress']] },
   git: { title: 'Git', doc: 'git', page: '#/guardrails/git', paths: [['git']] },
   tools: { title: "Agent's tools", doc: 'container#limiting-the-agents-tools', page: '#/guardrails/tools', paths: [['allowed_tools']] },
@@ -79,7 +79,7 @@ export const KEY_TITLES: Record<string, string> = {
   'policy_validation.check_access_not_granted': 'Check access not granted', 'policy_validation.critical_actions': 'Critical actions',
   agent: 'Coding agents', ide: 'Editor', attach: 'Attach with', 'auth.mode': "Agent's sign-in", 'auth.agent_profile': 'Bedrock profile',
   'auth.region': 'Bedrock region', 'auth.model': 'Model', extensions: 'Extensions', tools: 'Tools in the image',
-  agent_cli: 'Agent CLI in the terminal',
+  agent_cli: 'Agent CLI in the terminal', lock_installs: 'Lock installs',
   'egress.mode': 'Network', 'egress.packages': 'Package registries', 'egress.analysis': 'Confine the analysis sandbox',
   'egress.allow': 'Allowed hosts', 'egress.deny': 'Denied hosts', 'egress.upstream': 'Upstream proxy',
   'git.identity': 'Identity', 'git.identity.name': 'Name', 'git.identity.email': 'Email', 'git.credentials': 'HTTPS tokens',
@@ -424,6 +424,9 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
           <div style={GRID}>
             <KeyField label="agent_cli">
               {bool(['agent_cli'], config.agent_cli)}
+            </KeyField>
+            <KeyField label="lock_installs">
+              {bool(['lock_installs'], config.lock_installs ?? false)}
             </KeyField>
           </div>
         </More>

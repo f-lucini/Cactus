@@ -560,3 +560,135 @@ class TestAllowedToolsSettings:
     def test_no_server_limit_when_a_pattern_could_name_any(self, allowed):
         assert "allowedMcpServers" not in self.settings(allowed)
 
+
+
+class TestLockInstalls:
+    """lock_installs: each agent's own managed policy keeps it from adding MCP servers, hooks and plugins."""
+
+    SERVERS = [{"files": {"command": "npx", "args": ["-y", "@acme/mcp-files", 8080], "env": {"LOG_LEVEL": "info"}}},
+               {"docs": {"url": "https://mcp.example.com/mcp"}}]
+
+    def servers(self):
+        return Config._from_dict({"mcp_servers": {k: v for d in self.SERVERS for k, v in d.items()}}).mcp_servers
+
+    def test_off_by_default_changes_nothing(self):
+        from cactus.agents import CODEX, managed_files
+        assert Config().lock_installs is False and Config().mcp_servers == []
+        assert set(managed_files(CLAUDE_CODE, None)) == {"managed-settings.json"}
+        settings = json.loads(managed_files(CLAUDE_CODE, None)["managed-settings.json"])
+        assert not {"allowManagedHooksOnly", "strictKnownMarketplaces", "syncClaudeAiPlugins"} & set(settings)
+        assert "allow_managed_hooks_only" not in managed_files(CODEX, None)["requirements.toml"]
+
+    def test_claude_code_keeps_its_managed_hooks_and_nothing_else(self):
+        from cactus.agents import RECORD_COMMAND, managed_files
+        files = managed_files(CLAUDE_CODE, None, lock_installs=True)
+        settings = json.loads(files["managed-settings.json"])
+        assert settings["allowManagedHooksOnly"] is True
+        assert settings["strictKnownMarketplaces"] == [] and settings["syncClaudeAiPlugins"] is False
+        assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == RECORD_COMMAND  # the journal's stay
+        assert json.loads(files["managed-mcp.json"]) == {"mcpServers": {}}  # no server at all
+
+    def test_claude_code_runs_the_configs_servers(self):
+        from cactus.agents import managed_files
+        for lock in (True, False):  # managed-mcp.json is Claude Code's only way to be given a command server
+            servers = json.loads(managed_files(CLAUDE_CODE, None, lock_installs=lock,
+                                               mcp_servers=self.servers())["managed-mcp.json"])["mcpServers"]
+            assert servers == {
+                "files": {"type": "stdio", "command": "npx", "args": ["-y", "@acme/mcp-files", "8080"],
+                          "env": {"LOG_LEVEL": "info"}},
+                "docs": {"type": "http", "url": "https://mcp.example.com/mcp"}}
+
+    def test_codex_requirements_allow_only_the_configs_servers(self):
+        import tomllib
+        from cactus.agents import CODEX, RECORD_COMMAND, managed_files
+        files = managed_files(CODEX, "# rules\n", lock_installs=True, mcp_servers=self.servers())
+        requirements = tomllib.loads(files["requirements.toml"])
+        assert requirements["allow_managed_hooks_only"] is True
+        assert requirements["features"] == {"hooks": True, "plugins": False}
+        assert requirements["mcp_servers"] == {
+            "files": {"identity": {"command": {"executable": "npx", "args": [
+                {"match": "exact", "value": "-y"}, {"match": "exact", "value": "@acme/mcp-files"},
+                {"match": "exact", "value": "8080"}]}}},
+            "docs": {"identity": {"url": "https://mcp.example.com/mcp"}}}
+        assert requirements["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == RECORD_COMMAND
+        config = tomllib.loads(files["config.toml"])
+        assert config["mcp_servers"] == {
+            "files": {"command": "npx", "args": ["-y", "@acme/mcp-files", "8080"], "env": {"LOG_LEVEL": "info"}},
+            "docs": {"url": "https://mcp.example.com/mcp"}}
+
+    def test_codex_with_no_server_and_no_journal(self):
+        import tomllib
+        from cactus.agents import CODEX, managed_files
+        requirements = tomllib.loads(managed_files(CODEX, None, record=False, lock_installs=True)["requirements.toml"])
+        assert requirements["mcp_servers"] == {}  # present but empty: every server disabled
+        assert requirements["features"] == {"plugins": False} and "hooks" not in requirements
+        unlocked = managed_files(CODEX, None, mcp_servers=self.servers())
+        assert "mcp_servers" not in tomllib.loads(unlocked["requirements.toml"])
+        assert set(tomllib.loads(unlocked["config.toml"])["mcp_servers"]) == {"files", "docs"}
+
+    def test_kiro_gets_a_read_only_user_mcp_file(self, tmp_path):
+        from cactus.agents import KIRO_MCP, editor_ai_files
+        from cactus.launcher import KIRO
+        assert KIRO_MCP not in editor_ai_files("kiro", None)
+        name, content = editor_ai_files("kiro", None, lock_installs=True, mcp_servers=self.servers())[KIRO_MCP]
+        assert name == "kiro-mcp.json" and set(json.loads(content)["mcpServers"]) == {"files", "docs"}
+        config = generate_devcontainer_json(tmp_path, "h", "s1", agents=(), editor=KIRO, lock_installs=True)
+        assert any(m.endswith(f"/context/kiro-mcp.json,target={KIRO_MCP},type=bind,readonly") for m in config["mounts"])
+        assert not any(KIRO_MCP in m for m in generate_devcontainer_json(tmp_path, "h", "s1", agents=(),
+                                                                          editor=KIRO)["mounts"])
+
+    def test_cursor_refuses_every_mcp_call(self):
+        from cactus.agents import CURSOR_HOOKS, CURSOR_MCP_REFUSAL, editor_ai_files
+        files = editor_ai_files("cursor", None, lock_installs=True)
+        [hook] = json.loads(files[CURSOR_HOOKS][1])["hooks"]["beforeMCPExecution"]
+        assert hook == {"type": "command", "command": f"cat {CURSOR_MCP_REFUSAL}", "failClosed": True}
+        assert json.loads(files[CURSOR_MCP_REFUSAL][1])["permission"] == "deny"
+        assert "beforeMCPExecution" not in json.loads(editor_ai_files("cursor", None)[CURSOR_HOOKS][1])["hooks"]
+
+    def test_the_config(self, tmp_path):
+        assert Config._from_dict({"lock_installs": True}).lock_installs is True
+        assert Config._from_dict({"lock_installs": None}).lock_installs is False
+        assert Config._from_dict({"mcp_servers": None}).mcp_servers == []
+        path = tmp_path / "cactus.yaml"
+        path.write_text("lock_installs: false\n")
+        assert Config.load(path, settings=["lock_installs=true"]).lock_installs is True
+
+    @pytest.mark.parametrize("value, match", [
+        ("yes", "lock_installs must be true or false"),
+    ])
+    def test_invalid_lock(self, value, match):
+        with pytest.raises(ValueError, match=match):
+            Config._from_dict({"lock_installs": value})
+
+    @pytest.mark.parametrize("servers, match", [
+        (["files"], "mcp_servers must map"),
+        ({"bad name": {"command": "x"}}, "not a server name"),
+        ({"a": {"command": "x", "url": "https://x"}}, "a command .* or a url, not both"),
+        ({"a": {}}, "a command .* or a url"),
+        ({"a": {"command": "x", "shell": True}}, "a command .* or a url"),
+        ({"a": {"url": "file:///etc/passwd"}}, "must be an http"),
+        ({"a": {"url": "https://x", "env": {}}}, "must be an http"),
+        ({"a": {"command": "x\ny"}}, "printable"),
+        ({"a": {"command": "x", "args": "-y"}}, "args must be a list"),
+        ({"a": {"command": "x", "args": ["a\nb"]}}, "printable"),
+        ({"a": {"command": "x", "env": {"1BAD": "v"}}}, "not a variable name"),
+        ({"a": {"command": "x", "env": {"OK": ["v"]}}}, "printable"),
+    ])
+    def test_invalid_servers(self, servers, match):
+        with pytest.raises(ValueError, match=match):
+            Config._from_dict({"mcp_servers": servers})
+
+    def test_a_locked_session_writes_the_files_and_says_so(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        use_aws(monkeypatch, lambda profile: pytest.fail("no AWS in this session"))
+        config = Config._from_dict({"profiles": "none", "lock_installs": True,
+                                    "mcp_servers": {"docs": {"url": "https://mcp.example.com/mcp"}}})
+        session = make_session(config, workspace, layout)
+        session.start()
+        try:
+            context = layout.context_dir(session.session_id)
+            assert json.loads((context / "managed-mcp.json").read_text())["mcpServers"] == {
+                "docs": {"type": "http", "url": "https://mcp.example.com/mcp"}}
+            assert json.loads((context / "managed-settings.json").read_text())["allowManagedHooksOnly"] is True
+            assert "Installs locked (lock_installs): MCP servers only the config's (docs)" in capsys.readouterr().out
+        finally:
+            session.stop()

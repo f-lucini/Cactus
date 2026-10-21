@@ -35,7 +35,7 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 💰 [Budget](docs/budget.md): a limit on the agent's tokens and the estimated AWS spend, with an alert or a stop; the agent knows its budget, and costly calls are flagged at once.
 - 🌐 [Network allowlist](docs/egress.md): the container reaches only the domains you allow; AWS endpoints anyone can own, a way to smuggle data out, are refused.
 - 🌿 [Git security](docs/git.md): your identity, tokens scoped to single repositories, and clone mode, where work comes back only as branches you approve.
-- 🧰 [Agent tools and container](docs/container.md): limit the agent's tools and MCP servers, add extensions and packages to the tools image.
+- 🧰 [Agent tools and container](docs/container.md): limit the agent's tools and MCP servers, lock installs inside the session, add extensions and packages to the tools image.
 
 ## Sessions
 

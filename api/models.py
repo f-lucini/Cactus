@@ -534,6 +534,8 @@ class ConfigResponse(BaseModel):
     ide: str = "vscode"
     attach: str = "ssh"
     agent_cli: bool
+    # No MCP server, hook, plugin or extension added inside the session (agents.py).
+    lock_installs: bool = False
     editor: Optional[str]
     extensions: list[str]
     tools: list[str] = []

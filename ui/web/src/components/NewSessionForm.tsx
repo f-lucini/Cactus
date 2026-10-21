@@ -49,7 +49,7 @@ const BRANCH_GLOB = /^[A-Za-z0-9._*?][A-Za-z0-9._/*?-]{0,199}$/;
 const SETTING_ITEM = /^\s*[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*\s*\+?=.*$/s;
 
 // Keys of the config a session may change that have a field here, sent as `-s KEY=VALUE`.
-const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'agent_cli'] as const;
+const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'agent_cli', 'lock_installs'] as const;
 type SettingField = typeof SETTING_FIELDS[number];
 type SettingValues = Partial<Record<SettingField, string>>;
 
@@ -479,7 +479,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // What each tab changes from the config: its count, and Reset all.
   const changed: Record<Tab, number> = {
     aws: [roleName.trim(), noRole, direct, region.trim(), askAccess, exfiltration, escalation, globalPolicyFile.trim()].filter(Boolean).length,
-    container: [extensions.length, tools.length, !launchIde, fieldSettings.agent_cli].filter(Boolean).length,
+    container: [extensions.length, tools.length, !launchIde, fieldSettings.agent_cli, fieldSettings.lock_installs].filter(Boolean).length,
     network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, fieldSettings['egress.analysis']].filter(Boolean).length,
     git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
     scans: [reportAfter, monitorEvery, tokenBudget, awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'], fieldSettings['analysis.notify']].filter(Boolean).length,
@@ -853,6 +853,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                     <input type="checkbox" checked={!launchIde} onChange={(e) => setLaunchIde(!e.target.checked)} />
                     <span>Do not open the editor (<code style={s.mono}>--no-ide</code>)</span>
                   </label>
+                </Field>
+                <Field label="Lock installs (-s lock_installs=)">
+                  {(id) => <DefaultSelect id={id} value={fieldSettings.lock_installs || ''} onChange={(v) => setField('lock_installs', v)}
+                    configValue={String(config?.lock_installs ?? false)} options={ON_OFF} />}
                 </Field>
               </div>
             </>}

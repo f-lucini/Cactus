@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -205,7 +206,7 @@ class TestContainer:
         command = calls[0]
         assert command[:5] == ["docker", "exec", "-u", "vscode", "abc123"]
         assert command[8:] == ["cactus-prepare", "f" * 40, ".kiro-server", "kiro-server", '{"git.terminalAuthentication": false}',
-                               KIRO.server_download, "bin/${commit}", "", "", "anthropic.claude-code"]
+                               KIRO.server_download, "bin/${commit}", "", "", "", "anthropic.claude-code"]
         assert "bad id; rm -rf /" not in command  # not an extension id: dropped
         assert "1 extension(s) installed" in line
 
@@ -253,7 +254,8 @@ class TestContainer:
         path = editor.server_path.replace("${commit}", commit).replace("${os}", "linux").replace("${arch}", arch)
         assert (data / path / "bin" / editor.server_command).is_file()
         assert json.loads((data / "data" / "Machine" / "settings.json").read_text()) == {"remote.autoForwardPorts": False}
-        assert (home / "installed").read_text() == "--install-extension acme.tool\n"
+        # The fake server writes no extensions.json: asked for its list, which makes it.
+        assert (home / "installed").read_text() == "--install-extension acme.tool\n--list-extensions\n"
         if editor_key == "vscode":
             assert (data / f"code-{commit}").read_text() == "cli"
             assert path == f"cli/servers/Stable-{commit}/server"
@@ -288,3 +290,236 @@ class TestContainer:
             "code --install-extension ms-vscode-remote.remote-ssh"
         assert launcher.install_extension_command(launcher.attached(launcher.VSCODE, "dev-container")) == \
             "code --install-extension ms-vscode-remote.remote-containers"
+
+
+def run_script(home, args):
+    """PREPARE_SCRIPT run here with bash, as the container user whose home is `home`."""
+    return subprocess.run(["bash", "-c", sshremote.PREPARE_SCRIPT, "cactus-prepare", *args], capture_output=True,
+                          text=True, env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+
+
+class TestPrepareScript:
+    """The script the container's run and the editor's image share."""
+
+    @pytest.fixture
+    def archives(self, tmp_path):
+        if shutil.which("bash") is None or shutil.which("curl") is None:
+            pytest.skip("needs bash and curl")
+        archives = tmp_path / "archives"
+        server = archives / "top" / "bin"
+        server.mkdir(parents=True)
+        (server / "code-server").write_text('#!/bin/sh\necho "$@" >> "$HOME/installed"\n')
+        (server / "code-server").chmod(0o755)
+        subprocess.run(["tar", "-czf", str(archives / "server.tgz"), "-C", str(archives), "top"], check=True)
+        return archives
+
+    def args(self, archives, commit, latest="", extensions=()):
+        return [commit, ".vscode-server", "code-server", "{}", f"file://{archives}/server-${{commit}}.tgz",
+                "cli/servers/Stable-${commit}/server", "", "", latest, *extensions]
+
+    def test_the_latest_release_is_installed_beside_the_editors(self, archives, tmp_path):
+        """VS Code's agent host starts the latest server: the image holds it when it is another release."""
+        for commit in ("a" * 40, "b" * 40):
+            shutil.copy(archives / "server.tgz", archives / f"server-{commit}.tgz")
+        (archives / "latest.json").write_text(json.dumps({"name": "1.143.0", "version": "b" * 40}))
+        home = tmp_path / "home"
+        home.mkdir()
+        result = run_script(home, self.args(archives, "a" * 40, f"file://{archives}/latest.json"))
+        assert result.returncode == 0, result.stderr
+        servers = home / ".vscode-server" / "cli" / "servers"
+        assert sorted(p.name for p in servers.iterdir()) == [f"Stable-{'a' * 40}", f"Stable-{'b' * 40}"]
+
+    def test_the_latest_release_is_best_effort(self, archives, tmp_path):
+        """No answer, or a release that cannot be downloaded: the editor's own server is enough."""
+        shutil.copy(archives / "server.tgz", archives / f"server-{'a' * 40}.tgz")
+        (archives / "latest.json").write_text(json.dumps({"version": "b" * 40}))  # no server-bbb.tgz
+        home = tmp_path / "home"
+        home.mkdir()
+        for latest in (f"file://{archives}/latest.json", f"file://{archives}/missing.json"):
+            result = run_script(home, self.args(archives, "a" * 40, latest))
+            assert result.returncode == 0, result.stderr
+            servers = home / ".vscode-server" / "cli" / "servers"
+            assert [p.name for p in servers.iterdir()] == [f"Stable-{'a' * 40}"]
+
+    def test_extensions_the_list_holds_are_not_installed_again(self, archives, tmp_path):
+        shutil.copy(archives / "server.tgz", archives / f"server-{'a' * 40}.tgz")
+        home = tmp_path / "home"
+        listed = home / ".vscode-server" / "extensions"
+        listed.mkdir(parents=True)
+        (listed / "extensions.json").write_text(json.dumps([{"identifier": {"id": "anthropic.claude-code"}}],
+                                                           separators=(",", ":")))
+        result = run_script(home, self.args(archives, "a" * 40, extensions=["Anthropic.claude-code", "acme.tool"]))
+        assert result.returncode == 0, result.stderr
+        assert "cactus: Anthropic.claude-code already installed" in result.stdout
+        assert (home / "installed").read_text() == "--install-extension acme.tool\n"
+
+    def test_a_server_that_cannot_be_downloaded_fails(self, archives, tmp_path):
+        home = tmp_path / "home"
+        home.mkdir()
+        assert run_script(home, self.args(archives, "c" * 40)).returncode != 0
+
+
+class FakeDocker:
+    """devcontainer._docker for the editor's image: inspect, build, ls and rm, recorded."""
+
+    def __init__(self, labels=None, created="2026-10-21T10:00:00.123456789Z", build_rc=0, build_err=""):
+        self.calls = []
+        self.dockerfiles = []
+        self.image = {"labels": labels, "created": created} if labels is not None else None
+        self.build_rc, self.build_err = build_rc, build_err
+        self.others = ["sha256:old-child", "sha256:old"]
+        self.in_use = set()
+
+    def __call__(self, *args, timeout=0):
+        self.calls.append(list(args))
+        done = lambda out="", rc=0, err="": subprocess.CompletedProcess(args, rc, stdout=out, stderr=err)  # noqa: E731
+        if args[:2] == ("image", "inspect"):
+            if args[-1] == "cactus-devcontainer":
+                return done("sha256:tools amd64 \n")
+            if self.image is None:
+                return done(rc=1, err="No such image")
+            if args[3] == "{{.Id}}":
+                return done("sha256:new\n")
+            return done(f"{self.image['labels']} {self.image['created']}\n")
+        if args[0] == "build":
+            context = Path(args[-1])
+            self.dockerfiles.append((context / "Dockerfile").read_text())
+            assert (context / "prepare.sh").read_text() == sshremote.PREPARE_SCRIPT
+            if "--output" in args and self.build_err:
+                return done(rc=1, err=self.build_err)
+            if self.build_rc:
+                return done(rc=self.build_rc, err="curl: (6) Could not resolve host")
+            self.image = {"labels": "built", "created": "now"}
+            return done()
+        if args[:2] == ("image", "ls"):
+            return done("\n".join(["sha256:new", *self.others]) + "\n")
+        if args[:2] == ("image", "rm"):
+            # A parent goes only once its child has: the first pass fails it.
+            if args[2] in self.in_use or (args[2] == "sha256:old" and "sha256:old-child" in self.others):
+                return done(rc=1, err="conflict")
+            self.others.remove(args[2])
+            return done()
+        return done(rc=1)
+
+
+class TestEditorImage:
+    @pytest.fixture(autouse=True)
+    def editor_here(self, monkeypatch):
+        monkeypatch.setattr(sshremote, "editor_version", lambda editor: ("1.142.0", "c" * 40))
+
+    def fake(self, monkeypatch, **kwargs):
+        from cactus import devcontainer
+        docker = FakeDocker(**kwargs)
+        monkeypatch.setattr(devcontainer, "_docker", docker)
+        return docker
+
+    def key(self, docker, monkeypatch):
+        """The key a build of the default arguments carries."""
+        build = next(c for c in docker.calls if c[0] == "build")
+        return next(a for a in build if a.startswith(f"--label={sshremote.EDITOR_KEY_LABEL}=")).split("=", 2)[2]
+
+    def test_built_once_with_the_server_and_extensions(self, monkeypatch):
+        from cactus.launcher import VSCODE
+        docker = self.fake(monkeypatch)
+        image, message = sshremote.ensure_editor_image("cactus-devcontainer", VSCODE,
+                                                       ["anthropic.claude-code", "bad id", "acme.tool"])
+        assert image == "cactus-devcontainer-vscode"
+        assert "built in" in message and "2 older image(s) removed" in message
+        build = next(c for c in docker.calls if c[0] == "build")
+        assert "--no-cache" in build  # a refresh must download again
+        assert build[build.index("--output") + 1] == "type=image,name=cactus-devcontainer-vscode,compression=uncompressed"
+        labels = dict(a.removeprefix("--label=").split("=", 1) for a in build if a.startswith("--label="))
+        assert labels["cactus.editor"] == "vscode" and labels["cactus.editor-commit"] == "c" * 40
+        assert labels["cactus.tools-image-id"] == "sha256:tools" and labels["cactus.arch"] == "amd64"
+        assert labels["cactus.extensions"] == "acme.tool anthropic.claude-code"  # sorted, valid ids only
+        assert labels[sshremote.EDITOR_IMAGE_LABEL] == "cactus-devcontainer-vscode"
+        dockerfile = docker.dockerfiles[0]
+        assert dockerfile.splitlines()[1] == "FROM cactus-devcontainer"
+        run = next(line for line in dockerfile.splitlines() if line.startswith("RUN "))
+        args = json.loads(run[4:])
+        assert args[:5] == ["bash", "-c", 'bash "$0" "$@" && rm -f "$0"', "/tmp/cactus-prepare.sh", "c" * 40]
+        assert args[-3:] == [VSCODE.latest_server, "acme.tool", "anthropic.claude-code"]
+        assert "USER vscode" in dockerfile and dockerfile.rstrip().endswith("USER root")
+        assert docker.others == []  # the older image and the Dev Containers CLI's child of it
+
+    def test_reused_while_its_key_matches_and_it_is_recent(self, monkeypatch):
+        from datetime import datetime, timedelta, timezone
+
+        from cactus.launcher import VSCODE
+        first = self.fake(monkeypatch)
+        sshremote.ensure_editor_image("cactus-devcontainer", VSCODE, ["acme.tool"])
+        key = self.key(first, monkeypatch)
+        recent = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
+        docker = self.fake(monkeypatch, labels=key, created=recent)
+        image, message = sshremote.ensure_editor_image("cactus-devcontainer", VSCODE, ["acme.tool"])
+        assert image == "cactus-devcontainer-vscode" and "ready" in message
+        assert not any(c[0] == "build" for c in docker.calls)
+
+    @pytest.mark.parametrize("why", ["old", "other key"])
+    def test_rebuilt_when_a_week_old_or_keyed_otherwise(self, monkeypatch, why):
+        from cactus.launcher import VSCODE
+        first = self.fake(monkeypatch)
+        sshremote.ensure_editor_image("cactus-devcontainer", VSCODE, ["acme.tool"])
+        key = self.key(first, monkeypatch)
+        if why == "old":
+            docker = self.fake(monkeypatch, labels=key, created="2026-01-01T00:00:00Z")
+        else:  # another editor release, tools image or extension set
+            docker = self.fake(monkeypatch, labels="0" * 64, created="2099-01-01T00:00:00Z")
+        image, _message = sshremote.ensure_editor_image("cactus-devcontainer", VSCODE, ["acme.tool"])
+        assert image and any(c[0] == "build" for c in docker.calls)
+
+    def test_a_new_editor_release_changes_the_key(self, monkeypatch):
+        from cactus.launcher import VSCODE
+        first = self.fake(monkeypatch)
+        sshremote.ensure_editor_image("cactus-devcontainer", VSCODE, [])
+        monkeypatch.setattr(sshremote, "editor_version", lambda editor: ("1.143.0", "d" * 40))
+        second = self.fake(monkeypatch)
+        sshremote.ensure_editor_image("cactus-devcontainer", VSCODE, [])
+        assert self.key(first, monkeypatch) != self.key(second, monkeypatch)
+
+    def test_an_engine_without_buildkit_gets_a_plain_build(self, monkeypatch):
+        docker = self.fake(monkeypatch, build_err='unknown flag: --output')
+        image, _message = sshremote.ensure_editor_image("cactus-devcontainer", KIRO, [])
+        builds = [c for c in docker.calls if c[0] == "build"]
+        assert image and len(builds) == 2 and builds[1][-3:-1] == ["-t", "cactus-devcontainer-kiro"]
+
+    def test_a_failed_build_leaves_the_tools_image(self, monkeypatch):
+        docker = self.fake(monkeypatch, build_rc=1)
+        image, message = sshremote.ensure_editor_image("cactus-devcontainer", KIRO, [])
+        assert image is None and message.startswith("Warning:") and "Could not resolve host" in message
+        assert not any(c[:2] == ["image", "rm"] for c in docker.calls)
+
+    def test_images_in_use_stay(self, monkeypatch):
+        docker = self.fake(monkeypatch)
+        docker.in_use = {"sha256:old-child"}
+        image, message = sshremote.ensure_editor_image("cactus-devcontainer", KIRO, [])
+        assert image and "removed" not in message and docker.others == ["sha256:old-child", "sha256:old"]
+
+    def test_no_editor_no_image(self, monkeypatch):
+        monkeypatch.setattr(sshremote, "editor_version", lambda editor: (None, None))
+        docker = self.fake(monkeypatch)
+        assert sshremote.ensure_editor_image("cactus-devcontainer", KIRO, [])[0] is None
+        assert docker.calls == []
+
+    def test_docker_dates(self):
+        assert sshremote._age_seconds("not a date") is None
+        assert sshremote._age_seconds("2026-10-21T10:00:00+02:00") == pytest.approx(
+            sshremote._age_seconds("2026-10-21T08:00:00.5Z"), abs=1)
+
+
+class TestLock:
+    def test_the_extensions_folder_is_made_roots_and_read_only(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(sshremote.subprocess, "run", lambda cmd, **k: calls.append(cmd) or
+                            subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""))
+        assert "locked" in sshremote.lock_extensions("abc123", KIRO)
+        command = calls[0]
+        assert command[:5] == ["docker", "exec", "-u", "root", "abc123"]
+        assert command[-3:] == ["cactus-lock", "vscode", ".kiro-server"]
+        assert "chown -R root:root" in command[7] and "chmod -R a-w,a+rX" in command[7]
+
+    def test_a_lock_that_fails_stops_the_start(self, monkeypatch):
+        monkeypatch.setattr(sshremote.subprocess, "run", lambda cmd, **k:
+                            subprocess.CompletedProcess(cmd, 1, stdout="", stderr="chown: Operation not permitted"))
+        with pytest.raises(sshremote.SSHRemoteError, match="Operation not permitted"):
+            sshremote.lock_extensions("abc123", KIRO)

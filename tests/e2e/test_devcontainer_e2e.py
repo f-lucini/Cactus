@@ -209,8 +209,10 @@ class TestConfinement:
             assert restored, "the shared login was not put back as it was"
 
     def test_sudo_is_not_possible(self, session):
-        """no-new-privileges blocks setuid, so root is out of reach even with passwordless sudo."""
-        assert session["container"].sh("sudo -n true", check=False).returncode != 0
+        """No sudoers entry for the container user, and no-new-privileges would block setuid anyway."""
+        container = session["container"]
+        assert container.sh("sudo -n true", check=False).returncode != 0
+        assert container.sh("test -e /etc/sudoers.d/vscode", check=False).returncode != 0
 
     def test_docker_hardening_and_labels(self, session):
         info = session["container"].inspect()

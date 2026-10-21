@@ -181,11 +181,21 @@ COPY --chown=vscode:vscode session-window /home/vscode/.cursor-server/extensions
 COPY --chown=vscode:vscode session-window /home/vscode/.kiro-server/extensions/cactus.session-window-1.0.0
 
 # --- The editor's own AI --------------------------------------------------------
-# Kiro's AI reads its global steering and hooks under ~/.kiro in the container,
-# where the session mounts its own two files read-only (agents.py,
-# editor_ai_files). Made here, owned by vscode: Docker would make the missing
-# directories root's, and Kiro could then write none of its own there.
-RUN install -d -o vscode -g vscode /home/vscode/.kiro /home/vscode/.kiro/steering /home/vscode/.kiro/hooks
+# Kiro's AI reads its global steering, hooks and MCP servers under ~/.kiro in
+# the container, where the session mounts its own files read-only (agents.py,
+# editor_ai_files; the MCP one with lock_installs). Made here, owned by vscode:
+# Docker would make the missing directories root's, and Kiro could then write
+# none of its own there.
+RUN install -d -o vscode -g vscode /home/vscode/.kiro /home/vscode/.kiro/steering /home/vscode/.kiro/hooks \
+      /home/vscode/.kiro/settings
+
+# --- No sudo -------------------------------------------------------------------
+# The base image gives `vscode` passwordless sudo. no-new-privileges already
+# keeps setuid from working in the container; the entry goes too, so root stays
+# out of reach should a session ever run without that flag.
+RUN set -eux; \
+    rm -f /etc/sudoers.d/vscode; \
+    if grep -rqs NOPASSWD /etc/sudoers /etc/sudoers.d; then echo "passwordless sudo left" >&2; exit 1; fi
 
 # Keep the image small; leave the base image's ENTRYPOINT/CMD untouched so the
 # Dev Containers CLI drives it exactly as it would the plain base image.

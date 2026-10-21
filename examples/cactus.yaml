@@ -163,6 +163,18 @@ tools: []
 # extensions do not need it.
 agent_cli: false
 
+# Nothing the session adds to itself: MCP servers, hooks, plugins and editor
+# extensions come only from this config (docs/container.md#locking-installs).
+# pip and npm into the home still work, within the network allowlist.
+# CLI: -s lock_installs=true
+lock_installs: false
+
+# The MCP servers cactus gives the agents: a command (args, env) or a url.
+# Claude Code then runs only these. Readable by the agent: no secrets.
+# mcp_servers:
+#   github: {url: "https://api.githubcopilot.com/mcp/"}
+#   files: {command: npx, args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspaces"]}
+
 # The model and reasoning effort each agent starts with (Claude Code and Codex
 # everywhere; Kiro's and Cursor's CLI in remote sessions). Not set: their own.
 # models:

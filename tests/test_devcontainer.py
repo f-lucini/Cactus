@@ -83,6 +83,12 @@ class TestGenerate:
         assert "features" not in config
         assert config["containerEnv"]["DISABLE_AUTOUPDATER"] == "1"  # no self-replacement at run time
 
+    def test_the_editors_image_replaces_the_tools_image(self, tmp_path):
+        """The tools image with the editor's server installed (sshremote.ensure_editor_image)."""
+        config = generate_devcontainer_json(tmp_path, "h", agent_cli=True, image="cactus-devcontainer-cli-vscode")
+        assert config["image"] == "cactus-devcontainer-cli-vscode"
+        assert config["containerEnv"]["DISABLE_AUTOUPDATER"] == "1"  # the rest follows the tools image's variant
+
     def test_extensions_are_added_after_the_builtin_ones(self, tmp_path):
         base = generate_devcontainer_json(tmp_path, "h")["customizations"]["vscode"]["extensions"]
         assert base == ["anthropic.claude-code", "ms-vscode.live-server"]  # Claude Code and Live Preview, always

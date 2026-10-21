@@ -689,6 +689,9 @@ class Session:
         self.editor = config.editor_record
         # The editor's own AI, when it runs in the container and signs in there (Kiro's): shared like an agent's login.
         self._editor_login = EDITOR_LOGINS.get(self.editor.key)
+        # The image devcontainer.json names: the editor's (its server and extensions
+        # installed, sshremote.ensure_editor_image) when there is one, else the tools image.
+        self._image: Optional[str] = None
         self.layout = (layout or Layout()).ensure(self.ws_hash, self.session_id, self.agents)
         self.session_dir = self.layout.session_dir(self.session_id)
         self.aws_dir = self.layout.aws_dir(self.session_id)
@@ -817,6 +820,11 @@ class Session:
         self.metadata.agent_auth = {"mode": self.config.auth.mode}
         print(f"{'Agents' if len(self.agents) > 1 else 'Agent'}: "
               f"{agents_title(self.agents) if self.agents else f'none, {self.ai_title} only'}; editor: {self.editor.name}")
+        if self.config.lock_installs:
+            servers = ", ".join(s.name for s in self.config.mcp_servers) or "none"
+            print(f"Installs locked (lock_installs): MCP servers only the config's ({servers}), no hooks but "
+                  "cactus's, no plugins, no editor extensions added in the session; pip and npm into the home "
+                  "still work, within the network allowlist.")
         if self.config.auth.bedrock and self.agents:
             print(f"{agents_title(self.agents)} {'sign' if len(self.agents) > 1 else 'signs'} in to Amazon Bedrock "
                   f"with profile {self.config.auth.agent_profile} (no sign-in of {'their' if len(self.agents) > 1 else 'its'} "
@@ -988,10 +996,23 @@ class Session:
         container starts. Built on first use; later starts reuse it. A Docker
         failure here is not fatal: the message is printed and `devcontainer up`
         surfaces it clearly.
+
+        An editor that attaches over SSH gets an image of its own on top,
+        with its server and the session's extensions installed
+        (sshremote.ensure_editor_image), when it is on this machine: the
+        container then starts with them instead of downloading them. One
+        that cannot be built is a warning; the container starts from the
+        tools image and gets them as before.
         """
         image = devcontainer_image(self.config.agent_cli, self.config.tools, self.agents)
         _built, message = ensure_devcontainer_image(image, self.config.agent_cli, self.config.tools, self.agents)
         print(message)
+        self._image = image
+        if self.editor.attach == ATTACH_SSH and editor_version(self.editor)[1]:
+            editor_image, message = sshremote.ensure_editor_image(
+                image, self.editor, session_extensions(self.agents, self.editor, self.config.extensions))
+            print(message)
+            self._image = editor_image or image
 
     def _write_container_config(self, aws_credentials: bool) -> None:
         """
@@ -1025,6 +1046,8 @@ class Session:
             cactus_home=self.layout.base,
             agents=self.agents,
             editor=self.editor,
+            lock_installs=self.config.lock_installs,
+            image=self._image,
         )
         print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
         self._start_journal()
@@ -1175,6 +1198,8 @@ class Session:
                 # --no-ide on a machine without the editor (a terminal-only use): the container is all it needs.
                 print(f"{editor.name} is not on this machine: its server and the session's extensions were not "
                       f"installed in the container.")
+            if self.config.lock_installs:
+                print(sshremote.lock_extensions(container, editor))
             for change in sshremote.ensure_ssh_config(sshremote.client_key(self.layout.base)):
                 print(f"SSH: {change}")
             if self.launch_ide:
@@ -1188,13 +1213,17 @@ class Session:
         The editor settings of the devcontainer.json cactus just wrote, as an
         SSH remote's machine settings, and no ports forwarded on their own, as
         with the Dev Containers extensions' portsAttributes: the user forwards
-        what they need from the editor's Ports view.
+        what they need from the editor's Ports view. With lock_installs, no
+        extension update either; VS Code takes that setting (an application
+        one) from the user's own settings only, so what holds is the locked
+        folder (sshremote.lock_extensions), not this.
         """
         generated = json.loads((Path(self.folder) / ".devcontainer" / "devcontainer.json")
                                .read_text(encoding="utf-8"))
         return {**generated["customizations"]["vscode"]["settings"],
                 "remote.portsAttributes": generated.get("portsAttributes", {}),
-                "remote.autoForwardPorts": False}
+                "remote.autoForwardPorts": False,
+                **({"extensions.autoUpdate": False} if self.config.lock_installs else {})}
 
     def wait(self) -> None:
         """Block until Ctrl+C, SIGTERM, or the stop request `cactus stop` writes."""
@@ -1845,12 +1874,16 @@ class Session:
         # their files have different names (agents.py).
         for agent in self.agents:
             for name, content in managed_files(agent, instructions, bedrock, allowed_tools=self.config.allowed_tools,
-                                               choice=self.config.models.get(agent.name)).items():
+                                               choice=self.config.models.get(agent.name),
+                                               lock_installs=self.config.lock_installs,
+                                               mcp_servers=self.config.mcp_servers).items():
                 # The container user is mapped to the host user, like the credential files.
                 atomic_write(context_dir / name, content, 0o600)
         # And the editor's own AI (Kiro's, Cursor's), with or without an agent next to it:
         # each file is a mount of its own, which a rename would leave behind.
-        for name, content in editor_ai_files(self.editor.key, editor_instructions).values():
+        for name, content in editor_ai_files(self.editor.key, editor_instructions,
+                                             lock_installs=self.config.lock_installs,
+                                             mcp_servers=self.config.mcp_servers).values():
             write_in_place(context_dir / name, content, 0o600)
 
     @staticmethod
