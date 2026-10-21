@@ -38,6 +38,7 @@ class TestEntry:
     def test_on_wsl_the_key_is_copied_beside_the_windows_ssh_config(self, monkeypatch, tmp_path):
         """Windows' OpenSSH refuses a key under \\\\wsl.localhost (its permissions look open): a copy in ~/.ssh."""
         monkeypatch.setattr(sshremote, "detect_platform", lambda: WSL)
+        monkeypatch.setattr(sshremote, "windows_permissions", lambda ssh_dir: [])
         monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-24.04")
         key = tmp_path / "id_ed25519"
         key.write_text("PRIVATE\n")
@@ -51,6 +52,76 @@ class TestEntry:
         assert (ssh / "cactus_ed25519").read_text() == "NEW\n"
         monkeypatch.setattr(sshremote, "detect_platform", lambda: LINUX)
         assert sshremote.editor_key(key, ssh) == key  # elsewhere, the key itself
+
+    def test_on_wsl_files_windows_openssh_refuses_are_kept_to_the_user(self, monkeypatch, tmp_path):
+        """A profile that lets another account in: ssh.exe refuses the config and the key until icacls restricts them."""
+        ssh = tmp_path / ".ssh"
+        ssh.mkdir()
+        for name in ("config", "cactus.conf", "cactus_ed25519"):
+            (ssh / name).write_text("x")
+        restricted, calls = set(), []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            out = ""
+            if command[0] == "wslpath":
+                out = "C:\\Users\\me\\.ssh\\" + command[-1].rsplit("/", 1)[-1]
+            elif command[0] == "whoami.exe":
+                out = '"acme\\jane.doe","S-1-5-21-1-2-3-1001"\r\n'
+            elif command[0] == "icacls.exe":
+                restricted.add(command[1])
+            elif len(restricted) < 3:
+                out = "Bad owner or permissions on C:\\Users\\me/.ssh/config"
+            return subprocess.CompletedProcess(command, 0, out, "")
+
+        monkeypatch.setattr(sshremote.shutil, "which", lambda name, path=None: name)
+        monkeypatch.setattr(sshremote.subprocess, "run", run)
+        changes = sshremote.windows_permissions(ssh)
+        assert len(changes) == 1 and "Bad owner or permissions" in changes[0]
+        icacls = [c for c in calls if c[0] == "icacls.exe"]
+        assert len(icacls) == 3
+        assert icacls[0][2:] == ["/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F", "*S-1-5-21-1-2-3-1001:F"]
+        calls.clear()
+        assert sshremote.windows_permissions(ssh) == []  # accepted: nothing changed
+        assert not [c for c in calls if c[0] == "icacls.exe"]
+
+    def test_on_wsl_files_still_refused_stop_the_start(self, monkeypatch, tmp_path):
+        def run(command, **kwargs):
+            out = '"acme\\jane.doe","S-1-5-21-1-2-3-1001"' if command[0] == "whoami.exe" else "Bad permissions. x"
+            return subprocess.CompletedProcess(command, 0, out, "")
+
+        monkeypatch.setattr(sshremote.shutil, "which", lambda name, path=None: name)
+        monkeypatch.setattr(sshremote.subprocess, "run", run)
+        with pytest.raises(sshremote.SSHRemoteError, match="refuses your SSH files"):
+            sshremote.windows_permissions(tmp_path)
+
+    def test_on_wsl_the_editor_is_told_the_hosts_are_linux(self, monkeypatch, tmp_path):
+        """Remote - SSH on Windows asks a new host's platform: one cactus-* entry for VS Code, the host for Cursor."""
+        from cactus.launcher import CURSOR, VSCODE
+        monkeypatch.setattr(sshremote, "detect_platform", lambda: WSL)
+        code = tmp_path / "AppData" / "Roaming" / "Code" / "User" / "settings.json"
+        code.parent.mkdir(parents=True)
+        code.write_text('{"window.restoreWindows": "none", "remote.SSH.remotePlatform": {"box": "windows"}}')
+        assert "added" in sshremote.ensure_remote_platform(VSCODE, "cactus-0123456789ab", tmp_path)[0]
+        settings = json.loads(code.read_text())
+        assert settings["window.restoreWindows"] == "none"
+        assert settings["remote.SSH.remotePlatform"] == {"box": "windows", "cactus-*": "linux"}
+        assert sshremote.ensure_remote_platform(VSCODE, "cactus-ba9876543210", tmp_path) == []  # once
+        sshremote.ensure_remote_platform(CURSOR, "cactus-0123456789ab", tmp_path)  # a new file
+        cursor = tmp_path / "AppData" / "Roaming" / "Cursor" / "User" / "settings.json"
+        assert json.loads(cursor.read_text()) == {"remote.SSH.remotePlatform": {"cactus-0123456789ab": "linux"}}
+
+    def test_settings_with_comments_are_left_to_the_user(self, monkeypatch, tmp_path):
+        from cactus.launcher import KIRO, VSCODE
+        monkeypatch.setattr(sshremote, "detect_platform", lambda: WSL)
+        code = tmp_path / "AppData" / "Roaming" / "Code" / "User" / "settings.json"
+        code.parent.mkdir(parents=True)
+        code.write_text('{\n  // mine\n  "a": 1\n}')
+        assert "choose Linux" in sshremote.ensure_remote_platform(VSCODE, "cactus-0123456789ab", tmp_path)[0]
+        assert "// mine" in code.read_text()
+        assert sshremote.ensure_remote_platform(KIRO, "cactus-0123456789ab", tmp_path) == []
+        monkeypatch.setattr(sshremote, "detect_platform", lambda: LINUX)
+        assert sshremote.ensure_remote_platform(VSCODE, "cactus-0123456789ab", tmp_path) == []
 
     def test_a_path_with_a_space_is_quoted(self, monkeypatch):
         from pathlib import Path

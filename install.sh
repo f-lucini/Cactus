@@ -363,9 +363,5 @@ if [ ${#MANUAL[@]} -gt 0 ]; then
   printf '    %s\n' "${MANUAL[@]}"
 fi
 say "Then set \"window.restoreWindows\": \"none\" in $EDITOR_NAME's user settings (docs/platforms.md)"
-if [ "$PLATFORM" = wsl ] && [ "$ATTACH" = ssh ] && [ "$IDE" = vscode ]; then
-  # Remote - SSH on Windows asks each new host's platform; one wildcard entry answers for every session.
-  say "and \"remote.SSH.remotePlatform\": {\"cactus-*\": \"linux\"}, or VS Code asks once per workspace"
-fi
 say "and follow docs/getting-started.md from step 2: aws sso login, cactus setup, cactus start"
 [ ${#MISSING[@]} -eq 0 ] || [ "$CHECK_ONLY" = 0 ]

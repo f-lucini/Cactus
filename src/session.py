@@ -92,7 +92,7 @@ from .limits import LimitWatch
 from .notify import Notification, desktop_hint, publish
 from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
 from .launcher import (ATTACH_SSH, close_editor_window, editor_version, install_extension_command,
-                       open_in_devcontainer)
+                       open_in_devcontainer, ssh_host)
 from .login import EDITOR_LOGINS, LoginOwner, has_login, refresh_shared_login, sync_login
 from . import bridges, sshremote
 from .permissions import (
@@ -1133,6 +1133,9 @@ class Session:
                       f"installed in the container.")
             for change in sshremote.ensure_ssh_config(sshremote.client_key(self.layout.base)):
                 print(f"SSH: {change}")
+            if self.launch_ide:
+                for change in sshremote.ensure_remote_platform(editor, ssh_host(self.ws_hash)):
+                    print(f"{editor.name}: {change}")
         except (sshremote.SSHRemoteError, OSError) as e:
             raise SessionError(f"{editor.name}: {e}") from e
 

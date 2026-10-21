@@ -265,6 +265,7 @@ def quiet_host(monkeypatch, fake_docker, tmp_path):
     monkeypatch.setattr(sshremote, "start_container", lambda workspace: "container-id")
     monkeypatch.setattr(sshremote, "prepare_editor_server", lambda *_args, **_kwargs: "server ready")
     monkeypatch.setattr(sshremote, "ensure_ssh_config", lambda key: [])
+    monkeypatch.setattr(sshremote, "ensure_remote_platform", lambda editor, host: [])  # the real editor settings
     monkeypatch.setattr(session_module, "editor_version", lambda editor: ("1.0", "c" * 40))
     monkeypatch.setattr(bridges, "exposure", lambda *_args: bridges.Exposure())
     monkeypatch.setattr(session_module, "open_in_devcontainer", lambda *_: (True, "opened"))

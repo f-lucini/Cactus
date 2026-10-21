@@ -222,7 +222,136 @@ def ensure_ssh_config(key: Path, ssh_dir: Optional[Path] = None) -> list[str]:
         mode = os.stat(target).st_mode & 0o777 if target.exists() else 0o600
         atomic_write(target, f"{INCLUDE_COMMENT}\n{INCLUDE_LINE}\n\n{current}".replace("\n", newline), mode)
         changed.append(f"added `{INCLUDE_LINE}` at the top of {main}")
+    if detect_platform() == WSL:
+        changed += windows_permissions(ssh_dir)
     return changed
+
+
+
+# The editors whose SSH extension asks a new host's platform on Windows, their
+# user settings folder under %APPDATA%, and whether its setting takes a `*`
+# (Remote - SSH does, Cursor's takes only host names).
+PLATFORM_PROMPT = {"vscode": ("Code", True), "cursor": ("Cursor", False)}
+REMOTE_PLATFORM = "remote.SSH.remotePlatform"
+
+
+def ensure_remote_platform(editor: Editor, host: str, home: Optional[Path] = None) -> list[str]:
+    """
+    On WSL, tell the editor on Windows that cactus's hosts are Linux, in its
+    user settings (remote.SSH.remotePlatform): its SSH extension otherwise
+    asks for each new host, and waits until you answer. VS Code gets one
+    `cactus-*` entry, Cursor the session's host. The settings are changed only
+    when they are plain JSON: a file with comments is the user's to edit, and
+    the line to add is printed instead.
+
+    Returns:
+        What was changed, or what to add by hand, for the terminal.
+    """
+    if detect_platform() != WSL or editor.key not in PLATFORM_PROMPT:
+        return []
+    folder, wildcard = PLATFORM_PROMPT[editor.key]
+    key = "cactus-*" if wildcard else host
+    home = home or windows_home()
+    if home is None:
+        return []
+    settings = home / "AppData" / "Roaming" / folder / "User" / "settings.json"
+    by_hand = [f'{editor.name} asks the remote platform: choose Linux, or add "{REMOTE_PLATFORM}": '
+               f'{{"{key}": "linux"}} to its user settings ({settings})']
+    try:
+        text = settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
+        current = json.loads(text) if text.strip() else {}
+    except (OSError, ValueError):
+        return by_hand
+    platforms = current.get(REMOTE_PLATFORM, {}) if isinstance(current, dict) else None
+    if not isinstance(platforms, dict):
+        return by_hand
+    if platforms.get(key) == "linux" or (not wildcard and platforms.get("cactus-*") == "linux"):
+        return []
+    current[REMOTE_PLATFORM] = {**platforms, key: "linux"}
+    try:
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(settings, json.dumps(current, indent=4, ensure_ascii=False) + "\n", 0o644)
+    except OSError:
+        return by_hand
+    return [f'added "{REMOTE_PLATFORM}": {{"{key}": "linux"}} to {settings}, so {editor.name} does not ask']
+
+# Windows' OpenSSH, as the editors run it; what it says of a file other accounts may open.
+WINDOWS_SSH = "ssh.exe"
+WINDOWS_SSH_KEYGEN = "ssh-keygen.exe"
+BAD_PERMISSIONS = re.compile(r"bad (owner or )?permissions|unprotected private key", re.IGNORECASE)
+# SYSTEM and Administrators, which Windows' OpenSSH accepts beside the user, as
+# icacls takes them in every language.
+WINDOWS_TRUSTED_SIDS = ("S-1-5-18", "S-1-5-32-544")
+
+
+def windows_permissions(ssh_dir: Path) -> list[str]:
+    """
+    On WSL, make sure Windows' OpenSSH accepts the files the editor's ssh
+    reads: ~/.ssh/config, cactus.conf and the key. Files written from WSL
+    take the permissions of the Windows profile, and some profiles let
+    another account in (a local account a company adds, say): then ssh.exe
+    refuses them ("Bad owner or permissions") and no SSH host works, cactus's
+    or any other. ssh.exe and ssh-keygen.exe are asked, as they are the
+    judges; when they refuse, the three files are kept to the user, SYSTEM
+    and Administrators (as Microsoft's OpenSSH documentation says), which
+    changes nothing they could do before.
+
+    Returns:
+        What was changed, for the terminal.
+
+    Raises:
+        SSHRemoteError: the files are still refused.
+    """
+    files = [ssh_dir / "config", ssh_dir / SSH_CONFIG_NAME, ssh_dir / WINDOWS_KEY_NAME]
+    files = [f for f in files if f.is_file()]
+    refused = _windows_ssh_refuses(ssh_dir)
+    if not refused:
+        return []
+    user = _windows_user_sid(ssh_dir)
+    if not user:
+        raise SSHRemoteError(f"Windows' OpenSSH refuses your SSH files ({refused}); cannot read your Windows "
+                             f"account (whoami.exe) to restrict their permissions")
+    grants = [f"*{sid}:F" for sid in (*WINDOWS_TRUSTED_SIDS, user)]
+    for file in files:
+        _windows_run(["icacls.exe", _windows_path(file), "/inheritance:r", "/grant:r", *grants], ssh_dir)
+    still = _windows_ssh_refuses(ssh_dir)
+    if still:
+        raise SSHRemoteError(f"Windows' OpenSSH refuses your SSH files: {still}")
+    return [f"Windows' OpenSSH refused your SSH files ({refused}): {', '.join(f.name for f in files)} in "
+            f"{ssh_dir} kept to your Windows account, SYSTEM and Administrators"]
+
+
+def _windows_ssh_refuses(ssh_dir: Path) -> Optional[str]:
+    """ssh.exe's complaint about the config or the key ("" when none), or None when ssh.exe cannot be run."""
+    if not shutil.which(WINDOWS_SSH):
+        return None
+    out = _windows_run([WINDOWS_SSH, "-G", "cactus-000000000000"], ssh_dir)
+    key = ssh_dir / WINDOWS_KEY_NAME
+    if key.is_file() and shutil.which(WINDOWS_SSH_KEYGEN):
+        out += "\n" + _windows_run([WINDOWS_SSH_KEYGEN, "-y", "-P", "", "-f", _windows_path(key)], ssh_dir)
+    found = [line.strip() for line in out.splitlines() if BAD_PERMISSIONS.search(line)]
+    return found[-1] if found else ""
+
+
+def _windows_user_sid(ssh_dir: Path) -> str:
+    """The Windows user's SID, from `whoami /user` ("domain\\user","S-1-...")."""
+    fields = _windows_run(["whoami.exe", "/user", "/fo", "csv", "/nh"], ssh_dir).strip().split(",")
+    sid = fields[-1].strip().strip('"') if fields else ""
+    return sid if re.fullmatch(r"S-1-[0-9-]+", sid) else ""
+
+
+def _windows_path(path: Path) -> str:
+    return subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True).stdout.strip()
+
+
+def _windows_run(command: list[str], cwd: Path) -> str:
+    """A Windows program's output (stdout and stderr), run from a Windows folder: a WSL one makes some of them warn."""
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                timeout=30, cwd=cwd)
+    except (subprocess.SubprocessError, OSError) as e:
+        return str(e)
+    return f"{result.stdout}\n{result.stderr}"
 
 
 # --- the container ----------------------------------------------------------------------
