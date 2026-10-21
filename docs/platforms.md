@@ -60,6 +60,18 @@ Tested on: Ubuntu 24.04 LTS, Docker Engine 29.8.1, VS Code 1.139.1, Dev Containe
 
 Install Docker Engine (`sudo apt-get install docker.io`, or Docker's packages) and VS Code, then `sudo usermod -aG docker $USER` and sign in again. The desktop shortcut is an application entry, copied to the desktop if there is one (trusted on GNOME).
 
+Not tested, best effort: Fedora, RHEL and its rebuilds (Rocky, Alma, Amazon Linux 2023), Arch and openSUSE. `install.sh` installs git, curl, qrencode, unzip, Python 3.10 or later (3.11 beside an older system Python), Node.js 20 or later, the OpenSSH client and the AWS CLI with `dnf` (or `yum`), `pacman` or `zypper`, and prints the commands for Docker Engine and VS Code:
+
+| Distribution | Docker Engine | VS Code |
+|---|---|---|
+| Fedora | `moby-engine`, or `docker-ce` from Docker's repository | Microsoft's rpm repository |
+| RHEL, Rocky, Alma | `docker-ce` from Docker's repository | Microsoft's rpm repository |
+| Amazon Linux 2023 | `docker` | Microsoft's rpm repository |
+| Arch | `docker` | `visual-studio-code-bin` from the AUR: Arch's `code` is Code - OSS, without Remote - SSH and Dev Containers |
+| openSUSE | `docker` | Microsoft's rpm repository |
+
+Then `sudo systemctl enable --now docker`, `sudo usermod -aG docker $USER` and sign in again. On RHEL and its rebuilds, `qrencode` comes from [EPEL](https://docs.fedoraproject.org/en-US/epel/). Other distributions (Alpine, say): `install.sh --check` lists what is missing.
+
 ## On every platform
 
 The editor window closes at stop (asking about unsaved files); outside WSL, Cursor and Kiro may leave it open. The Web UI and extension sign in with the token in `~/.cactus/api-token`, no password ([Web UI](ui.md)).

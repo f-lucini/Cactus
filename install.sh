@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install Cactus and what it needs, on WSL, Linux (Debian, Ubuntu) and macOS.
+# Install Cactus and what it needs, on WSL, Linux and macOS.
 #
 #   ./install.sh                 # VS Code, asking before each install
 #   ./install.sh --ide kiro      # Cursor or Kiro instead (cursor, kiro)
@@ -10,10 +10,12 @@
 #   ./install.sh --yes           # install without asking
 #
 # Each prerequisite is checked first and installed only when missing: the
-# system's packages (apt, Homebrew on macOS), the AWS CLI's official
-# installer on Linux, winget for an editor on Windows (WSL). A step that
-# needs a permission the script does not have (no sudo) is skipped and its
-# command printed at the end, to run yourself. Cactus itself goes into a
+# system's packages (apt on Debian and Ubuntu, Homebrew on macOS; not
+# tested: dnf or yum on Fedora and RHEL, pacman on Arch, zypper on openSUSE,
+# which print the commands for Docker and the editor instead), the AWS CLI's
+# official installer on Linux, winget for an editor on Windows (WSL). A step
+# that needs a permission the script does not have (no sudo) is skipped and
+# its command printed at the end, to run yourself. Cactus itself goes into a
 # virtual environment in this directory, its commands linked into
 # ~/.local/bin.
 
@@ -29,7 +31,7 @@ MANUAL=()   # commands the user has to run
 MISSING=()  # what --check found missing
 
 usage() {
-  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -103,10 +105,34 @@ case "$(uname -s)" in
 esac
 say "Platform: $PLATFORM, editor: $EDITOR_NAME, attached with: $ATTACH"
 
-if [ "$PLATFORM" != macos ] && ! have apt-get; then
-  echo "This script installs packages with apt (Debian, Ubuntu). On another distribution, install the" >&2
-  echo "prerequisites in docs/getting-started.md yourself, then run it again to check them." >&2
+os_release() {  # os_release KEY: that field of /etc/os-release, without its quotes
+  sed -n "s/^$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}\$/\1/p" /etc/os-release 2>/dev/null | head -n1
+}
+
+# The package manager. apt and Homebrew are tested; dnf, yum, pacman and
+# zypper install the same low-risk tools under their own names and only print
+# the commands for Docker and the editor. The distribution's family
+# (os-release) picks one, not the command alone: another family's manager
+# (Mageia's dnf, say) names its packages differently.
+OS_ID="$(os_release ID)"
+OS_FAMILY=" $OS_ID $(os_release ID_LIKE) "
+PKG=""
+if [ "$PLATFORM" = macos ]; then PKG=brew
+elif have apt-get; then PKG=apt
+else
+  case "$OS_FAMILY" in
+    *" fedora "*|*" rhel "*|*" centos "*) if have dnf; then PKG=dnf; elif have yum; then PKG=yum; fi ;;
+    *" arch "*) have pacman && PKG=pacman ;;
+    *" suse "*|*" opensuse "*) have zypper && PKG=zypper ;;
+  esac
+fi
+if [ -z "$PKG" ]; then
+  echo "This script installs packages with apt (Debian, Ubuntu), dnf or yum (Fedora, RHEL), pacman (Arch) or" >&2
+  echo "zypper (openSUSE). On another distribution, install the prerequisites in docs/getting-started.md" >&2
+  echo "yourself, then run it again to check them." >&2
   CHECK_ONLY=1
+elif [ "$PKG" != apt ] && [ "$PKG" != brew ]; then
+  say "Packages: $PKG ($OS_ID; not tested: Docker and the editor are printed for you to install)"
 fi
 
 # --- helpers --------------------------------------------------------------
@@ -149,10 +175,52 @@ brew_install() {  # brew_install [--cask] NAME
   brew install "$@"
 }
 
+PACMAN_HINT=0
+pkg_install() {  # pkg_install NAME...: with the system's package manager
+  case "$PKG" in
+    apt) apt_install "$@" ;;
+    brew) brew_install "$@" ;;
+    dnf|yum) as_root "$PKG" install -y -q "$@" ;;
+    zypper) as_root zypper --non-interactive install "$@" ;;
+    pacman)
+      # -S alone: Arch does not support upgrading a few packages (-Sy), only
+      # the whole system (-Syu), which is the user's call.
+      as_root pacman -S --needed --noconfirm "$@" && return 0
+      if [ "$PACMAN_HINT" = 0 ]; then
+        PACMAN_HINT=1
+        MANUAL+=("sudo pacman -Syu   # if pacman found no package or could not download it, then run this script again")
+      fi
+      return 1 ;;
+    *) return 1 ;;
+  esac
+}
+
 need() {  # need "what": record it as missing; true when it may be installed now
   MISSING+=("$1")
   warn "missing: $1"
   confirm "Install $1?"
+}
+
+manual() {  # manual "what" COMMAND...: missing, and left to the user, whose commands are printed at the end
+  MISSING+=("$1")
+  warn "missing: $1 (its commands are printed at the end)"
+  shift
+  MANUAL+=("$@")
+}
+
+find_python() {  # PYTHON: the first Python 3.10 or later with venv and ensurepip
+  local candidate
+  PYTHON=""
+  for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
+    if have "$candidate"; then
+      if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null \
+          && "$candidate" -m venv --help >/dev/null 2>&1 \
+          && "$candidate" -c 'import ensurepip' >/dev/null 2>&1; then
+        PYTHON="$candidate"; return 0
+      fi
+    fi
+  done
+  return 1
 }
 
 # --- prerequisites --------------------------------------------------------
@@ -162,26 +230,32 @@ say "Base tools"
 for tool in git curl qrencode; do
   if have "$tool"; then ok "$tool"
   elif need "$tool"; then
-    if [ "$PLATFORM" = macos ]; then brew_install "$tool"; else apt_install "$tool"; fi
+    if ! pkg_install "$tool" && [ "$tool" = qrencode ] && [ "$OS_ID" != fedora ] && [ "$OS_ID" != amzn ] \
+        && { [ "$PKG" = dnf ] || [ "$PKG" = yum ]; }; then
+      MANUAL+=("# qrencode on RHEL and its rebuilds comes from EPEL: https://docs.fedoraproject.org/en-US/epel/")
+    fi
   fi
 done
 
 say "Python 3.10 or later, with venv"
-PYTHON=""
-for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
-  if have "$candidate"; then
-    if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null \
-        && "$candidate" -m venv --help >/dev/null 2>&1 \
-        && "$candidate" -c 'import ensurepip' >/dev/null 2>&1; then
-      PYTHON="$candidate"; break
-    fi
-  fi
-done
+find_python
 if [ -n "$PYTHON" ]; then ok "$PYTHON ($("$PYTHON" --version 2>&1))"
 elif need "Python 3 with venv"; then
-  if [ "$PLATFORM" = macos ]; then brew_install python@3.12 && PYTHON="$(brew --prefix)/bin/python3.12"
-  else apt_install python3 python3-venv python3-pip && PYTHON=python3
-  fi
+  case "$PKG" in
+    brew) brew_install python@3.12 && PYTHON="$(brew --prefix)/bin/python3.12" ;;
+    apt) apt_install python3 python3-venv python3-pip && PYTHON=python3 ;;
+    *)
+      # Some distributions' python3 is older than 3.10 (RHEL 9 and Amazon
+      # Linux 2023: 3.9; RHEL 8 and openSUSE Leap 15: 3.6): then 3.11 beside it.
+      case "$PKG" in
+        pacman) pkg_install python python-pip ;;
+        zypper) pkg_install python3 python3-pip; find_python || pkg_install python311 python311-pip ;;
+        *) pkg_install python3 python3-pip; find_python || pkg_install python3.11 python3.11-pip ;;
+      esac
+      if find_python; then ok "$PYTHON ($("$PYTHON" --version 2>&1))"
+      else warn "still no Python 3.10 or later with venv: install one yourself, then run this script again"
+      fi ;;
+  esac
 fi
 
 say "AWS CLI v2"
@@ -191,7 +265,7 @@ elif need "AWS CLI v2"; then
     brew_install awscli
   else
     # AWS's own installer, for this user: no root needed. https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html
-    have unzip || apt_install unzip
+    have unzip || pkg_install unzip
     tmp="$(mktemp -d)"
     if curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o "$tmp/awscliv2.zip" \
         && unzip -q "$tmp/awscliv2.zip" -d "$tmp"; then
@@ -218,6 +292,27 @@ elif have docker; then
        fi ;;
   esac
   MISSING+=("a running container engine")
+elif [ "$PKG" = dnf ] || [ "$PKG" = yum ] || [ "$PKG" = pacman ] || [ "$PKG" = zypper ]; then
+  # Printed, not installed: an engine is a repository, a service and a group
+  # on these distributions, which this script does not test.
+  case "$PKG:$OS_ID" in
+    *:fedora) engine=("sudo dnf install moby-engine docker-buildx   # (not tested) or docker-ce: https://docs.docker.com/engine/install/fedora/") ;;
+    *:amzn) engine=("sudo dnf install docker   # (not tested)") ;;
+    dnf:*|yum:*)
+      repo=centos; [ "$OS_ID" = rhel ] && repo=rhel
+      if [ "$PKG" = dnf ]; then add_repo="sudo dnf install -y dnf-plugins-core && sudo dnf config-manager --add-repo"
+      else add_repo="sudo yum install -y yum-utils && sudo yum-config-manager --add-repo"
+      fi
+      engine=("$add_repo https://download.docker.com/linux/$repo/docker-ce.repo   # (not tested) https://docs.docker.com/engine/install/$repo/"
+              "sudo $PKG install docker-ce docker-ce-cli containerd.io docker-buildx-plugin   # (not tested)") ;;
+    pacman:*) engine=("sudo pacman -S --needed docker docker-buildx   # (not tested)") ;;
+    zypper:*) engine=("sudo zypper install docker docker-buildx   # (not tested)") ;;
+  esac
+  if [ "$PLATFORM" = wsl ] && ! grep -qs '^systemd=true' /etc/wsl.conf; then
+    engine+=("printf '[boot]\\nsystemd=true\\n' | sudo tee -a /etc/wsl.conf   # WSL without systemd: then, in PowerShell, wsl --shutdown")
+  fi
+  manual "a container engine (Docker Engine)" "${engine[@]}" \
+    "sudo systemctl enable --now docker && sudo usermod -aG docker $USER   # (not tested) then open a new terminal (WSL: wsl --shutdown first)"
 elif need "a container engine (macOS: colima and the Docker CLI; Linux and WSL: Docker Engine)"; then
   if [ "$PLATFORM" = macos ]; then
     brew_install colima docker docker-buildx && colima start --vm-type vz --mount-type virtiofs
@@ -240,17 +335,59 @@ if [ "$ATTACH" = ssh ]; then
   say "Node.js (the Dev Containers CLI, which starts the container for an editor attached over SSH)"
   if have npx; then ok "node $(node --version 2>/dev/null)"
   elif need "Node.js"; then
-    if [ "$PLATFORM" = macos ]; then brew_install node; else apt_install nodejs npm; fi
+    # The Dev Containers CLI asks for Node.js 20 or later: Amazon Linux 2023's
+    # default is 18, RHEL 8 and 9's 10 and 16, with 22 in a module stream.
+    case "$PKG:$OS_ID" in
+      brew:*) brew_install node ;;
+      dnf:amzn) pkg_install nodejs22 nodejs22-npm ;;
+      dnf:fedora) pkg_install nodejs npm ;;
+      dnf:*)
+        if dnf -q module list nodejs 2>/dev/null | grep -q '^nodejs  *22 '; then
+          as_root dnf module enable -y -q nodejs:22
+        fi
+        pkg_install nodejs npm ;;
+      *) pkg_install nodejs npm ;;
+    esac
   fi
   say "OpenSSH client (ssh-keygen: Cactus's own key for the session's SSH host)"
   if have ssh-keygen; then ok "ssh-keygen"
   elif need "the OpenSSH client"; then
-    if [ "$PLATFORM" = macos ]; then brew_install openssh; else apt_install openssh-client; fi
+    case "$PKG" in
+      brew) brew_install openssh ;;
+      apt) apt_install openssh-client ;;
+      pacman) pkg_install openssh ;;
+      *) pkg_install openssh-clients ;;
+    esac
   fi
 fi
 
+# VS Code from the AUR on Arch: Arch's own code package is Code - OSS, whose
+# extension gallery (Open VSX) has no Remote - SSH or Dev Containers.
+AUR_CODE=("sudo pacman -S --needed base-devel git   # (not tested) VS Code from the AUR, not Arch's code package (Code - OSS, without Microsoft's extensions)"
+          "git clone https://aur.archlinux.org/visual-studio-code-bin.git && cd visual-studio-code-bin && makepkg -si   # (not tested)")
 say "$EDITOR_NAME"
-if host_editor "$EDITOR_CMD" >/dev/null; then ok "$(host_editor "$EDITOR_CMD")"
+if host_editor "$EDITOR_CMD" >/dev/null; then
+  ok "$(host_editor "$EDITOR_CMD")"
+  if [ "$PKG" = pacman ] && [ "$IDE" = vscode ] \
+      && [ "$(pacman -Qqo "$(host_editor code)" 2>/dev/null)" = code ]; then
+    warn "this is Code - OSS (Arch's code package): $EDITOR_EXT is not in its extension gallery"
+    MANUAL+=("sudo pacman -R code   # (not tested) Code - OSS out, VS Code from the AUR in:" "${AUR_CODE[@]}")
+  fi
+elif [ "$PLATFORM" = linux ] && [ "$IDE" = vscode ] \
+    && { [ "$PKG" = dnf ] || [ "$PKG" = yum ] || [ "$PKG" = pacman ] || [ "$PKG" = zypper ]; }; then
+  # Microsoft's rpm repository, as https://code.visualstudio.com/docs/setup/linux describes.
+  vscode_repo="printf '[code]\\nname=Visual Studio Code\\nbaseurl=https://packages.microsoft.com/yumrepos/vscode\\nenabled=1\\nautorefresh=1\\ntype=rpm-md\\ngpgcheck=1\\ngpgkey=https://packages.microsoft.com/keys/microsoft.asc\\n' | sudo tee"
+  case "$PKG" in
+    dnf|yum) manual "$EDITOR_NAME" \
+      "sudo rpm --import https://packages.microsoft.com/keys/microsoft.asc   # (not tested) VS Code from Microsoft's repository" \
+      "$vscode_repo /etc/yum.repos.d/vscode.repo" \
+      "sudo $PKG install code" ;;
+    zypper) manual "$EDITOR_NAME" \
+      "sudo rpm --import https://packages.microsoft.com/keys/microsoft.asc   # (not tested) VS Code from Microsoft's repository" \
+      "$vscode_repo /etc/zypp/repos.d/vscode.repo" \
+      "sudo zypper refresh && sudo zypper install code" ;;
+    pacman) manual "$EDITOR_NAME" "${AUR_CODE[@]}" ;;
+  esac
 elif need "$EDITOR_NAME"; then
   case "$PLATFORM" in
     macos) brew_install --cask "$BREW_CASK" ;;

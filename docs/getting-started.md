@@ -9,7 +9,7 @@ git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus
 ./install.sh                     # --ide cursor or --ide kiro; --check only lists what is missing; --yes asks nothing
 ```
 
-It installs what is missing once you agree (on WSL, the editor on Windows with `winget`), then Cactus, with `cactus` and `cactus-ui` on your `PATH`; what it cannot do is printed at the end. Safe to run again. On Windows, run it in WSL, not PowerShell. Other distributions: [by hand](#installing-by-hand).
+It installs what is missing once you agree (on WSL, the editor on Windows with `winget`), then Cactus, with `cactus` and `cactus-ui` on your `PATH`; what it cannot do is printed at the end. Safe to run again. On Windows, run it in WSL, not PowerShell. On Fedora, RHEL, Arch and openSUSE (not tested) it installs the command-line tools, the AWS CLI and Cactus, and prints the commands for Docker and VS Code for you to run ([Linux](platforms.md#linux)); on other distributions it only checks: install [by hand](#installing-by-hand).
 
 Then add `"window.restoreWindows": "none"` to your editor's **user** settings, so it does not reopen finished sessions ([Platforms](platforms.md)).
 
