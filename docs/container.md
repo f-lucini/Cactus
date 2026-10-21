@@ -86,7 +86,7 @@ It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI any
 
 ## Security
 
-- **Hardened**: capabilities dropped but the few the start needs, no new privileges, no `sudo`, Docker socket, gpg-agent or display; `.devcontainer/` is read-only.
+- **Hardened**: capabilities dropped but the few the start needs, no new privileges, no `sudo`, Docker socket, gpg-agent or display; its configuration is out of its reach (over SSH it stays under `~/.cactus`, and the workspace gets no `.devcontainer/`; with Dev Containers, `.devcontainer/` is read-only).
 - **What you add runs with the session's access**, and extensions can ask your editor for your accounts ([Git security](git.md#security)).
 - **The lock is the agents' own policy**: each enforces it in its managed settings, read-only in the container; what an agent does not check (Kiro's workspace MCP file, Cursor's servers) is listed above.
 - **`allowed_tools` covers hooked calls only**: the editor's own AI has weaker hooks ([The editor's own AI](agents-and-editors.md#the-editors-own-ai)).

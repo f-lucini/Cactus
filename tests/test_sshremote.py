@@ -185,6 +185,11 @@ class TestContainer:
             {"outcome": "success", "containerId": "abc123", "remoteUser": "vscode"}) + "\n")
         assert sshremote.start_container(tmp_path) == "abc123"
         assert calls[0] == ["/usr/bin/devcontainer", "up", "--workspace-folder", str(tmp_path)]
+        # An SSH session's devcontainer.json is on the host, outside the workspace.
+        config = tmp_path / "session" / "devcontainer.json"
+        sshremote.start_container(tmp_path / "ws", config)
+        assert calls[1] == ["/usr/bin/devcontainer", "up", "--workspace-folder", str(tmp_path / "ws"),
+                            "--config", str(config)]
 
     def test_devcontainer_up_failure(self, monkeypatch, tmp_path):
         self.run_returning(monkeypatch, json.dumps({"outcome": "error", "message": "image not found"}), 1)

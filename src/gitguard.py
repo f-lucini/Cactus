@@ -104,7 +104,9 @@ MAX_SHALLOW_ENTRIES = 4096
 # obeys when the folder is opened there, outside the container, with what that
 # is. Anywhere in the workspace, since a subfolder can be opened on its own.
 # The container can write all of them; the workspace's own `.devcontainer` is
-# the exception (mounted read-only, and written by the tool at start).
+# the exception when the editor attaches with Dev Containers (mounted
+# read-only, and written by the tool at start: own_devcontainer). Over SSH the
+# tool writes none there, so one in the workspace is reviewed like the rest.
 HOST_TOOL_FILES = {
     ".claude": "Claude Code's project settings, hooks, commands and agents",
     ".mcp.json": "MCP servers Claude Code starts",
@@ -149,7 +151,7 @@ def find_git_dirs(workspace_path: Path) -> list[Path]:
     return _scan(workspace_path)[0]
 
 
-def _scan(workspace_path: Path) -> tuple[list[Path], list[Path]]:
+def _scan(workspace_path: Path, own_devcontainer: bool = True) -> tuple[list[Path], list[Path]]:
     """One walk of the workspace: its git directories, and the HOST_TOOL_FILES entries in it."""
     workspace = workspace_path.resolve()
     git_dirs: list[Path] = []
@@ -171,7 +173,7 @@ def _scan(workspace_path: Path) -> tuple[list[Path], list[Path]]:
 
     for root, dirs, files in _walk(workspace):
         for name in sorted(HOST_TOOL_FILES.keys() & (set(dirs) | set(files))):
-            if root == workspace and name == ".devcontainer":
+            if own_devcontainer and root == workspace and name == ".devcontainer":
                 continue
             tool_entries.append(root / name)
         add_git_dir(root / ".git")
@@ -216,12 +218,13 @@ def _shallow_entries(directory: Path) -> list[Path]:
     return found
 
 
-def snapshot_state(workspace_path: Path, agent_homes: Sequence[tuple[Path, Agent]] = ()) -> set[str]:
+def snapshot_state(workspace_path: Path, agent_homes: Sequence[tuple[Path, Agent]] = (),
+                   own_devcontainer: bool = True) -> set[str]:
     """Everything this module audits: the workspace's (snapshot_git_state) and the agents' homes'."""
-    return snapshot_git_state(workspace_path) | snapshot_agent_homes(agent_homes)
+    return snapshot_git_state(workspace_path, own_devcontainer) | snapshot_agent_homes(agent_homes)
 
 
-def snapshot_git_state(workspace_path: Path) -> set[str]:
+def snapshot_git_state(workspace_path: Path, own_devcontainer: bool = True) -> set[str]:
     """
     Describe the executable-on-host parts of the workspace: every repo's git
     state, and the files agents and editors run (HOST_TOOL_FILES).
@@ -256,7 +259,7 @@ def snapshot_git_state(workspace_path: Path) -> set[str]:
     """
     state: set[str] = set()
     workspace = workspace_path.resolve()
-    git_dirs, tool_entries = _scan(workspace_path)
+    git_dirs, tool_entries = _scan(workspace_path, own_devcontainer)
     own = workspace / ".git"
     if not own.is_symlink() and own.is_dir():
         # .git is a mount point in the container, which cannot be renamed (devcontainer.py); should it still

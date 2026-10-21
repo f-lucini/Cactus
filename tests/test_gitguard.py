@@ -467,6 +467,15 @@ class TestFilesAgentsAndEditorsRun:
         assert not [t for t in findings if t.startswith(f"tool:{tmp_path / '.devcontainer'}")]
         assert "initializeCommand runs on your machine" in describe_findings(findings)[0]
 
+    def test_over_ssh_the_workspaces_devcontainer_is_reported_too(self, tmp_path):
+        """No .devcontainer of the tool's there (its devcontainer.json is on the host): one the container writes runs on the host."""
+        before = snapshot_git_state(tmp_path, own_devcontainer=False)
+        (tmp_path / ".devcontainer").mkdir()
+        (tmp_path / ".devcontainer" / "devcontainer.json").write_text('{"initializeCommand": "x"}')
+
+        findings = snapshot_git_state(tmp_path, own_devcontainer=False) - before
+        assert [t for t in findings if t.startswith(f"tool:{tmp_path / '.devcontainer' / 'devcontainer.json'}#")]
+
     def test_a_symlink_is_reported_never_followed(self, tmp_path):
         secret = tmp_path.parent / f"{tmp_path.name}-secret"
         secret.write_text("host file")

@@ -98,7 +98,7 @@ Start sessions again with Cactus (`cactus start`, **Start again**), not from the
 - **macOS**: untick **Reopen windows when logging back in**; run `colima start` before the next session.
 - **Linux**: only if you set up desktop session saving.
 
-**"Reopen in Container": do not accept.** The workspace keeps its last `.devcontainer/devcontainer.json`, so opened outside a session it offers a container with no credentials, rules or journal. To silence it (sessions are unaffected): VS Code, **Don't Show Again…** (**Current Folder** or **Any Folder**); Cursor, `"dev.containers.showReopenInContainerPrompt": false`; Kiro does not ask.
+**"Reopen in Container": do not accept.** With Dev Containers (`attach: dev-container`) the workspace keeps its last `.devcontainer/devcontainer.json`, so opened outside a session it offers a container with no credentials, rules or journal. To silence it (sessions are unaffected): VS Code, **Don't Show Again…** (**Current Folder** or **Any Folder**); Cursor, `"dev.containers.showReopenInContainerPrompt": false`; Kiro does not ask.
 
 A window that reopened anyway leaves a container in the *Created* state (the next session there removes it too):
 

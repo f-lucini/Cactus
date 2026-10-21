@@ -280,7 +280,7 @@ class TestSession:
             aws_config = (session.aws_dir / "config").read_text()
             assert "[profile claude]" in aws_config and "[profile default]" not in aws_config
             assert json.loads((session.aws_dir / "claude.json").read_text())["AccessKeyId"] == "ASIACLAUDE0000001"
-            devcontainer = json.loads((workspace / ".devcontainer" / "devcontainer.json").read_text())
+            devcontainer = json.loads(session._devcontainer_file().read_text())
             assert any(m.endswith(f"target={AWS_MOUNT},type=bind,readonly") for m in devcontainer["mounts"])
             assert not any("/run/cactus/requests" in m for m in devcontainer["mounts"])  # nothing to ask for
             assert session._rotator is not None  # the agent's credentials are renewed

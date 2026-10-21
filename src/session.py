@@ -45,6 +45,7 @@ from .devcontainer import (
     STOP_MARKER,
     PERM_COMMAND,
     RECORD_COMMAND_NAME,
+    devcontainer_file,
     devcontainer_image,
     ensure_devcontainer_image,
     ensure_network,
@@ -772,7 +773,8 @@ class Session:
         # Snapshot of everything that runs outside the container (git on the
         # host, agents and editors opened on the folder there, the next
         # session's agent home), diffed at stop.
-        self._git_state_at_start = snapshot_state(Path(self.workspace_path), self.agent_homes())
+        self._git_state_at_start = snapshot_state(Path(self.workspace_path), self.agent_homes(),
+                                                  own_devcontainer=self.editor.attach != ATTACH_SSH)
 
         self.metadata = SessionMetadata(
             session_id=self.session_id,
@@ -1049,8 +1051,14 @@ class Session:
             lock_installs=self.config.lock_installs,
             image=self._image,
         )
-        print("Wrote .devcontainer/devcontainer.json" + (f" (read-only: {', '.join(protected)})" if protected else ""))
+        written = self._devcontainer_file()
+        where = written if self.editor.attach == ATTACH_SSH else ".devcontainer/devcontainer.json"
+        print(f"Wrote {where}" + (f" (read-only: {', '.join(protected)})" if protected else ""))
         self._start_journal()
+
+    def _devcontainer_file(self) -> Path:
+        """The session's devcontainer.json: the workspace's with Dev Containers, on the host only over SSH."""
+        return devcontainer_file(Path(self.folder), self.session_id, self.editor, self.layout.base)
 
     def _mark_active(self) -> None:
         atomic_write(
@@ -1189,7 +1197,7 @@ class Session:
                   f"({editor.remote_extension_name}), which it needs to attach: "
                   f"{install_extension_command(editor)}")
         try:
-            container = sshremote.start_container(Path(self.folder))
+            container = sshremote.start_container(Path(self.folder), self._devcontainer_file())
             if self.launch_ide or editor_version(editor)[1]:
                 print(sshremote.prepare_editor_server(container, editor,
                                                       session_extensions(self.agents, editor, self.config.extensions),
@@ -1218,8 +1226,7 @@ class Session:
         one) from the user's own settings only, so what holds is the locked
         folder (sshremote.lock_extensions), not this.
         """
-        generated = json.loads((Path(self.folder) / ".devcontainer" / "devcontainer.json")
-                               .read_text(encoding="utf-8"))
+        generated = json.loads(self._devcontainer_file().read_text(encoding="utf-8"))
         return {**generated["customizations"]["vscode"]["settings"],
                 "remote.portsAttributes": generated.get("portsAttributes", {}),
                 "remote.autoForwardPorts": False,
@@ -2969,14 +2976,14 @@ class Session:
     def _report_git_findings(self) -> None:
         try:
             self.metadata.git_findings = review_git_state(self.workspace_path, self._git_state_at_start,
-                                                          self.agent_homes())
+                                                          self.agent_homes(), self.editor.attach != ATTACH_SSH)
         except Exception as e:  # the workspace was written by the container: the stop must still remove it
             print(f"\nWarning: the git review failed ({e}); check this workspace's .git and the agent and editor "
                   f"files in it before running git, an agent or an editor here on your host.")
 
 
 def review_git_state(workspace_path: str, state_at_start: set[str] | list[str],
-                     agent_homes: Sequence[tuple[Path, Agent]] = ()) -> list[str]:
+                     agent_homes: Sequence[tuple[Path, Agent]] = (), own_devcontainer: bool = True) -> list[str]:
     """
     Diff what runs outside the container against the session start (gitguard.py),
     print what is new and return it.
@@ -2985,9 +2992,11 @@ def review_git_state(workspace_path: str, state_at_start: set[str] | list[str],
     looks the same as a malicious one, and a task may well call for a
     `.vscode/tasks.json`. The user gets the list and decides. Shared by the
     normal stop and by `cactus stop` after a crashed session, whose container
-    wrote to the workspace just the same.
+    wrote to the workspace just the same. `own_devcontainer`: the workspace's
+    `.devcontainer` is cactus's, written at start and read-only inside (Dev
+    Containers); over SSH it is reviewed like any other.
     """
-    findings = introduced(snapshot_state(Path(workspace_path), agent_homes), state_at_start)
+    findings = introduced(snapshot_state(Path(workspace_path), agent_homes, own_devcontainer), state_at_start)
     if findings:
         print("\n" + "=" * 60)
         print("GIT REVIEW: this session added or changed files that run")
@@ -3122,7 +3131,8 @@ def stop_workspace(workspace_path: str, layout: Optional[Layout] = None, timeout
             # clean-up.
             try:
                 homes = [(layout.agent_data_dir(ws_hash, agent), agent) for agent in session_agents(metadata)]
-                metadata.git_findings = review_git_state(workspace_path, metadata.git_state_at_start, homes)
+                metadata.git_findings = review_git_state(workspace_path, metadata.git_state_at_start, homes,
+                                                         metadata.attach != ATTACH_SSH)
             except Exception as e:
                 print(f"Warning: the git review failed ({e}); check this workspace's .git before running git here.")
             metadata.end_time = _now()

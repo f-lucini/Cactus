@@ -8,8 +8,10 @@ Cursor, with trusted, maintained pieces, and without its bridges to the host
 
 1. The container is started by cactus with the Dev Containers CLI
    (`devcontainer up`, Microsoft's MIT reference implementation of the spec,
-   the same code the extensions run), from the same devcontainer.json. The
-   container is named after its SSH host, `cactus-<workspace hash>`.
+   the same code the extensions run), from the same devcontainer.json, kept
+   in the session's directory on the host: the workspace gets no
+   `.devcontainer`. The container is named after its SSH host,
+   `cactus-<workspace hash>`.
 2. The editor attaches with its SSH extension: Microsoft's Remote - SSH (VS
    Code), Cursor's own Remote - SSH, Open Remote - SSH (jeanp413.open-remote-ssh,
    MIT, on Open VSX; 0.4.0 or later, earlier releases lack a security fix)
@@ -378,13 +380,19 @@ def devcontainer_cli() -> list[str]:
                          "npm install -g @devcontainers/cli")
 
 
-def start_container(workspace: Path) -> str:
+def start_container(workspace: Path, config: Optional[Path] = None) -> str:
     """
     `devcontainer up` on the workspace's generated devcontainer.json, as the
     Dev Containers extension would. Returns the container id.
+
+    `config`: the file's place when it is not the workspace's
+    `.devcontainer/` (an SSH session's, in its directory on the host:
+    devcontainer.devcontainer_file). The workspace folder is still given, for
+    the variables and the labels it sets.
     """
-    command = [*devcontainer_cli(), "up", "--workspace-folder", str(workspace)]
-    print(f"Starting the container with the Dev Containers CLI ({' '.join(command[:-2])})...")
+    command = [*devcontainer_cli(), "up", "--workspace-folder", str(workspace),
+               *(["--config", str(config)] if config else [])]
+    print(f"Starting the container with the Dev Containers CLI ({' '.join(devcontainer_cli())} up)...")
     try:
         result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 timeout=UP_TIMEOUT)

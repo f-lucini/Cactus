@@ -261,8 +261,10 @@ def generate_devcontainer_json(
         # carry the IDE websocket auth token), MCP config, agents and hooks. The
         # login inside it is kept in step with the shared copy by the host.
         mounts.append(f"source={base}/workspaces/{ws_hash}/{agent.data_dir},target={agent.home},type=bind")
-    # The container must not edit its own confinement.
-    mounts.append(f"source={workspace_source}/.devcontainer,target={in_container}/.devcontainer,type=bind,readonly")
+    if editor.attach != ATTACH_SSH:
+        # The container must not edit its own confinement. Over SSH the file is on the host only
+        # (devcontainer_file), and a mount point here would make Docker create the folder in the workspace.
+        mounts.append(f"source={workspace_source}/.devcontainer,target={in_container}/.devcontainer,type=bind,readonly")
     for agent in agents:
         # Managed instructions (ask_access) and settings: the journal's hooks,
         # Bedrock, and for Codex its sandbox mode.
@@ -430,6 +432,22 @@ def ensure_mount_sources(session_dir: Path) -> None:
         pass
 
 
+def devcontainer_file(workspace_path: Path, session_id: str, editor: Editor = VSCODE,
+                      cactus_home: Optional[Path] = None) -> Path:
+    """
+    Where the session's devcontainer.json goes. With Dev Containers, in the
+    workspace's `.devcontainer/`, where the editor's extension looks for it.
+    An editor that attaches over SSH never reads it: cactus starts the
+    container itself (sshremote.start_container, `--config`), so the file
+    stays in the session's directory on the host and the workspace gets no
+    `.devcontainer` at all.
+    """
+    if editor.attach == ATTACH_SSH:
+        base = cactus_home or Path.home() / BASE_DIR_NAME
+        return base / "sessions" / session_id / "devcontainer" / "devcontainer.json"
+    return workspace_path / ".devcontainer" / "devcontainer.json"
+
+
 def write_devcontainer_json(
     workspace_path: Path,
     ws_hash: str,
@@ -450,7 +468,7 @@ def write_devcontainer_json(
     image: Optional[str] = None,
 ) -> list[str]:
     """
-    Write .devcontainer/devcontainer.json into the workspace.
+    Write the session's devcontainer.json where devcontainer_file says.
 
     Refuses to write through symlinks: the previous session had write access to
     the workspace, and following a `.devcontainer` symlink would turn that into
@@ -459,19 +477,17 @@ def write_devcontainer_json(
     Returns:
         The git paths that were mounted read-only, for reporting.
     """
-    devcontainer_dir = workspace_path / ".devcontainer"
-    devcontainer_file = devcontainer_dir / "devcontainer.json"
-
-    for path in (devcontainer_dir, devcontainer_file):
+    target = devcontainer_file(workspace_path, session_id, editor, cactus_home)
+    for path in (target.parent, target):
         if path.is_symlink():
             raise WorkspaceSafetyError(f"{path} is a symlink. Refusing to write through it - remove it and re-run.")
 
-    devcontainer_dir.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     config = generate_devcontainer_json(
         workspace_path, ws_hash, session_id, network, ask_access, agent_cli, extensions, tools,
         aws_credentials, bedrock, proxy_env, cactus_home, agents, editor, record, lock_installs, image,
     )
-    devcontainer_file.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    target.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
     return [f".git/{p}" for p in ("hooks", "config") if any(f"/.git/{p}," in m for m in config["mounts"])]
 

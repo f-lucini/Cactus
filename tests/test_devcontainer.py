@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from cactus import devcontainer
+from cactus.launcher import VSCODE, attached
 from cactus.devcontainer import (
     CLAUDE_HOME,
     CONTEXT_MOUNT,
@@ -30,7 +31,9 @@ def generate_devcontainer_json(workspace, ws_hash="hash123", network=None, sessi
 
 
 def write_devcontainer_json(workspace, ws_hash="hash123", network=None, session_id="cactus-s1"):
-    return devcontainer.write_devcontainer_json(workspace, ws_hash, session_id, network)
+    """With Dev Containers: the file in the workspace, where the editor looks for it."""
+    return devcontainer.write_devcontainer_json(workspace, ws_hash, session_id, network,
+                                                editor=attached(VSCODE, "dev-container"))
 
 
 def mount_for(config: dict, target: str) -> str:
@@ -124,8 +127,10 @@ class TestGenerate:
         assert "readonly" not in requests and "/sessions/cactus-s1/requests," in requests
 
     def test_devcontainer_dir_is_read_only(self, tmp_path):
-        config = generate_devcontainer_json(tmp_path, "h")
+        config = generate_devcontainer_json(tmp_path, "h", editor=attached(VSCODE, "dev-container"))
         assert "readonly" in mount_for(config, "/workspaces/${localWorkspaceFolderBasename}/.devcontainer")
+        # Over SSH there is none in the workspace to protect (devcontainer_file).
+        assert not any(".devcontainer" in m for m in generate_devcontainer_json(tmp_path, "h")["mounts"])
 
     def test_git_mounts_only_when_present(self, tmp_path):
         assert not any(".git/" in m for m in generate_devcontainer_json(tmp_path, "h")["mounts"])
@@ -267,6 +272,19 @@ class TestWrite:
         (workspace / ".devcontainer").symlink_to(tmp_path / "elsewhere")
         with pytest.raises(WorkspaceSafetyError):
             write_devcontainer_json(workspace, "h")
+
+    def test_over_ssh_the_workspace_gets_no_devcontainer(self, tmp_path):
+        """cactus starts the container itself with `--config`: the file stays in the session's directory."""
+        workspace, home = tmp_path / "ws", tmp_path / ".cactus"
+        workspace.mkdir()
+        devcontainer.write_devcontainer_json(workspace, "h", "cactus-s1", "net", cactus_home=home, editor=VSCODE)
+        written = devcontainer.devcontainer_file(workspace, "cactus-s1", VSCODE, home)
+        assert written == home / "sessions" / "cactus-s1" / "devcontainer" / "devcontainer.json"
+        data = json.loads(written.read_text())
+        assert not (workspace / ".devcontainer").exists()
+        # No mount point in the workspace either: Docker would create the folder there.
+        assert not any(".devcontainer" in m for m in data["mounts"])
+        assert "--name=cactus-h" in data["runArgs"]
 
     def test_refuses_symlinked_devcontainer_file(self, tmp_path):
         (tmp_path / "target.json").write_text("{}")
