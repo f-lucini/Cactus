@@ -19,6 +19,7 @@ from cactus.credentials import (
     delete_credential_files,
     write_aws_config,
     write_credential_file,
+    write_in_place,
 )
 
 from .conftest import assume_role_response
@@ -82,6 +83,26 @@ class TestAtomicWrite:
         with pytest.raises(OSError):
             atomic_write(tmp_path / "f", "x", 0o600)
         assert list(tmp_path.iterdir()) == []
+
+
+class TestWriteInPlace:
+    """A file the container gets as a mount of its own (the editor's AI's rules): same inode, new content."""
+
+    def test_keeps_the_inode_and_cuts_to_length(self, tmp_path):
+        target = tmp_path / "f"
+        write_in_place(target, "a longer first version", 0o600)
+        inode = target.stat().st_ino
+        write_in_place(target, "short", 0o600)
+        assert target.read_text() == "short" and target.stat().st_ino == inode
+        assert target.stat().st_mode & 0o777 == 0o600
+
+    def test_follows_no_symlink(self, tmp_path):
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.write_text("untouched")
+        (tmp_path / "f").symlink_to(elsewhere)
+        with pytest.raises(OSError):
+            write_in_place(tmp_path / "f", "x", 0o600)
+        assert elsewhere.read_text() == "untouched"
 
 
 class TestCredentialFiles:

@@ -98,13 +98,7 @@ Each agent has its own extension, home, login and managed configuration; the rep
 
 ## The editor's own AI
 
-With Cursor or Kiro, a session installs **no agent** (and no Live Preview) unless you choose one. `agent: none` with VS Code installs no agent either; Live Preview stays. A chosen agent works next to the editor's AI, recorded separately. The editor's AI gets the session's rules and the journal's hooks in read-only files:
-
-| | Kiro | Cursor |
-|---|---|---|
-| Rules (`ask_access`, `cactus-perm`) | Global steering, `~/.kiro/steering/cactus.md`, always included | Its `sessionStart` hook's additional context |
-| Journal hooks | `~/.kiro/hooks/cactus.json` (`UserPromptSubmit`, `PreToolUse`) | `/etc/cursor/hooks.json` (`beforeSubmitPrompt`, `preToolUse`) |
-| Status | Checked in the end-to-end suite | Not yet checked in the Cursor window |
+With Cursor or Kiro, a session installs **no agent** (and no Live Preview) unless you choose one. `agent: none` with VS Code installs no agent either; Live Preview stays. A chosen agent works next to the editor's AI, recorded separately. The editor's AI gets the session's rules, `cactus-perm` and the journal's hooks like an agent ([What each agent is told](#what-each-agent-is-told)).
 
 - **Recorded**: prompts and tool calls, not replies: the editor keeps no transcript Cactus can copy ([Chat journal](reports.md#the-chat-journal)).
 - **Weaker than an agent's settings**: user and project settings cannot remove these files, but Kiro runs hooks only in a trusted workspace and lets you switch one off. A hook that does not run records nothing; CloudTrail still has the AWS calls.
@@ -112,13 +106,19 @@ With Cursor or Kiro, a session installs **no agent** (and no Live Preview) unles
 
 ## What each agent is told
 
-The session's rules, including how to ask for more (`ask_access`), go in the vendor's organization-wide configuration, read-only, which user and project settings cannot override:
+With `ask_access` (the default), every AI in the session, an agent or the editor's own, gets the same rules: its profiles and session policies, what it must not do, how to ask for more with `cactus-perm`, the permissions granted so far and the budget. They go where each one reads its organization-wide or global configuration, in read-only files that neither the AI nor user and project settings can change. A grant rewrites them.
 
-| | Claude Code | Codex |
-|---|---|---|
-| Rules | `/etc/claude-code/CLAUDE.md` | `/etc/codex/requirements.toml` (readable copy: `/etc/codex/AGENTS.md`) |
-| Journal hooks, Bedrock | `/etc/claude-code/managed-settings.json` | `/etc/codex/requirements.toml` |
-| Defaults | | `/etc/codex/config.toml`: full access |
+| | Claude Code | Codex | Kiro's AI | Cursor's AI |
+|---|---|---|---|---|
+| Rules | `/etc/claude-code/CLAUDE.md` | `/etc/codex/requirements.toml` (readable copy: `/etc/codex/AGENTS.md`) | Global steering, `~/.kiro/steering/cactus.md`, always included | `/etc/cursor/cactus-session-start.json`, added by its `sessionStart` hook when a chat starts |
+| Journal hooks | `/etc/claude-code/managed-settings.json` | `/etc/codex/requirements.toml` | `~/.kiro/hooks/cactus.json` (`UserPromptSubmit`, `PreToolUse`) | `/etc/cursor/hooks.json` (`beforeSubmitPrompt`, `preToolUse`) |
+| Other settings | Bedrock: managed settings | `/etc/codex/config.toml`: full access; Bedrock | | |
+| Recorded | Prompts, tool calls, the transcript | Prompts, tool calls, the transcript | Prompts and tool calls, not replies | Prompts and tool calls, not replies |
+| Checked | Supported ([status](#support-status)) | End-to-end suite | Hooks: end-to-end suite. Steering and `cactus-perm` from Kiro's chat: not yet | Not yet in the Cursor window |
+
+- **`cactus-perm` is a command in the container** (`/usr/local/bin`), so any AI that runs commands there can ask: the agents, and the editor's AI, whose terminal runs in the container over the editor's connection. You answer every request the same way ([Permission requests](permission-requests.md)).
+- **Cursor reads the rules when a chat starts**: a chat opened before a grant does not see it in its rules, only in the answer to its request. Start a new chat to give it the current rules.
+- **Without AWS** (`-p none`) there are no rules to give: the agents are told the budget, the editor's AI gets the hooks only.
 
 Limiting the agent's tools and MCP servers (`allowed_tools`): [Agent tools and container](container.md#limiting-the-agents-tools). When the agent reaches its plan's usage limit: [Usage limits and the schedule](usage-limits.md).
 

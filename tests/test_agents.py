@@ -494,6 +494,36 @@ class TestEditorOwnAi:
         finally:
             session.stop()
 
+    @pytest.mark.parametrize("ide, name", [("kiro", "kiro-steering.md"), ("cursor", "cursor-session-start.json")])
+    def test_the_rules_follow_a_grant_into_the_same_file(self, monkeypatch, quiet_host, layout, workspace, tmp_path,
+                                                         ide, name):
+        """
+        The editor's AI reads one file mounted on its own, which keeps the file
+        it was given: a grant rewrites it in place, or the AI would keep the
+        rules (and the grant ids to give back) of the session's start.
+        """
+        from cactus import sshremote
+        from .test_session import REQUEST, drop_request, use_sts
+        sts, _ = stubbed_sts(assume_role_responses=2)
+        use_sts(monkeypatch, sts)
+        key = tmp_path / "key"
+        key.write_text("private")
+        key.with_suffix(".pub").write_text("ssh-ed25519 AAAA cactus\n")
+        monkeypatch.setattr(sshremote, "client_key", lambda base: key)
+        session = make_session(Config._from_dict({"ide": ide}), workspace, layout)
+        monkeypatch.setattr(session, "_start_ssh_container", lambda: None)
+        session.start()
+        try:
+            rules = layout.context_dir(session.session_id) / name
+            before = rules.stat().st_ino
+            assert "cactus-perm request" in rules.read_text() and "`100`" not in rules.read_text()
+            drop_request(session, "100", {**REQUEST, "profile": "default"})
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert "`100`" in rules.read_text() and rules.stat().st_ino == before
+            assert rules.stat().st_mode & 0o777 == 0o600
+        finally:
+            session.stop()
+
 
 def test_an_editor_that_did_not_open_is_said_where_the_user_looks(monkeypatch, quiet_host, layout, workspace):
     """The Web UI's server has no terminal anyone watches: the failure and the manual command become a notification."""

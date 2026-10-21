@@ -156,6 +156,29 @@ def atomic_write(path: Path, content: str, mode: int) -> None:
         raise
 
 
+def write_in_place(path: Path, content: str, mode: int) -> None:
+    """
+    Rewrite a file keeping its inode, for a file the container gets as a bind
+    mount of its own: such a mount keeps the inode it was given, so a file
+    replaced by a rename (atomic_write) would stay, in the container, as it
+    was at the start. Overwritten, then cut to length: a reader at that very
+    moment can see a mix, which the next read sets right. No symlink is
+    followed.
+    """
+    data = content.encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, mode)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        os.fchmod(fd, mode)
+        written = 0
+        while written < len(data):
+            written += os.pwrite(fd, data[written:], written)
+        os.ftruncate(fd, len(data))
+    finally:
+        os.close(fd)
+
+
 def write_credential_file(credentials: SessionCredentials, path: Path) -> None:
     atomic_write(path, json.dumps(credentials.to_credential_process_json(), indent=2), 0o600)
 

@@ -69,7 +69,7 @@ Each agent and editor is one short description in the code; the AWS side does no
 - **The vendor's organization-level layer**, mounted read-only, which user and project settings cannot override.
 - **The container is Codex's sandbox** because Codex's Linux sandboxes need user namespaces or Landlock, which a container without capabilities lacks.
 - **Two agents** keep separate homes, logins and transcripts; their managed files differ in name, so one read-only directory serves both.
-- **The editor's own AI** (Cursor, Kiro) gets the rules and the same `cactus-record` hooks through the editor's global layer (Kiro's global steering and hooks, Cursor's administrator hooks). Weaker: an editor may let its user switch a hook off, and Kiro runs hooks only in a trusted workspace.
+- **The editor's own AI** (Cursor, Kiro) gets the rules and the same `cactus-record` hooks through the editor's global layer (Kiro's global steering and hooks, Cursor's administrator hooks). Weaker: an editor may let its user switch a hook off, and Kiro runs hooks only in a trusted workspace. Cursor's user rules live on your machine, not in the container, so its rules come as the context its `sessionStart` hook adds when a chat starts. Each of these files is mounted on its own, which keeps the file it was given: the host rewrites them in place, never by replacing them, so a grant reaches the editor's AI too.
 
 ### Signing in once
 

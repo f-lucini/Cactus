@@ -5,7 +5,9 @@ Written into `sessions/<id>/context/`, mounted read-only as the agent's
 managed directory: `/etc/claude-code/CLAUDE.md`, the managed-policy location
 Claude Code loads before user and project instructions and that no setting can
 exclude; for Codex the same text goes into `/etc/codex/requirements.toml` as
-`additional_developer_instructions` (agents.py). It is context, not
+`additional_developer_instructions` (agents.py); for the editor's own AI,
+Kiro's global steering or the context Cursor's sessionStart hook adds
+(agents.editor_ai_files). It is context, not
 enforcement: the restrictions it describes are enforced by AWS. It comes with
 the `cactus-perm` command, so it also says how to ask for more.
 """

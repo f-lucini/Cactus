@@ -14,7 +14,7 @@ When the agent needs an AWS permission or a host the [allowlist](egress.md) refu
 
 ## What a session gets
 
-With `ask_access: true` (the default) the agent gets `cactus-perm` and [managed instructions](agents-and-editors.md#what-each-agent-is-told) it cannot override: its profiles and policies, how to ask, and the rules (report an `AccessDenied`; never work around it or look for other credentials).
+With `ask_access: true` (the default) the agent, or the editor's own AI with Cursor and Kiro, gets `cactus-perm` and [managed instructions](agents-and-editors.md#what-each-agent-is-told) it cannot override: its profiles and policies, how to ask, and the rules (report an `AccessDenied`; never work around it or look for other credentials).
 
 A request names the profile, the reason, up to 10 `Allow` statements (`Action`, `Resource`, optional `Condition`) and the expected calls:
 

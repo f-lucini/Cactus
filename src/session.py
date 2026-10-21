@@ -37,6 +37,7 @@ from .credentials import (
     sanitise_source_identity,
     write_aws_config,
     write_credential_file,
+    write_in_place,
 )
 from .devcontainer import (
     CONTAINER_BIN_DIR,
@@ -1728,9 +1729,10 @@ class Session:
                                                choice=self.config.models.get(agent.name)).items():
                 # The container user is mapped to the host user, like the credential files.
                 atomic_write(context_dir / name, content, 0o600)
-        # And the editor's own AI (Kiro's, Cursor's), with or without an agent next to it.
+        # And the editor's own AI (Kiro's, Cursor's), with or without an agent next to it:
+        # each file is a mount of its own, which a rename would leave behind.
         for name, content in editor_ai_files(self.editor.key, editor_instructions).values():
-            atomic_write(context_dir / name, content, 0o600)
+            write_in_place(context_dir / name, content, 0o600)
 
     @staticmethod
     def _journal_event(event: dict[str, Any]) -> None:
