@@ -11,8 +11,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from .conftest import (HOST_PROFILES, field, launch_tab, open_advanced, open_session_form, option_labels, pick_profile,
-                       write_config)
+from .conftest import (HOST_PROFILES, choose_chip, field, launch_tab, open_advanced, open_session_form, option_labels, pick_profile,
+                       session_chip, write_config)
 
 pytestmark = pytest.mark.ui
 
@@ -63,7 +63,7 @@ def test_finished_session_on_disk_is_listed(page, sign_in, expect, finished_sess
 
 def test_form_checks_the_workspace(session_form, server, expect, watch, tmp_path):
     page = session_form
-    workspace = page.get_by_label("Workspace directory", exact=True)
+    workspace = page.get_by_label("Workspace", exact=True)
     start = page.get_by_role("button", name="Start session")
     expect(start).to_be_disabled()
 
@@ -105,7 +105,7 @@ def test_path_picker_browses_the_host(session_form, server, expect):
     projects = server.home / "projects"
     (projects / "alpha").mkdir(parents=True)
     try:
-        browse = field(page, "Workspace directory").get_by_role("button", name="Browse…")
+        browse = field(page, "Workspace").get_by_role("button", name="Browse…")
         picker = page.get_by_role("dialog", name="Choose the workspace")
         # Escape closes it, and the keyboard is back on the button that opened it.
         browse.click()
@@ -128,7 +128,7 @@ def test_path_picker_browses_the_host(session_form, server, expect):
         picker.get_by_text("alpha", exact=True).click()
         picker.get_by_role("button", name="Select this directory").click()
         expect(picker).to_have_count(0)
-        expect(page.get_by_label("Workspace directory", exact=True)).to_have_value(str((projects / "alpha").resolve()))
+        expect(page.get_by_label("Workspace", exact=True)).to_have_value(str((projects / "alpha").resolve()))
     finally:
         shutil.rmtree(projects, ignore_errors=True)
 
@@ -162,6 +162,9 @@ def test_profile_picker_and_session_policies(session_form, expect):
     # A policy that can rewrite IAM raises the escalation guard, and says why.
     policy.select_option(label="AdministratorAccess")
     expect(page.get_by_text(re.compile(r"has a policy that can rewrite IAM")).first).to_be_visible()
+    # The panel shows the guard it raised: the AWS tab, scrolled to it.
+    expect(page.get_by_role("tab", name=re.compile(r"^AWS"))).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_role("group", name="Escalation guard (-g)", exact=True)).to_be_in_viewport()
     expect(command).to_contain_text("-p ui-dev=AdministratorAccess")
     expect(command).to_contain_text("-g medium")
     policy.select_option(label="ReadOnlyAccess (config default)")
@@ -177,7 +180,7 @@ def test_profile_picker_and_session_policies(session_form, expect):
     expect(page.get_by_text("1 selected")).to_be_visible()
     expect(command).not_to_contain_text("ui-dev")
     page.get_by_role("button", name="Clear", exact=True).click()
-    expect(page.get_by_text(re.compile(r"^Nothing selected: the profiles from the config apply"))).to_be_visible()
+    expect(page.get_by_text(re.compile(r"^None picked: the config's"))).to_be_visible()
 
 
 def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files):
@@ -190,22 +193,24 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     server.config_file.unlink(missing_ok=True)
     sign_in(page)
     open_session_form(page, expect)
-    editor = page.get_by_label("Editor (--ide)", exact=True)
-    expect(editor.locator("option")).to_have_count(len(EDITORS))
-    expect(editor.locator("option:checked")).to_have_text("VS Code (config default)")
-    assert "VS Code" not in option_labels(editor)
+    editor = session_chip(page, "Editor")
+    expect(editor).to_contain_text("VS Code")
+    editor.click()
+    listed = page.get_by_role("listbox", name="Editor").get_by_role("option")
+    expect(listed).to_have_count(len(EDITORS))
+    expect(listed.filter(has_text="VS Code")).to_contain_text("config")
+    page.keyboard.press("Escape")
     command = open_advanced(page)
-    editor.select_option(label=cursor)
+    choose_chip(page, "Editor", cursor)
     expect(command).to_contain_text("--ide cursor")
-    editor.select_option(label="VS Code (config default)")
+    choose_chip(page, "Editor", "VS Code")
     expect(command).not_to_contain_text("--ide")
     # VS Code attaches over SSH unless Dev Containers is chosen, which says what it forwards.
-    attach = page.get_by_label("Attach with (--attach)", exact=True)
-    expect(attach.locator("option:checked")).to_have_text("SSH (config default)")
-    attach.select_option(label="Dev Containers (forwards your SSH agent and credentials)")
+    expect(session_chip(page, "Attach with")).to_contain_text("SSH")
+    choose_chip(page, "Attach with", "Dev Containers")
     expect(command).to_contain_text("--attach dev-container")
     expect(page.get_by_text(re.compile(r"forwards this computer's SSH agent, git credentials and Docker credentials"))).to_be_visible()
-    attach.select_option(label="SSH (config default)")
+    choose_chip(page, "Attach with", "SSH")
     expect(command).not_to_contain_text("--attach")
     launch_tab(page, "Network")
     expect(page.get_by_label("Network (--egress)", exact=True).locator("option:checked")).to_have_text("Open (config default)")
@@ -215,9 +220,10 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
                           "policies": {"default": {"managed": ["arn:aws:iam::aws:policy/SecurityAudit"]}}})
     page.reload()
     open_session_form(page, expect)
-    expect(editor.locator("option:checked")).to_have_text(f"{cursor} (config default)")
-    labels = option_labels(editor)
-    assert "VS Code" in labels and cursor not in labels, labels
+    expect(editor).to_contain_text(cursor)
+    editor.click()
+    expect(page.get_by_role("listbox", name="Editor").get_by_role("option").filter(has_text=cursor)).to_contain_text("config")
+    page.keyboard.press("Escape")
     bar = page.get_by_placeholder(re.compile(r"host profiles"))
     bar.fill("ui-dev")
     profile_item(page, "ui-dev").locator("input").check()
@@ -429,9 +435,10 @@ def test_form_sends_what_its_command_says(session_form, server, expect, watch, t
 
     workspace = tmp_path / "ui-form-body"
     workspace.mkdir()
-    page.get_by_label("Workspace directory", exact=True).fill(str(workspace))
+    page.get_by_label("Workspace", exact=True).fill(str(workspace))
     pick_profile(page, "ui-dev")
-    page.get_by_role("checkbox", name=re.compile(r"^Codex")).check()
+    choose_chip(page, "Agents", "Codex")
+    page.keyboard.press("Escape")
     command = open_advanced(page)
 
     launch_tab(page, "AWS")
@@ -590,7 +597,7 @@ def test_git_access_sent_is_what_was_ticked(session_form, server, expect, watch,
     watch.allow(r"409.*/api/sessions")
     workspace = tmp_path / "ui-git-access"
     workspace.mkdir()
-    page.get_by_label("Workspace directory", exact=True).fill(str(workspace))
+    page.get_by_label("Workspace", exact=True).fill(str(workspace))
     page.get_by_role("checkbox", name=re.compile(r"^No AWS access")).check()
     command = open_advanced(page)
 
@@ -622,3 +629,26 @@ def test_git_access_sent_is_what_was_ticked(session_form, server, expect, watch,
     recorded = {key: grouped[key] for key in RECORDED_OPTIONS if key in grouped}
     assert setting_values(option_settings({**recorded, "settings": [*(args.settings or []), *group_settings]})) \
         == setting_values(option_settings(body)), (shown, body)
+
+
+def test_the_allowlist_points_at_the_exfiltration_guard(session_form, expect):
+    page = session_form
+    launch_tab(page, "Network")
+    page.get_by_label("Network (--egress)", exact=True).select_option("allowlist")
+    page.get_by_role("button", name=re.compile(r"^Exfiltration guard (on|off)")).click()
+    expect(page.get_by_role("tab", name=re.compile(r"^AWS"))).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_label("Exfiltration guard (-x)", exact=True)).to_be_in_viewport()
+
+
+def test_configure_shows_model_and_effort_for_the_agents_only(page, server, sign_in, expect, keep_files):
+    keep_files(server.config_file)
+    write_config(server, {"agent": ["codex"]})
+    sign_in(page, "sessions/configure")
+    # What the bar holds is not repeated here.
+    expect(page.get_by_label("ide", exact=True)).to_have_count(0)
+    expect(page.get_by_label("attach", exact=True)).to_have_count(0)
+    expect(page.get_by_label("models.codex", exact=True)).to_be_visible()
+    expect(page.get_by_label("models.claude-code", exact=True)).to_have_count(0)
+    expect(page.get_by_label("agent_cli", exact=True)).to_be_visible()  # not folded away
+    bar = page.get_by_role("group", name="Defaults of new local sessions")
+    expect(bar.get_by_role("button", name=re.compile(r"^Attach with"))).to_contain_text("SSH")

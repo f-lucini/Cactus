@@ -124,3 +124,35 @@ def test_usage_limits_section_saves_resume(page, server, sign_in, expect, keep_f
     expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
     assert yaml.safe_load(server.config_file.read_text(encoding="utf-8")) == {
         "resume": {"local": True, "message": "Go on, then run the tests."}}
+
+
+def test_a_new_local_session_is_scheduled_and_cancelled(page, server, sign_in, expect, keep_files, tmp_path):
+    keep_files(server.layout.base / "schedule.json")
+    sign_in(page, "schedule")
+    page.get_by_role("button", name="New", exact=True).click()
+    panel = page.get_by_role("dialog", name="Schedule")
+    expect(panel.get_by_role("radio", name="New local session")).to_have_attribute("aria-checked", "true")
+    workspace = tmp_path / "ui-scheduled"
+    workspace.mkdir()
+    panel.get_by_label("Workspace", exact=True).fill(str(workspace))
+    panel.get_by_role("checkbox", name=re.compile(r"^No AWS access")).check()
+    panel.get_by_label("First instruction", exact=True).fill("Run the tests")
+    panel.get_by_role("radio", name="In 3 hours").click()
+    panel.get_by_role("button", name="Schedule the session").click()
+    expect(page.get_by_role("status").filter(has_text="The session starts at")).to_be_visible()
+    job, = [j for j in json.loads((server.layout.base / "schedule.json").read_text()) if j["status"] == "scheduled"]
+    assert (job["kind"], job["where"], job["task"], job["target"]) == ("start", "local", "Run the tests", str(workspace))
+    assert job["options"]["no_aws"] is True
+    row = page.get_by_role("row").filter(has_text="New local session · ui-scheduled")
+    expect(row).to_contain_text("Run the tests")
+    row.get_by_role("button", name="Cancel").click()
+    expect(row).to_have_count(0)
+    assert json.loads((server.layout.base / "schedule.json").read_text())[-1]["status"] == "cancelled"
+
+
+def test_an_instruction_needs_a_session_to_go_to(page, server, sign_in, expect):
+    sign_in(page, "schedule")
+    page.get_by_role("button", name="New", exact=True).click()
+    panel = page.get_by_role("dialog", name="Schedule")
+    panel.get_by_role("radio", name="Instruction to a session").click()
+    expect(panel.get_by_text(re.compile(r"^No running local session"))).to_be_visible()

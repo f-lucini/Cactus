@@ -1,8 +1,8 @@
 /**
  * What each page's context bar holds: the settings of that page changed most
  * often, one place to review them. AWS profiles are not here (they are chosen
- * at each start), nor what is set once (the attach way, the remote account):
- * those are in the Configure tabs.
+ * at each start), nor what is set once (the remote account): those are in the
+ * Configure tabs, which do not repeat what a bar holds.
  *
  * A choice in a bar is not saved: the next sessions started from this window
  * get it (startOptions), as the start form's field it has (`start`) or as the
@@ -33,9 +33,14 @@ function agentsOf(config: ConfigResponse, data: Data): { agents: string[]; defau
   return { agents: none ? [] : named.length ? named : config.agents_set ? (config.agents ?? [config.agent]) : defaults, defaults };
 }
 
+/** The ways the file's editor can attach (Kiro: SSH only). */
+export const ATTACH_LABELS: Record<string, string> = { ssh: 'SSH', 'dev-container': 'Dev Containers' };
+
 export function localBar(config: ConfigResponse, data: Data): BarItem[] {
   const d = config.defaults;
   const authMode = String(getPath(data, ['auth', 'mode']) ?? (typeof data.auth === 'string' ? data.auth : config.auth.mode));
+  const ide = typeof data.ide === 'string' && data.ide ? data.ide : config.ide;
+  const ways = d.ides?.find((i) => i.value === ide)?.attaches?.map((w) => w.value) ?? ['ssh', 'dev-container'];
   return [
     {
       key: 'agent', label: 'Agents', multi: true, value: agentsOf(config, data).agents,
@@ -45,6 +50,8 @@ export function localBar(config: ConfigResponse, data: Data): BarItem[] {
     },
     withStart(pathItem('ide', 'Editor', ['ide'], config.ide, (d.ides || []).map((i) => ({ value: i.value, label: i.label }))),
       (v) => ({ ide: String(v) })),
+    withStart(pathItem('attach', 'Attach with', ['attach'], ways.includes(config.attach || 'ssh') ? config.attach || 'ssh' : ways[0],
+      ways.map((w) => ({ value: w, label: ATTACH_LABELS[w] ?? w }))), (v) => ({ attach: v as StartSessionOptions['attach'] })),
     {
       key: 'auth', label: "Agent's sign-in", value: authMode,
       options: [{ value: 'login', label: 'Its own login' }, { value: 'bedrock', label: 'Amazon Bedrock' }],
@@ -191,4 +198,32 @@ export function startOptions(config: ConfigResponse, file: Data, choices: Choice
     }
   }
   return settings.length ? { ...options, settings } : options;
+}
+
+/**
+ * A page's start panel: the form's first values (what the bars chose), and
+ * the page bar's items that reach a session as `-s` items only, which the
+ * form shows as chips of its own (its fields stand for the others).
+ */
+export function startPanel(config: ConfigResponse, file: Data, choices: Choices, where: 'local' | 'remote'):
+  { initial: Partial<StartSessionOptions>; chips: StartChips } {
+  const page = where === 'local' ? 'sessions' : 'remote';
+  const own = choices[page] ?? {};
+  const items = (where === 'local' ? localBar(config, file) : remoteBar(config)).filter((i) => !i.start);
+  const keys = new Set(items.map((i) => i.key));
+  const rest = Object.fromEntries(Object.entries(own).filter(([k]) => !keys.has(k)));
+  const picked = Object.fromEntries(Object.entries(own).filter(([k]) => keys.has(k)));
+  return { initial: startOptions(config, file, { ...choices, [page]: rest }, where), chips: { items, file, picked } };
+}
+
+/** The chips a start form shows besides its own fields, with the file they change and what the bar chose. */
+export interface StartChips {
+  items: BarItem[];
+  file: Data;
+  picked: Record<string, string | string[]>;
+}
+
+/** The `-s KEY=VALUE` items the chips' choices stand for. */
+export function chipSettings(chips: StartChips, picked: Record<string, string | string[]>): string[] {
+  return chips.items.filter((i) => i.key in picked).flatMap((i) => settingsBetween(chips.file, i.apply(chips.file, picked[i.key])));
 }

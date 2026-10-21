@@ -145,6 +145,16 @@ export const s: Record<string, React.CSSProperties> = {
     backgroundColor: colors.warningBg,
     color: colors.warning,
   },
+  // One of a few choices, side by side (where a session runs, what to schedule): radio buttons.
+  segmented: {
+    display: 'inline-flex', flexWrap: 'wrap', gap: 2, padding: 3, marginBottom: 14, borderRadius: 9,
+    backgroundColor: colors.bg, border: `1px solid ${colors.border}`,
+  },
+  segment: {
+    minHeight: 32, padding: '4px 14px', borderRadius: 7, border: '1px solid transparent', backgroundColor: 'transparent',
+    color: colors.muted, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, cursor: 'pointer',
+  },
+  segmentOn: { color: colors.text, backgroundColor: colors.surfaceRaised, border: `1px solid ${colors.borderStrong}` },
   modalOverlay: {
     position: 'fixed',
     inset: 0,
@@ -318,8 +328,9 @@ export function Modal({ title, onClose, children, width, side }: { title: string
   }, []);
 
   return (
-    <div style={{ ...s.modalOverlay, ...(side ? { justifyContent: 'flex-end', alignItems: 'stretch' } : {}) }} onClick={onClose}>
+    <div className="modal-overlay" style={{ ...s.modalOverlay, ...(side ? { justifyContent: 'flex-end', alignItems: 'stretch' } : {}) }} onClick={onClose}>
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} data-testid="modal"
+        className={side ? 'panel-in' : 'dialog-in'}
         style={{ ...s.modal, width: width ?? s.modal.width, outline: 'none', ...(side ? styles.side : {}) }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexShrink: 0 }}>
           <h3 id={titleId} style={{ ...s.h3, margin: 0 }}>{title}</h3>

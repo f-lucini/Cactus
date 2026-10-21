@@ -39,7 +39,7 @@ mcp_servers:
     env: {LOG_LEVEL: info}
 ```
 
-For one session: `-s lock_installs=true`, or *Launch options › Container* in the Web UI.
+For one session: `-s lock_installs=true`, or *Options › Container* in the Web UI.
 
 | | Blocked with the lock |
 |---|---|
@@ -76,7 +76,7 @@ tools: [jq, ripgrep, postgresql-client]
 ```
 
 - **Ids** as `code --list-extensions` lists them (Cursor: its marketplace; Kiro: Open VSX). Each package set gets its own image, built once (a few minutes).
-- **Where**: *Local › Configure*, *Launch options › Container*, or a per-project `--config`.
+- **Where**: *Local › Configure*, *Options › Container*, or a per-project `--config`.
 - **Leave out a built-in one** with `-`: `-ms-vscode.live-server`, `-aws-cli`, `-terraform` (Web UI: ✕ on its chip, ↺ to restore). The agents' extensions go with the [agents](agents-and-editors.md). git and Python always stay: git access and IAM Policy Autopilot need them.
 - **Other tools**: add them as root into `/usr/local/bin`, pinned and verifiable, to [src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile); the next session rebuilds the image.
 

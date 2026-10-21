@@ -11,10 +11,10 @@
  */
 
 import { createContext, useContext, useId, useState, type CSSProperties, type ReactNode } from 'react';
-import type { AnalysisEngine, AuthMode, EscalationLevel, GitCredential, PolicyRule, PolicySpec, RemoteTemplate, ReportLevel, SessionEscalationLevel } from '../types';
+import type { AnalysisEngine, EscalationLevel, GitCredential, PolicyRule, PolicySpec, RemoteTemplate, ReportLevel, SessionEscalationLevel } from '../types';
 import { Button, DefaultSelect, Field, colors, s } from '../ui';
 import { changedUnder, useConfig } from '../configStore';
-import { agentValue, asList, asRecord, egressWith, fileAgentList, getPath, parseList } from '../configData';
+import { asList, asRecord, egressWith, fileAgentList, getPath, parseList } from '../configData';
 import { RemoteCleanup } from './RemoteCleanup';
 import { RemoteSetup } from './RemoteSetup';
 import { InlinePolicyInput } from './PolicyJsonModal';
@@ -117,6 +117,7 @@ export const ENGINE_LABELS: Record<AnalysisEngine, string> = {
   codex: 'Codex, in the sandbox',
   bedrock: 'Amazon Nova on Bedrock',
 };
+const AI_TITLES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', kiro: "Kiro's own AI", cursor: "Cursor's own AI" };
 const BUILTIN_DENY_TITLE = 'Built in, allowlist mode only: endpoints anyone can create under amazonaws.com. The AWS APIs stay reachable.';
 
 /** The file's `escalation_guard` as a session level: a string, or the older {level, inline} mapping. */
@@ -173,10 +174,8 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
   const analysisEngine = String(getPath(data, ['analysis', 'engine'])
     ?? (getPath(data, ['analysis', 'profile']) ? 'bedrock'
       : agents.includes('claude-code') || !agents.includes('codex') ? 'claude' : 'codex'));
-  const toggleAgent = (value: string, on: boolean) => {
-    const next = on ? [...agents.filter((a) => a !== value), value] : agents.filter((a) => a !== value);
-    set(['agent'], agentValue(next, defaultAgentList));
-  };
+  // Model and effort for the agents the file gives and the editor's own AI, each once (the bar chooses them).
+  const modelAgents = d.model_agents.filter((a) => agents.includes(a) || (a === ide && ownAi));
   const egressBuiltin = builtinEgressHosts(d, agents, ide, bedrockMode,
     (getPath(data, ['egress', 'packages']) ?? config.egress.packages) !== false);
   // A built-in host taken back is still a `deny` entry, shown once: struck in egress.allow, where ↺ gives it back.
@@ -363,38 +362,6 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
       </Section>
 
       <Section id="agents">
-        <div style={GRID}>
-          <KeyField label="agent" hint={`${fileAgents.length || fileNone ? '' : `Not set: ${ownAi ? `none, ${ide}'s own AI` : 'Claude Code'}. `}The first is the primary one.`}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, paddingTop: 6 }}>
-              {(d.agents || []).map((a) => (
-                <label key={a.value} style={{ ...s.checkbox, fontSize: 13 }}>
-                  <input type="checkbox" checked={agents.includes(a.value)} onChange={(e) => toggleAgent(a.value, e.target.checked)} />
-                  {a.label}{a.experimental ? ' (experimental)' : ''}
-                </label>
-              ))}
-            </div>
-          </KeyField>
-          <KeyField label="ide">
-            {(id) => (
-              <DefaultSelect id={id} value={String(data.ide ?? '')} onChange={(v) => set(['ide'], v || undefined)} configValue={d.ide} defaultTag="default"
-                options={(d.ides || []).map((i) => ({ value: i.value, label: `${i.label}${i.experimental ? ' (experimental)' : ''}` }))} />
-            )}
-          </KeyField>
-          <KeyField label="attach" hint="Kiro attaches over SSH only.">
-            {(id) => (
-              <DefaultSelect id={id} value={String(data.attach ?? '')} onChange={(v) => set(['attach'], v || undefined)} configValue={d.attach || 'ssh'} defaultTag="default"
-                options={[{ value: 'ssh', label: 'ssh' }, { value: 'dev-container', label: 'dev-container (forwards your SSH agent and credentials)' }]} />
-            )}
-          </KeyField>
-          <KeyField label="auth.mode">
-            {(id) => (
-              <select id={id} style={s.input} value={String(getPath(data, ['auth', 'mode']) ?? (typeof data.auth === 'string' ? data.auth : config.auth.mode))}
-                onChange={(e) => set(['auth'], { ...asRecord(data.auth), mode: e.target.value })}>
-                {d.auth_modes.map((m: AuthMode) => <option key={m} value={m}>{m}</option>)}
-              </select>
-            )}
-          </KeyField>
-        </div>
         {bedrockMode && (
           <div style={GRID}>
             <KeyField label="auth.agent_profile" hint="Its temporary credentials reach the container.">
@@ -408,19 +375,30 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
             </KeyField>
           </div>
         )}
-        <div style={GRID}>
-          <KeyField label="extensions" hint="publisher.name">
-            {(id) => <BuiltInList id={id} fixed={builtinExtensions(d, agents, ide)} fixedTitle="Built in, for the agents and the editor above"
-              removable={d.removable_extensions || []} list={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
-              placeholder="e.g. ms-python.python" pattern={EXTENSION_ID} hint="publisher.name" />}
-          </KeyField>
-          <KeyField label="tools" hint="Ubuntu packages; a new set builds a new image once.">
-            {(id) => <BuiltInList id={id} fixed={d.builtin_tools} fixedTitle="Built in" removable={d.removable_tools || []}
-              list={asList(data.tools)} onChange={(v) => set(['tools'], v)}
-              placeholder="e.g. jq" pattern={PACKAGE_NAME} hint="an Ubuntu package name" />}
-          </KeyField>
-        </div>
-        <More>
+        {modelAgents.length > 0 && (
+          <Sub title="Model and effort">
+            <div style={GRID}>
+              {modelAgents.map((agent) => (
+                <Field key={agent} title={AI_TITLES[agent] ?? agent} label={`models.${agent}`}>
+                  {(id) => (
+                    <div style={{ ...s.row, gap: 6 }}>
+                      <input id={id} style={{ ...s.input, ...s.mono }} placeholder="default"
+                        value={String(getPath(data, ['models', agent, 'model']) ?? '')}
+                        onChange={(e) => set(['models', agent, 'model'], e.target.value || undefined)} />
+                      <select aria-label={`models.${agent}.effort`} style={{ ...s.input, maxWidth: 110 }}
+                        value={String(getPath(data, ['models', agent, 'effort']) ?? '')}
+                        onChange={(e) => set(['models', agent, 'effort'], e.target.value || undefined)}>
+                        <option value="">default</option>
+                        {d.effort_levels.map((level) => <option key={level} value={level}>{level}</option>)}
+                      </select>
+                    </div>
+                  )}
+                </Field>
+              ))}
+            </div>
+          </Sub>
+        )}
+        <Sub title="Container">
           <div style={GRID}>
             <KeyField label="agent_cli">
               {bool(['agent_cli'], config.agent_cli)}
@@ -429,28 +407,19 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
               {bool(['lock_installs'], config.lock_installs ?? false)}
             </KeyField>
           </div>
-        </More>
-        <More title="Model and effort, by agent">
           <div style={GRID}>
-            {d.model_agents.map((agent) => (
-              <Field key={agent} label={`models.${agent}`} hint="Empty: its own default.">
-                {(id) => (
-                  <div style={{ ...s.row, gap: 6 }}>
-                    <input id={id} style={{ ...s.input, ...s.mono }} placeholder="default"
-                      value={String(getPath(data, ['models', agent, 'model']) ?? '')}
-                      onChange={(e) => set(['models', agent, 'model'], e.target.value || undefined)} />
-                    <select aria-label={`models.${agent}.effort`} style={{ ...s.input, maxWidth: 110 }}
-                      value={String(getPath(data, ['models', agent, 'effort']) ?? '')}
-                      onChange={(e) => set(['models', agent, 'effort'], e.target.value || undefined)}>
-                      <option value="">default</option>
-                      {d.effort_levels.map((level) => <option key={level} value={level}>{level}</option>)}
-                    </select>
-                  </div>
-                )}
-              </Field>
-            ))}
+            <KeyField label="extensions" hint="publisher.name">
+              {(id) => <BuiltInList id={id} fixed={builtinExtensions(d, agents, ide)} fixedTitle="Built in, for the agents and the editor of the bar"
+                removable={d.removable_extensions || []} list={asList(data.extensions)} onChange={(v) => set(['extensions'], v)}
+                placeholder="e.g. ms-python.python" pattern={EXTENSION_ID} hint="publisher.name" />}
+            </KeyField>
+            <KeyField label="tools" hint="Ubuntu packages; a new set builds a new image once.">
+              {(id) => <BuiltInList id={id} fixed={d.builtin_tools} fixedTitle="Built in" removable={d.removable_tools || []}
+                list={asList(data.tools)} onChange={(v) => set(['tools'], v)}
+                placeholder="e.g. jq" pattern={PACKAGE_NAME} hint="an Ubuntu package name" />}
+            </KeyField>
           </div>
-        </More>
+        </Sub>
       </Section>
 
       <Section id="network">
@@ -469,6 +438,14 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
             {bool(['egress', 'analysis'], config.egress.analysis)}
           </KeyField>
         </div>
+        {egressMode === 'allowlist' && (
+          <div style={{ ...s.hint, marginTop: 0, marginBottom: 10 }}>
+            Copies inside AWS bypass the allowlist:{' '}
+            <a href="#/permissions/configure" style={{ color: colors.primary, fontWeight: 600 }}>
+              Exfiltration guard {exfiltrationOn ? 'on' : 'off'}
+            </a>
+          </div>
+        )}
         <More title={egressMode === 'allowlist' ? 'Allowlist hosts' : 'Allowlist hosts (for sessions started with allowlist)'} open={egressMode === 'allowlist'}>
           <KeyField label="egress.allow" hint="example.com or *.example.com">
             {(id) => <ListEditor id={id} fixed={egressBuiltin} fixedTitle="Built in, for the agents and the editor"

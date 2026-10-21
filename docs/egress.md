@@ -19,7 +19,7 @@ egress:
   mode: allowlist
 ```
 
-One session: `--egress allowlist|open`, or *Launch options › Network*. The agent is told what it can reach, and to report a refusal rather than work around it.
+One session: `--egress allowlist|open`, or *Options › Network*. The agent is told what it can reach, and to report a refusal rather than work around it.
 
 ## What is reachable
 

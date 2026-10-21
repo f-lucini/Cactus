@@ -6,7 +6,7 @@
     <title>Cactus</title>
     <!-- The API revision this build was made for (src/App.tsx REQUIRED_API_REVISION): a newer
          server shows a notice to rebuild the page (api/main.py). -->
-    <meta name="cactus-api-revision" content="10" />
+    <meta name="cactus-api-revision" content="11" />
     <!-- The query busts the browser's favicon cache when the icon changes -->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=7" />
     <style>
@@ -184,20 +184,31 @@
         box-shadow: 0 0 0 3px var(--c-primary-ring);
         border-color: var(--c-primary) !important;
       }
-      /* The session form's launch options: tabs on the left, along the top in a narrow window. */
-      .launch-tab:not([aria-selected='true']):hover {
+      /* The session form's option tabs, and its chips: a hover the chosen one does not need. */
+      .launch-tab:not([aria-selected='true']):hover, .segmented button[aria-checked='false']:not(:disabled):hover {
+        color: var(--c-text) !important;
+        filter: none;
+      }
+      .chip-row .chip:not([aria-expanded='true']):hover {
         background-color: var(--c-surface-raised) !important;
         filter: none;
       }
-      @media (max-width: 760px) {
-        .launch-options { flex-direction: column; }
-        .launch-tabs {
-          flex: none !important; flex-direction: row !important; overflow-x: auto;
-          border-right: none !important; border-bottom: 1px solid var(--c-border);
-        }
-        .launch-tab { width: auto !important; flex: none; }
-        .launch-tab-sub { display: none; }
-        .form-essentials { grid-template-columns: minmax(0, 1fr) !important; }
+      /* Dialogs open where they act: a side panel slides in from its edge, a dialog rises a little. */
+      .modal-overlay { animation: overlay-in 0.18s ease-out; }
+      .panel-in { animation: panel-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1); box-shadow: -18px 0 48px rgba(0, 0, 0, 0.28); }
+      .dialog-in { animation: dialog-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1); }
+      @keyframes overlay-in { from { opacity: 0; } }
+      @keyframes panel-in { from { transform: translateX(48px); opacity: 0; } }
+      @keyframes dialog-in { from { transform: translateY(8px) scale(0.985); opacity: 0; } }
+      /* A field the form scrolls to (the escalation guard it raised): a ring that fades. */
+      .attention { animation: attention 2.2s ease-out; }
+      @keyframes attention {
+        0%, 35% { box-shadow: 0 0 0 2px var(--c-warning), 0 0 0 7px var(--c-warning-bg); background-color: var(--c-warning-bg); }
+        100% { box-shadow: 0 0 0 0 transparent; background-color: transparent; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .modal-overlay, .panel-in, .dialog-in { animation: none; }
+        .attention { animation: none; box-shadow: 0 0 0 2px var(--c-warning); }
       }
       /* Settings: the groups of the sections' links. */
       .settings-group {
@@ -212,14 +223,6 @@
         gap: 10px;
       }
       @media (max-width: 700px) { .remote-grid { grid-template-columns: minmax(0, 1fr); } }
-      /* Where a new session runs: three choices side by side, stacked in a narrow window. */
-      .where-choices {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 10px;
-      }
-      @media (max-width: 760px) { .where-choices { grid-template-columns: minmax(0, 1fr); } }
-      .where-choice:hover { border-color: var(--c-border-strong) !important; }
       @media (prefers-reduced-motion: reduce) { .lift { transition: none; } }
       /* A session card and the like: lifted a little under the pointer. */
       .lift {

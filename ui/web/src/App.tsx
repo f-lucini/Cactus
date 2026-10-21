@@ -39,7 +39,7 @@ type Page = typeof PAGES[number];
 // started before an upgrade reports a lower one: the page asks for a restart
 // instead of failing on a field that server does not send. The same number is
 // in index.html, for the other way round: a server newer than this build.
-const REQUIRED_API_REVISION = 10;
+const REQUIRED_API_REVISION = 11;
 
 // The pages by what they are for: running sessions, what holds them in, what they did; then the rest.
 const NAV: { group?: string; items: { to: Page; label: string; icon: ReactNode }[] }[] = [

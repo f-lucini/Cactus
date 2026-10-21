@@ -81,3 +81,28 @@ const chip: React.CSSProperties = {
   color: colors.text, fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
 };
 const chipOn: React.CSSProperties = { borderColor: colors.primary, backgroundColor: colors.primaryBg, color: colors.primary };
+
+/**
+ * When, inside a form (a session started later, an instruction for later): a
+ * few offsets, or a date and time in this computer's zone, up to the
+ * schedule's horizon (8 days, src/schedule.py). `value` is what the server
+ * reads (+1h, or 2026-10-20T07:30); '' until a time is picked.
+ */
+export function WhenField({ value, onChange, label = 'When' }: { value: string; onChange: (at: string) => void; label?: string }) {
+  const offsets = [{ at: '+1h', label: 'In 1 hour' }, { at: '+3h', label: 'In 3 hours' }];
+  const custom = !offsets.some((o) => o.at === value);
+  const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  const now = new Date();
+  return (
+    <div role="radiogroup" aria-label={label} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+      {offsets.map((o) => (
+        <button key={o.at} type="button" role="radio" aria-checked={value === o.at} onClick={() => onChange(o.at)}
+          style={{ ...chip, ...(value === o.at ? chipOn : {}) }}>{o.label}</button>
+      ))}
+      <input type="datetime-local" aria-label="Date and time" value={custom ? value : ''}
+        min={local(now)} max={local(new Date(now.getTime() + 8 * 86_400_000))}
+        onChange={(e) => onChange(e.target.value)}
+        style={{ ...s.input, width: 'auto', minWidth: 200, padding: '5px 10px', ...(custom && value ? { borderColor: colors.primary } : {}) }} />
+    </div>
+  );
+}

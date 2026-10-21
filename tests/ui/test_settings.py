@@ -10,7 +10,7 @@ import re
 import pytest
 import yaml
 
-from .conftest import field, open_advanced, open_session_form
+from .conftest import choose_chip, field, open_advanced, open_session_form, session_chip
 
 pytestmark = pytest.mark.ui
 
@@ -233,12 +233,10 @@ def test_organization_is_created_used_and_deleted(settings, server, expect, keep
 
     page.locator("nav.app-nav").get_by_role("link", name=re.compile(r"^Local")).click()
     open_session_form(page, expect)
-    org = page.get_by_label("Configuration (--org)", exact=True)
-    expect(org).to_have_value("ui-acme")
-    expect(org.locator("option:checked")).to_have_text("ui-acme (in use)")
+    expect(session_chip(page, "Configuration")).to_contain_text("ui-acme")
     expect(open_advanced(page)).to_contain_text("--org ui-acme")
     # The main config alone, chosen in the form, is said too: without --org the CLI would take Settings' choice.
-    org.select_option(label="Main config only")
+    choose_chip(page, "Configuration", "Main config only")
     expect(open_advanced(page)).to_contain_text("--org ''")
 
     page.get_by_role("button", name="Close", exact=True).click()

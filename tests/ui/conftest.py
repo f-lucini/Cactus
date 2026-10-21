@@ -311,13 +311,27 @@ def open_session_form(page, expect) -> None:
 
 
 def open_advanced(page):
-    """The form's equivalent command, always shown at its bottom."""
-    return page.get_by_role("group", name="Equivalent command", exact=True).locator("pre")
+    """The form's equivalent command, in its fold at the bottom: opened."""
+    toggle = page.locator("summary", has_text=re.compile(r"^Command$"))
+    if toggle.locator("xpath=..").get_attribute("open") is None:
+        toggle.click()
+    return toggle.locator("xpath=..").locator("pre")
 
 
 def launch_tab(page, name: str) -> None:
-    """Show one tab of the form's launch options: AWS, Container, Network, Git, Scans and budget, More."""
-    page.get_by_role("tablist", name="Launch options").get_by_role("tab", name=re.compile(rf"^{re.escape(name)}")).click()
+    """Show one tab of the form's options: AWS, Container, Network, Git, Scans and budget, More."""
+    page.get_by_role("tablist", name="Options").get_by_role("tab", name=re.compile(rf"^{re.escape(name)}")).click()
+
+
+def session_chip(page, label: str):
+    """A chip of the form's summary line (Agents, Editor, Attach with, Configuration...): its button."""
+    return page.get_by_role("group", name="This session").get_by_role("button", name=re.compile(rf"^{re.escape(label)}"))
+
+
+def choose_chip(page, label: str, option: str) -> None:
+    """Open a chip's list and pick the option whose name starts with `option`."""
+    session_chip(page, label).click()
+    page.get_by_role("listbox", name=label).get_by_role("option", name=re.compile(rf"^\W*{re.escape(option)}")).click()
 
 
 def pick_profile(page, name: str) -> None:

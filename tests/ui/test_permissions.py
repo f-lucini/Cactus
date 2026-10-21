@@ -88,7 +88,7 @@ def test_permission_requests_answered_from_the_ui(page, aws_server, sign_in, exp
         open_session_form(page, expect)
         if server.api("GET", "/config/orgs")[1]["orgs"]:
             page.get_by_label("Configuration (--org)", exact=True).select_option(label="Main config only")
-        page.get_by_label("Workspace directory", exact=True).fill(str(workspace))
+        page.get_by_label("Workspace", exact=True).fill(str(workspace))
         pick_profile(page, profile)
         command = open_advanced(page)
         launch_tab(page, "Container")

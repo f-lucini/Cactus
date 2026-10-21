@@ -38,7 +38,7 @@ def test_session_started_and_stopped_from_the_ui(page, live_server, sign_in, exp
     session_id = ws_hash = None
     try:
         open_session_form(page, expect)
-        page.get_by_label("Workspace directory", exact=True).fill(str(workspace))
+        page.get_by_label("Workspace", exact=True).fill(str(workspace))
         page.get_by_role("checkbox", name=re.compile(r"^No AWS access")).check()
         command = open_advanced(page)
         launch_tab(page, "Container")

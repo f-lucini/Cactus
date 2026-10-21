@@ -53,26 +53,26 @@ A count on a page's link says something waits there: requests, alerts, usage lim
 
 ### Each page's settings
 
-- **The bar** under the title holds the page's most-changed settings (Local: agents and editor; Remote: template, instance, idle stop; Reports: scans, live checks and budgets…). A choice there is not saved: the next sessions started from this window get it, shown in the start panel's fields and command. **Save as default** writes the page's choices to the file (**Undo** takes it back), **Reset** drops them. Schedule's and Mobile's choices act only once saved.
-- **Configure**, the page's last tab, holds the rest of its [configuration keys](configuration.md), with plain-words labels; an empty field shows the value that applies. Changes wait for **Save**, which checks the file first, and stay while you visit other pages.
+- **The bar** under the title holds the page's most-changed settings (Local: agents, editor, how it attaches, sign-in; Remote: template, instance, idle stop; Reports: scans, live checks and budgets…). A choice there is not saved: the next sessions started from this window get it, shown in the start panel's fields and command. **Save as default** writes the page's choices to the file (**Undo** takes it back), **Reset** drops them. Schedule's and Mobile's choices act only once saved.
+- **Configure**, the page's last tab, holds the rest of its [configuration keys](configuration.md) (what the bar holds is not repeated), with plain-words labels; an empty field shows the value that applies. Local's has the model and effort of each agent the configuration picks, and of the editor's own AI. Changes wait for **Save**, which checks the file first, and stay while you visit other pages.
 - **Configuration**, at the top of the sidebar, is the file every page edits: yours or an [organization's](cli.md#settings-per-organization).
 
 The address names the page and tab (`#/remote/configure`), for bookmarks and links.
 
 ### Local and Remote
 
-**New session** and **New remote session** open `cactus start` as a panel, with its **Equivalent command** (**Copy**) next to **Start**:
+**New session** and **New remote session** open `cactus start` as a panel, with its **Command** (**Copy**) next to **Start**:
 
-- **Workspace**, **coding agents**, **editor** and how it **attaches** ([how](agents-and-editors.md#how-the-editor-attaches)). Remote: **A remote instance** (your folder goes) or **Remote, on a new folder** (nothing of yours goes), with **Template**, **Task** and **Check what is sent**.
-- **Configuration**: an organization (`--org`), or **Main config only** (`--org ''`).
-- **AWS profiles**, each with a [session policy](session-policies.md); **Role and inline policy per profile** adds roles, inline policy files, **The profile's own role** (`/n`) and **Assumed from** (`/n@SOURCE`) ([from a management profile](cli.md#from-a-management-profile)).
-- **Launch options**: every other `cactus start` option in tabs (AWS, Container, Network, Git, Scans and budget, More), for this session only: an empty field keeps the configuration's value, **Reset all** goes back. In AWS, **Each profile's own credentials** (`--direct`) is [discouraged](cli.md#the-profiles-own-credentials): a session that uses it is marked *direct*.
+- **Workspace**. Remote: **Your folder** (it goes to the instance) or **A new folder** (nothing of yours goes), with **Task** and **Check what is sent**.
+- **One line of chips** for what the bar holds, opened with the bar's choices and changeable for this session: **Configuration** (an organization, `--org`, or **Main config only**), **Agents**, **Editor**, **Attach with** ([how](agents-and-editors.md#how-the-editor-attaches)), and the page's other choices (sign-in; remote: template, instance, idle stop…). A dot marks a value that is not the configuration's.
+- **AWS profiles**, each with a [session policy](session-policies.md); **Role and inline policy per profile** adds roles, inline policy files, **The profile's own role** (`/n`) and **Assumed from** (`/n@SOURCE`) ([from a management profile](cli.md#from-a-management-profile)). A policy that can rewrite IAM raises the [escalation guard](session-policies.md#escalation-guard): the panel opens *AWS* and scrolls to it.
+- **Options**: every other `cactus start` option in tabs (AWS, Container, Network, Git, Scans and budget, More), for this session only: an empty field keeps the configuration's value, **Reset all** goes back. In AWS, **Each profile's own credentials** (`--direct`) is [discouraged](cli.md#the-profiles-own-credentials): a session that uses it is marked *direct*. In Network, the allowlist links to the [exfiltration guard](session-policies.md#exfiltration-guard), since copies inside AWS bypass it.
 
 Local lists running sessions, then each workspace's latest run. Details show access, credential expiry, [budget](budget.md) use, the agent's usage limit, the git review, and *Stop*, *Start again*, **Continue on a remote instance…**.
 
 Remote has a card per session with its state (*starting*, *running*, *stopped*, *continues 07:30*, *brought back*, *failed*) and its actions: **Stop and bring back**, **Continue…**, **Bring back**, **Apply**, **Terminate**. **Templates** edits `remote.templates`; **Configure** has the account, **Set up…** and **Clean up…**.
 
-**Schedule**: an agent at its usage limit offers **Resume at …**, **Other time…**, **Not now** (**Move…**, **Cancel resume** when set by itself); below, the continuations set for later (**Cancel**) and what the last ones did. The header says whether a cactus process runs the schedule.
+**Schedule**: an agent at its usage limit offers **Resume at …**, **Other time…**, **Not now** (**Move…**, **Cancel resume** when set by itself); **New** schedules a new local or remote session, or an instruction to a session ([Scheduling a session](usage-limits.md#scheduling-a-session)); **Upcoming** lists what is set (**Cancel**), **Recently** what the last ones did. The header says whether a cactus process runs the schedule.
 
 ### Session timeline
 

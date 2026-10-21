@@ -12,17 +12,17 @@ import { RemoteSessions } from '../components/RemoteSessions';
 import { ContextBar } from '../components/ContextBar';
 import { ConfigureTab } from '../components/ConfigSections';
 import { useConfig } from '../configStore';
-import { remoteBar, startOptions } from '../bars';
+import { remoteBar, startPanel, type StartChips } from '../bars';
 import type { StartSessionOptions } from '../types';
 
 export function RemotePage() {
   const tab = useHashTab(['sessions', 'templates', 'configure'] as const);
   const store = useConfig();
   // The start panel, opened with what the bars chose (bars.ts), computed once as it opens.
-  const [formOptions, setFormOptions] = useState<Partial<StartSessionOptions> | null>(null);
-  const showForm = formOptions !== null;
-  const setShowForm = (open: boolean) => setFormOptions(open && store.config
-    ? startOptions(store.config, store.original, store.choices, 'remote') : open ? {} : null);
+  const [panel, setPanel] = useState<{ initial: Partial<StartSessionOptions>; chips?: StartChips } | null>(null);
+  const showForm = panel !== null;
+  const setShowForm = (open: boolean) => setPanel(open && store.config
+    ? startPanel(store.config, store.original, store.choices, 'remote') : open ? { initial: {} } : null);
   const [refresh, setRefresh] = useState(0);
   const ready = !!store.config?.remote.profile;
   const templates = Object.keys(store.config?.remote.templates ?? {}).length;
@@ -45,10 +45,11 @@ export function RemotePage() {
             : <div style={{ ...s.card, ...s.empty }}>Off: set the account in <a href="#/remote/configure">Configure</a>.</div>} />}
 
       {showForm && (
-        <Modal title="New remote session" side width={880} onClose={() => setShowForm(false)}>
+        <Modal title="New remote session" side width={780} onClose={() => setShowForm(false)}>
           <NewSessionForm
             where="remote"
-            initialOptions={formOptions ?? undefined}
+            initialOptions={panel?.initial}
+            chips={panel?.chips}
             onStarted={() => setShowForm(false)}
             onRemoteStarted={() => { setShowForm(false); setRefresh((n) => n + 1); window.location.hash = '#/remote'; }}
             onCancel={() => setShowForm(false)}

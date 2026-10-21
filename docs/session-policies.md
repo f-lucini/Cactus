@@ -82,7 +82,7 @@ Optional denies against moving data out of the account through AWS's own APIs, a
 | `CactusDenyExfilShare` | Sharing your own data: S3 bucket and access point policies, ACLs, replication (S3 and ECR); AMI, EBS snapshot and RDS or Aurora snapshot permissions; ECR repository policies; AWS RAM shares |
 | `CactusDenyExfilFn` | Lambda permissions (functions and layers) for anything but an AWS service: no public function URL, no other account |
 
-Set it with `exfiltration_guard: true`, `-x true`, or *Launch options › AWS* in the Web UI.
+Set it with `exfiltration_guard: true`, `-x true`, or *Options › AWS* in the Web UI.
 
 - **About 700 of the 2,048 inline characters**, shown with the escalation guard's in the Web UI.
 - **It blocks infrastructure code** that writes bucket, access point or repository policies, ACLs or RAM shares, and copies to your other accounts: a deny always wins.
@@ -99,7 +99,7 @@ Denies against privilege escalation, added to the inline policy. A deny always w
 | `medium` | `iam:PassRole`, creating roles, changing IAM policies, trust policies, boundaries, Identity Center assignments | No IAM changes (blocks code that creates or passes roles) |
 | `high` | Running code as an existing role: Lambda, Glue, SSM and ECS exec, EC2 Instance Connect, CodeBuild, CloudFormation, EC2 user data and launch templates, SageMaker presigned URLs | Reviewing or operating, not building |
 
-Set it with `escalation_guard:`, `-g`, or *Launch options › AWS* in the Web UI.
+Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 **Automatic `medium`**: when a profile's session policy *and* role both allow IAM escalation (typically `AdministratorAccess`); the terminal asks first (Enter: yes), the Web UI shows a yellow triangle. `PowerUserAccess` and `ReadOnlyAccess` never trigger it. Such a session can never change its own role ([why](design/overview.md#why-a-dedicated-role)).
 

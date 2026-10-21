@@ -42,7 +42,7 @@ git:
 
 Git uses it over HTTPS (SSH remotes on that host become HTTPS), for the listed repositories only; the agent is told where it can push. It is read at start (a missing file stops the start), delivered read-only, deleted at stop or revocation, and its host passes the allowlist.
 
-**One session**: *Launch options › Git*, ticking the tokens it gets or adding one under **Tokens for this session** (the form sends the file's path, never the token), or `--git token=HOST|none`, `-s 'git.credentials+={…}'`.
+**One session**: *Options › Git*, ticking the tokens it gets or adding one under **Tokens for this session** (the form sends the file's path, never the token), or `--git token=HOST|none`, `-s 'git.credentials+={…}'`.
 
 ## SSH keys
 
@@ -65,7 +65,7 @@ git:
   push_branches: ["agent/*"]   # default
 ```
 
-One session: `--git clone=true`, *Launch options › Git › On a copy*, or *On a copy (clone mode)* in the VS Code extension's *Customize…*. Every session: *Guardrails › Git*.
+One session: `--git clone=true`, *Options › Git › On a copy*, or *On a copy (clone mode)* in the VS Code extension's *Customize…*. Every session: *Guardrails › Git*.
 
 1. **At start**, the last commit and its history are copied to `~/cactus-clones/<id>/<name>`, which the editor opens. Uncommitted and untracked files (`.env`, `node_modules`) stay behind; the start says so.
 2. **The agent commits on a branch** such as `agent/fix-login` and asks for it with `cactus-perm`.

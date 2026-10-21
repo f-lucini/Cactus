@@ -7,6 +7,7 @@ When the agent stops at its plan's usage limit, Cactus tells you and can carry t
 - ⏱️ [At a time you choose](#answering): resume at the reset, at `18:30`, in two hours, or now.
 - ☁️ [Remote sessions wait](#remote-sessions): on their instance, then resume by themselves.
 - 📱 [From your phone](#answering): resume or continue sessions from your cactus chat.
+- 🗓️ [Scheduled sessions](#scheduling-a-session): a new session at a time, or an instruction for later.
 
 **In short:** answer the banner or notification (*Resume at 16:52*), or `cactus resume ~/proj`. Set `resume.local: true` to resume without being asked.
 
@@ -71,10 +72,27 @@ With `resume.remote` (default) a remote session waits on its instance and resume
 
 A remote session whose run ended can carry on its conversation on its instance, now or at a time, whatever the limit: *Continue…* on its card, `cactus continue`, or `/continue` from your phone ([Continuing a session](remote.md#continuing-a-session-on-its-instance)). Scheduled ones are kept on your computer and run by `cactus-ui` or `cactus schedule run` ([The schedule](cli.md#the-schedule)): your computer must be on.
 
+## Scheduling a session
+
+*Schedule › New* sets something for later, up to 8 days ahead (*In 1 hour*, *In 3 hours*, or a date and time):
+
+| What | How it runs |
+|---|---|
+| **New local session** | The start panel, with its options: at that time `cactus-ui` starts the session (the editor opens unless *Do not open the editor*). A **First instruction**, if given, goes to the agent's CLI in the container once the session runs, in a new conversation, as a resume does |
+| **New remote session** | The remote start panel (*Check what is sent* first): at that time the instance is launched with its **Task** |
+| **Instruction to a session** | A running local session: its own process gives the agent the instruction at that time, in its latest conversation. A remote session whose work is on its instance: continued with it, as *Continue…* does |
+
+*Upcoming* lists all of them, local resumes after a usage limit included, each with **Cancel**; *Recently*, what the last ones did. Each outcome is a notification.
+
+- **Your computer must be on**, with `cactus-ui` running for a new local session (its permission requests are answered there); `cactus schedule run` starts the remote ones only. A local session given an instruction must still be running then.
+- **The options are checked twice**: when you schedule, and when it starts, on the configuration of then.
+- **What the agent may do unattended** follows `resume.permissions`, as for a resume.
+
 ## Security
 
 - **A resume gives the agent a turn with nobody watching**, within the session's limits: keep `resume.permissions: edits` unless you need more.
 - **`resume.local` acts without asking**: off by default; you can still move or cancel it.
+- **A scheduled session starts with nobody at the computer**: with the access its options give, which you chose when scheduling.
 
 ## How it works
 

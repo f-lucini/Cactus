@@ -68,6 +68,7 @@ models:
 - **Claude Code and Codex** take them in every session, through their managed settings; you can still change them in a session.
 - **Kiro's and Cursor's CLI** take them in [remote sessions](remote.md). Cursor picks the effort with the model's variant.
 - **Effort**: `low`, `medium`, `high`, `xhigh` or `max`, as the model supports.
+- **Web UI**: *Local › Configure* shows one model and effort for each agent the configuration picks, and for the editor's own AI; the others are set in *Raw YAML*.
 
 ## 5. Network and git
 

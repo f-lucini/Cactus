@@ -410,9 +410,17 @@ export async function runRemoteSetup(choice: RemoteSetupChoice): Promise<{ statu
   return apiFetch('/remote/setup', { method: 'POST', body: JSON.stringify(choice) });
 }
 
-/** A local session's agent at its usage limit: resume it (when the limit resets, at `at`, or now), or cancel. */
-export async function resumeSession(sessionId: string, action: 'schedule' | 'now' | 'cancel', at?: string | null): Promise<{ status: string; local?: string }> {
-  return apiFetch(`/sessions/${encodeURIComponent(sessionId)}/resume`, { method: 'POST', body: JSON.stringify({ action, at: at ?? null }) });
+/**
+ * A local session's agent resumed (when its limit resets, at `at`, or now), or the resume cancelled; with
+ * `message`, the instruction it gets instead of resume.message.
+ */
+export async function resumeSession(sessionId: string, action: 'schedule' | 'now' | 'cancel', at?: string | null, message = ''): Promise<{ status: string; local?: string }> {
+  return apiFetch(`/sessions/${encodeURIComponent(sessionId)}/resume`, { method: 'POST', body: JSON.stringify({ action, at: at ?? null, message }) });
+}
+
+/** A new session, local or remote, started at `at` (HH:MM, +2h, ISO) with the start form's options. */
+export async function scheduleStart(at: string, start: StartSessionOptions): Promise<{ status: string; local?: string; job: ScheduleJob }> {
+  return apiFetch('/remote/schedule', { method: 'POST', body: JSON.stringify({ at, start }) });
 }
 
 /** A remote session carried on, on its stopped instance: now, or scheduled at `at` (HH:MM, +2h, ISO). */

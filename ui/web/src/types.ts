@@ -43,6 +43,8 @@ export interface SessionSummary {
   guard_raised?: Record<string, string[]>;
   /** The profiles whose own credentials reached the container (direct): no session policy, not revocable. */
   direct?: string[];
+  /** A live session's resume: after its usage limit, or an instruction the user scheduled. */
+  resume?: ResumeState | null;
 }
 
 export interface PermissionStatement {
@@ -211,12 +213,15 @@ export interface ResumeState {
   status: 'idle' | 'waiting' | 'scheduled' | 'resuming' | 'resumed' | 'failed' | 'cancelled';
   detail?: string;
   updated?: string;
+  /** The instruction the user scheduled (empty: resume.message). */
+  message?: string;
 }
 
-/** A scheduled continuation of a remote session (src/schedule.py). */
+/** What runs at a time (src/schedule.py): a remote session continued, or a new session started. */
 export interface ScheduleJob {
   id: string;
-  kind: 'continue';
+  kind: 'continue' | 'start';
+  /** continue: the remote session's id; start: the workspace, or the new folder's name. */
   target: string;
   at: string;
   task: string;
@@ -225,6 +230,9 @@ export interface ScheduleJob {
   created: string;
   finished: string;
   detail: string;
+  /** start: local or remote, and the session it started. */
+  where?: 'local' | 'remote' | '';
+  started?: string;
 }
 
 /** channel: Telegram on the mobile device (src/channel.py); off until `type` is set. */

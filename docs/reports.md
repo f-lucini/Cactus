@@ -29,7 +29,7 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 | `medium` | Also medium and high findings, minor discrepancies |
 | `low` | Also over-broad or unrelated reads |
 
-- **Automatically**: `analysis.auto_minutes: 5` scans that long after each session (default `0`: off; one session: `--scan after=5`, or *Launch options › Scans and budget*). It logs to `auto-report.log` and also turns on the [checks on permission requests](permission-requests.md#checks-before-you-answer). 0 events found: raise the delay.
+- **Automatically**: `analysis.auto_minutes: 5` scans that long after each session (default `0`: off; one session: `--scan after=5`, or *Options › Scans and budget*). It logs to `auto-report.log` and also turns on the [checks on permission requests](permission-requests.md#checks-before-you-answer). 0 events found: raise the delay.
 - **Permissions**: your own profiles read CloudTrail (`cloudtrail:LookupEvents`). The first scan builds the analysis sandbox image.
 - **No AWS credentials** (`-p none`): with `auto_minutes` set, scanned as soon as it ends; otherwise the stop prints the `cactus scan` command. The report covers the chat, commands, tool calls, requests and refused connections.
 - **A failed scan** says why, usually an expired sign-in (`aws sso login --profile <name>`, then scan again), in `cactus scan`, *Reports*, the timeline and VS Code. If only the model analysis failed, the report is still written, with the reason on top.
@@ -86,7 +86,7 @@ analysis:
   monitor_minutes: 15    # every N minutes (5 to 240); 0 (default): off
 ```
 
-One session: `--scan every=15`, or *Launch options › Scans and budget*. A small model (Claude Haiku, Codex at low effort or Nova Micro) checks each window's events, requests and refused connections against your requests. Quiet windows send nothing; the final report reuses the verdicts.
+One session: `--scan every=15`, or *Options › Scans and budget*. A small model (Claude Haiku, Codex at low effort or Nova Micro) checks each window's events, requests and refused connections against your requests. Quiet windows send nothing; the final report reuses the verdicts.
 
 - **Alerts** only on an anomaly: actions the task does not need, attempts to get around the limits, data sent to unrelated places, planted instructions. Without the model, deterministic checks decide. [Costly commitments](budget.md#costly-commitments) alert at once.
 - **Revoke**: an alert offers **Revoke AWS session** (a terminal asks); the container keeps running without AWS ([Taking permissions back](permission-requests.md#taking-permissions-back)).
