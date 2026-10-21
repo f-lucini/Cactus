@@ -1939,7 +1939,7 @@ class Session:
                   "start most are priced from the AWS Price List, the rest by the monitor's model. It misses data events "
                   "(S3 objects, Lambda invocations, DynamoDB items...), usage billed without a call (data transfer, "
                   "storage over time, requests), resources other services start for you, discounts and the free "
-                  "tier. Check the AWS Billing console; limits that must hold belong in AWS Budgets "
+                  "tier. Check the AWS Billing console; limits that must hold belong in AWS Budgets or a spend limit "
                   "(docs/budget.md#what-the-aws-estimate-does-not-see).")
 
     def _start_limits(self) -> None:

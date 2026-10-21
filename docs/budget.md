@@ -31,7 +31,7 @@ With an AWS budget (`aws_usd`), each live monitoring window is priced: your mach
 
 ### What the AWS estimate does not see
 
-> **Approximate.** An estimate at on-demand list prices from the session's management events, not a bill. It misses data events (S3 objects, Lambda invocations, DynamoDB items), usage without a call (data transfer, storage over time, per-request charges), resources other services start (Auto Scaling, CloudFormation with a service role), regions other than the profiles' and us-east-1, and your discounts and free tier. Check the Billing console, and set hard limits in [AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html).
+> **Approximate.** An estimate at on-demand list prices from the session's management events, not a bill. It misses data events (S3 objects, Lambda invocations, DynamoDB items), usage without a call (data transfer, storage over time, per-request charges), resources other services start (Auto Scaling, CloudFormation with a service role), regions other than the profiles' and us-east-1, and your discounts and free tier. Check the Billing console, and set hard limits in [AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html), or with a [spend limit](https://docs.aws.amazon.com/accounts/latest/reference/create-spend-limit.html): the most a project may cost per month, after which AWS pauses its resources (in AWS Settings, being released to a limited number of accounts).
 
 ## Costly commitments
 
@@ -55,7 +55,7 @@ Each limit is reported once, in the Web UI and VS Code; a terminal asks (`[s]` s
 
 - **Not a quota**: the agent can overshoot between two checks (a minute for tokens, a window for AWS).
 - **`enforce` acts on an estimate**, the one decision Cactus takes for you, set by you beforehand.
-- **Hard limits belong in AWS**: AWS Budgets, SCPs and a narrow session policy.
+- **Hard limits belong in AWS**: AWS Budgets, a monthly [spend limit](https://docs.aws.amazon.com/accounts/latest/reference/create-spend-limit.html) on a project, SCPs and a narrow session policy.
 
 ## How it works
 

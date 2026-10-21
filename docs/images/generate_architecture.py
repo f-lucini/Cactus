@@ -152,7 +152,7 @@ def developer():
     """One developer, one account, one role."""
     p = Page("Developer", 940, 400)
     user = p.icon("user", 120, 40, "Developer", at="left")
-    laptop = p.icon("laptop", 120, 190, f"cactus{BR}+ dev container{BR}(Claude Code)")
+    laptop = p.icon("laptop", 120, 190, f"cactus{BR}+ container{BR}(Claude Code)")
     idc = p.icon("idc", 330, 184, f"IAM Identity Center{BR}permission set{BR}AdministratorAccess")
     p.box(group("group_account", "#CD2264"), 450, 20, 470, 360, "AWS account")
     p.icon("cfn", 560, 50, f"cactus setup{BR}(stack)", at="right")
@@ -243,7 +243,7 @@ def session():
     role = p.icon("role", 860, 110, f"CactusAgentRole{BR}the ceiling", at="top")
     policy = p.icon("policy", 1000, 114, f"session policy{BR}+ grants you approve")
     trail = p.icon("trail", 1120, 106, "CloudTrail", at="top")
-    p.box(CONTAINER, 180, 250, 510, 200, "Dev container")
+    p.box(CONTAINER, 180, 250, 510, 200, "Container")
     agent = p.icon("agent", 390, 290, f"coding agent{BR}Claude Code · Codex", at="left")
     proxy = p.icon("proxy", 600, 350, f"egress proxy{BR}allowlist")
     net = p.icon("internet", 860, 350, "allowed hosts")
@@ -275,7 +275,7 @@ def permissions():
     pol = p.icon("policy", 830, 170, f"session policy{BR}ReadOnlyAccess")
     p.icon("grant", 950, 170, f"+ grants{BR}just in time")
     p.icon("deny", 1070, 170, f"− denies:{BR}no hopping,{BR}escalation guard")
-    container = p.icon("container", 680, 420, f"dev container{BR}profile dev only", at="right")
+    container = p.icon("container", 680, 420, f"container{BR}profile dev only", at="right")
     p.edge(idc, sso, "sign in")
     p.edge(sso, role, "AssumeRole")
     p.edge(role, pol, "", "dashed=1;endArrow=none;")
@@ -286,7 +286,7 @@ def permissions():
 def request():
     """A permission request: drafted in the container, checked and approved on the host, applied by STS."""
     p = Page("Request", 1160, 210, font=15)
-    p.box(CONTAINER, 10, 10, 520, 150, "Dev container")
+    p.box(CONTAINER, 10, 10, 520, 150, "Container")
     p.box(COMPUTER, 560, 10, 380, 150, "Your computer")
     p.box(group("group_account", "#CD2264"), 970, 10, 180, 150, "AWS account")
     agent = p.icon("agent", 95, 90, f"agent: denied,{BR}or about to deploy", at="top")
@@ -327,7 +327,7 @@ def observability():
 def governance():
     """Guardrails around the container: its tools, git, budget, and the only way out."""
     p = Page("Governance", 940, 380, font=15)
-    p.box(CONTAINER, 10, 10, 560, 360, "Dev container")
+    p.box(CONTAINER, 10, 10, 560, 360, "Container")
     agent = p.icon("agent", 120, 150, "coding agent")
     p.icon("budget", 300, 34, f"budget: tokens and{BR}estimated AWS spend", at="right")
     p.icon("git", 120, 270, f"git: your identity,{BR}scoped tokens, clone mode")
@@ -351,7 +351,7 @@ def remote():
     eice = p.icon("eice", 350, 132, f"EC2 Instance Connect{BR}Endpoint: SSH only")
     ec2 = p.box(group("group_ec2_instance_contents", "#ED7100"), 450, 60, 330, 210, "EC2 instance (spot, Debian)")
     host = p.icon("host", 540, 130, f"cactus host: policies,{BR}requests, journal")
-    container = p.icon("container", 690, 130, f"dev container{BR}coding agent")
+    container = p.icon("container", 690, 130, f"container{BR}coding agent")
     kms = p.icon("kms", 615, 300, "your disk key", at="right")
     nat = p.icon("nat", 870, 132, "NAT gateway")
     phone = p.icon("phone", 1100, 130, f"Telegram: replies,{BR}approvals, AWS sign-in,{BR}voice")

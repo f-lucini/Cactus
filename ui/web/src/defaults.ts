@@ -94,4 +94,4 @@ export const LEFT_OUT_TITLE = 'Left out by a -<id> entry';
 export const AWS_ESTIMATE_WARNING = 'Approximate: estimated from list prices, from the session\'s own management events '
   + 'in CloudTrail (its profiles\' regions and us-east-1). It misses data events (S3 objects, Lambda invocations, '
   + 'DynamoDB items…), usage billed without a call (data transfer, storage over time, requests), resources other '
-  + 'services start for you, discounts and the free tier. Check the Billing console; use AWS Budgets for limits that must hold.';
+  + 'services start for you, discounts and the free tier. Check the Billing console; use AWS Budgets or a spend limit for limits that must hold.';

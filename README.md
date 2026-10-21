@@ -1,6 +1,6 @@
 # Cactus
 
-**Coding Agents Cloud Temporary User Sessions.** Run Claude Code or Codex, in VS Code, Cursor or Kiro, inside an isolated dev container, with short-lived AWS credentials limited to the access the task needs, and a record of everything it did.
+**Coding Agents Cloud Temporary User Sessions.** Run Claude Code or Codex, in VS Code, Cursor or Kiro, inside an isolated container, with short-lived AWS credentials limited to the access the task needs, and a record of everything it did.
 
 ![A Cactus session: your computer decides the access and keeps the record; the agent runs in a container with 1-hour credentials from a dedicated role, and reaches only allowed hosts](docs/images/cactus-session.png)
 
