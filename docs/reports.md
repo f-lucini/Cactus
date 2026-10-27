@@ -14,7 +14,7 @@ Cactus records what the session did and compares it with what you asked, after t
 
 ## Getting a report
 
-CloudTrail takes about 5 minutes (up to 15) to deliver events. Web UI: **Scan** in *Analysis*.
+CloudTrail takes about 5 minutes (up to 15) to deliver events. Web UI: **Scan** in *Analysis*, with the bar's choices and the options above the list, as `cactus scan`'s.
 
 ```bash
 cactus scan                              # the recent sessions

@@ -146,6 +146,10 @@ export function reportsBar(config: ConfigResponse, data: Data): BarItem[] {
     pathItem('engine', 'Model', ['analysis', 'engine'], String(getPath(data, ['analysis', 'engine']) ?? ''),
       [{ value: '', label: "The session's agent" },
         ...config.defaults.analysis_engines.map((m) => ({ value: m, label: ENGINE_LABELS[m] }))], (v) => v || undefined),
+    // The organization trail through Athena needs the log archive account's profile.
+    ...(config.logging_account.profile ? [pathItem('source', 'CloudTrail', ['logging_account', 'athena', 'enabled'],
+      config.logging_account.athena.enabled,
+      [{ value: 'false', label: "The account's" }, { value: 'true', label: 'Organization trail (Athena)' }], toBool)] : []),
     ...monitoringItems(config),
   ];
 }

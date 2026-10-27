@@ -2,13 +2,14 @@
  * Analysis page: what the sessions did in AWS and what they do now.
  * Reports: a scan per session (`cactus scan`) and the report it wrote, laid
  * out by ReportView (the verdict, the counts, what to review, sections); a
- * scan started here reads at the bar's level. Monitoring: the alerts and the
+ * scan started here takes the bar's choices, as `cactus scan` its options,
+ * and evidence only or a rebuilt image from the row above the list. Monitoring: the alerts and the
  * running sessions' budgets (MonitoringTab).
  */
 
 import { useEffect, useState, type CSSProperties } from 'react';
 import * as api from '../api';
-import type { ReportContent, ReportLevel, ReportSummary, ScanStatus } from '../types';
+import type { AnalysisEngine, ReportContent, ReportLevel, ReportSummary, ScanStatus } from '../types';
 import { Button, PageHeader, PageTabs, baseName, colors, formatDate, s, useHashTab } from '../ui';
 import { ContextBar } from '../components/ContextBar';
 import { ConfigureTab } from '../components/ConfigSections';
@@ -39,6 +40,12 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
   const [generating, setGenerating] = useState<string | null>(null);
   // The bar's Level, chosen there or the file's.
   const level = (store.choices.reports?.level as ReportLevel | undefined) ?? store.config?.analysis.level ?? 'critical';
+  // The bar's other unsaved choices go with the scan (--engine, --athena, --no-notify); saved ones are the file's.
+  const bar = store.choices.reports ?? {};
+  const flag = (v: unknown) => (v === undefined ? undefined : String(v) === 'true');
+  // `cactus scan --no-analysis` and `--build`: for the scans started here, not settings.
+  const [evidenceOnly, setEvidenceOnly] = useState(false);
+  const [rebuild, setRebuild] = useState(false);
   const [filter, setFilter] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -94,7 +101,10 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
     setGenerating(sessionId);
     setError(null);
     try {
-      await api.generateReport(sessionId, { level });
+      await api.generateReport(sessionId, {
+        level, noAnalysis: evidenceOnly || undefined, build: rebuild || undefined,
+        engine: (bar.engine as AnalysisEngine | undefined) || undefined, athena: flag(bar.source), notify: flag(bar.notify),
+      });
       setNotice(`Scan started for ${sessionId}`);
       const data = await api.getReports();
       setReports(data);
@@ -133,6 +143,12 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
 
       <div className="reports-layout">
         <div className="reports-list">
+          <div style={{ ...s.row, gap: 14, flexWrap: 'wrap', fontSize: 12.5, color: colors.muted, marginBottom: 10 }} aria-label="Scan options">
+            <label style={styles.check}><input type="checkbox" checked={evidenceOnly} onChange={(e) => setEvidenceOnly(e.target.checked)} />
+              Evidence only, no model <span style={styles.flag}>--no-analysis</span></label>
+            <label style={styles.check}><input type="checkbox" checked={rebuild} onChange={(e) => setRebuild(e.target.checked)} />
+              Rebuild the analysis image <span style={styles.flag}>--build</span></label>
+          </div>
           {reports.length > 5 && (
             <input type="search" aria-label="Filter sessions" placeholder="Filter by workspace, profile, verdict…" value={filter}
               onChange={(e) => setFilter(e.target.value)} style={{ ...s.input, marginBottom: 10, fontSize: 13 }} />
@@ -224,6 +240,8 @@ const styles: Record<string, CSSProperties> = {
     display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, width: '100%', padding: '11px 12px 8px',
     border: 'none', background: 'transparent', color: colors.text, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer',
   },
+  check: { display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' },
+  flag: { fontFamily: 'monospace', fontSize: 11, color: colors.faint },
   pill: { flexShrink: 0, fontSize: 11, fontWeight: 650, lineHeight: '16px', padding: '1px 8px', borderRadius: 999, border: '1px solid', whiteSpace: 'nowrap' },
 };
 

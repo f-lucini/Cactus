@@ -1867,7 +1867,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
-    from .report import run_report  # boto3 CloudTrail + docker: imported only when needed
+    from .report import run_report, scan_options  # boto3 CloudTrail + docker: imported only when needed
 
     layout = Layout()
     if not args.session_id:
@@ -1886,18 +1886,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
         time.sleep(args.after)
 
     config = Config.load(config_path=args.config, org=selected_org(args))
-    if args.level:
-        config.analysis.level = args.level
-    if args.athena is not None:
-        config.logging_account.athena.enabled = args.athena
-    if args.engine is not None:
-        config.analysis.engine, config.analysis.engine_forced = args.engine, True
-    if args.no_notify:
-        config.analysis.notify = False
-    if config.logging_account.athena.enabled and not config.logging_account.profile:
-        raise ValueError("--athena needs logging_account.profile in the config")
-    if config.analysis.bedrock and not config.analysis.profile:
-        raise ValueError("--engine bedrock needs analysis.profile in the config: the host profile Amazon Nova runs on")
+    scan_options(config, level=args.level, athena=args.athena, engine=args.engine,
+                 notify=False if args.no_notify else None)
     return run_report(args.session_id, config, layout, analyze=not args.no_analysis, rebuild_image=args.build)
 
 

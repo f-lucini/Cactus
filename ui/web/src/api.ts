@@ -3,6 +3,7 @@
  */
 
 import type {
+  AnalysisEngine,
   AssistantAnswer,
   AssistantStatus,
   AssistantTurn,
@@ -168,11 +169,17 @@ export async function getReportContent(sessionId: string): Promise<ReportContent
   return apiFetch(`/reports/${sessionId}`);
 }
 
+/** `cactus scan`'s options; an absent one keeps the configuration's. */
+export interface ScanOptions {
+  level?: ReportLevel; noAnalysis?: boolean; engine?: AnalysisEngine; athena?: boolean; notify?: boolean; build?: boolean;
+}
+
 export async function generateReport(
   sessionId: string,
-  options: { level?: ReportLevel; noAnalysis?: boolean } = {}
+  options: ScanOptions = {}
 ): Promise<{ status: string; session_id: string }> {
-  return apiFetch(`/reports/${sessionId}${query({ level: options.level, no_analysis: options.noAnalysis })}`, {
+  const { level, noAnalysis, engine, athena, notify, build } = options;
+  return apiFetch(`/reports/${sessionId}${query({ level, no_analysis: noAnalysis, engine, athena, notify, build })}`, {
     method: 'POST',
   });
 }

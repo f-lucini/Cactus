@@ -1309,6 +1309,29 @@ def _analyse_on_bedrock(prompt_text: str, config: Config) -> tuple[dict[str, Any
         raise AnalysisError(f"analysis.profile: {problem}" if problem else str(e)) from e
 
 
+def scan_options(config: Config, level: Optional[str] = None, athena: Optional[bool] = None,
+                 engine: Optional[str] = None, notify: Optional[bool] = None) -> None:
+    """
+    One scan's choices over the configuration, the same from `cactus scan`
+    and the Web UI. None leaves the configuration's value.
+
+    Raises:
+        ValueError: a source or a model the configuration cannot reach.
+    """
+    if level:
+        config.analysis.level = level
+    if athena is not None:
+        config.logging_account.athena.enabled = athena
+    if engine:
+        config.analysis.engine, config.analysis.engine_forced = engine, True
+    if notify is not None:
+        config.analysis.notify = notify
+    if config.logging_account.athena.enabled and not config.logging_account.profile:
+        raise ValueError("the organization trail (Athena) needs logging_account.profile in the config")
+    if config.analysis.bedrock and not config.analysis.profile:
+        raise ValueError("the bedrock engine needs analysis.profile in the config: the host profile Amazon Nova runs on")
+
+
 def run_report(session_id: str, config: Config, layout: Layout, analyze: bool = True, rebuild_image: bool = False) -> int:
     """
     The `scan` command. Returns the process exit code.

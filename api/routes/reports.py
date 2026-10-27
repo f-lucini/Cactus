@@ -4,10 +4,11 @@ import json
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 
-from cactus.config import Config, Layout
+from cactus.config import ANALYSIS_ENGINES, Config, Layout
 from cactus.session import load_metadata, list_sessions, session_agents
 
 from ..models import ErrorResponse, ReportContent, ReportSummary, ScanStatus, validate_session_id
@@ -158,8 +159,16 @@ def generate_report(
     background_tasks: BackgroundTasks,
     level: str = "critical",
     no_analysis: bool = False,
+    engine: Optional[str] = None,
+    athena: Optional[bool] = None,
+    notify: Optional[bool] = None,
+    build: bool = False,
 ) -> dict:
+    """`cactus scan`'s options: --level, --no-analysis, --engine, --athena, --no-notify, --build."""
     session_id = _validate_session_id(session_id)
+    if engine is not None and engine not in ANALYSIS_ENGINES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"engine must be one of: {', '.join(ANALYSIS_ENGINES)}")
 
     # Validate level parameter
     if level not in ("critical", "medium", "low"):
@@ -176,6 +185,14 @@ def generate_report(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Session {session_id} not found",
         )
+
+    from cactus.report import scan_options
+
+    choices = {"level": level, "athena": athena, "engine": engine, "notify": notify}
+    try:  # a source or model the configuration cannot reach: said now, not in a failed scan later
+        scan_options(_scan_config(meta), **choices)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
     # Check if already generating (simple lock file); a stale one is ignored
     lock_path = layout.session_dir(session_id) / ".report-generating"
@@ -199,38 +216,44 @@ def generate_report(
     background_tasks.add_task(
         _generate_report_task,
         session_id,
-        level,
+        choices,
         not no_analysis,
+        build,
         lock_path,
     )
     
     return {"status": "generating", "session_id": session_id}
 
 
+def _scan_config(meta: Any) -> Config:
+    """
+    The configuration the session ran with (its organization's logging
+    account and Athena table), as `cactus scan` and the automatic scan use;
+    else the organization selected now.
+    """
+    from cactus.config import read_active_org
+
+    options = (meta.start_options if meta else None) or {}
+    config_path = options.get("config_path")
+    return Config.load(config_path=Path(config_path) if config_path else None, org=options.get("org") or read_active_org())
+
+
 def _generate_report_task(
     session_id: str,
-    level: str,
+    choices: dict[str, Any],
     analyze: bool,
+    build: bool,
     lock_path: Path,
 ) -> None:
     """Background task to generate a report."""
     try:
-        from cactus.config import read_active_org
-        from cactus.report import run_report
+        from cactus.report import run_report, scan_options
         from cactus.session import load_metadata
 
-        # The configuration the session ran with (its organization's logging
-        # account and Athena table), as `cactus scan` and the automatic scan
-        # use; else the organization selected now.
-        meta = load_metadata(_get_layout().session_dir(session_id))
-        options = (meta.start_options if meta else None) or {}
-        config_path = options.get("config_path")
-        config = Config.load(config_path=Path(config_path) if config_path else None, org=options.get("org") or read_active_org())
-        if level in ("critical", "medium", "low"):
-            config.analysis.level = level
-        
-        run_report(session_id, config, _get_layout(), analyze=analyze)
-        
+        config = _scan_config(load_metadata(_get_layout().session_dir(session_id)))
+        scan_options(config, **choices)
+        run_report(session_id, config, _get_layout(), analyze=analyze, rebuild_image=build)
+
     except Exception as e:
         # Nobody reads this output: the failure goes to report-status.json,
         # which the Reports page, the timeline and VS Code show. run_report
