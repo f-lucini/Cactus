@@ -42,7 +42,7 @@ const EGRESS_HOST = /^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([
 const GIT_CONFIG_KEY = /^[A-Za-z][A-Za-z0-9-]*(\.[^\s\\"[\]]{1,128})?\.[A-Za-z][A-Za-z0-9-]*$/;
 
 export type SectionId = 'aws' | 'policies' | 'requests' | 'agents' | 'network' | 'git' | 'tools' | 'monitoring'
-  | 'analysis' | 'remote' | 'templates' | 'channel' | 'resume' | 'advanced';
+  | 'analysis' | 'remote' | 'templates' | 'channel' | 'resume' | 'resume-remote' | 'advanced';
 
 /** Each section: its title, the guide page that explains it, the keys it edits (for its unsaved mark) and its page. */
 export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: string[][]; page: string }> = {
@@ -64,8 +64,11 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
   remote: { title: 'Account and instances', doc: 'remote', page: '#/remote/configure', paths: [['remote']] },
   templates: { title: 'Templates', doc: 'remote', page: '#/remote/templates', paths: [['remote', 'templates'], ['remote', 'template']] },
   channel: { title: 'Mobile', doc: 'telegram', page: '#/mobile/configure', paths: [['channel']] },
+  // Each page its own sessions' choice: Local the local one, Remote the remote one.
   resume: { title: 'Usage limits', doc: 'usage-limits', page: '#/sessions/configure',
-    paths: [['resume']] },
+    paths: [['resume', 'local'], ['resume', 'permissions'], ['resume', 'message']] },
+  'resume-remote': { title: 'Usage limits', doc: 'usage-limits', page: '#/remote/configure',
+    paths: [['resume', 'remote']] },
   advanced: { title: 'Advanced', doc: 'configuration#9-advanced', page: '#/settings/advanced',
     paths: [['orgs_dir'], ['assistant'], ['update_check'], ['debug_renewal_seconds']] },
 };
@@ -106,8 +109,8 @@ export const KEY_TITLES: Record<string, string> = {
   'remote.end_with_credentials': 'End with the credentials', 'remote.disk_key': 'Disk key', 'remote.folders': 'Folders brought back',
   'channel.type': 'Service', 'channel.notify': 'Notifications', 'channel.commands': 'Commands from the chat', 'channel.totp': 'Ask for a code',
   'channel.agent_replies': "Agent's replies", 'channel.voice': 'Voice messages',
-  'resume.local': 'Local sessions', 'resume.remote': 'Remote sessions', 'resume.permissions': 'Unattended, the agent may',
-  'resume.message': 'Resume message',
+  'resume.local': 'At the usage limit', 'resume.remote': 'At the usage limit', 'resume.permissions': 'Resumed alone, the agent may',
+  'resume.message': 'Message when resuming',
 };
 
 /** A settings field: its plain-English title, then the key it edits as the label. */
@@ -218,6 +221,12 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
   };
   const bool = (path: string[], effective: boolean) => (id: string) => (
     <BoolSelect id={id} value={getPath(data, path) as boolean | undefined} effective={effective} onChange={(v) => set(path, v)} />
+  );
+  // resume.local / resume.remote: what happens when the agent stops at its plan's usage limit.
+  const atLimit = (path: string[], effective: boolean) => (id: string) => (
+    <DefaultSelect id={id} value={String(getPath(data, path) ?? '')} configValue={String(effective)} defaultTag="default"
+      onChange={(v) => set(path, v === '' ? undefined : v === 'true')}
+      options={[{ value: 'false', label: 'Ask me' }, { value: 'true', label: 'Resume when it resets' }]} />
   );
   // The Remote and Mobile bars show once remote.profile and channel.type are saved: until then their fields are here.
   const remoteBar = !!config.remote.profile;
@@ -649,13 +658,10 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
 
       <Section id="resume">
         <div style={GRID}>
-          <KeyField label="resume.local" hint="Off: you are asked.">
-            {bool(['resume', 'local'], config.resume?.local ?? false)}
+          <KeyField label="resume.local">
+            {atLimit(['resume', 'local'], config.resume?.local ?? false)}
           </KeyField>
-          <KeyField label="resume.remote" hint="Off: you are asked in the session's chat.">
-            {bool(['resume', 'remote'], config.resume?.remote ?? true)}
-          </KeyField>
-          <KeyField label="resume.permissions" hint="A local session, with nobody at the editor.">
+          <KeyField label="resume.permissions">
             {(id) => (
               <DefaultSelect id={id} value={String(getPath(data, ['resume', 'permissions']) ?? '')}
                 onChange={(v) => set(['resume', 'permissions'], v || undefined)} configValue="edits" defaultTag="default"
@@ -669,6 +675,14 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
             placeholder="Your usage limit has reset. Carry on with the task where you left off; if it is already done, say so briefly."
             onChange={(e) => set(['resume', 'message'], e.target.value || undefined)} />}
         </KeyField>
+      </Section>
+
+      <Section id="resume-remote">
+        <div style={GRID}>
+          <KeyField label="resume.remote">
+            {atLimit(['resume', 'remote'], config.resume?.remote ?? true)}
+          </KeyField>
+        </div>
       </Section>
 
       <Section id="advanced">

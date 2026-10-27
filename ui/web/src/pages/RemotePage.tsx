@@ -41,7 +41,7 @@ export function RemotePage() {
       <PageTabs page="remote" label="Remote views" current={tab}
         tabs={[{ id: 'sessions', label: 'Sessions' }, { id: 'templates', label: 'Templates', count: templates }, { id: 'configure', label: 'Configure' }]} />
 
-      {tab === 'configure' ? <ConfigureTab sections={['remote']} />
+      {tab === 'configure' ? <ConfigureTab sections={['remote', 'resume-remote']} />
         : tab === 'templates' ? <ConfigureTab sections={['templates']} />
           : <>
             {note && <div role="status" style={s.success}>{note}</div>}

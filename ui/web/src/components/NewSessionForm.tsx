@@ -19,9 +19,10 @@
  * rewrite IAM raises the escalation guard and scrolls to it, so the user
  * sees it was raised.
  *
- * With "Schedule" ticked the session starts at a time instead, from this
- * computer's schedule (src/schedule.py), with a first instruction for a
- * local one too.
+ * With "Schedule" ticked, under the workspace, the session starts at a time
+ * instead, from this computer's schedule (src/schedule.py), with a first
+ * instruction for a local one too, and what happens at the usage limit: a
+ * choice that matters to a session nobody watches, so it is asked there.
  *
  * The network and git settings are keys of the config file: they are sent
  * as fields, which the backend turns into the `--set KEY=VALUE` items they
@@ -38,7 +39,7 @@ import * as api from '../api';
 import type { AnalysisEngine, AwsProfile, ConfigResponse, EgressMode, EscalationLevel, ExfiltrationGuard, GitCredential, OrgList, RemotePlan, ScheduleJob, StartSessionOptions } from '../types';
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { ChipRow, type Chip } from './ChipRow';
-import { ScheduleToggle } from './WhenPicker';
+import { WhenField } from './WhenPicker';
 import { ATTACH_LABELS, chipSettings, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
 import { CUSTOM, ProfilePicker, parsePermission, type ProfileEntry } from './ProfilePicker';
@@ -68,7 +69,7 @@ const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWri
 // Keys of the config a session may change that have a field here, sent as `-s KEY=VALUE`.
 // `models` is the whole mapping: an agent's name (claude-code) cannot be a step of a KEY.
 const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine', 'agent_cli',
-  'lock_installs', 'allowed_tools', 'resume.local', 'resume.remote', 'models'];
+  'lock_installs', 'allowed_tools', 'resume.local', 'resume.remote', 'resume.permissions', 'models'];
 const isFieldKey = (key: string) => SETTING_FIELDS.includes(key);
 type ModelChoices = Record<string, { model?: string; effort?: string }>;
 
@@ -380,7 +381,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       // '' asks for the main config alone; null would mean "the one in use".
       org: org ?? null,
       settings: [...(chips ? chipSettings(chips, picked) : []), ...(noAws ? [] : roleSettings), ...otherSettings,
-        ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined && (remote ? k !== 'resume.local' : k !== 'resume.remote'))
+        // The usage-limit choices sit in Schedule: sent only with it ticked, and only this kind of session's.
+        ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined
+          && (!k.startsWith('resume.') || (scheduled && (remote ? k === 'resume.remote' : k !== 'resume.remote'))))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
       egress_deny: allowlistOn ? egressDeny : [],
@@ -590,7 +593,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
     scans: [reportAfter, monitorEvery, tokenBudget, awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'],
       fieldSettings['analysis.notify'], fieldSettings['analysis.engine']].filter(Boolean).length,
-    more: [configPath.trim(), otherSettings.length, fieldSettings[resumeKey]].filter(Boolean).length,
+    more: [configPath.trim(), otherSettings.length].filter(Boolean).length,
   };
   const changedTotal = Object.values(changed).reduce((a, b) => a + b, 0) + containerChanged;
   const resetAll = () => {
@@ -714,6 +717,42 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               )}
             </>}
           </Field>
+        )}
+
+        {onScheduled && (
+          <div style={{ ...styles.schedule, ...(later ? styles.scheduleOn : {}) }}>
+            <label style={styles.scheduleHead}>
+              <input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} />
+              <svg aria-hidden width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
+              </svg>
+              <span>Schedule</span>
+              {!later && <span style={{ fontWeight: 400, fontSize: 12.5, color: colors.muted }}>start it later, up to 8 days ahead</span>}
+            </label>
+            {later && <>
+              <WhenField value={when} onChange={setWhen} label="Schedule" />
+              {!remote && (
+                <Field label="First instruction">
+                  {(id) => <textarea id={id} rows={2} style={{ ...s.input, minHeight: 52, resize: 'vertical' }} value={task}
+                    placeholder="Optional: given to the agent once the session runs" onChange={(e) => setTask(e.target.value)} />}
+                </Field>
+              )}
+              <div style={styles.gridSelects}>
+                <Opt label="At the usage limit" flag={`-s ${resumeKey}=`}>
+                  {(id) => <DefaultSelect id={id} value={fieldSettings[resumeKey] || ''} onChange={(v) => setField(resumeKey, v)}
+                    configValue={String(remote ? config?.resume?.remote ?? true : config?.resume?.local ?? false)}
+                    options={[{ value: 'false', label: 'Ask me' }, { value: 'true', label: 'Resume when it resets' }]} />}
+                </Opt>
+                {!remote && (
+                  <Opt label="Resumed alone, the agent may" flag="-s resume.permissions=">
+                    {(id) => <DefaultSelect id={id} value={fieldSettings['resume.permissions'] || ''} onChange={(v) => setField('resume.permissions', v)}
+                      configValue={config?.resume?.permissions ?? 'edits'}
+                      options={[{ value: 'edits', label: 'File edits' }, { value: 'all', label: 'Every tool' }]} />}
+                  </Opt>
+                )}
+              </div>
+            </>}
+          </div>
         )}
 
         <div style={s.field}>
@@ -844,23 +883,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             )}
           </Field>
         )}
-        {(onScheduled || remote) && (
-          <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, marginBottom: 14 }}>
-            {onScheduled ? <ScheduleToggle on={later} onToggle={setLater} value={when} onChange={setWhen} label="Schedule" /> : <span />}
-            {remote && (
-              <Button kind="outline" small disabled={planning || !options.workspace || (onNewFolder && !newFolder.trim())} onClick={() => checkPlan(false)}>
-                {planning ? 'Checking…' : plan ? 'Check again' : 'Check what is sent'}
-              </Button>
-            )}
+        {remote && (
+          <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end', gap: 10, marginBottom: 14 }}>
+            <Button kind="outline" small disabled={planning || !options.workspace || (onNewFolder && !newFolder.trim())} onClick={() => checkPlan(false)}>
+              {planning ? 'Checking…' : plan ? 'Check again' : 'Check what is sent'}
+            </Button>
           </div>
-        )}
-        {scheduled && !remote && (
-          <Field label="First instruction">
-            {(id) => (
-              <textarea id={id} rows={2} style={{ ...s.input, minHeight: 56, resize: 'vertical' }} value={task}
-                placeholder="Optional: given to the agent once the session runs" onChange={(e) => setTask(e.target.value)} />
-            )}
-          </Field>
         )}
         {remote && plan && (
           <div style={{ ...styles.note, marginTop: -6, marginBottom: 14 }}>
@@ -1143,11 +1171,6 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               <Field label="Config file (-c)">
                 {(id) => <PathInput id={id} value={configPath} onChange={setConfigPath} mode="file" placeholder={config?.config_path || '~/.cactus/cactus.yaml'} title="Choose the config file" />}
               </Field>
-              <Field label={`At the usage limit (-s ${resumeKey}=)`}>
-                {(id) => <DefaultSelect id={id} value={fieldSettings[resumeKey] || ''} onChange={(v) => setField(resumeKey, v)}
-                  configValue={String(remote ? config?.resume?.remote ?? true : config?.resume?.local ?? false)}
-                  options={[{ value: 'false', label: 'Ask me' }, { value: 'true', label: 'Resume by itself' }]} />}
-              </Field>
             </div>
             <Field label="Other config keys (-s KEY=VALUE)" hint="Any key of the config file, VALUE in YAML; KEY+=VALUE adds to a list.">
               {(id) => <ListEditor id={id} fixed={[]} value={otherSettings} onChange={setOtherSettings} split={false}
@@ -1215,6 +1238,9 @@ const styles: Record<string, CSSProperties> = {
   panelForm: { margin: '0 -22px' },
   header: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '18px 22px 6px' },
   essentials: { padding: '4px 22px 0' },
+  schedule: { border: `1px solid ${colors.border}`, borderRadius: 10, padding: '10px 14px', marginBottom: 14, display: 'flex', flexDirection: 'column', gap: 10 },
+  scheduleOn: { borderColor: colors.primary, backgroundColor: colors.primaryBg },
+  scheduleHead: { display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 14, fontWeight: 650, color: colors.text },
   recent: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12 },
   recentChip: {
     border: `1px solid ${colors.border}`, backgroundColor: colors.bg, color: colors.muted, borderRadius: 999,

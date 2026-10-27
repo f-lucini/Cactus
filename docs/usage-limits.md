@@ -25,7 +25,7 @@ Claude Code and Codex signed in to a plan (claude.ai, ChatGPT) stop at its usage
 | Any terminal | `cactus ~/proj --continue`, `--at 18:30`, `--at now`; `cactus schedule cancel ~/proj` ([Using the terminal](cli.md#continuing-a-session)) |
 | Your phone | A notification with `channel.notify`; *Resume* buttons under `/sessions` with [phone commands](telegram.md#commands-in-your-cactus-chat) |
 
-With `resume.local: true` (*Local › Configure*) the resume is set without asking; you can still move or cancel it in the same places.
+With `resume.local: true` (*Local › Configure*, or a scheduled session's **At the usage limit**) the resume is set without asking; you can still move or cancel it in the same places.
 
 ```yaml
 resume:
@@ -66,7 +66,7 @@ At that time the session runs the agent's CLI in its container, in the same conv
 
 ## Remote sessions
 
-With `resume.remote` (default) a remote session waits on its instance and resumes at the reset; its chat says when, and `/resume` moves or cancels it ([Remote sessions](remote.md#when-the-agent-reaches-its-usage-limit)). Waiting keeps the instance billed by the hour.
+With `resume.remote` (default; *Remote › Configure*, or a scheduled session's **At the usage limit**) a remote session waits on its instance and resumes at the reset; its chat says when, and `/resume` moves or cancels it ([Remote sessions](remote.md#when-the-agent-reaches-its-usage-limit)). Waiting keeps the instance billed by the hour.
 
 ## Scheduled continuations
 
