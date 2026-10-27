@@ -199,7 +199,7 @@ class ScheduleStartRequest(BaseModel):
     start: StartSessionRequest = Field(..., description="The session, as the start form sends it")
 
 
-@router.post("/schedule", summary="Start a new session, local or remote, at a time (Schedule › New)")
+@router.post("/schedule", summary="Start a new session, local or remote, at a time (the start panel's Schedule)")
 def schedule_start(request: ScheduleStartRequest) -> dict[str, Any]:
     from cactus.limits import hhmm, parse_when
     from cactus.schedule import add_start_job
@@ -228,7 +228,7 @@ def schedule_start(request: ScheduleStartRequest) -> dict[str, Any]:
     return {"status": "scheduled", "job": asdict(job), "local": hhmm(job.when)}
 
 
-@router.get("/schedule", summary="What is scheduled (cactus continue --at, the Web UI, the phone)")
+@router.get("/schedule", summary="What is scheduled (cactus start --continue --at, the Web UI, the phone)")
 def list_schedule() -> dict[str, Any]:
     from cactus.schedule import load_jobs
 
@@ -237,7 +237,7 @@ def list_schedule() -> dict[str, Any]:
     return {"jobs": [asdict(j) for j in load_jobs(_layout())], "runner": runner_status()}
 
 
-@router.delete("/schedule/{job_id}", summary="Cancel a scheduled continuation")
+@router.delete("/schedule/{job_id}", summary="Cancel a scheduled continuation or start")
 def cancel_schedule(job_id: str) -> dict[str, Any]:
     from cactus.schedule import JOB_ID, cancel_job
 

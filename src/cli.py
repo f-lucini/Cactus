@@ -1,18 +1,28 @@
 """
 Command-line interface.
 
-`start` keeps its flags few: the frequent ones have a short form, and related
-settings share one flag of KEY=VALUE items (`--budget tokens=N,aws=USD`,
-`--egress allowlist,allow=HOST`, `--git token=HOST`, `--scan every=MIN`,
-`--with tool=PKG`). Each item is one of the session's own start options (the
-names the record in meta.json and the Web UI use), or any other key of that
-config section, as `--set` would set it.
+Few commands, and few flags on each. `start` does the everyday work and also
+carries a session on (`--continue`: a local one after its usage limit, a
+remote one on its instance; now, or `--at` a time). The frequent flags have a
+short form, and related settings share one flag of KEY=VALUE items
+(`--budget tokens=N,aws=USD`, `--egress allowlist,allow=HOST`, `--ide
+kiro,attach=ssh`, `--scan every=MIN`). Each item is one of the session's own
+start options (the names the record in meta.json and the Web UI use), or any
+other key of that config section, as `--set` would set it.
+
+A command's -h is a short man page: bold headings on a terminal that takes
+them, paged (`$PAGER`, else `less`, as git does) when taller than the window,
+plain text when piped.
 """
 
 import argparse
 import os
 import re
+import shlex
+import shutil
+import subprocess
 import sys
+import textwrap
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -36,32 +46,32 @@ from .config import (
 )
 from .agents import AGENTS, NO_AGENT
 from .devcontainer import WorkspaceSafetyError
+from .exfiltration import EXFILTRATION_LEVELS
 from .host import unsupported_platform
-from .launcher import ATTACH_MODES, EDITORS
+from .launcher import ATTACH_MODES, ATTACH_SSH, EDITORS
 from .session import Session, SessionError, list_sessions, option_settings, start_options, stop_workspace
 
-# In the order of the help: the everyday command first, the one-off setup last.
-COMMANDS = ("start", "stop", "continue", "resume", "schedule", "scan", "channel", "setup", "update")
+# In the order of the help: the everyday commands first, the one-off setup last.
+COMMANDS = ("start", "stop", "schedule", "scan", "setup", "settings")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
-    "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--exfiltration-guard", "-x",
-    "--escalation-guard", "-g", "--budget", "-b",
-    "--with", "-w", "--set", "-s", "--config", "-c", "--agent", "--ide", "--attach", "--egress", "--git", "--scan",
-    "--policy-file", "--region", "--org", "--task", "--task-file", "--template",
+    "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
+    "--with", "-w", "--set", "-s", "--config", "-c", "--agent", "--ide", "--egress", "--git", "--scan",
+    "--policy-file", "--region", "--org", "--at", "--task", "--template",
 )
+# -n takes a value only when it is `direct`: `cactus -n ~/proj` keeps ~/proj for the workspace.
+NO_ROLE_OPTIONS = ("-n", "--no-role")
+NO_ROLE_DIRECT = "direct"
 HELP_OPTIONS = ("--help", "-h")
 TOP_USAGE = "cactus <command> [options]\n       cactus [start options] <workspace>"
 # command -> (its argument, its line in the help), in the help's order
 COMMAND_HELP = {
-    "start": ("<workspace>", "start a session and open the editor on its container"),
+    "start": ("<workspace>", "start a session; --continue carries one on (usage limit, remote)"),
     "stop": ("<workspace>", "stop a workspace's session; a remote one's work comes back"),
-    "continue": ("<remote id>", "carry a remote session on, on its stopped instance (now or --at a time)"),
-    "resume": ("<session>", "resume a local session's agent stopped at its usage limit (--at, --cancel)"),
     "schedule": ("[list|run|cancel]", "what is scheduled; run: keep running the schedule and phone commands"),
     "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
-    "channel": ("<action>", "Telegram on your mobile device: setup, test, companion"),
-    "setup": ("[<file>]", "deploy the cactus role, in one account or an organization"),
-    "update": ("", "install the latest release, once you have seen what changes"),
+    "setup": ("[<file>|remote|channel]", "deploy the cactus role; remote sessions; Telegram on your phone"),
+    "settings": ("[KEY[=VALUE]]", "show or change the configuration (~/.cactus/cactus.yaml)"),
 }
 
 # The KEY=VALUE options of `start`: flag -> (its dest, the config section any
@@ -69,8 +79,9 @@ COMMAND_HELP = {
 GROUPED_OPTIONS: dict[str, tuple[str, Optional[str], dict[str, str]]] = {
     "--budget": ("budget", "budget", {"tokens": "token_budget", "aws": "aws_budget"}),
     "--with": ("with_items", None, {"tool": "tools", "ext": "extensions"}),
+    "--ide": ("ide", None, {"attach": "attach"}),
     "--egress": ("egress", "egress", {"allow": "egress_allow", "deny": "egress_deny", "undeny": "egress_undeny",
-                                      "packages": "egress_packages"}),
+                                      "packages": "egress_packages", "exfiltration": "exfiltration_guard"}),
     "--git": ("git", "git", {"token": "git_credentials", "identity": "git_identity", "ssh_key": "git_ssh_key",  # an option name  # nosec B105
                              "host_config": "git_host_config", "clone": "git_clone", "push_branches": "git_push_branches"}),
     "--scan": ("scan", "analysis", {"after": "report_after", "every": "monitor_every"}),
@@ -83,6 +94,13 @@ RECORDED_OPTIONS = ("egress_allow", "egress_deny", "egress_undeny", "egress_pack
                     "git_host_config", "git_ssh_key", "git_clone", "git_push_branches")
 ITEM_PATTERN = re.compile(r"^([a-z_]+)(\+?=)(.*)$", re.S)
 IDENTITY_PATTERN = re.compile(r"^(.+?)\s*<([^<>\s]+)>$")
+NO_IDE = "none"
+# The `start` options that shape a new session: --continue (without --remote) carries one on as it is.
+SHAPING_OPTIONS = (("-p", "permission"), ("-r", "role"), ("-n", "no_role"), ("-a", "ask_access"),
+                   ("-g", "escalation_guard"), ("-b", "budget"), ("-w", "with_items"), ("-s", "settings"),
+                   ("--agent", "agent"), ("--ide", "ide"), ("--egress", "egress"), ("--git", "git"),
+                   ("--scan", "scan"), ("--policy-file", "policy_file"), ("--region", "region"),
+                   ("--template", "template"), ("--new-folder", "new_folder"))
 
 # Shown by `cactus` alone and --help, `setup`, and a session started from the
 # terminal: the moments a person is looking at the screen, not every command.
@@ -98,8 +116,9 @@ BANNER = r"""
       ~~~~~|___|~~~~~
 """
 
+# The epilogs are the man page's last sections: a heading in capitals, its lines indented by two.
 START_EPILOG = f"""\
-permissions:
+PERMISSIONS
   POLICY is readonly, poweruser, viewonly, admin, securityaudit, a managed
   policy name or an ARN, always within the role's own (cactus setup -p).
   Without =POLICY, the configuration's (ReadOnlyAccess by default). Repeat -p
@@ -111,55 +130,93 @@ permissions:
   account instead; /n@SOURCE, the host profile that assumes it (an SSO
   profile then stands for its account):
     -p 'acme-*:OrganizationAccountAccessRole=readonly/n@acme-management'
-  Prefer a deployed cactus role. Discouraged: /d alone (-p PROFILE/d, --direct:
+  Prefer a deployed cactus role. Discouraged: /d alone (-p PROFILE/d, -n direct:
   every profile) hands over the profile's own credentials, with no session
   policy, permission requests or revocation.
 
-KEY=VALUE options (-b, -w, --egress, --git, --scan):
-  Items separated by commas, or the option repeated. 0 turns a budget or a
-  scan off; -NAME in -w leaves a built-in tool or extension out. Any other
-  key of the section is set as with -s: --egress analysis=false is
-  -s egress.analysis=false. -s sets any configuration key, VALUE in YAML;
-  KEY+=VALUE adds to a list.
+CONTINUING A SESSION
+  --continue resumes or continues the session <workspace> names, as it is:
+    a local session running there      its agent, stopped at its usage limit,
+                                       resumed when the limit resets (or --at)
+    a remote session (its id, or its   continued on its stopped instance,
+    workspace with no local session)   now or --at a time
+    with --remote                      the workspace's last local conversation,
+                                       carried to a new remote session
+  --task gives the agent its instruction. --at without --continue schedules a
+  new session. cactus schedule lists both; cactus schedule cancel cancels them.
 
-examples:
+KEY=VALUE OPTIONS
+  -b, -w, --ide, --egress, --git, --scan: items separated by commas, or the
+  option repeated. 0 turns a budget or a scan off; -NAME in -w leaves a
+  built-in tool or extension out. Any other key of the section is set as with
+  -s: --egress analysis=false is -s egress.analysis=false. -s sets any
+  configuration key, VALUE in YAML; KEY+=VALUE adds to a list.
+
+NO EDITOR
+  --ide none starts the container without an editor and prints the command
+  that opens a shell in it from another terminal. This terminal stays the
+  host's: cactus asks its questions here (lines tagged "cactus (host)").
+
+EXAMPLES
   cactus ~/proj -p dev=poweruser -p prod
   cactus ~/proj -p dev:TeamRole=readonly -p mgmt=readonly/n
-  cactus ~/proj --agent codex --egress allowlist,allow=example.com
+  cactus ~/proj --agent codex --egress allowlist,allow=example.com,exfiltration=org
   cactus ~/proj -b tokens=500000,aws=5 --scan after=5,every=15
-  cactus ~/proj --git 'token=github.com,identity=Ada <ada@example.com>'
+  cactus ~/proj --ide none
+  cactus ~/proj --continue --at 18:30
+  cactus ~/proj --remote --task @task.md
+  cactus r20261020-071500-abcdef --continue --at +2h
 
-cactus <workspace> is short for cactus start <workspace>. Docs: docs/cli.md"""
+SEE ALSO
+  cactus <workspace> is short for cactus start <workspace>. docs/cli.md"""
 
 SETUP_EPILOG = """\
-ceilings:
+CEILINGS
   The POLICY after = becomes the role's own managed policy, the most any
   session in that account can ever do: readonly, poweruser, viewonly, admin,
   a managed policy name, an ARN, or a JSON file. It is never optional.
   Who may assume the role (-t), the region and the organization id are read
   from the deploying profile and shown before anything is deployed.
 
-examples:
+REMOTE SESSIONS
+  cactus setup remote --prepare [--network public|private] [--image]
+      what remote sessions need, made once in remote.profile's account
+  cactus setup remote --cleanup
+      what cactus keeps there, and what no session needs removed
+  cactus setup -p my-sandbox=poweruser --remote my-ec2=CactusRemoteHost
+      the role way: the instances' role in my-ec2's account, then the role trusting it
+
+TELEGRAM (setup channel)
+  (no action)  pair your bot with your chat; --totp: an authenticator app too,
+               --new: a new bot token
+  test         send a test message
+  companion    host and pair the companion that signs in to AWS from the
+               phone (remote.mobile_signin); --new: a new key
+  bots         the session bots of remote sessions; --cleanup: give up the
+               unused ones, then delete them in @BotFather
+
+EXAMPLES
   cactus setup -p my-sandbox=poweruser
-  cactus setup -p my-sandbox:TeamRole=readonly
   cactus setup -m org-management -o ou-abcd-dev00000=poweruser \\
                -o ou-abcd-prod0000=readonly -a org-logging=my-org-trail
   cactus setup examples/setup/teams.yaml
+  cactus setup channel --totp
 
-remote sessions, the role way (docs/remote.md):
-  cactus setup -p my-sandbox=poweruser --remote my-ec2=CactusRemoteHost
-                                     the instances' role, in my-ec2's account, first; then the role trusting it
-  cactus setup remote --remote my-ec2 --roles-in org-management
-                                     the instances' role; roles deployed before, updated to trust it
+SEE ALSO
+  Running it again applies the changes. docs/aws-setup.md, docs/remote.md,
+  docs/telegram.md"""
 
-Running it again applies the changes. Docs: docs/aws-setup.md"""
+
+def color_on(stream: Any = None) -> bool:
+    """A terminal that takes colours (NO_COLOR and TERM=dumb are respected)."""
+    stream = stream or sys.stdout
+    return stream.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
 
 
 def print_banner(stream=None) -> None:
-    """The cactus, in green on a terminal that takes colours (NO_COLOR is respected)."""
+    """The cactus, in green on a terminal that takes colours."""
     stream = stream or sys.stdout
-    color = stream.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
-    print(f"\033[32m{BANNER}\033[0m" if color else BANNER, file=stream)
+    print(f"\033[32m{BANNER}\033[0m" if color_on(stream) else BANNER, file=stream)
 
 
 def top_help() -> str:
@@ -167,10 +224,10 @@ def top_help() -> str:
     width = max(len(f"{name} {arg}") for name, (arg, _) in COMMAND_HELP.items()) + 2
     rows = "\n".join(f"  {f'{name} {arg}':<{width}}{text}" for name, (arg, text) in COMMAND_HELP.items())
     return (f"usage: {TOP_USAGE}\n\n"
-            "Run a coding agent (Claude Code, Codex) in a devcontainer with temporary, restricted\n"
+            "Run a coding agent (Claude Code, Codex) in a container with temporary, restricted\n"
             f"AWS credentials.\n\ncommands:\n{rows}\n\n"
             "cactus <workspace> is short for cactus start <workspace>.\n"
-            "cactus <command> -h lists a command's options. Docs: docs/cli.md")
+            "cactus <command> -h: a command's manual. Docs: docs/cli.md")
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -183,7 +240,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if reason := unsupported_platform():
         print(f"Error: {reason}", file=sys.stderr)
         return 1
-    if args.command != "stop":
+    if args.command not in ("stop", "settings"):
         print_remote_notices()
     try:
         return args.func(args)
@@ -197,13 +254,37 @@ def normalize_argv(argv: list[str]) -> list[str]:
     `cactus [options] ~/project [options]` is shorthand for `cactus start ...`:
     `start` is implied when the first positional is not a command (or when there are only
     start options, for a proper "workspace required" error). A token after a value option
-    (`-p x`, `-c cfg`) is that option's value, never the workspace.
+    (`-p x`, `-c cfg`) is that option's value, never the workspace. `start`'s -n is
+    spelled out: `--no-role=direct` when `direct` follows it, else `--no-role=role`, so
+    argparse never takes the workspace for its value.
     """
     index = first_positional(argv)
     if index is None:
         has_options = any(token not in HELP_OPTIONS for token in argv)
-        return ["start", *argv] if has_options else argv
-    return argv if argv[index] in COMMANDS else ["start", *argv]
+        argv = ["start", *argv] if has_options else argv
+    elif argv[index] not in COMMANDS:
+        argv = ["start", *argv]
+    return _spell_no_role(argv) if argv[:1] == ["start"] else argv
+
+
+def _spell_no_role(argv: list[str]) -> list[str]:
+    spelled: list[str] = []
+    value_next = skip = False
+    for index, token in enumerate(argv):
+        if skip:
+            skip = False
+        elif value_next:
+            value_next = False
+            spelled.append(token)
+        elif token == "--":  # an argument separator  # nosec B105
+            return spelled + argv[index:]
+        elif token in NO_ROLE_OPTIONS:
+            skip = argv[index + 1:index + 2] == [NO_ROLE_DIRECT]
+            spelled.append(f"--no-role={NO_ROLE_DIRECT if skip else 'role'}")
+        else:
+            value_next = token in START_VALUE_OPTIONS
+            spelled.append(token)
+    return spelled
 
 
 def first_positional(argv: list[str]) -> Optional[int]:
@@ -216,17 +297,21 @@ def first_positional(argv: list[str]) -> Optional[int]:
             return index + 1 if index + 1 < len(argv) else None
         elif token in START_VALUE_OPTIONS:
             value_next = True
+        elif token in NO_ROLE_OPTIONS:
+            value_next = argv[index + 1:index + 2] == [NO_ROLE_DIRECT]
         elif not token.startswith("-"):
             return index
     return None
 
 
+# --- help: a short man page ----------------------------------------------------
+
+
 class HelpFormatter(argparse.RawDescriptionHelpFormatter):
     """
-    One line per option where the terminal allows: `-p, --permission
-    PROFILE[=POLICY]` instead of argparse's `-p PROFILE[=POLICY], --permission
-    PROFILE[=POLICY]`, aliases left out. The description and the epilog keep
-    their own layout, a short man page's.
+    `-p, --permission PROFILE[=POLICY]` instead of argparse's `-p
+    PROFILE[=POLICY], --permission PROFILE[=POLICY]`, aliases left out: the
+    form an option is listed under in the manual, and in argparse's errors.
     """
 
     def __init__(self, prog: str) -> None:
@@ -242,44 +327,110 @@ class HelpFormatter(argparse.RawDescriptionHelpFormatter):
         return f"{names} {self._format_args(action, self._get_default_metavar_for_optional(action))}"
 
 
+class ManHelp(argparse.Action):
+    """-h, --help: the command's manual (man_page), paged when taller than the terminal."""
+
+    def __init__(self, option_strings: list[str], dest: str = argparse.SUPPRESS, **kwargs: Any) -> None:
+        super().__init__(option_strings, dest=dest, default=argparse.SUPPRESS, nargs=0, **kwargs)
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: Any, values: Any, option_string: Any = None) -> None:
+        show_page(man_page(parser, color_on()))
+        parser.exit()
+
+
+def man_page(parser: argparse.ArgumentParser, bold_on: bool = False) -> str:
+    """NAME, SYNOPSIS, DESCRIPTION, OPTIONS (each on its line, its text indented below), then the epilog's sections."""
+    def bold(text: str) -> str:
+        return f"\033[1m{text}\033[0m" if bold_on else text
+
+    width = max(min(shutil.get_terminal_size((100, 24)).columns, 100), 60)
+    name = parser.prog.split()[-1]
+    lines = [bold("NAME"), f"    cactus {name} - {COMMAND_HELP.get(name, ('', ''))[1]}", "",
+             bold("SYNOPSIS"), *(f"    {line.strip()}" for line in (parser.usage or "").splitlines()), ""]
+    if parser.description:
+        lines += [bold("DESCRIPTION"), *(f"    {line}" if line else "" for line in parser.description.splitlines()), ""]
+    formatter = HelpFormatter(parser.prog)
+    lines.append(bold("OPTIONS"))
+    for action in parser._actions:
+        if action.help == argparse.SUPPRESS or isinstance(action, argparse._SubParsersAction):
+            continue
+        lines.append("    " + bold(formatter._format_action_invocation(action)))
+        lines += textwrap.wrap(action.help or "", width - 8, initial_indent=" " * 8, subsequent_indent=" " * 8,
+                               break_on_hyphens=False)
+    for line in (parser.epilog or "").splitlines():
+        if line and not line.startswith(" ") and line == line.upper():
+            lines += ["", bold(line)]
+        elif line:
+            lines.append(f"  {line}")
+    return "\n".join(lines) + "\n"
+
+
+def show_page(text: str) -> None:
+    """
+    On a terminal, through the pager when taller than the window, as git
+    does ($PAGER, else less with LESS=FRX: it quits when the text fits and
+    keeps the bold). Piped, or without a pager: printed.
+    """
+    out = sys.stdout
+    if not out.isatty() or text.count("\n") < shutil.get_terminal_size().lines - 1:
+        out.write(text)
+        return
+    pager = shlex.split(os.environ.get("PAGER") or "less")
+    if not pager or not shutil.which(pager[0]):
+        out.write(text)
+        return
+    if Path(pager[0]).name != "less":
+        text = re.sub(r"\033\[[0-9;]*m", "", text)  # another pager may show the codes as they are
+    try:
+        subprocess.run(pager, input=text, text=True, env={**os.environ, "LESS": os.environ.get("LESS", "FRX")},
+                       check=False)
+    except (OSError, KeyboardInterrupt):
+        out.write(text)
+
+
 def _command(sub: Any, name: str, **kwargs: Any) -> argparse.ArgumentParser:
     """A subcommand with the house formatter, abbreviations off (--policy must not mean --policy-file)."""
-    return sub.add_parser(name, formatter_class=HelpFormatter, allow_abbrev=False, add_help=False, **kwargs)
+    return sub.add_parser(name, formatter_class=HelpFormatter, allow_abbrev=False, add_help=False,
+                          help=COMMAND_HELP[name][1], **kwargs)
 
 
 def _help_option(parser: argparse.ArgumentParser) -> None:
     """-h last: the options that matter come first."""
-    parser.add_argument("-h", "--help", action="help", help="show this help")
+    parser.add_argument("-h", "--help", action=ManHelp, help="this manual")
+
+
+def _config_option(parser: argparse.ArgumentParser, what: str = "configuration file (default ~/.cactus/cactus.yaml)") -> None:
+    parser.add_argument("-c", "--config", type=Path, metavar="PATH", help=what)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cactus", usage=TOP_USAGE, allow_abbrev=False, add_help=False)
     parser.format_help = lambda: top_help() + "\n"  # laid out by hand: the commands first
     sub = parser.add_subparsers(dest="command", required=True, metavar="<command>")
-    _help_option(parser)
+    parser.add_argument("-h", "--help", action="help", help="show this help")
 
     start = _command(
-        sub, "start", help=COMMAND_HELP["start"][1],
-        usage="cactus start [options] <workspace>",
-        description="Start a session on <workspace> and open the editor on its container, with the coding\n"
-                    "agent in it. Each option changes the configuration (~/.cactus/cactus.yaml, the Web UI's\n"
-                    "Settings) for this session only.",
+        sub, "start",
+        usage="cactus start [options] <workspace>\n"
+              "       cactus start --continue [--at TIME] [--task TEXT] <workspace | session id | remote id>",
+        description="Start a session on <workspace>: its container with the coding agent, and the editor on it.\n"
+                    "Each option changes the configuration (cactus settings, the Web UI's Settings) for this\n"
+                    "session only. --continue carries a session on instead, --at schedules either.",
         epilog=START_EPILOG,
     )
-    start.add_argument("workspace", help="the project directory (asks before creating a missing one)")
+    start.add_argument("workspace", help="the project directory (asks before creating a missing one); with "
+                                         "--continue, a session's or a remote session's id works too")
     start.add_argument("-p", "--permission", action="append", metavar="PROFILE[:ROLE][=POLICY][/n[@SOURCE]]",
-                       help="host AWS profile (name or glob), its role and session policy")
+                       help="host AWS profile (name or glob), its role and session policy; none: no AWS")
     start.add_argument("-r", "--role", action="append", metavar="ROLE",
                        help=f"IAM role to assume in every profile (default {DEFAULT_ROLE_NAME})")
-    start.add_argument("-n", "--no-role", action="store_true",
-                       help="assume each profile's own role, not the cactus role (/n for one profile)")
-    start.add_argument("--direct", action="store_true",
-                       help="discouraged: each profile's own credentials, with no session policy, permission "
-                            "requests or revocation (/d for one profile)")
+    start.add_argument("-n", "--no-role", nargs="?", const="role", choices=("role", NO_ROLE_DIRECT),
+                       metavar=NO_ROLE_DIRECT, default=None,
+                       help="each profile assumes its own role, not the cactus role (/n for one profile); "
+                            "-n direct, discouraged: each profile's own credentials, with no session policy, "
+                            "permission requests or revocation (/d for one profile)")
     start.add_argument("-a", "--ask-access", type=parse_bool, metavar="true|false", default=None,
                        help="the agent may ask you for more AWS access (on by default)")
-    start.add_argument("-x", "--exfiltration-guard", type=parse_bool, metavar="true|false", default=None,
-                       help="deny moving data out of the account through AWS (off by default)")
     start.add_argument("-g", "--escalation-guard", choices=SESSION_ESCALATION_LEVELS, metavar="LEVEL", default=None,
                        help=f"privilege-escalation denies: {', '.join(SESSION_ESCALATION_LEVELS)}")
     start.add_argument("-b", "--budget", action="append", metavar="KEY=VALUE,...",
@@ -288,17 +439,17 @@ def build_parser() -> argparse.ArgumentParser:
                        help="tool=PACKAGE (tools image), ext=PUBLISHER.NAME (editor)")
     start.add_argument("-s", "--set", dest="settings", action="append", metavar="KEY=VALUE",
                        help="any configuration key, for this session")
-    start.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
+    _config_option(start)
     start.add_argument("-y", "--yes", action="store_true", help="do not ask to confirm the policies or a new workspace")
     start.add_argument("--agent", action="append", metavar="NAME[,NAME]", default=None,
                        help=f"{', '.join(sorted(AGENTS))}, or {NO_AGENT}: the editor's own AI")
-    start.add_argument("--ide", choices=sorted(EDITORS), metavar="NAME", default=None,
-                       help=f"the editor: {', '.join(EDITORS)}")
-    start.add_argument("--attach", choices=ATTACH_MODES, metavar="WAY", default=None,
-                       help="how the editor attaches: ssh (default), or dev-container (VS Code, Cursor: it forwards "
-                            "your SSH agent and credentials into the container)")
+    start.add_argument("--ide", action="append", metavar="NAME[,attach=WAY]|none",
+                       help=f"the editor ({', '.join(EDITORS)}) and how it attaches: ssh (default), or "
+                            f"dev-container (VS Code, Cursor: it forwards your SSH agent and credentials into the "
+                            f"container); {NO_IDE}: no editor, a shell from another terminal")
     start.add_argument("--egress", action="append", metavar="MODE,KEY=VALUE,...",
-                       help=f"{'|'.join(EGRESS_MODES)}, allow|deny|undeny=HOST, packages=BOOL, upstream=URL")
+                       help=f"{'|'.join(EGRESS_MODES)}, allow|deny|undeny=HOST, packages=BOOL, upstream=URL, "
+                            f"exfiltration={'|'.join(EXFILTRATION_LEVELS)} (the exfiltration guard)")
     start.add_argument("--git", action="append", metavar="KEY=VALUE,...",
                        help="token=HOST|none, identity=host|none|NAME <EMAIL>, ssh_key=false, host_config=KEY, "
                             "clone=BOOL, push_branches=GLOB")
@@ -309,13 +460,17 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--region", metavar="REGION", help="STS region (default: each profile's)")
     start.add_argument("--org", metavar="NAME",
                        help="organization settings (default: the Web UI's choice; '' for the main config alone)")
-    start.add_argument("--no-ide", action="store_true", help="do not open the editor")
     start.add_argument("--remote", action="store_true",
                        help="run on an EC2 instance (remote:), the agent working alone on --task")
-    start.add_argument("--task", metavar="TEXT", help="--remote: the agent's first instruction")
-    start.add_argument("--task-file", type=Path, metavar="PATH", help="--remote: the first instruction, from a file")
     start.add_argument("--continue", dest="continue_session", action="store_true",
-                       help="--remote: carry on the workspace's last conversation (a running session is stopped first)")
+                       help="carry the session <workspace> names on: a local one after its usage limit, a remote "
+                            "one on its instance; with --remote, the last local conversation on a new instance")
+    start.add_argument("--at", metavar="TIME",
+                       help="HH:MM, +2h, now, or a date and time: when (default now); without --continue, a new "
+                            "session scheduled")
+    start.add_argument("--task", metavar="TEXT|@FILE",
+                       help="the agent's instruction (@FILE: read from that file): a remote session's first, a "
+                            "continued or resumed one's next, a scheduled session's first")
     start.add_argument("--template", metavar="NAME",
                        help="--remote: a template of remote.templates (repositories, tools, image, setup)")
     start.add_argument("--new-folder", action="store_true",
@@ -324,52 +479,11 @@ def build_parser() -> argparse.ArgumentParser:
     _help_option(start)
     start.set_defaults(func=cmd_start)
 
-    carry = _command(sub, "continue", help=COMMAND_HELP["continue"][1],
-                     usage="cactus continue [options] <remote id | workspace>",
-                     description="Carry a remote session on where its work is: its stopped instance started again,\n"
-                                 "checked as Bring back checks it, given new credentials and a new token for its\n"
-                                 "bot, and its agent resumed in the same conversation. --at schedules it: run by\n"
-                                 "the Web UI's server (cactus-ui) or cactus schedule run, whichever runs then.",
-                     epilog="Docs: docs/remote.md")
-    carry.add_argument("target", help="the remote session's id, or its workspace")
-    carry.add_argument("--at", metavar="TIME", help="HH:MM, +2h, or a date and time: when (default now)")
-    carry.add_argument("--task", metavar="TEXT", help="the agent's instruction (default: carry on where it left off)")
-    carry.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
-    carry.add_argument("-y", "--yes", action="store_true", help="do not ask")
-    _help_option(carry)
-    carry.set_defaults(func=cmd_continue)
-
-    resume = _command(sub, "resume", help=COMMAND_HELP["resume"][1],
-                      usage="cactus resume [options] <session id | workspace>",
-                      description="A local session whose agent stopped at its plan's usage limit: resume it when\n"
-                                  "the limit resets (the default), at --at TIME, now (--at now), or --cancel a\n"
-                                  "resume set. The session's own process does it, in its container.",
-                      epilog="Docs: docs/agents-and-editors.md")
-    resume.add_argument("target", help="the session's id, or its workspace")
-    resume.add_argument("--at", metavar="TIME", help="HH:MM, +2h, now, or a date and time")
-    resume.add_argument("--cancel", action="store_true", help="cancel the resume set")
-    _help_option(resume)
-    resume.set_defaults(func=cmd_resume)
-
-    schedule = _command(sub, "schedule", help=COMMAND_HELP["schedule"][1],
-                        usage="cactus schedule [list | run | cancel <job>]",
-                        description="The remote sessions scheduled to continue (cactus continue --at), the new\n"
-                                    "sessions scheduled in the Web UI (Schedule > New), and with `run`, the process\n"
-                                    "that runs them (remote starts only: a local one needs the Web UI's server); it\n"
-                                    "also reads your cactus chat's commands (channel.commands). The Web UI's server\n"
-                                    "(cactus-ui) does the same while it runs.",
-                        epilog="Docs: docs/remote.md")
-    schedule.add_argument("action", nargs="?", default="list", choices=("list", "run", "cancel"), metavar="action")
-    schedule.add_argument("job", nargs="?", help="cancel: the job's id, or its remote session's")
-    schedule.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
-    _help_option(schedule)
-    schedule.set_defaults(func=cmd_schedule)
-
-    stop = _command(sub, "stop", help=COMMAND_HELP["stop"][1], usage="cactus stop [options] <workspace>",
+    stop = _command(sub, "stop", usage="cactus stop [options] <workspace | remote id>",
                     description="Stop the session running on <workspace>. A remote session (start --remote) is\n"
                                 "stopped on its instance, its work and records come back (you are asked before\n"
                                 "they touch the folder), and its instance is terminated.",
-                    epilog="Docs: docs/remote.md")
+                    epilog="SEE ALSO\n  docs/remote.md")
     stop.add_argument("workspace", help="the session's workspace directory, or a remote session's id")
     stop.add_argument("--discard", action="store_true",
                       help="a remote session: terminate its instance without bringing anything back")
@@ -377,16 +491,33 @@ def build_parser() -> argparse.ArgumentParser:
     _help_option(stop)
     stop.set_defaults(func=cmd_stop)
 
+    schedule = _command(sub, "schedule", usage="cactus schedule [list | run | cancel <job | session id | workspace>]",
+                        description="What is scheduled: remote sessions to continue and new sessions to start\n"
+                                    "(start --at), and local sessions to resume after their usage limit. `run`\n"
+                                    "keeps running the schedule and your cactus chat's commands (channel.commands)\n"
+                                    "until Ctrl+C; the Web UI's server (cactus-ui) does the same while it runs. A\n"
+                                    "new local session is started only by the Web UI's server, where its\n"
+                                    "permission requests are answered.",
+                        epilog="SEE ALSO\n  docs/cli.md, docs/remote.md")
+    schedule.add_argument("action", nargs="?", default="list", choices=("list", "run", "cancel"), metavar="action",
+                          help="list (default), run, or cancel")
+    schedule.add_argument("job", nargs="?", metavar="target",
+                          help="cancel: a job's id, a remote session's, a local session's (its resume), or a "
+                               "workspace")
+    _config_option(schedule)
+    _help_option(schedule)
+    schedule.set_defaults(func=cmd_schedule)
+
     scan = _command(
-        sub, "scan", help=COMMAND_HELP["scan"][1],
+        sub, "scan",
         usage="cactus scan [options] [<session id>]",
         description="Collect a finished session's AWS activity (CloudTrail) and chat, check them, and have a\n"
                     "model analyse them in the sandbox: the session's activity report. Without an id, the\n"
                     "recent sessions.",
-        epilog="Docs: docs/reports.md",
+        epilog="SEE ALSO\n  docs/reports.md",
     )
     scan.add_argument("session_id", nargs="?", metavar="session id", help="the session (omit to list recent sessions)")
-    scan.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
+    _config_option(scan)
     scan.add_argument("--level", choices=("critical", "medium", "low"), metavar="LEVEL",
                       help="critical (default), medium, or low: read events too")
     scan.add_argument("--no-analysis", action="store_true", help="evidence and rule-based findings only, no model")
@@ -402,41 +533,26 @@ def build_parser() -> argparse.ArgumentParser:
     _help_option(scan)
     scan.set_defaults(func=cmd_scan)
 
-    channel = _command(
-        sub, "channel", help=COMMAND_HELP["channel"][1],
-        usage="cactus channel <setup|test|companion|bots> [options]",
-        description="Telegram on your mobile device (channel:): local sessions' notifications, and for remote sessions\n"
-                    "the agent's replies, your next instruction, permission requests and commands.\n"
-                    "  setup      your bot's token, then pair this computer with your chat\n"
-                    "             (--totp: an authenticator app for the high-risk answers)\n"
-                    "  test       send a test message\n"
-                    "  companion  pair the companion, to sign in to AWS from the mobile device: its page hosted\n"
-                    "             in remote.profile's account the first time, its QR code, and the button that\n"
-                    "             opens it in your cactus chat (remote.mobile_signin; --new-key: replace its key)\n"
-                    "  bots       the session bots your cactus bot made for remote sessions (--remove: give up\n"
-                    "             those no session uses, then delete them in @BotFather)",
-        epilog="Docs: docs/telegram.md",
-    )
-    channel.add_argument("action", choices=("setup", "test", "companion", "bots"), metavar="action")
-    channel.add_argument("--totp", action="store_true", help="setup: also an authenticator app (a new seed)")
-    channel.add_argument("--new-token", action="store_true", help="setup: ask for the bot's token again")
-    channel.add_argument("--new-key", action="store_true", help="companion: a new key (pair the companion again)")
-    channel.add_argument("--remove", action="store_true", help="bots: give up the session bots no session uses")
-    channel.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
-    _help_option(channel)
-    channel.set_defaults(func=cmd_channel)
-
     setup = _command(
-        sub, "setup", help=COMMAND_HELP["setup"][1],
-        usage="cactus setup [options] [<file>]",
+        sub, "setup",
+        usage="cactus setup [options] [<file>]\n"
+              "       cactus setup remote [--prepare | --cleanup | --remote PROFILE[=ROLE]] [options]\n"
+              "       cactus setup channel [test | companion | bots] [--totp] [--new] [--cleanup]",
         description="Deploy the IAM role the agent assumes (templates/cactus-agent-role.yaml): a CloudFormation\n"
                     "stack in one account (-p), or StackSets on organizational units (-m and -o), and\n"
                     "optionally the Athena table over the organization trail (-a). A setup file says the\n"
-                    "same and more (several roles, single accounts of an OU, source identity).",
+                    "same and more (several roles, single accounts of an OU, source identity).\n"
+                    "\n"
+                    "setup remote: what remote sessions need in remote.profile's account.\n"
+                    "setup channel: Telegram on your mobile device (channel:): local sessions' notifications,\n"
+                    "and for remote sessions the agent's replies, your next instruction, permission requests\n"
+                    "and commands.",
         epilog=SETUP_EPILOG,
     )
     setup.add_argument("file", type=Path, nargs="?",
-                       help="a setup file (YAML), instead of the options; or `remote`: what remote sessions need")
+                       help="a setup file (YAML), instead of the options; or remote, or channel")
+    setup.add_argument("action", nargs="?", metavar="action",
+                       help="setup channel: test, companion or bots (none: pair your bot)")
     setup.add_argument("-p", "--permission", metavar="PROFILE[:ROLE]=POLICY",
                        help="deploy in this profile's account; POLICY is the role's ceiling")
     setup.add_argument("-m", "--management", metavar="PROFILE",
@@ -450,11 +566,12 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("-r", "--role", metavar="NAME",
                        help=f"the role's name (default {DEFAULT_ROLE_NAME}, the config's role_name)")
     setup.add_argument("-y", "--yes", action="store_true", help="do not ask to confirm the plan")
-    setup.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file, for orgs_dir")
+    _config_option(setup)
     setup.add_argument("--region", metavar="REGION", help="the stacks' region (default: the deploying profile's)")
     setup.add_argument("--org", metavar="NAME",
                        help="write the client settings to ~/.cactus/orgs/NAME.yaml")
     setup.add_argument("--profile", metavar="PROFILE", help="the profile that deploys (overrides a setup file's)")
+    setup.add_argument("--dry-run", action="store_true", help="show the plan and the client settings, deploy nothing")
     setup.add_argument("--remote", metavar="PROFILE[=ROLE]|ROLE_ARN",
                        help="remote sessions, the role way: deploy the instances' role ROLE (default CactusRemoteHost) "
                             "in that profile's account first, or name one deployed before, and have the roles trust it")
@@ -477,36 +594,65 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--image-template", metavar="NAME",
                        help="setup remote --prepare --image: build it for this template of remote.templates (its "
                             "base image and tools), kept apart from the general image")
-    setup.add_argument("--cleanup", action="store_true",
-                       help="setup remote: list what cactus keeps for remote sessions in the remote profile's account "
-                            "(endpoint, security groups, disk key, leftovers) and remove what no session needs")
     setup.add_argument("--roles-in", action="append", metavar="PROFILE",
                        help="setup remote: also update the cactus roles that profile deployed (stacks, StackSets) "
                             "to trust the instances' role; the remote profile's own are always looked for")
-    setup.add_argument("--dry-run", action="store_true", help="show the plan and the client settings, deploy nothing")
+    setup.add_argument("--cleanup", action="store_true",
+                       help="setup remote: list what cactus keeps for remote sessions in the remote profile's account "
+                            "(endpoint, security groups, disk key, leftovers) and remove what no session needs; "
+                            "setup channel bots: give up the session bots no session uses")
+    setup.add_argument("--totp", action="store_true",
+                       help="setup channel: an authenticator app too, for the high-risk answers (a new seed)")
+    setup.add_argument("--new", action="store_true",
+                       help="setup channel: ask for the bot's token again; companion: a new key (pair it again)")
     _help_option(setup)
     setup.set_defaults(func=cmd_setup)
 
-    update = _command(
-        sub, "update", help=COMMAND_HELP["update"][1], usage="cactus update [--check] [-y]",
-        description="Fetch the releases, check the newest one's signature against the signers of the version\n"
-                    "installed, show what changes and, once you say yes, install it. Nothing runs on its own.",
+    settings = _command(
+        sub, "settings",
+        usage="cactus settings [KEY[=VALUE] ...] [-e] [--org NAME] [-c PATH] [-y]",
+        description="The configuration file, as every session starts from it (the Web UI's Settings edit the\n"
+                    "same file). No KEY: its path and content. KEY: its value (dotted: egress.mode), or the\n"
+                    "default when the file does not set it. KEY=VALUE sets it in the file, KEY+=VALUE adds\n"
+                    "to a list, KEY= removes it (the default applies): VALUE is YAML, as with start -s. The\n"
+                    "file is checked as a start checks it before it is written.",
+        epilog="EXAMPLES\n"
+               "  cactus settings agent\n"
+               "  cactus settings agent=codex egress.mode=allowlist\n"
+               "  cactus settings 'egress.allow+=example.com'\n"
+               "  cactus settings --org acme profiles='[acme-dev, acme-prod]'\n"
+               "  cactus settings -e\n"
+               "\n"
+               "SEE ALSO\n"
+               "  docs/configuration.md, examples/cactus.yaml",
     )
-    update.add_argument("--check", action="store_true", help="only say whether a newer release exists")
-    update.add_argument("-y", "--yes", action="store_true", help="do not ask before installing")
-    update.add_argument("-c", "--config", type=Path, metavar="PATH", help="configuration file (default ~/.cactus/cactus.yaml)")
-    _help_option(update)
-    update.set_defaults(func=cmd_update)
+    settings.add_argument("items", nargs="*", metavar="KEY[=VALUE]", help="a key to show, or to set")
+    settings.add_argument("-e", "--edit", action="store_true",
+                          help="open the file in $VISUAL or $EDITOR, checked before it is saved")
+    settings.add_argument("--org", metavar="NAME", help="that organization's file (~/.cactus/orgs/NAME.yaml)")
+    _config_option(settings, "the configuration file (default ~/.cactus/cactus.yaml)")
+    settings.add_argument("-y", "--yes", action="store_true", help="do not ask before rewriting a file with comments")
+    _help_option(settings)
+    settings.set_defaults(func=cmd_settings)
 
     return parser
 
 
 def cmd_start(args: argparse.Namespace) -> int:
+    if args.continue_session and not args.remote:
+        return carry_on(args)
     print_banner()
     grouped, group_settings = grouped_options(args)  # before the workspace: a typo creates no directory
     if args.new_folder or args.template:
         if not args.remote:
             raise ValueError("--new-folder and --template are for --remote sessions")
+    scheduled = bool(args.at and args.at.strip().lower() != "now")
+    if scheduled and args.continue_session:
+        raise ValueError("--remote --continue carries a local conversation on now: a scheduled start has none")
+    task = task_text(args.task)
+    if not args.remote and task and not scheduled:
+        raise ValueError("--task is for --remote sessions, --continue and --at: a local session takes its "
+                         "instructions in the editor")
     if args.new_folder:
         workspace = new_folder_arg(args)
     else:
@@ -514,11 +660,14 @@ def cmd_start(args: argparse.Namespace) -> int:
     org = selected_org(args)
     no_aws = wants_no_aws(args.permission or [])
     agents = agent_args(args.agent)
-    profiles, permissions = parse_permission_args([] if no_aws else (args.permission or []))
-    role_name, roles, no_role = session_roles(args.role or [], [] if no_aws else (args.permission or []),
-                                              args.no_role)
-    direct = session_direct(args.role or [], [] if no_aws else (args.permission or []), args.no_role,
-                            args.direct and not no_aws)
+    permission_values = [] if no_aws else (args.permission or [])
+    profiles, permissions = parse_permission_args(permission_values)
+    own_role, all_direct = args.no_role == "role", args.no_role == NO_ROLE_DIRECT
+    role_name, roles, no_role = session_roles(args.role or [], permission_values, own_role)
+    direct = session_direct(args.role or [], permission_values, own_role, all_direct and not no_aws)
+    launch_ide = grouped.get("launch_ide", True)
+    # No editor: attached the SSH way, cactus starts the container itself, for the shell (not recorded: implied).
+    attach = grouped.get("attach") or (None if launch_ide else ATTACH_SSH)
     if org:
         print(f"Organization settings: {org}")
     settings = [*(args.settings or []), *group_settings]
@@ -533,14 +682,14 @@ def cmd_start(args: argparse.Namespace) -> int:
             "role_name": role_name, "roles": roles or None, "no_role": no_role, "direct": direct,
             "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
-            "exfiltration_guard": args.exfiltration_guard,
+            "exfiltration_guard": grouped.get("exfiltration_guard"),
             "extensions": grouped.get("extensions"), "tools": grouped.get("tools"), "egress": grouped.get("egress"),
             "analysis": analysis_overrides(grouped.get("report_after"), grouped.get("monitor_every")),
             "budget": budget_overrides(grouped.get("token_budget"), grouped.get("aws_budget")),
-            "agent": agents, "ide": args.ide, "attach": args.attach,
+            "agent": agents, "ide": grouped.get("ide"), "attach": attach,
         },
     )
-    refuse_direct_policies(config, [] if no_aws else (args.permission or []), args.policy_file or [])
+    refuse_direct_policies(config, permission_values, args.policy_file or [])
     if permissions or args.policy_file:
         config.policies = apply_cli_policies(config.policies, permissions, args.policy_file or [])
     if grouped.get("git_ssh_key") and config.git.ssh_key is None:
@@ -553,29 +702,37 @@ def cmd_start(args: argparse.Namespace) -> int:
     updates.check_in_background(config)
     options = start_options(
         str(workspace), permissions=args.permission, no_aws=no_aws or None,
-        policy_files=args.policy_file, roles=args.role, no_role=args.no_role or None, direct=args.direct or None,
+        policy_files=args.policy_file, roles=args.role,
+        no_role=True if own_role else NO_ROLE_DIRECT if all_direct else None,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
-        exfiltration_guard=args.exfiltration_guard,
+        exfiltration_guard=grouped.get("exfiltration_guard"),
         extensions=grouped.get("extensions"), tools=grouped.get("tools"), egress=grouped.get("egress"),
-        launch_ide=not args.no_ide, config_path=str(args.config) if args.config else None,
+        launch_ide=launch_ide, config_path=str(args.config) if args.config else None,
         org=org if org or args.org is None else "",  # "" recorded, so Start again keeps "no organization"
         report_after=grouped.get("report_after"), monitor_every=grouped.get("monitor_every"),
         token_budget=grouped.get("token_budget"), aws_budget=grouped.get("aws_budget"),
-        agent=(agents[0] if len(agents) == 1 else agents) if agents else None, ide=args.ide, attach=args.attach,
-        settings=settings, git_credentials=grouped.get("git_credentials"),
+        agent=(agents[0] if len(agents) == 1 else agents) if agents else None, ide=grouped.get("ide"),
+        attach=grouped.get("attach"), settings=settings, git_credentials=grouped.get("git_credentials"),
     )
     options.update(recorded)  # as the Web UI records them, so its Start again shows them in their fields
     if args.remote:
-        return start_remote(args, config, workspace, options)
-    if args.task or args.task_file or args.continue_session:
-        raise ValueError("--task and --continue are for --remote sessions; a local session takes its instructions "
-                         "in the editor")
+        options.update({"template": args.template, "new_folder": workspace.name if args.new_folder else None})
+        template = config.remote.template_named(args.template)  # ValueError for a name the settings lack
+        if not task.strip() and not (template and template.task):
+            raise ValueError("--remote needs the agent's first instruction: --task TEXT or --task @FILE")
+    if scheduled:
+        return schedule_start(args, workspace, options, task)
+    if args.remote:
+        return start_remote(args, config, workspace, options, task)
     session = Session(
-        config, str(workspace), launch_ide=not args.no_ide, assume_yes=args.yes, config_path=args.config,
+        config, str(workspace), launch_ide=launch_ide, assume_yes=args.yes, config_path=args.config,
         options=options,
     )
     try:
         session.start()
+        if not launch_ide:
+            print(container_shell_box(session))
+        tag_host_prompts(session)
         session.wait()
     except (ClientError, BotoCoreError) as e:  # e.g. ProfileNotFound, AccessDenied on AssumeRole
         print(f"AWS error: {e}", file=sys.stderr)
@@ -585,27 +742,17 @@ def cmd_start(args: argparse.Namespace) -> int:
     return 0
 
 
-def start_remote(args: argparse.Namespace, config: Config, workspace: Path, options: dict[str, Any]) -> int:
+def start_remote(args: argparse.Namespace, config: Config, workspace: Path, options: dict[str, Any],
+                 task: str) -> int:
     """`start --remote`: the session on an instance (remote.py); this computer can then be closed."""
     from .remote import RemoteError, launch
 
-    if args.task_file:
-        try:
-            task = args.task_file.read_text(encoding="utf-8")
-        except OSError as e:
-            raise ValueError(f"--task-file: {e}") from e
-    else:
-        task = args.task or ""
-    template = config.remote.template_named(args.template)  # ValueError for a name the settings lack
-    if not task.strip() and not (template and template.task):
-        raise ValueError("--remote needs the agent's first instruction: --task TEXT or --task-file PATH")
     layout = Layout()
     if args.new_folder and args.continue_session:
         raise ValueError("--continue carries a local conversation on: a new folder has none")
     try:
-        carry_on = continue_locally_started(config, layout, workspace) if args.continue_session else None
-        options.update({"template": args.template, "new_folder": workspace.name if args.new_folder else None})
-        launch(config, layout, workspace, task.strip(), options, carry_on=carry_on,
+        carry = continue_locally_started(config, layout, workspace) if args.continue_session else None
+        launch(config, layout, workspace, task.strip(), options, carry_on=carry,
                confirm_send=lambda plan: args.yes or input("Start the instance and send these files? [y/N] ")
                .strip().lower() in ("y", "yes"), template=args.template, new_folder=args.new_folder)
     except RemoteError as e:
@@ -615,6 +762,45 @@ def start_remote(args: argparse.Namespace, config: Config, workspace: Path, opti
         print(f"AWS error: {e}", file=sys.stderr)
         return 1
     return 0
+
+
+def schedule_start(args: argparse.Namespace, workspace: Path, options: dict[str, Any], task: str) -> int:
+    """
+    `start --at TIME` without --continue: a new session started then, as the
+    Web UI's Schedule > New schedules one (schedule.py). Its options are the
+    start's record, which is what the Web UI's form sends: they are checked
+    again, on the settings of then, when it starts.
+    """
+    from .limits import hhmm, parse_when
+    from .schedule import add_start_job
+
+    where = "remote" if args.remote else "local"
+    if args.new_folder and ("/" in args.workspace or args.workspace.startswith("~")):
+        raise ValueError("--at with --new-folder: a bare name, made under remote.folders")
+    job_options = {**options, "remote": args.remote or None}
+    job = add_start_job(Layout(), parse_when(args.at), where, job_options,
+                        workspace.name if args.new_folder else str(workspace), task, by="cli")
+    print(f"A new {where} session on {workspace} starts at {hhmm(job.when)} ({job.id}).")
+    if args.remote:
+        print("It starts if the Web UI's server (cactus-ui) or `cactus schedule run` is running then; otherwise as "
+              "soon as one starts (within a day).")
+    else:
+        print("It starts if the Web UI's server (cactus-ui) is running then, where its permission requests are "
+              "answered; otherwise as soon as it starts (within a day).")
+    print(f"cactus schedule cancel {job.id} cancels it.")
+    return 0
+
+
+def task_text(value: Optional[str]) -> str:
+    """--task TEXT, or @FILE: that file's text (curl's convention)."""
+    if not value:
+        return ""
+    if not value.startswith("@"):
+        return value
+    try:
+        return Path(value[1:]).expanduser().read_text(encoding="utf-8")
+    except OSError as e:
+        raise ValueError(f"--task {value}: {e}") from e
 
 
 def new_folder_arg(args: argparse.Namespace) -> Path:
@@ -634,43 +820,145 @@ def new_folder_arg(args: argparse.Namespace) -> Path:
     return folder
 
 
-def remote_target(layout: Layout, target: str) -> str:
-    """A remote session's id, or the workspace of an open one on this computer."""
+# --- --ide none: the container from another terminal ------------------------------------
+
+
+def container_shell_box(session: Any) -> str:
+    """
+    The one command that opens a shell in the session's container from
+    another terminal, framed so it stands out from the start's output. The
+    session's terminal stays the host's: its questions are answered there.
+    """
+    from .devcontainer import find_container_by_workspace
+    from .sshremote import CONTAINER_USER
+
+    if session.editor.attach != ATTACH_SSH:
+        lines = ["No editor: with Dev Containers the container starts when an editor opens it,",
+                 f"or with: devcontainer up --workspace-folder {shlex.quote(str(session.folder))}"]
+    else:
+        container = find_container_by_workspace(session.workspace_path)
+        if not container:
+            return "No editor, and the session's container was not found: cactus stop, then start again."
+        inside = f"/workspaces/{Path(session.folder).name}"
+        lines = ["A shell in the container, from another terminal:",
+                 f"  docker exec -it -u {CONTAINER_USER} -w {shlex.quote(inside)} {container[:12]} bash -l",
+                 "Its prompt says [cactus container]. This terminal is the host's: cactus asks here."]
+    width = max(len(line) for line in lines)
+    green = "\033[32m" if color_on() else ""
+    reset = "\033[0m" if green else ""
+    rows = [f"{green}│{reset} {line:<{width}} {green}│{reset}" for line in lines]
+    return "\n".join([f"\n{green}┌{'─' * (width + 2)}┐{reset}", *rows, f"{green}└{'─' * (width + 2)}┘{reset}"])
+
+
+def host_tag() -> str:
+    """The prefix of the session's own questions in its terminal: the host, not the container."""
+    return "\033[1;33mcactus (host)\033[0m " if color_on() else "cactus (host) "
+
+
+def tag_host_prompts(session: Any) -> None:
+    """
+    The questions the running session asks in this terminal (permission
+    requests, alerts, budget), tagged as the host's: with a shell in the
+    container open next to it, the two must not be mistaken for each other.
+    """
+    import functools
+
+    def ask(prompt: str) -> str:
+        body = prompt.lstrip("\n")
+        return input(prompt[:len(prompt) - len(body)] + host_tag() + body)
+
+    for name in ("handle_requests", "handle_alerts"):
+        method = getattr(session, name, None)
+        if callable(method):
+            setattr(session, name, functools.partial(method, prompt_input=ask))
+
+
+# --- start --continue: a session carried on -----------------------------------------------
+
+
+def carry_on(args: argparse.Namespace) -> int:
+    """
+    `start --continue` without --remote: the session <workspace> names, as
+    it is (its settings, its policies): a local one running there resumed
+    after its usage limit, or a remote one continued on its instance.
+    """
+    given = [flag for flag, dest in SHAPING_OPTIONS if getattr(args, dest, None) not in (None, False, [])
+             or (dest == "ask_access" and args.ask_access is False)]
+    if given:
+        raise ValueError(f"--continue carries a session on as it started: {', '.join(given)} would start a new one "
+                         f"(--continue takes --at, --task, -y, -c and --org)")
+    layout = Layout()
+    task = task_text(args.task)
+    kind, target = continue_target(layout, args.workspace)
+    if kind == "remote":
+        return continue_remote(args, layout, target, task)
+    return resume_local(args, layout, target, task)
+
+
+def running_sessions(layout: Layout) -> dict[str, str]:
+    """The local sessions whose process is alive: session id -> workspace."""
+    from .host import process_alive
+    from .session import read_active
+
+    found = {}
+    for active_file in sorted(layout.workspaces.glob("*/active.json")):
+        active = read_active(active_file) or {}
+        pid = str(active.get("pid", ""))
+        if pid.isdigit() and process_alive(int(pid)) and active.get("session_id"):
+            found[str(active["session_id"])] = str(active.get("workspace") or "")
+    return found
+
+
+def continue_target(layout: Layout, value: str) -> tuple[str, str]:
+    """
+    ("remote", remote id) or ("local", session id): a remote id, a running
+    session's id, or a workspace (its running local session first, else its
+    remote session with work on an instance).
+    """
+    from .devcontainer import workspace_hash
     from .remote import OPEN_STATUSES, REMOTE_ID_PATTERN, list_states
+    from .session import read_active
 
-    if REMOTE_ID_PATTERN.match(target):
-        return target
-    workspace = str(Path(target).expanduser().resolve())
-    found = [s.id for s in list_states(layout) if s.workspace == workspace and s.status in OPEN_STATUSES
-             and s.instance_id]
-    if not found:
-        raise ValueError(f"no remote session with work on its instance for {workspace}")
-    return found[0]
+    if REMOTE_ID_PATTERN.match(value):
+        return "remote", value
+    running = running_sessions(layout)
+    if value in running:
+        return "local", value
+    if re.match(r"^[\w-]{1,64}$", value) and (layout.session_dir(value) / "meta.json").is_file():
+        raise ValueError(f"session {value} is not running: a local session is resumed while it runs")
+    workspace = str(Path(value).expanduser().resolve())
+    active = read_active(layout.active_file(workspace_hash(workspace))) or {}
+    if str(active.get("session_id") or "") in running:
+        return "local", str(active["session_id"])
+    remote = next((s.id for s in list_states(layout) if s.workspace == workspace and s.status in OPEN_STATUSES
+                   and s.instance_id), None)
+    if remote:
+        return "remote", remote
+    raise ValueError(f"nothing to continue on {workspace}: no local session runs there, and no remote session has "
+                     f"its work on an instance. To carry its last conversation to a new remote session: "
+                     f"cactus start --remote --continue {shlex.quote(value)}")
 
 
-def cmd_continue(args: argparse.Namespace) -> int:
+def continue_remote(args: argparse.Namespace, layout: Layout, target: str, task: str) -> int:
+    """A remote session carried on on its stopped instance: now, or --at a time (a job of the schedule)."""
     from .limits import hhmm, parse_when
     from .remote import RemoteError, continue_session
-    from .schedule import add_job, waiting_for
+    from .schedule import add_job, cancel_job, waiting_for
 
     print_banner()
-    layout = Layout()
-    target = remote_target(layout, args.target)
     if args.at and args.at.strip().lower() != "now":
-        job = add_job(layout, target, parse_when(args.at), args.task or "", by="cli",
+        job = add_job(layout, target, parse_when(args.at), task, by="cli",
                       config=str(args.config.resolve()) if args.config else None)
-        print(f"{target} continues at {hhmm(job.when)} ({job.id}).")
-        print("It runs if the Web UI's server (cactus-ui) or `cactus schedule run` is "
-              "running then; otherwise as soon as one starts (within a day). cactus schedule cancel "
-              f"{job.id} cancels it.")
+        print(f"Remote session {target} continues at {hhmm(job.when)} ({job.id}).")
+        print("It runs if the Web UI's server (cactus-ui) or `cactus schedule run` is running then; otherwise as "
+              f"soon as one starts (within a day). cactus schedule cancel {job.id} cancels it.")
         return 0
     config = Config.load(config_path=args.config, org=selected_org(args))
     if waiting_for(layout, target):
         print(f"A scheduled continuation of {target} is set too: it is cancelled, since it continues now.")
-        from .schedule import cancel_job
         cancel_job(layout, target)
     try:
-        continue_session(config, layout, target, args.task or "",
+        continue_session(config, layout, target, task,
                          confirm_send=lambda _plan: args.yes or input("Start the instance and continue it? [y/N] ")
                          .strip().lower() in ("y", "yes"))
     except RemoteError as e:
@@ -682,49 +970,72 @@ def cmd_continue(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_resume(args: argparse.Namespace) -> int:
-    from .devcontainer import workspace_hash
-    from .limits import hhmm, load_state, parse_when, write_request
-    from .session import read_active
+def resume_local(args: argparse.Namespace, layout: Layout, session_id: str, task: str) -> int:
+    """A running local session's agent resumed: when its usage limit resets, or --at a time. Its own process does it."""
+    from .limits import LimitHit, hhmm, load_state, parse_when, write_request
 
-    layout = Layout()
-    session_id = args.target
-    if not re.match(r"^[\w-]{1,64}$", session_id) or not layout.session_dir(session_id).is_dir():
-        active = read_active(layout.active_file(workspace_hash(str(Path(args.target).expanduser().resolve()))))
-        session_id = str((active or {}).get("session_id") or "")
-    session_dir = layout.session_dir(session_id) if session_id else None
-    if session_dir is None or not session_dir.is_dir() or not (layout.session_dir(session_id) / "meta.json").exists():
-        raise ValueError(f"no running session for {args.target}")
-    if args.cancel:
-        write_request(session_dir, "cancel", by="cli")
-        print("Cancelled (the session's process applies it within seconds).")
-        return 0
-    state = load_state(session_dir) or {}
+    session_dir = layout.session_dir(session_id)
     if args.at:
         at = parse_when(args.at)
     else:
-        limit = state.get("limit") or {}
+        limit = (load_state(session_dir) or {}).get("limit") or {}
         if not limit:
-            raise ValueError("its agent has not reached a usage limit in this session: --at TIME to resume it anyway")
-        from .limits import LimitHit
+            raise ValueError(f"the agent of session {session_id} has not reached a usage limit: --at TIME (or now) "
+                             f"resumes it anyway")
         resets = datetime.fromisoformat(limit["resets_at"]) if limit.get("resets_at") else None
         at = LimitHit(agent=str(limit.get("agent", "")), resets_at=resets).resume_at()
-    write_request(session_dir, "schedule", at, by="cli")
-    print(f"The agent resumes at {hhmm(at)} (the session's process applies it within seconds).")
+    write_request(session_dir, "schedule", at, by="cli", message=task)
+    print(f"The agent of session {session_id} resumes at {hhmm(at)} (its process applies it within seconds). "
+          f"cactus schedule cancel {session_id} cancels it.")
     return 0
+
+
+def continue_locally_started(config: Config, layout: Layout, workspace: Path) -> Callable[[], Any]:
+    """
+    --remote --continue: the workspace's last conversation must exist
+    (checked now); what `launch` calls once the plan's checks passed and the
+    user said yes: the workspace's session stopped if it runs, and that
+    conversation read, as it is once the session is over.
+    """
+    from .devcontainer import workspace_hash
+    from .remote import RemoteError, find_handoff, remote_agent
+
+    remote_agent(config)
+    ws_hash = workspace_hash(str(workspace))
+
+    def conversation() -> Any:
+        handoff = find_handoff(layout, ws_hash, config.agent_records[0])
+        if handoff is None:
+            raise RemoteError(f"--continue: no conversation of {config.agent_records[0].title} on this workspace to "
+                              f"carry on (a session of the editor's own AI has none cactus can resume)")
+        return handoff
+
+    conversation()
+
+    def carry() -> Any:
+        if layout.active_file(ws_hash).exists():
+            print("Stopping the session running on this workspace, so the remote one starts from its files...")
+            if not stop_workspace(str(workspace), layout):
+                raise RemoteError("the running session did not stop: stop it, then start the remote one")
+        return conversation()
+
+    return carry
+
+
+# --- schedule ----------------------------------------------------------------------------
 
 
 def cmd_schedule(args: argparse.Namespace) -> int:
     from .limits import hhmm
-    from .schedule import Runner, cancel_job, load_jobs
+    from .schedule import Runner, load_jobs
 
     layout = Layout()
     if args.action == "cancel":
         if not args.job:
-            raise ValueError("cancel: the job's id, or its remote session's")
-        job = cancel_job(layout, args.job)
-        print(f"Cancelled {job.id} ({_job_what(job)})." if job else "No such scheduled job.")
-        return 0 if job else 1
+            raise ValueError("cancel: a job's id, a remote session's, a local session's, or a workspace")
+        return cancel_scheduled(layout, args.job)
+    if args.job:
+        raise ValueError(f"{args.action} takes no argument")
     if args.action == "run":
         runner = Runner(layout, lambda: Config.load(config_path=args.config, org=selected_org(args)),
                         start_session=_remote_starts())
@@ -744,12 +1055,64 @@ def cmd_schedule(args: argparse.Namespace) -> int:
             runner.stop()
         return 0
     jobs = load_jobs(layout)
-    if not jobs:
+    resumes = local_resumes(layout)
+    if not jobs and not resumes:
         print("Nothing scheduled.")
         return 0
     for job in sorted(jobs, key=lambda j: j.at):
         print(f"  {job.id}  {job.status:<9}  {_job_what(job)}  at {hhmm(job.when)}"
               + (f"  ({job.detail})" if job.detail else ""))
+    for session_id, workspace, at in resumes:
+        print(f"  {session_id}  scheduled  resume {workspace}  at {hhmm(at)}")
+    return 0
+
+
+def local_resumes(layout: Layout) -> list[tuple[str, str, datetime]]:
+    """The running local sessions whose agent is set to resume: (session id, workspace, when)."""
+    from .limits import load_state
+
+    found = []
+    for session_id, workspace in running_sessions(layout).items():
+        state = load_state(layout.session_dir(session_id)) or {}
+        if state.get("status") == "scheduled" and state.get("at"):
+            try:
+                found.append((session_id, workspace, datetime.fromisoformat(str(state["at"]))))
+            except ValueError:
+                continue
+    return sorted(found, key=lambda entry: entry[2])
+
+
+def cancel_scheduled(layout: Layout, target: str) -> int:
+    """
+    A job (by its id, its remote session's, or its workspace), or the resume
+    set on a running local session (by its id or its workspace).
+    """
+    from .devcontainer import workspace_hash
+    from .limits import write_request
+    from .remote import OPEN_STATUSES, list_states
+    from .schedule import cancel_job
+    from .session import read_active
+
+    job = cancel_job(layout, target)
+    running = running_sessions(layout)
+    session_id = target if target in running else ""
+    if job is None and not session_id and not re.match(r"^(j[0-9a-f]{8}|r\d{8}-\d{6}-[0-9a-f]{6})$", target):
+        workspace = str(Path(target).expanduser().resolve())
+        job = cancel_job(layout, workspace)  # a new session scheduled on it
+        remote = next((s.id for s in list_states(layout) if s.workspace == workspace and s.status in OPEN_STATUSES),
+                      None)
+        job = job or (cancel_job(layout, remote) if remote else None)
+        active = read_active(layout.active_file(workspace_hash(workspace))) or {}
+        session_id = str(active.get("session_id") or "") if str(active.get("session_id") or "") in running else ""
+    if job is not None:
+        print(f"Cancelled {job.id} ({_job_what(job)}).")
+    if session_id:
+        write_request(layout.session_dir(session_id), "cancel", by="cli")
+        print(f"Cancelled the resume of session {session_id}, if one was set (its process applies it within "
+              f"seconds).")
+    if job is None and not session_id:
+        print("Nothing scheduled for that.")
+        return 1
     return 0
 
 
@@ -770,38 +1133,6 @@ def _remote_starts() -> Optional[Callable[..., str]]:
     return lambda job, say: start_session(job, say, local=False)
 
 
-def continue_locally_started(config: Config, layout: Layout, workspace: Path) -> Callable[[], Any]:
-    """
-    --continue: the workspace's last conversation must exist (checked now);
-    what `launch` calls once the plan's checks passed and the user said yes:
-    the workspace's session stopped if it runs, and that conversation read,
-    as it is once the session is over.
-    """
-    from .devcontainer import workspace_hash
-    from .remote import RemoteError, find_handoff, remote_agent
-
-    remote_agent(config)
-    ws_hash = workspace_hash(str(workspace))
-
-    def conversation() -> Any:
-        handoff = find_handoff(layout, ws_hash, config.agent_records[0])
-        if handoff is None:
-            raise RemoteError(f"--continue: no conversation of {config.agent_records[0].title} on this workspace to "
-                              f"carry on (a session of the editor's own AI has none cactus can resume)")
-        return handoff
-
-    conversation()
-
-    def carry_on() -> Any:
-        if layout.active_file(ws_hash).exists():
-            print("Stopping the session running on this workspace, so the remote one starts from its files...")
-            if not stop_workspace(str(workspace), layout):
-                raise RemoteError("the running session did not stop: stop it, then start the remote one")
-        return conversation()
-
-    return carry_on
-
-
 def print_remote_notices() -> None:
     """Remote sessions whose work is still on their instance: said whenever cactus runs, until fetched."""
     try:
@@ -812,29 +1143,35 @@ def print_remote_notices() -> None:
         pass
 
 
-def cmd_channel(args: argparse.Namespace) -> int:
+# --- setup channel -----------------------------------------------------------------------
+
+CHANNEL_ACTIONS = ("test", "companion", "bots")
+
+
+def setup_channel(args: argparse.Namespace) -> int:
+    """`cactus setup channel [test | companion | bots]`: Telegram on the mobile device (none: pair the bot)."""
     import getpass
-    import shutil
-    import subprocess
 
     from . import totp
     from .channel import ChannelError, ChannelStore, connect, provider
 
+    if args.action is not None and args.action not in CHANNEL_ACTIONS:
+        raise ValueError(f"setup channel {args.action}: the actions are {', '.join(CHANNEL_ACTIONS)} (none: pair)")
     store = ChannelStore(Layout().channel)
     try:
         loaded = Config.load(config_path=args.config)
         service = provider(loaded.channel.type or "telegram")
         if args.action == "companion":
-            return companion_pairing(store, service, args.new_key, loaded)
+            return companion_pairing(store, service, args.new, loaded)
         if args.action == "bots":
-            return session_bots(store, args.remove)
+            return session_bots(store, args.cleanup)
         if args.action == "test":
             messenger = connect(service.type, store)
             messenger.send("cactus: a test message from your computer.")
             print(f"Sent to {messenger.pairing.username or messenger.pairing.chat} on {service.title}.")
             return 0
         secret = None
-        if args.new_token or store.secret(service) is None:
+        if args.new or store.secret(service) is None:
             print(service.secret_help[0].upper() + service.secret_help[1:])
             secret = getpass.getpass(f"{service.secret_label} (not shown): ")
         start = service.begin(store, secret)
@@ -852,13 +1189,13 @@ def cmd_channel(args: argparse.Namespace) -> int:
             print(f"  key: {seed}\n  link: {uri}")
             code = input("Then the code it shows, to check: ").strip()
             if totp.verify(seed, code) is None:
-                print("That code does not match: the authenticator was not saved. Run cactus channel setup --totp "
+                print("That code does not match: the authenticator was not saved. Run cactus setup channel --totp "
                       "again.", file=sys.stderr)
                 return 1
             store.save_totp_seed(seed)
             print("Authenticator saved: high-risk requests from your mobile device now need a code from it "
                   "(channel.totp; false turns it off).")
-        print(f"\nIn the config (or the Web UI's Settings): channel.type: {service.type}.")
+        print(f"\nIn the config (cactus settings, or the Web UI's Settings): channel.type: {service.type}.")
         return 0
     except ChannelError as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -867,16 +1204,13 @@ def cmd_channel(args: argparse.Namespace) -> int:
 
 def companion_pairing(store: Any, service: Any, new_key: bool, config: Config) -> int:
     """
-    `cactus channel companion`: the companion's page hosted in the account of
+    `cactus setup channel companion`: the companion's page hosted in the account of
     remote.profile (made the first time, once asked), then the QR code the
     companion scans, with a key shared with this computer and the Identity
     Center portals of the AWS config, shown on this screen only (it never
     goes through a chat); and the cactus chat's menu button and a Pair
     button, which open the companion.
     """
-    import shutil
-    import subprocess
-
     import botocore.session
 
     from .channel import ChannelError
@@ -886,7 +1220,7 @@ def companion_pairing(store: Any, service: Any, new_key: bool, config: Config) -
 
     pairing = store.pairing(service)
     if pairing is None or not pairing.bot:
-        print("Error: pair Telegram first: cactus channel setup", file=sys.stderr)
+        print("Error: pair Telegram first: cactus setup channel", file=sys.stderr)
         return 1
     found = portals(botocore.session.get_session().full_config)
     if not found:
@@ -929,7 +1263,7 @@ def companion_pairing(store: Any, service: Any, new_key: bool, config: Config) -
 
 
 def session_bots(store: Any, remove: bool) -> int:
-    """`cactus channel bots`: the session bots the cactus bot made; --remove gives up those no session uses."""
+    """`cactus setup channel bots`: the session bots the cactus bot made; --cleanup gives up those no session uses."""
     from . import sessionbots
     from .remote import open_ids
 
@@ -953,9 +1287,11 @@ def session_bots(store: Any, remove: bool) -> int:
 
 def grouped_options(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     """
-    The KEY=VALUE items of -b, -w, --egress, --git and --scan (GROUPED_OPTIONS):
-    the start options they stand for, under the record's names, and the
-    `--set` items of the other keys of each section.
+    The KEY=VALUE items of -b, -w, --ide, --egress, --git and --scan
+    (GROUPED_OPTIONS): the start options they stand for, under the record's
+    names, and the `--set` items of the other keys of each section. Two take
+    a bare item too: --egress its mode, --ide the editor (or none: no editor,
+    `launch_ide` false).
 
     Raises:
         ValueError: an item that is not KEY=VALUE, or a value of the wrong kind.
@@ -970,7 +1306,14 @@ def grouped_options(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]
                     if flag == "--egress" and item in EGRESS_MODES:
                         options["egress"] = item
                         continue
-                    modes = f"{', '.join(EGRESS_MODES)} or " if flag == "--egress" else ""
+                    if flag == "--ide" and item in (*EDITORS, NO_IDE):
+                        if item == NO_IDE:
+                            options["launch_ide"] = False
+                        else:
+                            options["ide"] = item
+                        continue
+                    bare = {"--egress": EGRESS_MODES, "--ide": (*EDITORS, NO_IDE)}.get(flag)
+                    modes = f"{', '.join(bare)} or " if bare else ""
                     raise ValueError(f"{flag} {item!r}: expected {modes}KEY=VALUE ({', '.join(keys)})")
                 key, op, raw = match.group(1), match.group(2), match.group(3).strip()
                 if key in keys:
@@ -1006,6 +1349,11 @@ def _set_option(options: dict[str, Any], settings: list[str], flag: str, key: st
             options[name] = raw
         else:
             raise ValueError(f"{where}{raw!r}: expected host, none, or 'Name <email>'")
+    elif name in ("attach", "exfiltration_guard"):
+        choices = ATTACH_MODES if name == "attach" else EXFILTRATION_LEVELS
+        if raw not in choices:
+            raise ValueError(f"{where}{raw!r}: expected {', '.join(choices)}")
+        options[name] = raw
     elif name == "git_ssh_key":  # false leaves the configured key out; anything else is a key file
         try:
             options[name] = _bool(raw)
@@ -1056,6 +1404,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
                          plan_from_flags, write_client_settings)
 
     print_banner()
+    if args.file and str(args.file) == "channel" and not args.file.exists():
+        return setup_channel(args)
+    if args.action is not None:
+        raise ValueError(f"setup {args.file} {args.action}: an action follows `setup channel` only")
+    if args.totp or args.new:
+        raise ValueError("--totp and --new are for `setup channel`")
     if args.file and str(args.file) == "remote" and not args.file.exists():
         return setup_remote(args)
     try:
@@ -1277,32 +1631,200 @@ def setup_cleanup(profile: str, region: Optional[str], assume_yes: bool) -> int:
     return 0
 
 
-def cmd_update(args: argparse.Namespace) -> int:
-    from . import updates
+def cmd_settings(args: argparse.Namespace) -> int:
+    """
+    `cactus settings`: the configuration file shown, one key read, keys set,
+    or the file edited. Every write is the whole file checked as a start
+    checks it (an organization's laid over the main one), then written in
+    one go, as the Web UI's Settings write it: a value Cactus would refuse
+    never lands in the file.
+    """
+    from .config import DEFAULT_CONFIG_PATH, SETTING_PATTERN, org_config_path
 
-    config = Config.load(config_path=args.config)
-    if args.check:
-        info = updates.check(config, force=True)
-        if not info["repository"]:
-            print("No release channel: this installation is not a clone of a GitHub repository.")
-            return 1
-        if info["error"]:
-            print(f"Error: {info['error']}", file=sys.stderr)
-            return 1
-        for release in info["newer"]:
-            print(f"Cactus {release['version']}{' (security fix)' if release['security'] else ''}: {release['url']}")
-            for line in release["highlights"]:
-                print(f"  - {line}")
-        print(f"You have {info['current']}: " + ("run `cactus update` to install the latest." if info["newer"]
-                                                 else "the latest release."))
+    main_path = (args.config or DEFAULT_CONFIG_PATH).expanduser()
+    path = org_config_path(args.org, Config.load(config_path=args.config).orgs_dir) if args.org else main_path
+    if args.edit:
+        if args.items:
+            raise ValueError("-e edits the whole file: no KEY with it")
+        return edit_settings(args, path, main_path)
+    if not args.items:
+        print(f"# {path}")
+        text = _settings_text(path)
+        print(text.rstrip("\n") if text.strip() else "# (empty: every key has its default; docs/configuration.md)")
         return 0
-    updates.check(config, force=True)  # the highlights shown before the question
-    try:
-        updates.update(config, assume_yes=args.yes)
-    except updates.UpdateError as e:
-        print(f"Error: {e}", file=sys.stderr)
+    writes = [item for item in args.items if SETTING_PATTERN.match(item)]
+    reads = [item for item in args.items if item not in writes]
+    if writes and write_settings(args, path, main_path, writes) != 0:
         return 1
+    for key in reads:
+        print(f"{key}: {setting_value(args, path, main_path, key)}")
     return 0
+
+
+def _settings_text(path: Path) -> str:
+    if path.is_symlink():
+        raise ValueError(f"{path} is a symbolic link: cactus reads and writes only a file of its own")
+    try:
+        return path.read_text(encoding="utf-8") if path.is_file() else ""
+    except OSError as e:
+        raise ValueError(f"cannot read {path}: {e}") from e
+
+
+def _settings_data(text: str, path: Path) -> dict[str, Any]:
+    import yaml
+
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError as e:
+        raise ValueError(f"{path} is not valid YAML: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} must be a YAML mapping")
+    return data
+
+
+def check_settings(data: dict[str, Any], org: Optional[str], main_path: Path) -> Config:
+    """The file's mapping as a start reads it (an organization's over the main file); ValueError when refused."""
+    from .config import KNOWN_KEYS, overlay
+
+    unknown = sorted(set(data) - KNOWN_KEYS)
+    if unknown:
+        raise ValueError(f"unknown keys: {', '.join(unknown)} (docs/configuration.md lists them)")
+    if org and "orgs_dir" in data:
+        raise ValueError("orgs_dir belongs in the main config, not in an organization's file")
+    base = _settings_data(_settings_text(main_path), main_path) if org else {}
+    return Config._from_dict(overlay(base, data) if org else data)
+
+
+def write_settings(args: argparse.Namespace, path: Path, main_path: Path, items: list[str]) -> int:
+    """KEY=VALUE, KEY+=VALUE, KEY= (removed: the default applies), as `start -s` reads them, written to the file."""
+    import yaml
+
+    from .config import SETTING_PATTERN, apply_settings
+
+    text = _settings_text(path)
+    data = _settings_data(text, path)
+    try:
+        apply_settings(data, items)
+    except ValueError as e:  # said as `start -s` says it: here the item is the command's own
+        raise ValueError(str(e).removeprefix("--set ")) from None
+    for item in items:  # KEY=: the key leaves the file, rather than staying as null
+        match = SETTING_PATTERN.match(item)
+        if match and match.group(2) == "=" and not match.group(3).strip():
+            *parents, leaf = match.group(1).split(".")
+            node: Any = data
+            for key in parents:
+                node = node.get(key) if isinstance(node, dict) else None
+            if isinstance(node, dict):
+                node.pop(leaf, None)
+    check_settings(data, args.org, main_path)
+    if any(line.lstrip().startswith("#") for line in text.splitlines()) and not args.yes:
+        try:
+            answer = input(f"{path} has comments, which writing it drops (cactus settings -e keeps them). "
+                           f"Write it? [y/N] ")
+        except EOFError:
+            raise ValueError("no terminal to confirm on; pass --yes") from None
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Nothing written.")
+            return 1
+    _save_settings(path, yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True))
+    print(f"Written to {path}: {', '.join(items)}")
+    return 0
+
+
+def _save_settings(path: Path, text: str) -> None:
+    from .credentials import atomic_write
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write(path, text, 0o600)
+    except OSError as e:
+        raise ValueError(f"cannot write {path}: {e}") from e
+
+
+def setting_value(args: argparse.Namespace, path: Path, main_path: Path, key: str) -> str:
+    """A key's value: the file's, else the default a start would use, said as such."""
+    import dataclasses
+
+    import yaml
+
+    from .config import overlay
+
+    if not re.match(r"^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*$", key):
+        raise ValueError(f"{key!r}: a key (egress.mode), KEY=VALUE or KEY+=VALUE")
+    data = _settings_data(_settings_text(path), path)
+    if args.org:
+        data = overlay(_settings_data(_settings_text(main_path), main_path), data)
+
+    def plain(value: Any) -> Any:
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            value = dataclasses.asdict(value)
+        if isinstance(value, dict):
+            return {str(k): plain(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [plain(v) for v in value]
+        return str(value) if isinstance(value, Path) else value
+
+    def shown(value: Any) -> str:
+        text = yaml.safe_dump(plain(value), default_flow_style=True, sort_keys=False, allow_unicode=True).strip()
+        return text[:-4].strip() if text.endswith("\n...") else text
+
+    node: Any = data
+    for depth, part in enumerate(key.split(".")):
+        if depth == 1 and isinstance(node, str) and key.startswith("egress."):
+            node = {"mode": node}  # `egress: allowlist` is short for {mode: allowlist}
+        if not isinstance(node, dict) or part not in node:
+            break
+        node = node[part]
+    else:
+        return shown(node)
+    value: Any = check_settings(data, None, main_path)
+    for part in key.split("."):
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        elif hasattr(value, part) and not callable(getattr(value, part)):
+            value = getattr(value, part)
+        else:
+            return "not set (its default: docs/configuration.md)"
+    return f"{shown(value)}  (default)"
+
+
+def edit_settings(args: argparse.Namespace, path: Path, main_path: Path) -> int:
+    """
+    -e: the file in $VISUAL or $EDITOR, as text (its comments kept), on a
+    copy: checked when the editor closes, saved only once it passes, as
+    visudo does; refused, it is offered again.
+    """
+    import tempfile
+
+    editor = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi")
+    text = _settings_text(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, draft = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-", suffix=".yaml")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        while True:
+            try:
+                subprocess.run([*editor, draft], check=False)  # the user's own editor
+            except OSError as e:
+                raise ValueError(f"cannot run {editor[0]} ($VISUAL, $EDITOR): {e}") from e
+            edited = Path(draft).read_text(encoding="utf-8")
+            if edited == text:
+                print("No change.")
+                return 0
+            try:
+                check_settings(_settings_data(edited, path), args.org, main_path)
+            except ValueError as e:
+                print(f"Error: {e}", file=sys.stderr)
+                if input("Edit it again? [Y/n] ").strip().lower() in ("n", "no"):
+                    print("Nothing saved.")
+                    return 1
+                continue
+            _save_settings(path, edited if edited.endswith("\n") else edited + "\n")
+            print(f"Saved {path}.")
+            return 0
+    finally:
+        Path(draft).unlink(missing_ok=True)
 
 
 def cmd_stop(args: argparse.Namespace) -> int:

@@ -197,6 +197,16 @@ RUN set -eux; \
     rm -f /etc/sudoers.d/vscode; \
     if grep -rqs NOPASSWD /etc/sudoers /etc/sudoers.d; then echo "passwordless sudo left" >&2; exit 1; fi
 
+# --- The container's prompt ------------------------------------------------------
+# A shell in the container (`docker exec ... bash -l`, which cactus prints after
+# a start without an editor, or the editor's terminal) says so in green before
+# the base image's prompt: next to the session's own terminal on the host, the
+# two are never mistaken for each other. $PS1 is written as is, for the shell
+# that reads .bashrc to expand.
+# hadolint ignore=SC2016
+RUN printf '\n%s\n' 'case "$PS1" in *"cactus container"*) ;; *) PS1="\[\e[1;32m\][cactus container]\[\e[0m\] $PS1" ;; esac' \
+      >> /home/vscode/.bashrc
+
 # Keep the image small; leave the base image's ENTRYPOINT/CMD untouched so the
 # Dev Containers CLI drives it exactly as it would the plain base image.
 RUN apt-get clean; rm -rf /var/lib/apt/lists/*

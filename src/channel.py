@@ -10,14 +10,14 @@ What it carries:
   the companion makes on the mobile device (companion.py).
 
 Nothing here is Telegram's own: a service is a `Provider` (how to pair it,
-`cactus channel setup`) and a `Messenger` for one paired conversation, with
+`cactus setup channel`) and a `Messenger` for one paired conversation, with
 five operations (send, receive, acknowledge a button, clear a message's
 buttons, delete a message); channel_telegram.py is the one there is.
 
 The channel is a transport, not an authority. The host reaches the service
 over connections it opens itself (Telegram's long polling): no listener, no
 webhook, on the computer or on the instance. Who wrote a message is what the service says, and only the account
-paired with `cactus channel setup`, in its private conversation with the bot,
+paired with `cactus setup channel`, in its private conversation with the bot,
 is listened to; everything else is dropped. Whoever holds that account, the
 bot's token or the service itself can still write as the user, so the answers
 that widen a session are tiered (remotehost.py): low-risk ones by a button,
@@ -250,10 +250,10 @@ class Pairing:
     @classmethod
     def from_dict(cls, data: Any) -> "Pairing":
         if not isinstance(data, dict):
-            raise ChannelError("the channel's pairing file is not valid: run cactus channel setup again")
+            raise ChannelError("the channel's pairing file is not valid: run cactus setup channel again")
         chat, user = data.get("chat"), data.get("user")
         if not all(isinstance(v, str) and v for v in (chat, user)):
-            raise ChannelError("the channel's pairing file is not valid: run cactus channel setup again")
+            raise ChannelError("the channel's pairing file is not valid: run cactus setup channel again")
         return cls(chat=str(chat)[:64], user=str(user)[:64], username=str(data.get("username", ""))[:64],
                    bot=str(data.get("bot", ""))[:64])
 
@@ -376,7 +376,7 @@ class ChannelStore:
         try:
             return Pairing.from_dict(json.loads(text))
         except ValueError as e:
-            raise ChannelError("the channel's pairing file is not valid: run cactus channel setup again") from e
+            raise ChannelError("the channel's pairing file is not valid: run cactus setup channel again") from e
 
     def save_pairing(self, service: Provider, pairing: Pairing) -> None:
         self.write(service.pairing_file, json.dumps(pairing.to_dict(), indent=2) + "\n")
@@ -413,7 +413,7 @@ def connect(kind: Optional[str], store: ChannelStore, opener: Any = None) -> Mes
     """The paired conversation of `channel.type`, or a ChannelError that says to run setup."""
     service = provider(kind)
     if not store.paired(service):
-        raise ChannelError(f"{service.title} is not set up: run cactus channel setup")
+        raise ChannelError(f"{service.title} is not set up: run cactus setup channel")
     return service.open(store, opener)
 
 

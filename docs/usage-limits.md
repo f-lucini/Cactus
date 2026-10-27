@@ -9,7 +9,7 @@ When the agent stops at its plan's usage limit, Cactus tells you and can carry t
 - 📱 [From your phone](#answering): resume or continue sessions from your cactus chat.
 - 🗓️ [Scheduled sessions](#scheduling-a-session): a new session at a time, or an instruction for later.
 
-**In short:** answer the banner or notification (*Resume at 16:52*), or `cactus resume ~/proj`. Set `resume.local: true` to resume without being asked.
+**In short:** answer the banner or notification (*Resume at 16:52*), or `cactus ~/proj --continue`. Set `resume.local: true` to resume without being asked.
 
 ## When the agent reaches its usage limit
 
@@ -19,13 +19,13 @@ Claude Code and Codex signed in to a plan (claude.ai, ChatGPT) stop at its usage
 
 | Where | What you answer |
 |---|---|
-| Web UI | The banner, or *Schedule*: *Resume at 16:52*, *Other time…*, *Not now*. Later: the session's details, *Usage limit* |
+| Web UI | The banner on *Local*: *Resume at 16:52*, *Other time…*, *Not now*. Later: the session's details, *Usage limit* |
 | VS Code | The notification: *Resume at 16:52*, *Resume at…* (`18:30`, `+2h`, `now`) |
 | The session's terminal | Enter (yes), a time (`18:30`, `+2h`), or `n` |
-| Any terminal | `cactus resume ~/proj`, `--at 18:30`, `--at now`, `--cancel` ([Using the terminal](cli.md#resuming-after-a-usage-limit)) |
+| Any terminal | `cactus ~/proj --continue`, `--at 18:30`, `--at now`; `cactus schedule cancel ~/proj` ([Using the terminal](cli.md#continuing-a-session)) |
 | Your phone | A notification with `channel.notify`; *Resume* buttons under `/sessions` with [phone commands](telegram.md#commands-in-your-cactus-chat) |
 
-With `resume.local: true` (*Schedule*, in the bar or *Configure*) the resume is set without asking; you can still move or cancel it in the same places.
+With `resume.local: true` (*Local › Configure*) the resume is set without asking; you can still move or cancel it in the same places.
 
 ```yaml
 resume:
@@ -50,7 +50,7 @@ The editor does not matter for Claude Code and Codex: they are covered in VS Cod
 
 - **Two agents in one local session**: each one's limit is told and resumed on its own. A remote session runs one agent.
 - **Cursor's and Kiro's AI in the editor**: their hooks report an error without its cause, and their chat stays outside the container. Their plans count credits by the month: check them in the editor.
-- **Their CLIs in the container** (`cursor-agent`, `kiro-cli`, installed and signed in by you): Cactus cannot see the limit, but you can set when to go on: `cactus resume ~/proj --at 18:30`, *Resume its CLI at…* in the session's details, or `/resume L1 18:30` from your phone. If still limited then, you are told, in its words.
+- **Their CLIs in the container** (`cursor-agent`, `kiro-cli`, installed and signed in by you): Cactus cannot see the limit, but you can set when to go on: `cactus ~/proj --continue --at 18:30`, *Resume its CLI at…* in the session's details, or `/resume L1 18:30` from your phone. If still limited then, you are told, in its words.
 
 ## When the resume runs
 
@@ -70,11 +70,11 @@ With `resume.remote` (default) a remote session waits on its instance and resume
 
 ## Scheduled continuations
 
-A remote session whose run ended can carry on its conversation on its instance, now or at a time, whatever the limit: *Continue…* on its card, `cactus continue`, or `/continue` from your phone ([Continuing a session](remote.md#continuing-a-session-on-its-instance)). Scheduled ones are kept on your computer and run by `cactus-ui` or `cactus schedule run` ([The schedule](cli.md#the-schedule)): your computer must be on.
+A remote session whose run ended can carry on its conversation on its instance, now or at a time, whatever the limit: *Continue…* on its card, `cactus start --continue`, or `/continue` from your phone ([Continuing a session](remote.md#continuing-a-session-on-its-instance)). Scheduled ones are kept on your computer and run by `cactus-ui` or `cactus schedule run` ([The schedule](cli.md#the-schedule)): your computer must be on.
 
 ## Scheduling a session
 
-*Schedule › New* sets something for later, up to 8 days ahead (*In 1 hour*, *In 3 hours*, or a date and time):
+**Schedule**, ticked in the start panel (local or remote) or in a session's *Continue…*, *Resume…* and *Instruction…*, sets something for later, up to 8 days ahead (*In 1 hour*, *In 3 hours*, or a date and time):
 
 | What | How it runs |
 |---|---|
@@ -82,7 +82,7 @@ A remote session whose run ended can carry on its conversation on its instance, 
 | **New remote session** | The remote start panel (*Check what is sent* first): at that time the instance is launched with its **Task** |
 | **Instruction to a session** | A running local session: its own process gives the agent the instruction at that time, in its latest conversation. A remote session whose work is on its instance: continued with it, as *Continue…* does |
 
-*Upcoming* lists all of them, local resumes after a usage limit included, each with **Cancel**; *Recently*, what the last ones did. Each outcome is a notification.
+*Scheduled*, on *Local* and *Remote*, lists them, local resumes after a usage limit included, each with **Cancel**; *Recent*, what the last ones did. In the terminal: `cactus start --at`, `cactus schedule` ([The schedule](cli.md#the-schedule)). Each outcome is a notification.
 
 - **Your computer must be on**, with `cactus-ui` running for a new local session (its permission requests are answered there); `cactus schedule run` starts the remote ones only. A local session given an instruction must still be running then.
 - **The options are checked twice**: when you schedule, and when it starts, on the configuration of then.

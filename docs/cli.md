@@ -1,24 +1,24 @@
 # Using the terminal
 
-Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the same code. `cactus <command> -h` lists a command's options.
+Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the same code. `cactus` alone lists the commands; `cactus <command> -h` shows a command's manual, paged like git's when it is taller than the window (`$PAGER`, else `less`; plain text when piped).
 
 <!-- cards -->
 - ⌨️ [Start a session](#starting-a-session): profiles, policies and options in one command.
-- 🔁 [Resume and continue](#resuming-after-a-usage-limit): after a usage limit, or a remote session later.
+- 🔁 [Continue a session](#continuing-a-session): after a usage limit, or a remote session later.
 - 📊 [Scan](#scanning-a-session): the activity report of a finished session.
 - 🪪 [Several accounts](#working-with-several-accounts): a role and a policy per profile.
 
 | Command | What it does |
 |---|---|
 | `cactus <workspace>` or `cactus start <workspace>` | [Starts a session](#starting-a-session) and keeps it running (credentials, requests) until you stop it |
+| `cactus start --continue <workspace\|id>` | [Carries a session on](#continuing-a-session): a local one after its usage limit, a remote one on its instance |
 | `cactus stop <workspace>` | [Stops it](#stopping-a-session) from any terminal, or cleans up after a process that died |
-| `cactus resume <session\|workspace>` | [Resumes the agent](#resuming-after-a-usage-limit) stopped at its usage limit |
-| `cactus continue <remote id\|workspace>` | [Continues a remote session](#continuing-a-remote-session) on its stopped instance |
-| `cactus schedule [list\|run\|cancel <job>]` | [The scheduled continuations](#the-schedule), and the process that runs them |
+| `cactus schedule [list\|run\|cancel <target>]` | [What is scheduled](#the-schedule), and the process that runs it |
 | `cactus scan [<session id>]` | [The activity report](#scanning-a-session); without an id, the recent sessions |
-| `cactus channel setup\|test\|companion\|bots` | [Telegram](#telegram) on your phone |
-| `cactus setup …` | [Deploys the roles](aws-setup.md); `cactus setup remote …` prepares [remote sessions](#setting-up-aws) |
-| `cactus update [--check] [-y] [-c PATH]` | Installs a newer release once you say yes, after checking its signature ([Updating](updating.md)) |
+| `cactus setup …` | [Deploys the roles](aws-setup.md); `setup remote` prepares [remote sessions](#setting-up-aws), `setup channel` [Telegram](#telegram) |
+| `cactus settings [KEY[=VALUE]]` | [Shows or changes the configuration](#settings-from-the-terminal) |
+
+Updating Cactus is the install script's job: `./install.sh --update` in the Cactus folder ([Updating](updating.md)).
 
 One session per workspace at a time; never two nested ones ([below](#several-sessions-at-once)).
 
@@ -30,6 +30,7 @@ cactus ~/proj -p dev=poweruser -p prod          # dev with PowerUserAccess, prod
 cactus ~/proj -p 'dev-*=readonly' -p 'dev-*=AWSLambda_FullAccess' --policy-file 'dev-*=~/extra.json'
 cactus ~/proj -p none --egress allowlist        # no AWS credentials; only allowed hosts
 cactus ~/proj --git token=github.com --scan after=5,every=15 -b tokens=500000,aws=5
+cactus ~/proj --ide none                        # no editor: a shell in the container from another terminal
 ```
 
 Options override the [configuration](configuration.md) for this session. Cactus shows the plan and waits for `y`:
@@ -46,10 +47,8 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 |---|---|
 | `-p`, `--permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]` | A profile and its session policy. Repeatable ([below](#the--p-option)) |
 | `-r`, `--role ROLE` | The role assumed in every profile (default `CactusAgentRole`) |
-| `-n`, `--no-role` | Every profile assumes its own role ([without the cactus role](#without-the-cactus-role)); `no_role` entries and `-p …/n@SOURCE` keep theirs |
-| `--direct` | Discouraged: every profile's own credentials, with no session policy, permission requests or revocation ([the profile's own credentials](#the-profiles-own-credentials)) |
+| `-n`, `--no-role [direct]` | Every profile assumes its own role ([without the cactus role](#without-the-cactus-role)); `no_role` entries and `-p …/n@SOURCE` keep theirs. `-n direct`, discouraged: every profile's own credentials, with no session policy, permission requests or revocation ([the profile's own credentials](#the-profiles-own-credentials)) |
 | `-a`, `--ask-access true\|false` | Let the agent [ask for permissions](permission-requests.md) (default `true`) |
-| `-x`, `--exfiltration-guard true\|false` | The [exfiltration guard](session-policies.md#exfiltration-guard) (default `false`) |
 | `-g`, `--escalation-guard off\|low\|medium\|high` | The [escalation guard](session-policies.md#escalation-guard) |
 | `-b`, `--budget KEY=VALUE,…` | [Budget](budget.md): `tokens=N`, `aws=USD` (needs live monitoring), `0` for none; `enforce=true` stops the session or its AWS access instead of alerting |
 | `-w`, `--with KEY=VALUE,…` | `tool=PACKAGE` (Ubuntu, in the [tools image](container.md)), `ext=publisher.name`; `tool=-terraform`, `tool=-aws-cli`, `ext=-ms-vscode.live-server` leave a built-in one out |
@@ -57,16 +56,17 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 | `-c`, `--config PATH` | Configuration file |
 | `-y`, `--yes` | Do not ask to confirm the policies or a new workspace |
 | `--agent claude-code\|codex\|none` | The [agent](agents-and-editors.md); both: `claude-code,codex`; `none`: the editor's own AI (default with Cursor and Kiro) |
-| `--ide vscode\|cursor\|kiro` | The editor (default VS Code) |
-| `--attach ssh\|dev-container` | Over SSH (default), or with Dev Containers, which forwards your SSH agent and credentials ([how](agents-and-editors.md#how-the-editor-attaches)) |
-| `--egress MODE,KEY=VALUE,…` | [Network](egress.md): `open` or `allowlist`; `allow=`, `deny=`, `undeny=HOST`; `packages=false`; `upstream=http://HOST:PORT` |
+| `--ide NAME[,attach=WAY]\|none` | The editor, `vscode` (default), `cursor` or `kiro`, and how it attaches: `attach=ssh` (default) or `attach=dev-container`, which forwards your SSH agent and credentials ([how](agents-and-editors.md#how-the-editor-attaches)); `none`: no editor ([below](#without-an-editor)) |
+| `--egress MODE,KEY=VALUE,…` | [Network](egress.md): `open` or `allowlist`; `allow=`, `deny=`, `undeny=HOST`; `packages=false`; `upstream=http://HOST:PORT`; `exfiltration=off\|org\|account`: the [exfiltration guard](session-policies.md#exfiltration-guard) (default `account` with the allowlist, `off` without) |
 | `--git KEY=VALUE,…` | [Git](#the---git-option) in the container |
 | `--scan KEY=VALUE,…` | `after=MINUTES`: a [report](reports.md) after the session; `every=MINUTES` (5 to 240): reviews while it runs; `0`: off |
 | `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`) |
 | `--region REGION` | STS region (default: the profile's) |
 | `--org NAME` | [Organization settings](#settings-per-organization) (default: the Web UI's choice; `''`: none) |
-| `--no-ide` | Do not open the editor: open it yourself or with the `devcontainer` CLI (Kiro's container still starts) |
-| `--remote`, `--task TEXT`, `--task-file PATH`, `--continue` | Run on an EC2 instance, the agent alone on the task; `--continue`: the last conversation, stopping a running session once you confirm ([Remote sessions](remote.md)) |
+| `--remote` | Run on an EC2 instance, the agent alone on `--task` ([Remote sessions](remote.md)); with `--continue`, the workspace's last conversation, stopping a running session once you confirm |
+| `--continue` | [Carry a session on](#continuing-a-session) instead of starting one |
+| `--at TIME` | `HH:MM`, `+2h`, `now`, or a date and time (`2026-10-20T07:30`), up to 8 days ahead: with `--continue`, when it goes on; without, a new session [scheduled](#the-schedule) |
+| `--task TEXT\|@FILE` | The agent's instruction (`@FILE`: read from that file): a remote or scheduled session's first, a continued one's next |
 | `--template NAME` | `--remote`: a template of `remote.templates` (repositories, image, tools, setup); default `remote.template` ([Templates](remote.md#templates)) |
 | `--new-folder` | `--remote`: `<workspace>` is a new folder, made here only when the work comes back (a bare name goes under `remote.folders`); nothing of this computer's is sent ([On a new folder](remote.md#on-a-new-folder)) |
 
@@ -90,9 +90,9 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 
 ### Changing a setting for one session
 
-`-b`, `-w`, `--egress`, `--git` and `--scan` take items separated by commas, or repeated (`-w tool=jq -w tool=ripgrep`); any other key of their section works as with `-s` (`--scan level=low` is `-s analysis.level=low`).
+`-b`, `-w`, `--ide`, `--egress`, `--git` and `--scan` take items separated by commas, or repeated (`-w tool=jq -w tool=ripgrep`); any other key of their section works as with `-s` (`--scan level=low` is `-s analysis.level=low`).
 
-`-s KEY=VALUE` sets any [configuration](configuration.md) key, dotted (`egress.packages`); `KEY+=VALUE` adds to a list. VALUE is YAML (`true`, `[a, b]`, `{name: Ada}`); text YAML cannot read, such as `*.example.com`, stays as is; empty means the default. An unknown top-level key is an error here (in the file, a warning). The dedicated options win.
+`-s KEY=VALUE` sets any [configuration](configuration.md) key, dotted (`egress.packages`); `KEY+=VALUE` adds to a list. VALUE is YAML (`true`, `[a, b]`, `{name: Ada}`); text YAML cannot read, such as `*.example.com`, stays as is; empty means the default. An unknown top-level key is an error here (in the file, a warning). The dedicated options win. To change a setting for every session, use [`cactus settings`](#settings-from-the-terminal).
 
 ```bash
 cactus ~/proj -s 'policy_validation.critical_actions+=s3:DeleteBucket'
@@ -102,42 +102,59 @@ cactus ~/proj --egress 'undeny=*.execute-api.*.amazonaws.com'    # read the warn
 
 Before an `undeny`, read [AWS names refused by default](egress.md#aws-names-refused-by-default).
 
+### Without an editor
+
+`--ide none` starts the session and its container without opening an editor. Once it runs, a box shows the command that opens a shell in the container, to run from another terminal:
+
+```
+┌────────────────────────────────────────────────────────────────────────────────────┐
+│ A shell in the container, from another terminal:                                   │
+│   docker exec -it -u vscode -w /workspaces/proj 0123456789ab bash -l               │
+│ Its prompt says [cactus container]. This terminal is the host's: cactus asks here. │
+└────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Keep the two apart: the container's shell starts its prompt with a green `[cactus container]`, and the session's terminal, which stays on your machine, asks its questions (permission requests, alerts, budget) with `cactus (host)` in front. The command works the same on WSL, Linux and macOS. With `--ide none,attach=dev-container` Cactus does not start the container: an editor's Dev Containers does when it opens the folder, or `devcontainer up --workspace-folder <folder>`.
+
 ## Stopping a session
 
 `Ctrl+C` in the session's terminal, the Web UI, or `cactus stop <workspace>` from any terminal. For a [remote session](remote.md#bringing-the-work-back) (by id, or by workspace when no local session runs there), its work and records come back after asking, and the instance is terminated: `--discard` brings nothing back, `-y` does not ask.
 
-## Resuming after a usage limit
+## Continuing a session
 
-When a running local session's agent stops at its plan's limit ([Usage limits](usage-limits.md)):
+`cactus start --continue <target>` carries a session on as it started, with its own settings and policies. The target says which:
+
+| Target | What happens |
+|---|---|
+| A workspace where a local session runs, or that session's id | Its agent, stopped at its plan's [usage limit](usage-limits.md), resumes when the limit resets, or `--at` a time |
+| A remote session's id, or its workspace when no local session runs there | The remote session goes on on its stopped instance, now or `--at` a time ([Continuing a session on its instance](remote.md#continuing-a-session-on-its-instance)) |
+| A workspace, with `--remote` | Its last local conversation is carried to a new [remote session](remote.md) (a running session is stopped first, once you confirm) |
 
 ```bash
-cactus resume ~/proj                # when the limit resets (the session's id works too)
-cactus resume ~/proj --at 18:30     # or +2h, now, a date and time (2026-10-20T07:30)
-cactus resume ~/proj --cancel
+cactus ~/proj --continue                          # resume the agent when its limit resets
+cactus ~/proj --continue --at 18:30               # or +2h, now, a date and time (2026-10-20T07:30)
+cactus r20261019-213000-a1b2c3 --continue --at 07:30 --task "Now update the docs"
+cactus ~/proj --remote --continue --task @next.md
 ```
 
-The session's own process applies it within seconds. With Cursor or Kiro and no agent, `--at` resumes their CLI's latest conversation in the container, if you use it there: Cactus cannot tell their limit, so the time is yours.
+It takes `--at`, `--task` (the instruction; default: carry on, after a usage limit `resume.message`), `-y`, `-c` and `--org`; any option that would shape a new session is refused. A local session's own process applies the resume within seconds. A remote continuation shows the plan and asks first; continuing now cancels a time set before.
 
-## Continuing a remote session
-
-`cactus continue <remote id | workspace>` starts a remote session's stopped instance again and carries the conversation on ([Remote sessions](remote.md#continuing-a-session-on-its-instance)). It shows the plan and asks first; continuing now cancels a time set before.
-
-| Option | Meaning |
-|---|---|
-| `--at TIME` | `HH:MM`, `+2h`, or a date and time, up to 8 days ahead: [scheduled](#the-schedule) (default now) |
-| `--task TEXT` | The instruction (default: carry on; after a usage limit, `resume.message`) |
-| `-y`, `--yes` | Do not ask |
-| `-c`, `--config PATH` | Configuration file |
+With Cursor or Kiro and no agent, `--at` resumes their CLI's latest conversation in the container, if you use it there: Cactus cannot tell their limit, so the time is yours.
 
 ## The schedule
 
-Scheduled continuations, and the new sessions scheduled in the Web UI ([Scheduling a session](usage-limits.md#scheduling-a-session)), are kept in `~/.cactus/schedule.json` and run by one cactus process on this computer: `cactus-ui`'s server, or `cactus schedule run`, which also reads your cactus chat's [commands](telegram.md#commands-in-your-cactus-chat) (`channel.commands`). `cactus schedule run` starts new remote sessions but not local ones: their permission requests are answered in the Web UI. `Ctrl+C` stops it.
+Scheduled continuations, new sessions scheduled with `--at` (or in the Web UI, [Scheduling a session](usage-limits.md#scheduling-a-session)) are kept in `~/.cactus/schedule.json` and run by one cactus process on this computer: `cactus-ui`'s server, or `cactus schedule run`, which also reads your cactus chat's [commands](telegram.md#commands-in-your-cactus-chat) (`channel.commands`). `cactus schedule run` starts new remote sessions but not local ones: their permission requests are answered in the Web UI, so only `cactus-ui`'s server starts them. `Ctrl+C` stops it. A resume set on a running local session is held by that session's own process.
+
+```bash
+cactus ~/proj --at 07:00 --task "Run the test suite and fix what fails"      # a new local session (cactus-ui)
+cactus ~/proj --remote --at +3h --task @task.md                             # a new remote session
+```
 
 | Command | What it does |
 |---|---|
-| `cactus schedule` (`list`) | The jobs: scheduled, running, done, failed, missed, cancelled |
+| `cactus schedule` (`list`) | The jobs (scheduled, running, done, failed, missed, cancelled), and the resumes set on running local sessions |
 | `cactus schedule run [-c PATH]` | Runs the schedule until stopped; refused while another process runs it |
-| `cactus schedule cancel <job>` | Cancels a job, by its id or its remote session's |
+| `cactus schedule cancel <target>` | Cancels a job by its id, or what is scheduled for a remote session's id, a local session's id or a workspace (a local session's resume too) |
 
 A job runs at its time, or when a runner starts up to 24 hours later (*ran late*); later still, it is missed. Each outcome is a notification.
 
@@ -156,7 +173,7 @@ A job runs at its time, or when a runner starts up to 24 hours later (*ran late*
 
 ## Telegram
 
-`cactus channel setup` pairs your bot (`--totp`: and an authenticator; `--new-token`: a new bot token), `test` sends a test message, `companion` hosts and pairs the sign-in companion (`--new-key`: a new key), `bots` lists the session bots (`--remove`: give up the unused ones). See [Telegram](telegram.md).
+`cactus setup channel` pairs your bot (`--totp`: and an authenticator; `--new`: a new bot token); `cactus setup channel test` sends a test message; `companion` hosts and pairs the sign-in companion (`--new`: a new key); `bots` lists the session bots (`--cleanup`: give up the unused ones). See [Telegram](telegram.md).
 
 ## Setting up AWS
 
@@ -170,6 +187,21 @@ A job runs at its time, or when a runner starts up to 24 hours later (*ran late*
 | `--prepare --image [--image-agents A,B]` | An image (AMI) with the tools images of these agents (`claude-code`, `codex`, `editor`; default: your settings') |
 | `--prepare --image --image-template NAME` | An image for that [template](remote.md#templates), from its `base` and with its `tools`, kept apart from the general one |
 | `--cleanup` | Lists what Cactus keeps there, with its cost, and removes what no session needs |
+
+## Settings from the terminal
+
+`cactus settings` reads and changes `~/.cactus/cactus.yaml` (or `-c PATH`, or with `--org NAME` that organization's file), the file the Web UI's **Settings** edit:
+
+```bash
+cactus settings                                   # the file's path and content
+cactus settings agent egress.mode                 # a key's value, or its default
+cactus settings agent=codex egress.mode=allowlist # set keys
+cactus settings 'egress.allow+=example.com'       # add to a list
+cactus settings region=                           # remove a key: its default applies
+cactus settings -e                                # edit it in $VISUAL or $EDITOR
+```
+
+Keys and values are written as with [`-s`](#changing-a-setting-for-one-session). The whole file is checked as a start checks it before anything is written, so a refused value never lands. Setting a key rewrites the file without its comments, after asking (`-y`: do not ask); `-e` keeps the file as you type it, and offers it again when it does not pass.
 
 ## Working with several accounts
 
@@ -220,7 +252,7 @@ For an account where you have no cactus role and no administrator role to assume
 
 ```bash
 cactus ~/proj -p acme-dev/d            # this profile
-cactus ~/proj -p 'acme-*' --direct     # every profile
+cactus ~/proj -p 'acme-*' -n direct   # every profile
 ```
 
 What the session lacks, and the start says so in the terminal and the Web UI:
@@ -231,10 +263,10 @@ What the session lacks, and the start says so in the terminal and the Web UI:
 - **The user in reports comes from the host's record**: no AssumeRole of Cactus's issues the keys, so no source identity. CloudTrail events are still found by access key.
 - **Local sessions only**: [remote sessions](remote.md) refuse it.
 
-The credentials are resolved on the host, written as the other profiles' are and renewed by the same rotation; your `~/.aws` and SSO cache stay on the host. In the configuration, `direct: true` or a list of profile globs; it comes before `no_role` and `roles`.
+The credentials are resolved on the host, written as the other profiles' are and renewed by the same rotation; your `~/.aws` and SSO cache stay on the host. In the configuration, `no_role: direct` (every profile) or a `{profile: GLOB, direct: true}` entry; direct entries come before the others and `roles`.
 
 ```yaml
-direct: ["legacy-*"]
+no_role: [{profile: "legacy-*", direct: true}]
 ```
 
 ### An administrator role

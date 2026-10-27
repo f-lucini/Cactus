@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -93,24 +93,25 @@ class StartSessionRequest(BaseModel):
         default_factory=list,
         description="--role ROLE: IAM role name to assume in every profile (one profile's: PROFILE:ROLE in permissions)",
     )
-    no_role: Optional[bool] = Field(
-        None, description="--no-role: every profile assumes its own role (role_arn from source_profile), "
-                          "not the cactus role")
-    direct: Optional[bool] = Field(
-        None, description="--direct (discouraged): every profile's own credentials reach the container as they "
-                          "are: no session policy, no permission requests, no revocation")
+    no_role: Optional[Union[bool, Literal["direct"]]] = Field(
+        None,
+        description="Without the cactus role: true, every profile assumes its own role (role_arn from "
+                    "source_profile); \"direct\" (discouraged), every profile's own credentials reach the "
+                    "container as they are: no session policy, no permission requests, no revocation")
     region: Optional[str] = Field(None, description="--region")
     ask_access: Optional[bool] = Field(None, description="--ask-access: the agent's managed instructions and cactus-perm (default from config)")
     agent: Optional[Union[str, list[str]]] = Field(
         None, description="--agent claude-code|codex: the coding agent in the container, or a list of them for "
                           "several in one session (default from config)")
     ide: Optional[str] = Field(None, description="--ide vscode|cursor|kiro: the editor that opens on the container (default from config)")
-    attach: Optional[str] = Field(None, description="--attach ssh|dev-container: how the editor attaches (default from config)")
+    attach: Optional[str] = Field(None, description="--ide NAME,attach=ssh|dev-container: how the editor attaches (default from config)")
     escalation_guard: Optional[str] = Field(
         None, description="-g, --escalation-guard off|low|medium|high: denies added to this session's inline policy (default from config)",
     )
-    exfiltration_guard: Optional[bool] = Field(
-        None, description="-x, --exfiltration-guard: denies against moving data out of the account through AWS (default from config)",
+    exfiltration_guard: Optional[Literal["off", "org", "account"]] = Field(
+        None, description="--egress exfiltration=off|org|account: denies against moving data out of the account "
+                          "(org: out of the organization) through AWS (default from config: egress.exfiltration_guard, "
+                          "else account with the allowlist)",
     )
     egress: Optional[str] = Field(
         None, description="--egress open|allowlist: outbound network access of the container (default from config)",
@@ -175,7 +176,7 @@ class StartSessionRequest(BaseModel):
         None, description="-p none: no AWS credentials in this session; no role is assumed and ~/.aws "
                           "is not mounted. Cannot be combined with permissions",
     )
-    launch_ide: bool = Field(True, description="Open the editor on the container (--no-ide when false)")
+    launch_ide: bool = Field(True, description="Open the editor on the container (--ide none when false)")
     create_workspace: bool = Field(False, description="Create the workspace directory if missing (--yes)")
     config_path: Optional[str] = Field(None, description="--config: config file instead of the default")
     org: Optional[str] = Field(
@@ -205,6 +206,14 @@ class StartSessionRequest(BaseModel):
     @classmethod
     def validate_lists(cls, v: Any, info) -> Any:
         return _string_list(v, info.field_name) if v is not None else v
+
+    @field_validator("no_role", mode="before")
+    @classmethod
+    def validate_no_role(cls, v: Any) -> Any:
+        """true, false, "direct" or null exactly: a string such as "yes" must not pass as true."""
+        if v is not None and not isinstance(v, bool) and v != "direct":
+            raise ValueError('no_role must be true, false, "direct" or null')
+        return v
 
     @field_validator("org")
     @classmethod
@@ -518,7 +527,7 @@ class ConfigResponse(BaseModel):
     profiles: list[str]
     role_name: str
     roles: dict[str, str]
-    # `direct`: the profile globs whose own credentials reach the container (discouraged).
+    # Profile globs on their own credentials (`no_role: direct`, or its direct entries; discouraged).
     direct: list[str] = []
     region: Optional[str]
     ask_access: bool
@@ -546,7 +555,8 @@ class ConfigResponse(BaseModel):
     policies: dict[str, Any]
     analysis: dict[str, Any]
     escalation_guard: dict[str, Any]
-    exfiltration_guard: bool = False
+    # The exfiltration guard's level as it applies (egress.exfiltration_guard, or the egress mode's default).
+    exfiltration_guard: str = "off"
     # IAM Access Analyzer checks run before a permission request is approved.
     policy_validation: dict[str, Any] = {}
     # The organization's log archive account: Athena over the organizational
@@ -561,7 +571,7 @@ class ConfigResponse(BaseModel):
     # budget: {agent_tokens, aws_usd, enforce}; assistant: the Web UI's help assistant.
     budget: dict[str, Any] = {}
     # remote: sessions on an EC2 instance (remote.py); channel: the mobile device (channel.py), with
-    # `paired`, `authenticator` and `companion_paired` (whether `cactus channel setup` and `companion`
+    # `paired`, `authenticator` and `companion_paired` (whether `cactus setup channel` and `companion`
     # were run, never their secrets), and `qrencode` (installed: the companion's pairing needs it).
     remote: dict[str, Any] = {}
     channel: dict[str, Any] = {}

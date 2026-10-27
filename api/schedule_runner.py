@@ -24,7 +24,7 @@ def _load_config() -> Config:
 
 def start_session(job: Job, say: Callable[[str], None], local: bool = True) -> str:
     """
-    A scheduled new session (Schedule › New): its options read as a start
+    A scheduled new session (the start panel's Schedule): its options read as a start
     from the form is (routes/sessions.py), then a remote one launched as the
     form launches it, a local one started by this server, which then gives
     its agent the first instruction the way a resume does (limits.py), once

@@ -10,20 +10,27 @@ from cactus.config import DEFAULT_SESSION_POLICY_ARN, OwnRole, PoliciesConfig, P
 from cactus.cli import agent_args, build_parser, main, normalize_argv, resolve_workspace, wants_no_aws
 from cactus.session import SessionError
 
+REAL_SHELL_BOX = cli.container_shell_box  # before the autouse fixture below stubs it
+
+@pytest.fixture(autouse=True)
+def no_container_lookup(monkeypatch):
+    """--ide none prints the shell command from the container's id; the fake sessions have none."""
+    monkeypatch.setattr(cli, "container_shell_box", lambda session: "")
+
 
 class TestArgv:
     def test_shorthand_start(self):
         assert normalize_argv(["~/p"]) == ["start", "~/p"]
-        assert normalize_argv(["~/p", "--no-ide"]) == ["start", "~/p", "--no-ide"]
+        assert normalize_argv(["~/p", "--ide", "none"]) == ["start", "~/p", "--ide", "none"]
 
     def test_shorthand_with_options_before_the_workspace(self):
         argv = ["-a", "false", "-p", "default=poweruser", "-p", "acme-test-org=readonly", "~/p"]
         assert normalize_argv(argv) == ["start", *argv]
-        argv = ["--config", "cfg.yaml", "-y", "~/p", "--no-ide"]
+        argv = ["--config", "cfg.yaml", "-y", "~/p", "--ide", "none"]
         assert normalize_argv(argv) == ["start", *argv]
-        args = build_parser().parse_args(normalize_argv(["-a", "false", "-p", "x=poweruser", "-y", "ws", "--no-ide"]))
-        assert (args.command, args.workspace, args.ask_access, args.permission, args.yes, args.no_ide) == (
-            "start", "ws", False, ["x=poweruser"], True, True,
+        args = build_parser().parse_args(normalize_argv(["-a", "false", "-p", "x=poweruser", "-y", "ws", "--ide", "none"]))
+        assert (args.command, args.workspace, args.ask_access, args.permission, args.yes, args.ide) == (
+            "start", "ws", False, ["x=poweruser"], True, ["none"],
         )
 
     def test_a_value_named_like_a_command_is_not_the_command(self):
@@ -51,11 +58,11 @@ class TestArgv:
     def test_start_options(self):
         args = build_parser().parse_args(
             ["start", "ws", "-c", "cfg.yaml", "-p", "prof", "-p", "dev-*=poweruser", "-r", "Role", "-r", "prod-*=Other",
-             "--region", "eu-west-1", "--policy-file", "p.json", "-y", "--no-ide", "--egress", "allowlist"]
+             "--region", "eu-west-1", "--policy-file", "p.json", "-y", "--ide", "none", "--egress", "allowlist"]
         )
         assert args.egress == ["allowlist"]  # KEY=VALUE items, read by grouped_options
-        assert (str(args.config), args.permission, args.role, args.region, args.no_ide) == (
-            "cfg.yaml", ["prof", "dev-*=poweruser"], ["Role", "prod-*=Other"], "eu-west-1", True,
+        assert (str(args.config), args.permission, args.role, args.region, args.ide) == (
+            "cfg.yaml", ["prof", "dev-*=poweruser"], ["Role", "prod-*=Other"], "eu-west-1", ["none"],
         )
         assert (args.policy_file, args.yes) == (["p.json"], True)
 
@@ -65,14 +72,17 @@ class TestArgv:
                      ["start", "ws", "--cactus-perm", "true"], ["start", "ws", "--claude-cli"],
                      ["start", "ws", "--no-aws"], ["start", "ws", "--token-budget", "5"],
                      ["start", "ws", "--git-token", "github.com"], ["start", "ws", "-e", "x.y"], ["start", "ws", "-t", "jq"],
-                     ["start", "ws", "--report-after", "5"], ["start", "ws", "--monitor-every", "5"]):
+                     ["start", "ws", "--report-after", "5"], ["start", "ws", "--monitor-every", "5"],
+                     ["start", "ws", "--no-ide"], ["start", "ws", "--attach", "ssh"], ["start", "ws", "--direct"],
+                     ["start", "ws", "-x", "true"], ["start", "ws", "--task-file", "t.md"], ["continue", "r1"],
+                     ["resume", "ws"], ["channel", "setup"], ["update"]):
             with pytest.raises(SystemExit):
                 build_parser().parse_args(argv)
 
     def test_help_shows_the_permission_form(self, capsys):
         with pytest.raises(SystemExit):
             build_parser().parse_args(["start", "--help"])
-        out = " ".join(capsys.readouterr().out.split())  # argparse wraps lines
+        out = " ".join(capsys.readouterr().out.split())  # the manual wraps lines
         assert "-p, --permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]" in out
         assert "-p dev=poweruser -p prod" in out
         assert "permission level" not in out
@@ -86,16 +96,54 @@ class TestArgv:
         assert main(["--help"]) == 0
         out = capsys.readouterr().out
         assert out.index("start <workspace>") < out.index("stop <workspace>") < out.index("scan [<session id>]") \
-            < out.index("setup [<file>]")
-        assert "report" not in out.split("commands:")[1]
+            < out.index("setup [<file>|remote|channel]") < out.index("settings [KEY[=VALUE]]")
+        commands = out.split("commands:")[1]
+        assert "report" not in commands and "continue <" not in commands and "update" not in commands
+        assert "devcontainer" not in out and "in a container" in out
 
     def test_start_help_lists_the_short_options_first(self, capsys):
         with pytest.raises(SystemExit):
             build_parser().parse_args(["start", "-h"])
         out = capsys.readouterr().out
-        options = out.split("options:")[1].split("\n\n")[0]
+        options = out.split("OPTIONS")[1].split("\n\n")[0]
         assert options.index("-y, --yes") < options.index("--agent")
-        assert "-p, --permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]" in options  # once, not after each spelling
+        assert "    -p, --permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]\n        host AWS profile" in options  # once
+        assert "-n, --no-role [direct]" in options
+
+    def test_a_manual_piped_is_plain_text(self, capsys):
+        """Not a terminal (capsys): no pager, no bold, the man page's sections."""
+        for command in ("start", "stop", "schedule", "scan", "setup", "settings"):
+            with pytest.raises(SystemExit):
+                build_parser().parse_args([command, "-h"])
+            out = capsys.readouterr().out
+            assert "\033[" not in out
+            assert out.startswith(f"NAME\n    cactus {command} - ")
+            assert out.index("SYNOPSIS") < out.index("OPTIONS") and "    -h, --help\n        this manual" in out
+
+    def test_a_manual_taller_than_the_terminal_goes_through_the_pager(self, monkeypatch):
+        paged = []
+        monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
+        monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda *a: __import__("os").terminal_size((80, 10)))
+        monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.setenv("PAGER", "less")
+        monkeypatch.delenv("LESS", raising=False)
+        monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **kw: paged.append((cmd, kw["input"], kw["env"]["LESS"])))
+        cli.show_page("line\n" * 30)
+        assert paged and paged[0][0] == ["less"] and paged[0][2] == "FRX"
+        paged.clear()
+        monkeypatch.setenv("PAGER", "more")
+        cli.show_page("\033[1mNAME\033[0m\n" * 30)  # another pager: the bold left out
+        assert paged[0][0] == ["more"] and "\033" not in paged[0][1]
+
+    def test_no_role_takes_direct_only(self):
+        """-n takes a value only when it is `direct`: the workspace after it stays the workspace."""
+        parse = lambda argv: build_parser().parse_args(normalize_argv(argv))  # noqa: E731
+        assert (parse(["-n", "~/p"]).workspace, parse(["-n", "~/p"]).no_role) == ("~/p", "role")
+        assert (parse(["-n", "direct", "~/p"]).workspace, parse(["-n", "direct", "~/p"]).no_role) == ("~/p", "direct")
+        assert parse(["~/p", "--no-role"]).no_role == "role"
+        assert parse(["~/p", "-p", "dev", "-n", "direct", "-y"]).no_role == "direct"
+        assert parse(["~/p"]).no_role is None
+        assert normalize_argv(["stop", "-n"]) == ["stop", "-n"]  # another command's arguments are left alone
 
 
 class TestNoAws:
@@ -137,7 +185,7 @@ class TestNoAws:
         monkeypatch.setattr(cli, "Session", FakeSession)
         cfg = tmp_path / "c.yaml"
         cfg.write_text("profiles: [from-file]\n")
-        assert main(["start", str(tmp_path), "-c", str(cfg), "-p", "none", "--no-ide", "-y"]) == 0
+        assert main(["start", str(tmp_path), "-c", str(cfg), "-p", "none", "--ide", "none", "-y"]) == 0
         assert seen["profiles"] == [] and seen["no_aws"] is True
         assert seen["options"]["no_aws"] is True
 
@@ -161,7 +209,7 @@ class TestNoAws:
         cfg = tmp_path / "c.yaml"
         cfg.write_text("budget: {agent_tokens: 9000, enforce: true}\n")
         assert main(["start", str(tmp_path), "-c", str(cfg), "-b", "aws=2.5", "--budget", "tokens=0",
-                     "--no-ide", "-y"]) == 0
+                     "--ide", "none", "-y"]) == 0
         assert (seen["budget"].agent_tokens, seen["budget"].aws_usd, seen["budget"].enforce) == (None, 2.5, True)
         assert seen["options"]["aws_budget"] == 2.5 and seen["options"]["token_budget"] == 0
 
@@ -262,7 +310,7 @@ class TestCommands:
         cfg.write_text("source_profile: file-profile\n")
 
         with pytest.raises(KeyboardInterrupt):
-            main(["start", str(tmp_path), "-c", str(cfg), "-p", "cli-profile", "-p", "dev-*=poweruser", "--no-ide", "-y",
+            main(["start", str(tmp_path), "-c", str(cfg), "-p", "cli-profile", "-p", "dev-*=poweruser", "--ide", "none", "-y",
                   "--policy-file", "extra.json"])
 
         assert events == [
@@ -296,7 +344,7 @@ class TestCommands:
         monkeypatch.setattr(cli, "Session", FakeSession)
         target = tmp_path / "brand-new"
         monkeypatch.setattr(builtins, "input", lambda _prompt: "y")
-        assert main(["start", str(target), "--no-ide"]) == 0
+        assert main(["start", str(target), "--ide", "none"]) == 0
         assert target.is_dir()
         assert seen == [str(target.resolve())]
 
@@ -304,7 +352,7 @@ class TestCommands:
         monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("Session must not be created"))
         monkeypatch.setattr(builtins, "input", lambda _prompt: "")
         target = tmp_path / "brand-new"
-        assert main(["start", str(target), "--no-ide"]) == 1
+        assert main(["start", str(target), "--ide", "none"]) == 1
         assert "does not exist" in capsys.readouterr().err
         assert not target.exists()
 
@@ -404,10 +452,13 @@ class TestCommands:
         assert agent_args(build_parser().parse_args(["start", "ws", "--agent", "codex, claude-code"]).agent) == \
             ["codex", "claude-code"]
         assert agent_args(build_parser().parse_args(["start", "ws"]).agent) is None
-        assert build_parser().parse_args(["start", "ws", "--attach", "dev-container"]).attach == "dev-container"
-        assert build_parser().parse_args(["start", "ws"]).attach is None
-        with pytest.raises(SystemExit):
-            build_parser().parse_args(["start", "ws", "--attach", "tunnel"])
+        assert build_parser().parse_args(["start", "ws", "--ide", "cursor,attach=dev-container"]).ide == \
+            ["cursor,attach=dev-container"]
+        assert build_parser().parse_args(["start", "ws"]).ide is None
+        assert main(["start", str(tmp_path), "--ide", "attach=tunnel"]) == 1
+        assert "--ide attach='tunnel': expected ssh, dev-container" in capsys.readouterr().err
+        assert main(["start", str(tmp_path), "--ide", "emacs"]) == 1
+        assert "--ide 'emacs': expected vscode, cursor, kiro, none or KEY=VALUE (attach)" in capsys.readouterr().err
         with pytest.raises(SystemExit):
             build_parser().parse_args(["start", "ws", "-g", "extreme"])
         assert main(["start", str(tmp_path), "-w", "tool=Not a package"]) == 1
@@ -428,21 +479,18 @@ class TestCommands:
 
         monkeypatch.setattr(cli, "Session", FakeSession)
         cfg = tmp_path / "c.yaml"
-        cfg.write_text("exfiltration_guard: true\n")
+        cfg.write_text("egress: {exfiltration_guard: org}\n")
         main(["start", str(tmp_path), "-c", str(cfg)])
-        assert seen[-1][0].exfiltration_guard is True and "exfiltration_guard" not in seen[-1][1]
-        main(["start", str(tmp_path), "-c", str(cfg), "-x", "false"])
-        assert seen[-1][0].exfiltration_guard is False and seen[-1][1]["exfiltration_guard"] is False
+        assert seen[-1][0].exfiltration_guard == "org" and "exfiltration_guard" not in seen[-1][1]
+        main(["start", str(tmp_path), "-c", str(cfg), "--egress", "exfiltration=off"])
+        assert seen[-1][0].exfiltration_guard == "off" and seen[-1][1]["exfiltration_guard"] == "off"
         plain = tmp_path / "plain.yaml"
         plain.write_text("region: eu-west-1\n")
-        main(["start", str(tmp_path), "-c", str(plain)])
-        assert seen[-1][0].exfiltration_guard is False
-        main(["start", str(tmp_path), "-c", str(plain), "--exfiltration-guard", "true"])
-        assert seen[-1][0].exfiltration_guard is True and seen[-1][1]["exfiltration_guard"] is True
-        # A start option: `cactus -x true WS` is `cactus start -x true WS`, its value not taken for the workspace.
-        assert normalize_argv(["-x", "true", str(tmp_path)]) == ["start", "-x", "true", str(tmp_path)]
-        with pytest.raises(SystemExit):
-            build_parser().parse_args(["start", "ws", "-x", "maybe"])
+        main(["start", str(tmp_path), "-c", str(plain), "--egress", "allowlist,exfiltration=account"])
+        assert seen[-1][0].exfiltration_guard == "account" and seen[-1][1]["exfiltration_guard"] == "account"
+        assert seen[-1][1]["egress"] == "allowlist"
+        assert main(["start", str(tmp_path), "--egress", "exfiltration=maybe"]) == 1
+        assert "--egress exfiltration='maybe': expected off, org, account" in capsys.readouterr().err
 
     def test_set_and_git_token_reach_the_config_and_the_record(self, monkeypatch, tmp_path, capsys):
         seen = []
@@ -606,7 +654,7 @@ class TestCommands:
         monkeypatch.setattr(cli, "Session", FakeSession)
         cfg = tmp_path / "c.yaml"
         cfg.write_text("roles: {other: FileRole}\n")
-        assert main(["start", str(tmp_path), "-c", str(cfg), "-y", "--no-ide",
+        assert main(["start", str(tmp_path), "-c", str(cfg), "-y", "--ide", "none",
                      "-p", "dev:TeamRole=readonly", "-p", "mgmt=readonly/n", "-p", "sbx/n", "-r", "Everyone"]) == 0
         config, options = seen.pop()
         assert config.profiles == ["dev", "mgmt", "sbx"]
@@ -617,11 +665,11 @@ class TestCommands:
         assert config.policies.rules[0].match == ["dev"] and config.policies.rules[1].match == ["mgmt"]
         assert options["permissions"] == ["dev:TeamRole=readonly", "mgmt=readonly/n", "sbx/n"]
 
-        assert main(["start", str(tmp_path), "-y", "--no-ide", "-p", "a", "-p", "b=readonly", "-n"]) == 0
+        assert main(["start", str(tmp_path), "-y", "--ide", "none", "-p", "a", "-p", "b=readonly", "-n"]) == 0
         config, options = seen.pop()
         assert config.no_role == [OwnRole("*")] and config.uses_profile_role("b") and options["no_role"] is True
 
-        assert main(["start", str(tmp_path), "-y", "--no-ide", "-p", "acme-*:OrgRole=readonly/n@acme-mgmt"]) == 0
+        assert main(["start", str(tmp_path), "-y", "--ide", "none", "-p", "acme-*:OrgRole=readonly/n@acme-mgmt"]) == 0
         config, options = seen.pop()
         assert config.own_role("acme-dev") == OwnRole("acme-*", "OrgRole", "acme-mgmt") and config.roles == {}
         assert options["permissions"] == ["acme-*:OrgRole=readonly/n@acme-mgmt"]
@@ -631,12 +679,12 @@ class TestCommands:
         assert main(["start", str(tmp_path), "-p", "dev/n@acme-*"]) == 1
         assert "not a host profile name" in capsys.readouterr().err
         assert main(["start", str(tmp_path), "-p", "dev", "-r", "Role", "-n"]) == 1
-        assert "-n assumes each profile's own role" in capsys.readouterr().err
+        assert "every profile on its own role (no_role)" in capsys.readouterr().err
         assert main(["start", str(tmp_path), "-p", "dev:Role", "-p", "dev:Other"]) == 1
         assert "two roles" in capsys.readouterr().err
 
     def test_start_direct(self, monkeypatch, tmp_path, capsys):
-        """-p PROFILE/d and --direct: the profiles' own credentials; a role or policy with them is refused."""
+        """-p PROFILE/d and -n direct: the profiles' own credentials; a role or policy with them is refused."""
         seen = []
 
         class FakeSession:
@@ -653,16 +701,16 @@ class TestCommands:
                 pass
 
         monkeypatch.setattr(cli, "Session", FakeSession)
-        assert main(["start", str(tmp_path), "-y", "--no-ide", "-p", "acme-dev/d", "-p", "dev=readonly"]) == 0
+        assert main(["start", str(tmp_path), "-y", "--ide", "none", "-p", "acme-dev/d", "-p", "dev=readonly"]) == 0
         config, options = seen.pop()
         assert config.profiles == ["acme-dev", "dev"] and config.direct == ["acme-dev"]
         assert config.is_direct("acme-dev") and not config.is_direct("dev")
         assert options["permissions"] == ["acme-dev/d", "dev=readonly"] and "direct" not in options
-        assert main(["start", str(tmp_path), "-y", "--no-ide", "-p", "a", "--direct"]) == 0
+        assert main(["start", "-n", "direct", str(tmp_path), "-y", "--ide", "none", "-p", "a"]) == 0
         config, options = seen.pop()
-        assert config.direct == ["*"] and options["direct"] is True
-        assert main(["start", str(tmp_path), "-p", "dev=readonly", "--direct"]) == 1
-        assert "--direct gives every profile its own credentials" in capsys.readouterr().err
+        assert config.direct == ["*"] and options["no_role"] == "direct"
+        assert main(["start", str(tmp_path), "-p", "dev=readonly", "-n", "direct"]) == 1
+        assert "gives every profile its own credentials" in capsys.readouterr().err
         assert main(["start", str(tmp_path), "-p", "dev=readonly/d"]) == 1
         assert "/d alone" in capsys.readouterr().err
 
@@ -820,3 +868,294 @@ def test_companion_pairing_records_the_page_only_with_its_new_key(monkeypatch, l
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: None)
     assert cli.companion_pairing(store, None, True, Config()) == 0
     assert done[1:] == [("prepared", True), "new key", "recorded"]
+
+
+# --- start --continue, --at, --task @FILE ----------------------------------------------------
+
+REMOTE_ID = "r20300101-000000-abcdef"
+
+
+@pytest.fixture
+def cactus_home(monkeypatch, layout, tmp_path):
+    """Every Layout() of the CLI on the test's ~/.cactus; the real home never read."""
+    monkeypatch.setattr(cli, "Layout", lambda: layout)
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "home")
+    return layout
+
+
+def running_local(layout, workspace, session_id="cactus-abc"):
+    """A local session that runs (this test's own pid) on `workspace`."""
+    import json
+    import os
+
+    from cactus.devcontainer import workspace_hash
+
+    active = layout.active_file(workspace_hash(str(workspace)))
+    active.parent.mkdir(parents=True, exist_ok=True)
+    active.write_text(json.dumps({"session_id": session_id, "pid": os.getpid(), "workspace": str(workspace)}))
+    session_dir = layout.session_dir(session_id)
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / "meta.json").write_text("{}")
+    return session_dir
+
+
+def open_remote(layout, workspace):
+    from cactus import remote
+
+    remote.RemoteState(id=REMOTE_ID, workspace=str(workspace), ws_hash="h", profile="sandbox", region="eu-west-1",
+                       status="launched", instance_id="i-0123456789abcdef0").save(layout)
+
+
+class TestContinue:
+    def test_the_target_is_resolved_by_what_runs(self, cactus_home, tmp_path):
+        layout, workspace = cactus_home, tmp_path / "proj"
+        workspace.mkdir()
+        assert cli.continue_target(layout, REMOTE_ID) == ("remote", REMOTE_ID)
+        with pytest.raises(ValueError, match="cactus start --remote --continue"):
+            cli.continue_target(layout, str(workspace))
+        open_remote(layout, workspace.resolve())
+        assert cli.continue_target(layout, str(workspace)) == ("remote", REMOTE_ID)
+        running_local(layout, workspace.resolve())
+        # A local session running there comes first; the remote one stays reachable by its id.
+        assert cli.continue_target(layout, str(workspace)) == ("local", "cactus-abc")
+        assert cli.continue_target(layout, "cactus-abc") == ("local", "cactus-abc")
+        stopped = layout.session_dir("cactus-old")
+        stopped.mkdir(parents=True)
+        (stopped / "meta.json").write_text("{}")
+        with pytest.raises(ValueError, match="cactus-old is not running"):
+            cli.continue_target(layout, "cactus-old")
+
+    def test_a_local_session_is_resumed_then_cancelled(self, cactus_home, tmp_path, capsys):
+        import json
+
+        from cactus.limits import REQUEST_FILE
+
+        layout, workspace = cactus_home, tmp_path / "proj"
+        workspace.mkdir()
+        session_dir = running_local(layout, workspace.resolve())
+        assert main([str(workspace), "--continue"]) == 1
+        assert "has not reached a usage limit" in capsys.readouterr().err
+        instruction = tmp_path / "next.md"
+        instruction.write_text("Carry on with the tests.\n")
+        assert main([str(workspace), "--continue", "--at", "+2h", "--task", f"@{instruction}"]) == 0
+        request = json.loads((session_dir / REQUEST_FILE).read_text())
+        assert (request["action"], request["by"], request["message"]) == ("schedule", "cli", "Carry on with the tests.")
+        assert "cactus schedule cancel cactus-abc" in capsys.readouterr().out
+        assert main(["schedule", "cancel", str(workspace)]) == 0
+        assert json.loads((session_dir / REQUEST_FILE).read_text())["action"] == "cancel"
+
+    def test_continue_takes_no_option_of_a_new_session(self, cactus_home, tmp_path, capsys):
+        running_local(cactus_home, tmp_path.resolve())
+        for extra in (["-p", "dev"], ["-a", "false"], ["--ide", "none"], ["-n"], ["--egress", "allowlist"]):
+            assert main(["start", str(tmp_path), "--continue", "--at", "now", *extra]) == 1
+            assert "--continue carries a session on as it started" in capsys.readouterr().err
+
+    def test_a_remote_session_is_scheduled_to_continue(self, cactus_home, tmp_path, monkeypatch, capsys):
+        from cactus import remote
+        from cactus.schedule import load_jobs
+
+        open_remote(cactus_home, tmp_path.resolve())
+        monkeypatch.setattr(remote, "continue_session", lambda *a, **k: pytest.fail("scheduled, not now"))
+        assert main([REMOTE_ID, "--continue", "--at", "+2h", "--task", "go on"]) == 0
+        (job,) = load_jobs(cactus_home)
+        assert (job.kind, job.target, job.task, job.by) == ("continue", REMOTE_ID, "go on", "cli")
+        assert f"cactus schedule cancel {job.id}" in capsys.readouterr().out
+        assert main(["schedule", "cancel", str(tmp_path)]) == 0  # by its workspace
+        assert load_jobs(cactus_home)[0].status == "cancelled"
+        continued = []
+        monkeypatch.setattr(remote, "continue_session", lambda config, layout, target, task, confirm_send: (
+            continued.append((target, task))))
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("")
+        assert main(["start", str(tmp_path), "--continue", "-y", "-c", str(cfg)]) == 0
+        assert continued == [(REMOTE_ID, "")]
+
+
+class TestScheduledStart:
+    def test_at_schedules_a_new_session_with_the_starts_record(self, cactus_home, tmp_path, monkeypatch, capsys):
+        from api.models import StartSessionRequest
+        from cactus.schedule import load_jobs
+
+        monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("scheduled, not started"))
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("")
+        workspace = tmp_path / "proj"
+        workspace.mkdir()
+        assert main(["start", str(workspace), "-c", str(cfg), "-p", "none", "--ide", "none", "--at", "+1h",
+                     "--task", "write the README", "--egress", "allowlist,allow=example.com"]) == 0
+        (job,) = load_jobs(cactus_home)
+        assert (job.kind, job.where, job.target, job.task) == ("start", "local", str(workspace), "write the README")
+        assert job.options["launch_ide"] is False and job.options["egress_allow"] == ["example.com"]
+        StartSessionRequest(**job.options)  # what the Web UI's runner reads it with
+        assert "Web UI's server (cactus-ui)" in capsys.readouterr().out
+        task = tmp_path / "task.md"
+        task.write_text("Fix the build.")
+        assert main(["start", str(workspace), "-c", str(cfg), "-p", "none", "--remote", "--task", f"@{task}",
+                     "--at", "+1h"]) == 0
+        remote_job = load_jobs(cactus_home)[-1]
+        assert (remote_job.where, remote_job.task, remote_job.options["remote"]) == ("remote", "Fix the build.", True)
+        assert "cactus schedule run" in capsys.readouterr().out
+
+    def test_task_and_at_are_checked(self, cactus_home, tmp_path, capsys):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("")
+        assert main(["start", str(tmp_path), "-c", str(cfg), "--task", "go"]) == 1
+        assert "--task is for --remote sessions, --continue and --at" in capsys.readouterr().err
+        assert main(["start", str(tmp_path), "-c", str(cfg), "--remote", "--continue", "--at", "+1h"]) == 1
+        assert "a scheduled start has none" in capsys.readouterr().err
+        assert main(["start", str(tmp_path), "-c", str(cfg), "--remote", "--task", "@/nonexistent/task.md"]) == 1
+        assert "--task @/nonexistent/task.md" in capsys.readouterr().err
+        assert main(["start", str(tmp_path), "-c", str(cfg), "-p", "none", "--remote", "--at", "+1h"]) == 1
+        assert "--remote needs the agent's first instruction" in capsys.readouterr().err
+
+
+# --- --ide none ----------------------------------------------------------------------------------
+
+
+class TestNoEditor:
+    def test_ide_none_starts_the_container_the_ssh_way(self, cactus_home, tmp_path, monkeypatch):
+        seen = []
+
+        class FakeSession:
+            def __init__(self, config, workspace, launch_ide=True, assume_yes=False, config_path=None, options=None):
+                seen.append((config, launch_ide, options))
+
+            def start(self):
+                raise SessionError("stop here")
+
+            def stop(self):
+                pass
+
+        monkeypatch.setattr(cli, "Session", FakeSession)
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("attach: dev-container\n")
+        main(["start", str(tmp_path), "-c", str(cfg), "-p", "none", "--ide", "none"])
+        config, launch_ide, options = seen.pop()
+        assert (launch_ide, config.attach, options["launch_ide"]) == (False, "ssh", False)
+        assert "attach" not in options  # implied by --ide none, not recorded
+        main(["start", str(tmp_path), "-c", str(cfg), "-p", "none", "--ide", "none,attach=dev-container"])
+        config, launch_ide, options = seen.pop()
+        assert (launch_ide, config.attach, options["attach"]) == (False, "dev-container", "dev-container")
+        main(["start", str(tmp_path), "-c", str(cfg), "-p", "none", "--ide", "kiro", "--ide", "attach=ssh"])
+        config, launch_ide, options = seen.pop()
+        assert (launch_ide, config.ide, options["ide"], options["attach"]) == (True, "kiro", "kiro", "ssh")
+
+    def test_the_box_names_the_container_shell(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from cactus import devcontainer
+
+        monkeypatch.setattr(devcontainer, "find_container_by_workspace", lambda ws: "0123456789abcdef0123")
+        session = SimpleNamespace(editor=SimpleNamespace(attach="ssh"), workspace_path="/home/me/my proj",
+                                  folder="/home/me/my proj")
+        box = REAL_SHELL_BOX(session)
+        assert "docker exec -it -u vscode -w '/workspaces/my proj' 0123456789ab bash -l" in box
+        assert "\033[" not in box and box.splitlines()[1].startswith("┌")  # not a terminal: no colour
+        session.editor.attach = "dev-container"
+        assert "devcontainer up --workspace-folder '/home/me/my proj'" in REAL_SHELL_BOX(session)
+
+    def test_the_sessions_questions_are_tagged_as_the_hosts(self, monkeypatch):
+        asked = []
+        monkeypatch.setattr(builtins, "input", lambda prompt="": asked.append(prompt) or "y")
+
+        class FakeSession:
+            def handle_requests(self, prompt_input=input):
+                return prompt_input("\nApprove? [y/N] ")
+
+            def handle_alerts(self, prompt_input=input):
+                return prompt_input("Over budget: ")
+
+        session = FakeSession()
+        cli.tag_host_prompts(session)
+        assert session.handle_requests() == "y" and session.handle_alerts() == "y"
+        assert asked == ["\ncactus (host) Approve? [y/N] ", "cactus (host) Over budget: "]
+
+
+# --- setup channel ---------------------------------------------------------------------------------
+
+
+class TestSetupChannel:
+    def test_dispatch_and_its_flags(self, cactus_home, tmp_path, monkeypatch, capsys):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("")
+        seen = []
+        monkeypatch.setattr(cli, "session_bots", lambda store, remove: seen.append(("bots", remove)) or 0)
+        monkeypatch.setattr(cli, "companion_pairing", lambda store, service, new, config: seen.append(("companion", new)) or 0)
+        assert main(["setup", "channel", "bots", "--cleanup", "-c", str(cfg)]) == 0
+        assert main(["setup", "channel", "companion", "--new", "-c", str(cfg)]) == 0
+        assert seen == [("bots", True), ("companion", True)]
+        assert main(["setup", "channel", "nope", "-c", str(cfg)]) == 1
+        assert "the actions are test, companion, bots" in capsys.readouterr().err
+        assert main(["setup", "teams.yaml", "test"]) == 1
+        assert "an action follows `setup channel` only" in capsys.readouterr().err
+        assert main(["setup", "-p", "dev=readonly", "--totp"]) == 1
+        assert "--totp and --new are for `setup channel`" in capsys.readouterr().err
+
+
+# --- settings --------------------------------------------------------------------------------------
+
+
+class TestSettings:
+    def test_show_read_write_and_remove(self, cactus_home, tmp_path, capsys):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("region: eu-west-1\n")
+        assert main(["settings", "-c", str(cfg)]) == 0
+        assert capsys.readouterr().out == f"# {cfg}\nregion: eu-west-1\n"
+        assert main(["settings", "-c", str(cfg), "region", "egress.mode", "ask_access"]) == 0
+        out = capsys.readouterr().out
+        assert "region: eu-west-1\n" in out and "egress.mode: open  (default)" in out and "ask_access: true  (default)" in out
+        assert main(["settings", "-c", str(cfg), "egress.mode=allowlist", "egress.allow+=example.com", "region="]) == 0
+        assert "Written to" in capsys.readouterr().out
+        import yaml
+        assert yaml.safe_load(cfg.read_text()) == {"egress": {"mode": "allowlist", "allow": ["example.com"]}}
+        assert (cfg.stat().st_mode & 0o777) == 0o600
+
+    def test_a_refused_value_is_never_written(self, cactus_home, tmp_path, capsys):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("region: eu-west-1\n")
+        for item, why in (("egress.mode=nope", "egress.mode must be one of"), ("colour=green", "not a config key")):
+            assert main(["settings", "-c", str(cfg), item]) == 1
+            assert why in capsys.readouterr().err
+        assert cfg.read_text() == "region: eu-west-1\n"
+
+    def test_a_file_with_comments_is_rewritten_only_once_asked(self, cactus_home, tmp_path, monkeypatch, capsys):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("# my notes\nregion: eu-west-1\n")
+        monkeypatch.setattr(builtins, "input", lambda prompt="": "n")
+        assert main(["settings", "-c", str(cfg), "agent=codex"]) == 1
+        assert cfg.read_text().startswith("# my notes")
+        assert main(["settings", "-c", str(cfg), "agent=codex", "-y"]) == 0
+        assert "agent: codex" in cfg.read_text() and "# my notes" not in cfg.read_text()
+
+    def test_an_organizations_file(self, cactus_home, tmp_path):
+        orgs = tmp_path / "orgs"
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(f"orgs_dir: {orgs}\n")
+        assert main(["settings", "-c", str(cfg), "--org", "acme", "region=eu-south-1"]) == 0
+        assert (orgs / "acme.yaml").read_text() == "region: eu-south-1\n"
+        assert main(["settings", "-c", str(cfg), "--org", "acme", "orgs_dir=/tmp/x"]) == 1
+
+    def test_edit_saves_only_what_passes(self, cactus_home, tmp_path, monkeypatch, capsys):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("# kept\nregion: eu-west-1\n")
+        drafts = iter(["# kept\negress: {mode: nope}\n", "# kept\negress: allowlist\n"])
+        monkeypatch.setenv("EDITOR", "my-editor --wait")
+        monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **k: Path(cmd[-1]).write_text(next(drafts)))
+        monkeypatch.setattr(builtins, "input", lambda prompt="": "y")
+        assert main(["settings", "-c", str(cfg), "-e"]) == 0
+        assert cfg.read_text() == "# kept\negress: allowlist\n"  # as typed, comments kept
+        assert "egress.mode must be one of" in capsys.readouterr().err
+        assert list(tmp_path.glob(".c-*")) == []  # the draft is gone
+
+
+class TestScheduleList:
+    def test_resumes_set_on_local_sessions_are_listed(self, cactus_home, tmp_path, capsys):
+        import json
+
+        from cactus.limits import RESUME_FILE
+
+        session_dir = running_local(cactus_home, tmp_path.resolve())
+        assert main(["schedule"]) == 0 and "Nothing scheduled." in capsys.readouterr().out
+        (session_dir / RESUME_FILE).write_text(json.dumps({"status": "scheduled", "at": "2030-01-01T07:30:00+00:00"}))
+        assert main(["schedule"]) == 0
+        assert f"cactus-abc  scheduled  resume {tmp_path.resolve()}" in capsys.readouterr().out

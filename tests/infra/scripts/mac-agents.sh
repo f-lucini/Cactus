@@ -31,7 +31,7 @@ check() {
   pkill -f "Visual Studio Code.app/Contents/MacOS" ; pkill -f "Cursor.app/Contents/MacOS"; pkill -f "Kiro.app/Contents/MacOS"; sleep 3
   # What the last check left (already counted there) must not be taken for this one's.
   docker ps -aq --filter label=cactus.workspace | xargs docker rm -f >/dev/null 2>&1
-  PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide" --attach "$attach" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
+  PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide,attach=$attach" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
   for i in $(seq 1 120); do "$cli" --status 2>/dev/null | grep -q "$marker" && break; sleep 5; done
   attached=$("$cli" --status 2>/dev/null | grep -o "\[${marker}[^]]*\]" | head -1)
   echo "attached: $attached"

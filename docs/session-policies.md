@@ -74,18 +74,32 @@ policies:
 
 ## Exfiltration guard
 
-Optional denies against moving data out of the account through AWS's own APIs, added to every profile's inline policy for that profile's account. Off by default.
+Denies against moving data out through AWS's own APIs, which the [network allowlist](egress.md) cannot see, added to every profile's inline policy for that profile's account. A setting of the network section:
 
-| Statement | Denies |
+```yaml
+egress:
+  mode: allowlist
+  exfiltration_guard: org     # off | org | account
+```
+
+| Level | Writes allowed to | Use it when |
+|---|---|---|
+| `off` | Anywhere | Open network, or a data perimeter of your own |
+| `org` | Resources in any account of the session's AWS Organization | Copies between your accounts are part of the work |
+| `account` | Resources in the profile's own account only | The default with the allowlist |
+
+Unset, it is `account` when `egress.mode` is `allowlist` and `off` otherwise. For one session: `--egress exfiltration=LEVEL`, or *Options › Network* in the Web UI.
+
+| Statement | Denies, at `org` and `account` |
 |---|---|
-| `CactusDenyExfilWrite` | Writing to another account's resources: S3 objects (copies, uploads, exports other services write as the session), SQS messages, SNS publishes, Kinesis records, Lambda invocations, ECR image pushes |
+| `CactusDenyExfilWrite` | Writing outside the level's accounts: S3 objects (copies, uploads, exports other services write as the session), SQS messages, SNS publishes, Kinesis records, Lambda invocations, ECR image pushes |
 | `CactusDenyExfilShare` | Sharing your own data: S3 bucket and access point policies, ACLs, replication (S3 and ECR); AMI, EBS snapshot and RDS or Aurora snapshot permissions; ECR repository policies; AWS RAM shares |
 | `CactusDenyExfilFn` | Lambda permissions (functions and layers) for anything but an AWS service: no public function URL, no other account |
 
-Set it with `exfiltration_guard: true`, `-x true`, or *Options › AWS* in the Web UI.
-
-- **About 700 of the 2,048 inline characters**, shown with the escalation guard's in the Web UI.
-- **It blocks infrastructure code** that writes bucket, access point or repository policies, ACLs or RAM shares, and copies to your other accounts: a deny always wins.
+- **Only writes differ between the levels.** `org` compares the resource's organization (`aws:ResourceOrgID`) with the session's (`${aws:PrincipalOrgID}`). Sharing and Lambda permissions stay denied at both: no condition key says whom a policy or a snapshot permission grants, so a share inside your organization cannot be told from a public one.
+- **`org` never fails open.** A session whose account is in no organization, or a resource whose account is in none, gets `account`; so does a request with no resource account at all (an SNS text message), denied at both levels.
+- **About 700 of the 2,048 inline characters** (`org` about 740), shown with the escalation guard's in the Web UI.
+- **It blocks infrastructure code** that writes bucket, access point or repository policies, ACLs or RAM shares; with `account`, copies to your other accounts too: a deny always wins.
 - **A mitigation, not a perimeter.** Not covered: SQS and SNS policies (set as attributes), KMS grants and key policies, other services' resource policies, backup copies, log subscriptions, a public endpoint the agent deploys, and uploads signed with someone else's keys (presigned URLs), which only the [network allowlist](egress.md) can stop. For an organization, SCPs and resource control policies go further.
 
 ## Escalation guard
@@ -123,7 +137,7 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 ### Size limits
 
-The inline policy holds 2,048 characters; the whole session token (all policies, compressed) has a limit Cactus shows as a percentage, warning above 80%. Guard levels reserve at most 256, 576 and 1,024 characters, the exfiltration guard 768, so grants always fit (with `high` and the exfiltration guard, about 390 characters are left). Short of space, prefer managed policies.
+The inline policy holds 2,048 characters; the whole session token (all policies, compressed) has a limit Cactus shows as a percentage, warning above 80%. Guard levels reserve at most 256, 576 and 1,024 characters, the exfiltration guard 768, so grants always fit (with `high` and the exfiltration guard, about 390 characters are left, 345 with `org`). Short of space, prefer managed policies.
 
 ## How it works
 

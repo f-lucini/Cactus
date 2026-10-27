@@ -243,7 +243,7 @@ class TestStore:
     def test_a_pairing_without_string_ids_is_refused(self, tmp_path, pairing):
         store = ChannelStore(tmp_path)
         (tmp_path / "telegram.json").write_text(pairing)
-        with pytest.raises(ChannelError, match="channel setup again"):
+        with pytest.raises(ChannelError, match="cactus setup channel again"):
             store.pairing(PROVIDER)
 
     def test_the_config_knows_every_service_and_no_other(self):

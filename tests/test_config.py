@@ -283,7 +283,7 @@ class TestPermissionRoles:
         assert session_roles(["All"], ["dev:D", "prod:P", "mgmt/n"]) == ("All", {"dev": "D", "prod": "P"}, [OwnRole("mgmt")])
         assert session_roles([], ["dev"], no_role=True) == (None, {}, [OwnRole("*")])
         assert session_roles([], ["dev:D/n@m"], no_role=True) == (None, {}, [OwnRole("dev", "D", "m"), OwnRole("*")])
-        with pytest.raises(ValueError, match="-n assumes"):
+        with pytest.raises(ValueError, match="every profile on its own role"):
             session_roles([], ["dev:D"], no_role=True)
 
     def test_no_role_in_the_file_and_from_the_cli(self, tmp_path):
@@ -459,7 +459,7 @@ class TestClaudePermAndCli:
         assert Config.load(config_path=f, cli_overrides={"ask_access": None}).ask_access is False
 
     def test_the_editor_attaches_over_ssh_unless_told(self, tmp_path):
-        """`attach:` and --attach: ssh by default, dev-container for VS Code and Cursor; Kiro has SSH only."""
+        """`attach:` and --ide attach=: ssh by default, dev-container for VS Code and Cursor; Kiro has SSH only."""
         assert Config._from_dict({}).editor_record.attach == "ssh"
         f = tmp_path / "c.yaml"
         f.write_text("attach: dev-container\n")
@@ -517,20 +517,41 @@ class TestEscalationGuard:
 
 
 class TestExfiltrationGuard:
-    def test_off_unless_set(self, tmp_path):
-        assert Config().exfiltration_guard is False
-        assert Config._from_dict({"exfiltration_guard": None}).exfiltration_guard is False
-        assert Config._from_dict({"exfiltration_guard": True}).exfiltration_guard is True
+    def test_follows_the_network_unless_set(self, tmp_path):
+        """Unset: account with the allowlist (whose way out it closes inside AWS), off without."""
+        assert Config().exfiltration_guard == "off"
+        assert Config._from_dict({"egress": "allowlist"}).exfiltration_guard == "account"
+        assert Config._from_dict({"egress": {"mode": "allowlist", "exfiltration_guard": None}}).exfiltration_guard == "account"
+        assert Config._from_dict({"egress": {"exfiltration_guard": "org"}}).exfiltration_guard == "org"
         path = tmp_path / "c.yaml"
-        path.write_text("exfiltration_guard: on\n")  # YAML 1.1: true
-        assert Config.load(path).exfiltration_guard is True
-        assert Config.load(path, {"exfiltration_guard": False}).exfiltration_guard is False
-        assert Config.load(path, {"exfiltration_guard": None}).exfiltration_guard is True
+        path.write_text("egress:\n  mode: allowlist\n  exfiltration_guard: off\n")  # YAML 1.1: false
+        assert Config.load(path).exfiltration_guard == "off"
+        assert Config.load(path, {"exfiltration_guard": "org"}).exfiltration_guard == "org"
+        assert Config.load(path, {"exfiltration_guard": None}).exfiltration_guard == "off"
 
-    @pytest.mark.parametrize("value", ["yes please", 1, {"enabled": True}])
-    def test_rejects_anything_but_a_boolean(self, value):
-        with pytest.raises(ValueError, match="exfiltration_guard must be true or false"):
-            Config._from_dict({"exfiltration_guard": value})
+    def test_a_start_sets_it_and_keeps_the_network_section(self, tmp_path):
+        path = tmp_path / "c.yaml"
+        path.write_text("egress:\n  mode: open\n  allow: [example.com]\n")
+        config = Config.load(path, {"exfiltration_guard": "account"})
+        assert config.exfiltration_guard == "account" and config.egress.allow == ["example.com"]
+        # --egress allowlist alone turns it on; with exfiltration=off, off.
+        assert Config.load(path, {"egress": "allowlist"}).exfiltration_guard == "account"
+        assert Config.load(path, {"exfiltration_guard": "off", "egress": "allowlist"}).exfiltration_guard == "off"
+        path.write_text("egress: allowlist\n")
+        config = Config.load(path, {"exfiltration_guard": "org"})
+        assert config.egress.allowlist and config.exfiltration_guard == "org"
+        assert Config.load(path, settings=["egress.exfiltration_guard=org"]).exfiltration_guard == "org"
+
+    @pytest.mark.parametrize("value", ["yes please", True, 1, "on", {"level": "org"}])
+    def test_rejects_anything_but_a_level(self, value):
+        with pytest.raises(ValueError, match="egress.exfiltration_guard must be one of off, org, account"):
+            Config._from_dict({"egress": {"exfiltration_guard": value}})
+
+    def test_the_top_level_key_is_gone(self, tmp_path, capsys):
+        path = tmp_path / "c.yaml"
+        path.write_text("exfiltration_guard: true\n")
+        assert Config.load(path).exfiltration_guard == "off"
+        assert "unknown config keys: exfiltration_guard" in capsys.readouterr().err
 
 
 class TestTools:
@@ -753,7 +774,7 @@ class TestGitClone:
 
 
 class TestDirect:
-    """`-p PROFILE/d`, `--direct`, `direct:`: the profile's own credentials, with no role and no policy."""
+    """`-p PROFILE/d`, `no_role: direct` and its entries: the profile's own credentials, with no role and no policy."""
 
     def test_the_suffix(self):
         from cactus.config import PermissionArg
@@ -781,27 +802,47 @@ class TestDirect:
             session_direct([], ["acme-dev/d", "acme-dev:Role/n"])
         for roles, permissions, no_role in ((["Team"], [], False), ([], ["dev=readonly"], False),
                                             ([], ["dev:Team"], False), ([], [], True)):
-            with pytest.raises(ValueError, match="--direct"):
+            with pytest.raises(ValueError, match="no_role direct gives every profile"):
                 session_direct(roles, permissions, no_role, direct=True)
 
     def test_in_the_file_and_from_the_cli(self, tmp_path):
         cfg = tmp_path / "c.yaml"
-        cfg.write_text("direct: ['legacy-*']\nno_role: true\n")
+        cfg.write_text("no_role:\n  - {profile: 'legacy-*', direct: true}\n  - '*'\n")
         config = Config.load(config_path=cfg)
-        assert config.direct == ["legacy-*"]
+        assert config.direct == ["legacy-*"] and config.no_role == [OwnRole("*")]
         assert config.is_direct("legacy-dev") and not config.is_direct("acme-dev")
-        # Before no_role when both match.
+        # Before the own-role entries when both match.
         assert not config.uses_profile_role("legacy-dev") and config.uses_profile_role("acme-dev")
         config = Config.load(config_path=cfg, cli_overrides={"direct": ["sbx"]})
-        assert config.direct == ["sbx", "legacy-*"]
-        cfg.write_text("direct: true\n")
-        assert Config.load(config_path=cfg).direct == ["*"]
-        cfg.write_text("direct: false\n")
+        assert config.direct == ["sbx", "legacy-*"] and config.no_role == [OwnRole("*")]
+        # -p PROFILE/n and /d together: each kind keeps the file's entries.
+        config = Config.load(config_path=cfg, cli_overrides={"no_role": [OwnRole("mgmt")], "direct": ["sbx"]})
+        assert config.direct == ["sbx", "legacy-*"] and config.no_role == [OwnRole("mgmt"), OwnRole("*")]
+        cfg.write_text("no_role: direct\n")
+        assert Config.load(config_path=cfg).direct == ["*"] and Config.load(config_path=cfg).no_role == []
+        cfg.write_text("no_role: [direct]\n")  # in a list, a profile named direct
+        assert Config.load(config_path=cfg).no_role == [OwnRole("direct")]
+        cfg.write_text("no_role: false\n")
         assert Config.load(config_path=cfg).direct == []
         assert Config().direct == []
-        cfg.write_text("direct: [../x]\n")
-        with pytest.raises(ValueError, match="direct"):
+
+    @pytest.mark.parametrize("entry, message", [
+        ("{profile: ../x, direct: true}", "profile name or glob"),
+        ("{profile: dev, direct: false}", "must be true"),
+        ("{profile: dev, direct: true, role: R}", "does not go with direct"),
+        ("{profile: dev, direct: yes please}", "must be true"),
+    ])
+    def test_direct_entries_refused(self, tmp_path, entry, message):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(f"no_role: [{entry}]\n")
+        with pytest.raises(ValueError, match=message):
             Config.load(config_path=cfg)
+
+    def test_the_old_key_is_gone(self, tmp_path, capsys):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("direct: true\n")
+        assert Config.load(config_path=cfg).direct == []
+        assert "unknown config keys: direct" in capsys.readouterr().err
 
     def test_a_policy_for_a_profile_the_file_makes_direct(self):
         from cactus.config import refuse_direct_policies

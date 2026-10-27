@@ -169,23 +169,22 @@ def new_workspace(tmp_path_factory, name: str) -> Path:
 @contextmanager
 def running_session(env: dict, workspace: Path, config_text: str, *start_args: str, up: bool = True) -> Iterator[dict]:
     """
-    `cactus start --no-ide --yes` on `workspace` with `config_text` as its
+    `cactus start --ide none --yes` on `workspace` with `config_text` as its
     config file, then `devcontainer up` exactly as VS Code would; yields the
     session's state (the container among it) and tears everything down.
 
-    `up=True` is the Dev Containers way (`--attach dev-container`), the
+    `up=True` is the Dev Containers way (`--ide none,attach=dev-container`), the
     container started as VS Code's extension would. `up=False` for the
     default, an editor that attaches over SSH: cactus starts the container
     itself, and a second `devcontainer up` would race it.
     """
-    if up and "--attach" not in start_args:
-        start_args = (*start_args, "--attach", "dev-container")
     config_file = workspace.parent / f"{workspace.name}.yaml"
     config_file.write_text(config_text)
     layout, ws_hash = Layout(), workspace_hash(str(workspace))
     log = open(workspace.parent / f"{workspace.name}.log", "w+", encoding="utf-8")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "cactus", "start", str(workspace), "--no-ide", "--yes", "--config", str(config_file),
+        [sys.executable, "-m", "cactus", "start", str(workspace), "--ide", "none,attach=dev-container" if up else "none",
+         "--yes", "--config", str(config_file),
          *start_args],
         stdin=subprocess.DEVNULL,  # no terminal: a permission request is denied, never blocks
         stdout=log, stderr=subprocess.STDOUT,

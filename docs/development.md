@@ -169,7 +169,7 @@ Once, in the repository's settings on GitHub (names may change; what matters is 
 
 ## Releases
 
-A release is a signed tag `vX.Y.Z` on `main` plus a GitHub release. `cactus update` installs only tags signed by a key in the installed version's `.github/release-signers`: list the key there before the first release.
+A release is a signed tag `vX.Y.Z` on `main` plus a GitHub release. `./install.sh --update` installs only tags signed by a key in the installed version's `.github/release-signers`: list the key there before the first release.
 
 Once, the release key (an SSH key used only for this, with a passphrase):
 
@@ -189,7 +189,7 @@ Each release:
    ```
 3. Make a GitHub release from the tag. Its notes **start with the main changes as bullets**, each standing alone (the banner and Updates page show the first six). A vulnerability fix has a `## Security` heading: what was fixed and which versions are affected, not how to exploit it. Drafts and pre-releases are never offered.
 
-Never move or delete a published tag: `cactus update` refuses a changed one, so a mistake gets a new version. To change the key, add the new one in a release signed with the old, sign with the new from the next, remove the old later.
+Never move or delete a published tag: `./install.sh --update` refuses a changed one, so a mistake gets a new version. To change the key, add the new one in a release signed with the old, sign with the new from the next, remove the old later.
 
 ## Handling a vulnerability report
 

@@ -83,7 +83,7 @@ class TestSettings:
             parse_remote(value)
 
     def test_channel_never_holds_the_token(self):
-        with pytest.raises(ValueError, match="cactus channel setup"):
+        with pytest.raises(ValueError, match="cactus setup channel"):
             parse_channel({"type": "telegram", "token": "123:abc"})
         with pytest.raises(ValueError, match="channel.type"):
             parse_channel({"type": "teams"})
@@ -159,13 +159,20 @@ class TestRemoteConfig:
         assert (bundle.secret / "files").is_dir() and not list((bundle.public / "files").glob("*token*"))
         assert config.policies.default.inline_file == inline  # the computer's config is left as it was
 
+    def test_the_exfiltration_guard_goes_as_resolved_here(self, tmp_path):
+        """The instance gets the level this computer showed, not one worked out again there."""
+        config = Config._from_dict({"egress": "allowlist"})
+        result = remote_config(config, ["dev"], Bundle(public=tmp_path, secret=tmp_path), "r1")
+        assert result.egress.exfiltration_guard == "account" and config.egress.exfiltration_guard is None
+        assert decode(Config, encode(result)).exfiltration_guard == "account"
+
     def test_no_role_refused(self, tmp_path):
         config = Config._from_dict({"no_role": ["*"]})
         with pytest.raises(RemoteError, match="no_role"):
             remote_config(config, ["dev"], Bundle(public=tmp_path, secret=tmp_path), "r1")
 
     def test_direct_refused(self, tmp_path):
-        config = Config._from_dict({"direct": True})
+        config = Config._from_dict({"no_role": "direct"})
         with pytest.raises(RemoteError, match="direct credentials"):
             remote_config(config, ["dev"], Bundle(public=tmp_path, secret=tmp_path), "r1")
 

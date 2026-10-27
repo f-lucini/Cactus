@@ -582,7 +582,7 @@ class TestOriginAndHost:
         assert int(re.search(r"export const API_REVISION = (\d+);", extension).group(1)) == main.API_REVISION
 
     def test_start_session_takes_the_cli_options(self, client, monkeypatch, tmp_path):
-        """-p / --policy-file / --role / --region / --ask-access / --no-ide / --yes, parsed by the CLI's own code."""
+        """-p / --policy-file / --role / --region / --ask-access / --ide none / --yes, parsed by the CLI's own code."""
         seen = {}
 
         def fake_start(workspace, config, launch_ide, config_path=None, options=None):
@@ -603,7 +603,7 @@ class TestOriginAndHost:
             "policy_files": [f"prod={tmp_path / 'inline.json'}"],
             "roles": ["MyRole"],
             "region": "eu-west-1", "ask_access": False, "launch_ide": False,
-            "escalation_guard": "medium", "exfiltration_guard": True, "extensions": ["ms-python.python"], "tools": ["jq"],
+            "escalation_guard": "medium", "exfiltration_guard": "org", "extensions": ["ms-python.python"], "tools": ["jq"],
         })
         assert r.status_code == 202, r.text
         assert ws.is_dir()
@@ -615,14 +615,14 @@ class TestOriginAndHost:
         assert config.policies.rules[0].match == ["dev"]
         assert config.policies.rules[0].spec.managed == ["poweruser", "AWSLambda_FullAccess"]
         assert config.policies.inline_overrides == {"prod": tmp_path / "inline.json"}
-        assert config.escalation_guard.session_level == "medium" and config.exfiltration_guard is True
+        assert config.escalation_guard.session_level == "medium" and config.exfiltration_guard == "org"
         assert config.extensions == ["ms-python.python"] and config.tools == ["jq"]
         # What "start again" will post: the options as given, nothing the config decided
         assert seen["options"] == r.json()["options"] == {
             "workspace": str(ws), "launch_ide": False,
             "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod:ProdRole"],
             "policy_files": [f"prod={tmp_path / 'inline.json'}"], "roles": ["MyRole"],
-            "region": "eu-west-1", "ask_access": False, "escalation_guard": "medium", "exfiltration_guard": True,
+            "region": "eu-west-1", "ask_access": False, "escalation_guard": "medium", "exfiltration_guard": "org",
             "extensions": ["ms-python.python"], "tools": ["jq"],
         }
 
@@ -630,6 +630,8 @@ class TestOriginAndHost:
         assert r.status_code == 400 and "not a valid IAM role name" in r.json()["detail"]
         r = client.post("/api/sessions", json={"workspace": str(ws), "roles": ["prod=ProdRole"]})
         assert r.status_code == 400 and "-p prod:ProdRole" in r.json()["detail"]
+        r = client.post("/api/sessions", json={"workspace": str(ws), "exfiltration_guard": True})
+        assert r.status_code == 422  # a level, not a switch
         r = client.post("/api/sessions", json={"workspace": str(ws), "escalation_guard": "extreme"})
         assert r.status_code == 400 and "escalation_guard must be one of" in r.json()["detail"]
         r = client.post("/api/sessions", json={"workspace": str(ws), "tools": ["jq; rm -rf /"]})
@@ -638,7 +640,7 @@ class TestOriginAndHost:
         assert r.status_code == 422
 
     def test_start_session_direct(self, client, monkeypatch, tmp_path):
-        """`direct` (--direct) and -p PROFILE/d: the profiles' own credentials; a policy with them is refused."""
+        """`no_role: "direct"` and -p PROFILE/d: the profiles' own credentials; a policy with them is refused."""
         seen = {}
 
         def fake_start(workspace, config, launch_ide, config_path=None, options=None):
@@ -649,13 +651,20 @@ class TestOriginAndHost:
         monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
         ws = tmp_path / "project"
         ws.mkdir()
-        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev"], "direct": True})
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev"], "no_role": "direct"})
         assert r.status_code == 202, r.text
-        assert seen["config"].direct == ["*"] and seen["options"]["direct"] is True
+        assert seen["config"].direct == ["*"] and seen["config"].no_role == [] and seen["options"]["no_role"] == "direct"
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev"], "no_role": True})
+        assert r.status_code == 202, r.text
+        assert seen["config"].direct == [] and seen["config"].uses_profile_role("acme-dev")
+        assert seen["options"]["no_role"] is True
         r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev/d", "dev"]})
-        assert r.status_code == 202 and seen["config"].direct == ["acme-dev"] and "direct" not in seen["options"]
-        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["dev=readonly"], "direct": True})
-        assert r.status_code == 400 and "--direct" in r.json()["detail"]
+        assert r.status_code == 202 and seen["config"].direct == ["acme-dev"] and "no_role" not in seen["options"]
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["dev=readonly"], "no_role": "direct"})
+        assert r.status_code == 400 and "every profile its own credentials" in r.json()["detail"]
+        for value in ("yes", "role", 1):
+            r = client.post("/api/sessions", json={"workspace": str(ws), "no_role": value})
+            assert r.status_code == 422, value
 
     def test_start_session_without_aws(self, client, monkeypatch, tmp_path):
         """`no_aws` (the UI's checkbox, `-p none` on the CLI) beats the config file's profiles."""
@@ -1201,8 +1210,11 @@ class TestOriginAndHost:
         assert body["role_name"] == "CactusAgentRole" and body["defaults"]["escalation_levels"] == ["off", "low", "medium", "high"]
         assert body["defaults"]["escalation_costs"]["high"] <= body["defaults"]["escalation_budgets"]["high"] == 1024
         assert body["escalation_guard"] == {"level": "off"} and body["tools"] == []
-        assert body["exfiltration_guard"] is False and body["defaults"]["exfiltration_guard"] is False
-        assert body["defaults"]["exfiltration_cost"] <= body["defaults"]["exfiltration_budget"] == 768
+        assert body["exfiltration_guard"] == "off" and body["egress"]["exfiltration_guard"] is None
+        assert body["defaults"]["egress"]["exfiltration_guard"] is None
+        assert body["defaults"]["exfiltration_levels"] == ["off", "org", "account"]
+        costs = body["defaults"]["exfiltration_costs"]
+        assert costs["off"] == 0 < costs["account"] < costs["org"] <= body["defaults"]["exfiltration_budget"] == 768
         assert body["defaults"]["builtin_tools"] == ["aws-cli", "terraform", "git", "python3", "pip"]
         assert body["defaults"]["builtin_extensions"] == ["anthropic.claude-code", "ms-vscode.live-server"]
         assert any(p["value"] == "PowerUserAccess" for p in body["defaults"]["common_policies"])

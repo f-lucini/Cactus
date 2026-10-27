@@ -7,14 +7,14 @@ A session runs a coding agent (or two, or none) in the container and opens an ed
 - 🖥️ [Editors](#how-the-editor-attaches): VS Code (default), Cursor or Kiro.
 - 🧱 [How it attaches](#how-the-editor-attaches): over SSH (default, forwards nothing), or Dev Containers.
 
-**In short:** Claude Code in VS Code, attached over SSH, is the default. Choose per user or organization (`agent:`, `ide:`, `attach:`) or per session (`--agent`, `--ide`, `--attach`, the Web UI's start form, *Customize* in the VS Code extension):
+**In short:** Claude Code in VS Code, attached over SSH, is the default. Choose per user or organization (`agent:`, `ide:`, `attach:`) or per session (`--agent`, `--ide NAME,attach=WAY`, the Web UI's start form, *Customize* in the VS Code extension):
 
 ```bash
 cactus start ~/my-project --agent codex --ide cursor -p dev=readonly
 cactus start ~/my-project --agent claude-code,codex       # both agents in one session
 cactus start ~/my-project --ide kiro                       # Kiro's own AI, no agent installed
 cactus start ~/my-project --ide kiro --agent claude-code   # Kiro, with Claude Code next to its AI
-cactus start ~/my-project --attach dev-container           # VS Code's Dev Containers instead of SSH
+cactus start ~/my-project --ide attach=dev-container      # VS Code's Dev Containers instead of SSH
 ```
 
 | | Choices |
@@ -70,7 +70,7 @@ Cactus starts the container, installs the editor's server and the session's exte
 - **Kiro asks to trust the remote host**, since an extension in the container can act on your machine. Answer **Trust and Connect** (*Always trust*: asked once per workspace). With **Don't Connect** nothing starts: no agent, no window closing, and Kiro's sign-in waits forever.
 - **Ports**: none forwarded on its own; use the editor's *Ports* view. The editor gets the session's editor settings.
 - **The editor's image.** The first session (and the first after an editor update, a new tools image, other `extensions:`, or a week) builds `cactus-devcontainer…-<editor>`: the tools image with the editor's server and the session's extensions, about a minute to two, on your machine's Docker and network (`Building the VS Code image…`, then how long it took). Later sessions start from it and open in seconds; the older one is removed. If the build fails, Cactus warns and installs them in the container as before.
-- **`--no-ide`** starts the container anyway. Without the editor on this machine, its server and extensions are not installed, and no editor image is built.
+- **`--ide none`** starts the container without an editor and prints the command that opens a shell in it ([Without an editor](cli.md#without-an-editor)). Without the editor on this machine, its server and extensions are not installed, and no editor image is built.
 
 ### With Dev Containers
 

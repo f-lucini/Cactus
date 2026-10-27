@@ -521,11 +521,11 @@ def _changed_outside(url: str, recorded: dict[str, str]) -> SetupError:
     if not recorded.get("sha256"):
         return SetupError(f"cactus does not know which page it sent to {url} (the pairing was made by an older "
                           f"cactus): pair the companion again with a new key (Settings › Mobile, New key; or cactus "
-                          f"channel companion --new-key), which sends this release's page and records it")
+                          f"setup channel companion --new), which sends this release's page and records it")
     return SetupError(f"the companion's page at {url} was changed outside cactus: no button opens it. Whoever changed "
                       f"it (cactus of another release on another computer that uses this account, or someone else) "
                       f"may have read the companion's pairing on your mobile device: pair it again with a new key "
-                      f"(Settings › Mobile, New key; or cactus channel companion --new-key), which sends this "
+                      f"(Settings › Mobile, New key; or cactus setup channel companion --new), which sends this "
                       f"release's page again")
 
 
@@ -534,8 +534,8 @@ def _sent_again(url: str) -> SetupError:
     return SetupError(f"the companion's page at {url} was sent again since this computer last did: by cactus on "
                       f"another computer that uses this account (a new key, or another release), most likely. This "
                       f"computer cannot tell what was served in between, so it opens no button until the companion "
-                      f"is paired again with a new key here (Settings › Mobile, New key; or cactus channel companion "
-                      f"--new-key)")
+                      f"is paired again with a new key here (Settings › Mobile, New key; or cactus setup channel companion "
+                      f"--new)")
 
 
 def companion_page(layout: Layout, config: Config, say: Say = print, make: bool = False, session: Any = None,
@@ -591,8 +591,8 @@ def prepare_page(layout: Layout, config: Config, say: Say = print, make: bool = 
         if url is None:
             if not make:
                 raise SetupError("the companion's page is not hosted yet: Set up (Settings › Remote, with Sign in "
-                                 "on your mobile device ticked), or pair the companion on a terminal (cactus channel "
-                                 "companion), hosts it")
+                                 "on your mobile device ticked), or pair the companion on a terminal (cactus setup "
+                                 "channel companion), hosts it")
             say("  Hosting the companion's page in your AWS account (a private S3 bucket and CloudFront; the first "
                 "time, some minutes)...")
             url, sent = deploy_companion(session, sleep), True
@@ -602,10 +602,10 @@ def prepare_page(layout: Layout, config: Config, say: Say = print, make: bool = 
         if not restore and recorded is not None and recorded["url"] != url:
             raise SetupError(f"the companion's page is now at {url}, not at {recorded['url']}, where it was "
                              f"paired: pair the companion again with a new key (Settings › Mobile, New key; or cactus "
-                             f"channel companion --new-key)")
+                             f"setup channel companion --new)")
         if not (make or restore or pairing) and recorded is None:
-            raise SetupError("the companion is not paired on this computer: Settings › Mobile, or cactus channel "
-                             "companion")
+            raise SetupError("the companion is not paired on this computer: Settings › Mobile, or cactus setup "
+                             "channel companion")
         deadline = time.monotonic() + PAGE_READY_SECONDS
         while True:
             try:

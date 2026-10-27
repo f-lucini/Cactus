@@ -23,4 +23,4 @@ Not vulnerabilities, but welcome as issues: the limits the documentation already
 
 ## Supported versions
 
-Only the latest release gets security fixes. Update with `cactus update` ([Updating](docs/updating.md)).
+Only the latest release gets security fixes. Update with `./install.sh --update` ([Updating](docs/updating.md)).

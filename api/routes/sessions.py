@@ -130,10 +130,10 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     # `cactus start` without --org, so the UI and the terminal start the same session.
     org = read_active_org() if request.org is None else (request.org or None)
     profiles, permissions = parse_permission_args([] if no_aws else request.permissions)
-    role_name, roles, no_role = session_roles(request.roles, [] if no_aws else request.permissions,
-                                              bool(request.no_role))
-    direct = session_direct(request.roles, [] if no_aws else request.permissions, bool(request.no_role),
-                            bool(request.direct) and not no_aws)
+    own_role, all_direct = request.no_role is True, request.no_role == "direct"
+    role_name, roles, no_role = session_roles(request.roles, [] if no_aws else request.permissions, own_role)
+    direct = session_direct(request.roles, [] if no_aws else request.permissions, own_role,
+                            all_direct and not no_aws)
     config_path = Path(request.config_path) if request.config_path else None
     config = Config.load(
         config_path=config_path,
@@ -159,7 +159,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     options = start_options(
         str(workspace), permissions=request.permissions, no_aws=no_aws or None,
         policy_files=request.policy_files,
-        roles=request.roles, no_role=request.no_role or None, direct=request.direct or None, region=request.region,
+        roles=request.roles, no_role=request.no_role or None, region=request.region,
         ask_access=request.ask_access,
         escalation_guard=request.escalation_guard, exfiltration_guard=request.exfiltration_guard,
         extensions=request.extensions, tools=request.tools,

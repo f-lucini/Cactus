@@ -19,6 +19,7 @@ from cactus import session as session_module
 from cactus.config import (
     DEFAULT_SESSION_POLICY_ARN,
     Config,
+    EgressConfig,
     Layout,
     OwnRole,
     PoliciesConfig,
@@ -261,19 +262,20 @@ class TestLifecycle:
 
     def test_exfiltration_guard_adds_its_denies_for_the_profiles_account(self, monkeypatch, quiet_host, layout,
                                                                           workspace):
-        """exfiltration_guard: the three statements, written for the account the profile is in."""
+        """egress.exfiltration_guard: the three statements, written for the account the profile is in."""
         sts, stubber = stubbed_sts()
         use_sts(monkeypatch, sts)
-        session = make_session(Config(exfiltration_guard=True), workspace, layout,
-                               options=start_options(str(workspace), exfiltration_guard=True))
+        session = make_session(Config(egress=EgressConfig(exfiltration_guard="org")), workspace, layout,
+                               options=start_options(str(workspace), exfiltration_guard="org"))
         session.start()
         try:
             inline = json.loads(session._states[0].params.inline_policy)["Statement"]
             assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole", "CactusDenyExfilWrite",
                                                  "CactusDenyExfilShare", "CactusDenyExfilFn"]
-            assert inline[1]["Condition"] == {"StringNotEqualsIfExists": {"aws:ResourceAccount": "123456789012"}}
+            assert inline[1]["Condition"] == {"StringNotEquals": {"aws:ResourceAccount": "123456789012",
+                                                                  "aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
             meta = load_metadata(session.session_dir)
-            assert meta.start_options["exfiltration_guard"] is True
+            assert meta.start_options["exfiltration_guard"] == "org"
             assert meta.session_policies["default"]["inline"]["Statement"][-1]["Sid"] == "CactusDenyExfilFn"
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
@@ -284,7 +286,7 @@ class TestLifecycle:
         use_sts(monkeypatch, sts)
         monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: ["iam:PassRole"])
         monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
-        session = make_session(Config(exfiltration_guard=True), workspace, layout)
+        session = make_session(Config(egress=EgressConfig(exfiltration_guard="account")), workspace, layout)
         session.start()
         try:
             sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
@@ -2843,7 +2845,7 @@ class TestAgentEditorAndJournal:
 
     def test_no_ide_without_the_editor_still_starts_the_container(self, monkeypatch, quiet_host, layout, workspace,
                                                                   capsys):
-        """A terminal-only start (--no-ide) on a machine without the editor: no server to install, the container all the same."""
+        """A terminal-only start (--ide none) on a machine without the editor: no server to install, the container all the same."""
         from cactus import sshremote
         sts, _ = stubbed_sts()
         use_sts(monkeypatch, sts)
@@ -2920,7 +2922,7 @@ class TestAgentEditorAndJournal:
             session.stop()
 
     def test_with_no_editor_to_open_nothing_is_looked_at(self, monkeypatch, quiet_host, layout, workspace):
-        """--no-ide, and a remote session's instance: no editor opens, so no bridge is there to warn about."""
+        """--ide none, and a remote session's instance: no editor opens, so no bridge is there to warn about."""
         from cactus import bridges
         sts, _ = stubbed_sts()
         use_sts(monkeypatch, sts)

@@ -48,7 +48,6 @@ from cactus.config import (
     DEFAULT_CRITICAL_ACTIONS,
     DEFAULT_MONITOR_MINUTES,
     DEFAULT_ORGS_DIR,
-    DEFAULT_EXFILTRATION_GUARD,
     DEFAULT_ROLE_NAME,
     DEFAULT_SESSION_ESCALATION,
     DEFAULT_SESSION_POLICY_ARN,
@@ -70,7 +69,7 @@ from cactus.agents import AGENTS, AUTH_LOGIN, AUTH_MODES, DEFAULT_AGENT
 from cactus.launcher import DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, attached
 from cactus.credentials import atomic_write
 from cactus.escalation import LEVEL_BUDGETS, level_costs
-from cactus.exfiltration import EXFILTRATION_BUDGET, exfiltration_cost
+from cactus.exfiltration import EXFILTRATION_BUDGET, EXFILTRATION_LEVELS, exfiltration_costs
 from cactus.policies import INLINE_POLICY_MAX_CHARS, PolicyError, validate_inline_document
 
 from ..models import (
@@ -172,7 +171,6 @@ DEFAULTS: dict[str, Any] = {
     },
     "orgs_dir": str(DEFAULT_ORGS_DIR),
     "escalation_guard": {"level": DEFAULT_SESSION_ESCALATION},
-    "exfiltration_guard": DEFAULT_EXFILTRATION_GUARD,
     "analysis_levels": list(ANALYSIS_LEVELS),
     "analysis_engines": list(ANALYSIS_ENGINES),
     # What a session policy can carry, and what each level costs of the 2048
@@ -180,15 +178,17 @@ DEFAULTS: dict[str, Any] = {
     "escalation_levels": list(SESSION_ESCALATION_LEVELS),
     "escalation_costs": level_costs(),
     "escalation_budgets": dict(LEVEL_BUDGETS),
-    "exfiltration_cost": exfiltration_cost(),
+    "exfiltration_levels": list(EXFILTRATION_LEVELS),
+    "exfiltration_costs": exfiltration_costs(),
     "exfiltration_budget": EXFILTRATION_BUDGET,
     "inline_policy_max_chars": INLINE_POLICY_MAX_CHARS,
     "auth": {"mode": AUTH_LOGIN, "agent_profile": None, "region": None, "model": None},
     "auth_modes": list(AUTH_MODES),
     "git": {"identity": GIT_IDENTITY_HOST, "credentials": [], "ssh_key": None, "host_config": [], "clone": False,
             "push_branches": list(DEFAULT_PUSH_BRANCHES)},
+    # exfiltration_guard None: `account` with the allowlist, `off` without.
     "egress": {"mode": EGRESS_OPEN, "allow": [], "deny": [], "undeny": [], "packages": True, "analysis": False,
-               "upstream": None},
+               "upstream": None, "exfiltration_guard": None},
     "egress_modes": list(EGRESS_MODES),
     "budget": {"agent_tokens": None, "aws_usd": None, "enforce": DEFAULT_BUDGET_ENFORCE, "pricing_profile": None},
     "remote": asdict(RemoteConfig()),
@@ -216,7 +216,7 @@ DEFAULTS: dict[str, Any] = {
 def channel_status(kind: Optional[str]) -> dict[str, Any]:
     """
     Whether the channel is paired, has an authenticator and a paired
-    companion, and its session bots, from the files `cactus channel setup`,
+    companion, and its session bots, from the files `cactus setup channel`,
     `companion` and the remote sessions write; and whether qrencode is
     installed, which the companion's pairing needs (its code is a QR code).
     """
@@ -384,12 +384,12 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         },
         egress={"mode": config.egress.mode, "allow": config.egress.allow, "deny": config.egress.deny,
                 "undeny": config.egress.undeny, "packages": config.egress.packages, "analysis": config.egress.analysis,
-                "upstream": config.egress.upstream},
+                "upstream": config.egress.upstream, "exfiltration_guard": config.egress.exfiltration_guard},
         budget={"agent_tokens": config.budget.agent_tokens, "aws_usd": config.budget.aws_usd,
                 "enforce": config.budget.enforce, "pricing_profile": config.budget.pricing_profile},
         remote=asdict(config.remote),
         models={agent: asdict(choice) for agent, choice in config.models.items()},
-        # Whether `cactus channel setup` was run here: never the token or the seed.
+        # Whether `cactus setup channel` was run here: never the token or the seed.
         channel={**asdict(config.channel), **channel_status(config.channel.type)},
         resume=asdict(config.resume),
         assistant=config.assistant,

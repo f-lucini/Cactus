@@ -16,7 +16,7 @@ import time
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence, Union
 
 import boto3
 import botocore.session
@@ -268,12 +268,11 @@ def start_options(
     no_aws: Optional[bool] = None,
     policy_files: Optional[list[str]] = None,
     roles: Optional[list[str]] = None,
-    no_role: Optional[bool] = None,
+    no_role: Optional[Union[bool, str]] = None,
     region: Optional[str] = None,
-    direct: Optional[bool] = None,
     ask_access: Optional[bool] = None,
     escalation_guard: Optional[str] = None,
-    exfiltration_guard: Optional[bool] = None,
+    exfiltration_guard: Optional[str] = None,
     extensions: Optional[list[str]] = None,
     tools: Optional[list[str]] = None,
     launch_ide: bool = True,
@@ -295,6 +294,9 @@ def start_options(
     record kept in meta.json: what is needed to start the same session again
     (from the UI's "start again", or by hand). Values the user did not give are
     left out, so the config file's values apply again at the next start.
+
+    `no_role` is true (every profile on its own role) or `direct` (every
+    profile on its own credentials); `exfiltration_guard` a level.
     """
     record: dict[str, Any] = {"workspace": workspace, "launch_ide": launch_ide}
     for key, value in (
@@ -304,7 +306,7 @@ def start_options(
         if value:
             record[key] = list(value)
     for key, value in (
-        ("region", region), ("no_aws", no_aws), ("no_role", no_role), ("direct", direct), ("ask_access", ask_access),
+        ("region", region), ("no_aws", no_aws), ("no_role", no_role), ("ask_access", ask_access),
         ("escalation_guard", escalation_guard), ("exfiltration_guard", exfiltration_guard),
         ("config_path", config_path), ("org", org), ("egress", egress), ("report_after", report_after), ("monitor_every", monitor_every), ("agent", agent), ("ide", ide), ("attach", attach),
         ("git_credentials", git_credentials), ("token_budget", token_budget), ("aws_budget", aws_budget),
@@ -624,9 +626,9 @@ DIRECT_ROLE = "its own credentials"
 def direct_warning(profiles: list[str]) -> str:
     """The start's warning for the profiles whose own credentials reach the container (`direct`)."""
     return (f"DIRECT CREDENTIALS (discouraged): {', '.join(profiles)} reach the container with the profile's own "
-            f"credentials, as they are. No session policy, no escalation guard, no permission requests, and no "
-            f"revocation: a copy stays valid until it expires, even after the stop. The agent can do whatever "
-            f"the profile can. Prefer a deployed cactus role (cactus setup).")
+            f"credentials, as they are. No session policy (so no escalation or exfiltration guard), no permission "
+            f"requests, and no revocation: a copy stays valid until it expires, even after the stop. The agent can "
+            f"do whatever the profile can. Prefer a deployed cactus role (cactus setup).")
 
 
 def direct_validity(state: ProfileState) -> str:
@@ -1152,7 +1154,7 @@ class Session:
         """
         The editor on the container. One that attaches over SSH needs the
         container started, its server installed and the SSH entry written
-        first (sshremote.py); that is done even with --no-ide, so the editor
+        first (sshremote.py); that is done even with --ide none, so the editor
         can be opened by hand. With Dev Containers, the user is told first
         what its bridges reach on this computer (bridges.py); a remote
         session's instance, which opens no editor, has none.
@@ -1203,7 +1205,7 @@ class Session:
                                                       session_extensions(self.agents, editor, self.config.extensions),
                                                       self._ssh_editor_settings()))
             else:
-                # --no-ide on a machine without the editor (a terminal-only use): the container is all it needs.
+                # --ide none on a machine without the editor (a terminal-only use): the container is all it needs.
                 print(f"{editor.name} is not on this machine: its server and the session's extensions were not "
                       f"installed in the container.")
             if self.config.lock_installs:
@@ -1585,7 +1587,7 @@ class Session:
         exfiltration guard's (written for that account) and the remote
         instances' (`extra_deny`).
         """
-        own = exfiltration_deny(account_id) if self.config.exfiltration_guard else []
+        own = exfiltration_deny(account_id, self.config.exfiltration_guard)
         return [*own, *self.extra_deny.get(account_id, [])]
 
     def _confirm(self, question: str, default: bool = False) -> bool:
@@ -1993,7 +1995,7 @@ class Session:
         if own:
             # Nothing tells cactus the editor's AI reached its limit; its CLI, used in the container, can be resumed.
             print(f"Usage limits: {self.editor.name}'s own AI is not watched. If you use its CLI in the container, "
-                  f"cactus resume {self.workspace_path} --at TIME carries its latest conversation on then.")
+                  f"cactus start --continue {self.workspace_path} --at TIME carries its latest conversation on then.")
             return
         print("Usage limits: when the agent reaches its plan's limit you are told"
               + (", and it resumes by itself when the limit resets (resume.local)." if self.config.resume.local

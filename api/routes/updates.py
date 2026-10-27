@@ -4,7 +4,7 @@ New releases, for the Web UI's banner and its Updates page (cactus.updates).
 The server asks GitHub only through cactus.updates: at most once a day, when
 `update_check` is on, in the background of a GET (the page asks when it
 opens), or when the user clicks "Check now". Installing is never done here:
-the page shows `cactus update`, which the user runs in a terminal, where it
+the page shows `./install.sh --update`, which the user runs in a terminal, where it
 verifies the release and asks before changing anything.
 """
 
@@ -41,7 +41,7 @@ class UpdateStatus(BaseModel):
     checked: Optional[str] = None
     error: Optional[str] = None
     dismissed: bool = Field(description="The user closed the banner for the newest release")
-    checkout: bool = Field(description="Installed from a git checkout, which `cactus update` updates")
+    checkout: bool = Field(description="Installed from a git checkout, which `./install.sh --update` updates")
 
 
 class Dismiss(BaseModel):

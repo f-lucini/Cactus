@@ -1,9 +1,9 @@
 """
 Scheduled starts on this computer: a remote session continued on its
-instance at a time the user chose (`cactus continue --at`, the Web UI, the
+instance at a time the user chose (`cactus start --continue --at`, the Web UI, the
 phone), most often when its agent's usage limit resets; and a new session,
-local or remote, started at a time set in the Web UI (Schedule › New), with
-the options its start form had and its first instruction.
+local or remote, started at a time set in the Web UI (the start panel's Schedule) or with
+`cactus start --at`, with the options of its start and its first instruction.
 
 A running local session given an instruction at a time is not a job here:
 its own process holds it, as it holds the resume after a usage limit
@@ -89,7 +89,7 @@ class Job:
     created: str = ""
     finished: str = ""
     detail: str = ""
-    config: Optional[str] = None  # the config file it was scheduled with (cactus continue -c), else the default
+    config: Optional[str] = None  # the config file it was scheduled with (cactus start --continue -c), else the default
     where: str = ""  # start: local or remote
     options: Optional[dict[str, Any]] = None  # start: the Web UI's start request (api/models.py StartSessionRequest)
     started: str = ""  # start: the session it started (its id)

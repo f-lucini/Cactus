@@ -1,4 +1,4 @@
-"""Updates: the release check (GitHub stubbed) and `cactus update` on real git repositories with SSH-signed tags."""
+"""Updates: the release check (GitHub stubbed) and `./install.sh --update` on real git repositories with SSH-signed tags."""
 
 import json
 import os
@@ -83,7 +83,22 @@ class TestCheck:
         assert updates.notice(Config(), layout) is None
         updates.check(Config(), layout, get=lambda repo: RELEASES)
         assert updates.notice(Config(), layout) == ("Cactus 0.3.0 fixes a security issue (you have 0.1.0): "
-                                                    "run `cactus update` to see what changes.")
+                                                    f"run {updates.CHECKOUT / 'install.sh'} --update to see what "
+                                                    "changes.")
+
+    def test_install_sh_update_runs_the_check(self, layout, monkeypatch, capsys):
+        """`./install.sh --update --check` hands over to updates.main: the releases, and nothing installed."""
+        monkeypatch.setattr(updates, "check", lambda config, force=False: {
+            "repository": "acme/cactus", "error": None, "current": "0.1.0",
+            "newer": [{"version": "0.3.0", "security": True, "url": "https://github.com/acme/cactus/releases/tag/v0.3.0",
+                       "highlights": ["egress proxy fix"]}]})
+        monkeypatch.setattr(updates, "update", lambda *a, **k: pytest.fail("--check installs nothing"))
+        assert updates.main(["--check", "-c", str(layout.base / "none.yaml")]) == 1  # a missing -c file: an error
+        monkeypatch.setattr(updates.Config, "load", classmethod(lambda cls, **k: Config()))
+        assert updates.main(["--check"]) == 0
+        out = capsys.readouterr().out
+        assert "Cactus 0.3.0 (security fix)" in out and "  - egress proxy fix" in out
+        assert "run ./install.sh --update to install the latest" in out
 
     def test_a_release_already_installed_is_not_offered(self, layout, monkeypatch):
         updates.check(Config(), layout, get=lambda repo: RELEASES)
@@ -107,7 +122,7 @@ class TestCheck:
         assert updates.repository(root) == (repo or updates.RELEASES_REPOSITORY)
 
 
-# --- cactus update ----------------------------------------------------------
+# --- ./install.sh --update -------------------------------------------------
 
 needs_tools = pytest.mark.skipif(not shutil.which("git") or not shutil.which("ssh-keygen"), reason="git and ssh-keygen")
 

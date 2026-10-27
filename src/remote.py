@@ -1306,6 +1306,7 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
                           "/d) are not supported remotely")
     remote = deepcopy(config)
     remote.profiles = list(profiles)
+    remote.egress.exfiltration_guard = config.exfiltration_guard  # resolved here, as this computer showed it
     remote.agent_cli = True  # the agent runs from its CLI
     remote.ide = "vscode"
     # No editor on the instance: its host starts the container itself
@@ -1407,7 +1408,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
             raise RemoteError("the channel is on but the session has no bot of its own")
         seed = ChannelStore(layout.channel).totp_seed_file()
         if config.channel.totp and seed is None:
-            raise RemoteError("channel.totp is on but no authenticator was set up: cactus channel setup --totp")
+            raise RemoteError("channel.totp is on but no authenticator was set up: cactus setup channel --totp")
         target = bundle.secret / "channel"
         target.mkdir(mode=0o700)
         for name, content in channel_lease.files.items():
@@ -1566,8 +1567,8 @@ def mobile_signin_on(config: Config, layout: Layout) -> bool:
     if remote.credentials != "user" or not remote.mobile_signin or config.no_aws:
         return False
     if not (config.channel.enabled and hosted_page(layout) and Pairing.load(layout.channel) is not None):
-        raise RemoteError("remote.mobile_signin needs the companion: pair it (Settings › Mobile, or cactus channel "
-                          "companion), which also hosts its page")
+        raise RemoteError("remote.mobile_signin needs the companion: pair it (Settings › Mobile, or cactus setup "
+                          "channel companion), which also hosts its page")
     return True
 
 
@@ -1590,7 +1591,7 @@ def mobile_signin_request(config: Config, layout: Layout, profiles: list[str], f
 
     pairing = Pairing.load(layout.channel)
     if pairing is None:
-        raise RemoteError("the companion is not paired: Settings › Mobile, or cactus channel companion")
+        raise RemoteError("the companion is not paired: Settings › Mobile, or cactus setup channel companion")
     try:
         page_url = companion_page(layout, config, say, session=session)  # this release's page, sent again if not
         cactus = ChannelStore(layout.channel).pairing(provider(config.channel.type))
@@ -1610,7 +1611,7 @@ def mobile_signin_request(config: Config, layout: Layout, profiles: list[str], f
     portal = used.pop()
     if portal not in pairing.portals:
         raise RemoteError(f"the companion was paired before {portal[0]} was in your AWS config: pair it again "
-                          f"(cactus channel companion)")
+                          f"(cactus setup channel companion)")
     nonce = secrets.token_bytes(16)
     payload = request_payload(pairing.key, nonce, ends_by, pairing.portals.index(portal), session_bot)
     data = {"request": payload, "page": page_url, "chat_bot": cactus.bot if cactus else "",
@@ -1635,7 +1636,7 @@ def lease_bot(config: Config, layout: Layout, state: "RemoteState", say: Callabl
     try:
         service = provider(config.channel.type)
         if not store.paired(service):
-            raise RemoteError(f"channel.type is {service.type} but it is not paired: cactus channel setup")
+            raise RemoteError(f"channel.type is {service.type} but it is not paired: cactus setup channel")
         if service.lease is None:
             raise RemoteError(f"{service.title} has no conversation of its own for a remote session")
         found = service.lease(store, state.id, Path(state.workspace).name,
@@ -1963,7 +1964,8 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
                             f"requests {approvals}; voice {'on' if channel.voice else 'off'}" if channel.enabled
                             else "none: the agent works alone, and its requests are refused"),
              "Network out of the container: " + (f"allowlist ({len(config.egress.allow)} hosts of yours, and the "
-                                                  f"built-in ones)" if config.egress.mode == "allowlist" else "open"),
+                                                  f"built-in ones)" if config.egress.mode == "allowlist" else "open")
+             + f"; exfiltration guard {config.exfiltration_guard}",
              "AWS credentials: " + ("the instances' role, trusted by the cactus role of each account (no end)"
                                     if remote.credentials == "role" else
                                     "yours, temporary; before they end, a sign-in on your mobile device renews them"

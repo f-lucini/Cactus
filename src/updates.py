@@ -14,8 +14,8 @@ Releases). Two halves, kept apart on purpose:
   and the links the UI shows are built here from the repository and the tag,
   never taken from the answer. The result is cached in ~/.cactus, so the CLI
   and the UI read it without a network call. A check never installs anything.
-- The update (`cactus update`), run by the user: in the git checkout Cactus
-  runs from, with no session running and no local changes, it fetches the
+- The update (`./install.sh --update`, which runs `main` below), run by the
+  user: in the git checkout Cactus runs from, with no session running and no local changes, it fetches the
   tags, verifies the newest release tag's SSH signature against the signers
   listed by the version *already installed* (`.github/release-signers`, read
   from HEAD, never from what was just fetched: whoever could change the
@@ -243,10 +243,11 @@ def notice(config: Config, layout: Optional[Layout] = None) -> Optional[str]:
     if not info["enabled"] or not info["newer"]:
         return None
     what = "fixes a security issue" if info["security"] else "is available"
-    return f"Cactus {info['latest']} {what} (you have {info['current']}): run `cactus update` to see what changes."
+    return (f"Cactus {info['latest']} {what} (you have {info['current']}): run {CHECKOUT / 'install.sh'} --update "
+            f"to see what changes.")
 
 
-# --- cactus update ----------------------------------------------------------
+# --- ./install.sh --update -------------------------------------------------
 
 
 class UpdateError(Exception):
@@ -372,3 +373,52 @@ def reinstall(root: Path) -> None:
             ok = False
         if not ok:
             print(f"The Web UI was not rebuilt: run (cd {web} && npm ci && npm run build)")
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    """
+    `./install.sh --update [--check] [-y] [-c PATH]`: the script hands over
+    to this (`python -m cactus.updates`, with exec, so bash reads no more of
+    a script the update may rewrite). --check only says whether a newer
+    release exists.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="install.sh --update", allow_abbrev=False,
+                                     description="Install the newest signed release, once you have seen what changes.")
+    parser.add_argument("--check", action="store_true", help="only say whether a newer release exists")
+    parser.add_argument("-y", "--yes", action="store_true", help="do not ask before installing")
+    parser.add_argument("-c", "--config", type=Path, metavar="PATH",
+                        help="configuration file (default ~/.cactus/cactus.yaml)")
+    args = parser.parse_args(argv)
+    try:
+        config = Config.load(config_path=args.config)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    if args.check:
+        info = check(config, force=True)
+        if not info["repository"]:
+            print("No release channel: this installation is not a clone of a GitHub repository.")
+            return 1
+        if info["error"]:
+            print(f"Error: {info['error']}", file=sys.stderr)
+            return 1
+        for release in info["newer"]:
+            print(f"Cactus {release['version']}{' (security fix)' if release['security'] else ''}: {release['url']}")
+            for line in release["highlights"]:
+                print(f"  - {line}")
+        print(f"You have {info['current']}: " + ("run ./install.sh --update to install the latest." if info["newer"]
+                                                 else "the latest release."))
+        return 0
+    check(config, force=True)  # the highlights shown before the question
+    try:
+        update(config, assume_yes=args.yes)
+    except UpdateError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

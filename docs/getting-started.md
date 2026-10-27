@@ -26,7 +26,7 @@ aws sts get-caller-identity --profile <name>      # the permission set or ARN th
 cactus setup -p <name>=poweruser      # =readonly for a read-only ceiling; -t <permission set> to trust another one
 ```
 
-Answer `y`. This creates `CactusAgentRole`, all Cactus needs in AWS; its policy is the **ceiling**, the most any session can do there. Organizations and other ways: [Setting up AWS](aws-setup.md). No role at all: [not recommended](cli.md#without-the-cactus-role), an administrator role or, always discouraged, the profile's own credentials.
+Answer `y`. This creates `CactusAgentRole`, all Cactus needs in AWS; its policy is the **ceiling**, the most any session can do there. Organizations and other ways: [Setting up AWS](aws-setup.md). In some setups you can [do without the role](cli.md#without-the-cactus-role), with less protection: discouraged.
 
 ## Step 4: Start a session
 
@@ -67,21 +67,21 @@ cactus scan <session id>       # what the agent asked and did, and anything risk
 ## What you have now
 
 <!-- cards -->
-- 🔐 **AWS**: read-only access in the accounts you named, within the ceiling, rotated hourly. The agent can ask for more; only you approve.
-- 🧱 **Your machine**: the agent sees the workspace and its own home. Never your `~/.aws`, SSO login or other folders.
-- 🌿 **Git**: your name and email; no push until you give it a [token](git.md).
-- 🌐 **Network**: open, until you turn on the [allowlist](egress.md#turning-on-the-allowlist).
-- 📜 **The record**: every prompt and tool call kept on your machine before it runs; AWS calls in CloudTrail. No [budget](budget.md) until you set one.
-- 🖥️ **The Web UI**: `cactus-ui` shows the same sessions, requests and reports in your browser ([Using the Web UI](ui.md#using-the-web-ui)).
+- 🔐 **AWS**: read-only in the accounts you named, within the ceiling, rotated hourly; more only if you approve.
+- 🧱 **Your machine**: the agent sees the workspace and its own home, never your `~/.aws`, SSO login or other folders.
+- 🌿 **Git**: commits with your name and email; no push until you give it a [token](git.md) for the repository.
+- 🌐 **Network**: open, until you turn on the [allowlist](egress.md#turning-on-the-allowlist) of the domains the container may reach.
+- 📜 **The record**: prompts and tool calls saved on your host before they run, AWS calls in CloudTrail; no [budget](budget.md) yet.
+- 🖥️ **The Web UI**: `cactus-ui` shows the same sessions, requests and reports in [your browser](ui.md#using-the-web-ui), as they happen.
 
 What Cactus promises, whatever the agent does: [Security invariants](design/overview.md#security-invariants).
 
 ## Next steps
 
 <!-- cards -->
-- 🔐 [Permissions and oversight](session-policies.md): what a session may do, how it asks for more, and the reports, live alerts and chat journal on what it did.
-- 🛡️ [Governance](budget.md): budget, network, git and the agent's tools.
-- ☁️ [Sessions](remote.md): remote sessions, usage limits, Telegram, the terminal.
+- 🔐 [Permissions and oversight](session-policies.md): what a session may do, how it asks for more, and the reports and alerts on what it did.
+- 🛡️ [Governance](budget.md): the budget, the network allowlist, git access and the agent's tools, for every session.
+- ☁️ [Sessions](remote.md): remote sessions on EC2, usage limits and the schedule, Telegram and the terminal.
 
 ## Installing by hand
 
@@ -94,4 +94,4 @@ mkdir -p ~/.local/bin && ln -sf "$PWD/venv/bin/cactus" "$PWD/venv/bin/cactus-ui"
 cactus --help                  # not found? open a new terminal; on macOS, add ~/.local/bin to PATH in ~/.zshrc
 ```
 
-To update: `cactus update` ([Updating](updating.md)).
+To update: `./install.sh --update` ([Updating](updating.md)).

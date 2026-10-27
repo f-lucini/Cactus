@@ -14,7 +14,7 @@ Cactus records what the session did and compares it with what you asked, after t
 
 ## Getting a report
 
-CloudTrail takes about 5 minutes (up to 15) to deliver events. Web UI: **Scan** in *Reports*.
+CloudTrail takes about 5 minutes (up to 15) to deliver events. Web UI: **Scan** in *Analysis*.
 
 ```bash
 cactus scan                              # the recent sessions
@@ -32,7 +32,7 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 - **Automatically**: `analysis.auto_minutes: 5` scans that long after each session (default `0`: off; one session: `--scan after=5`, or *Options › Scans and budget*). It logs to `auto-report.log` and also turns on the [checks on permission requests](permission-requests.md#checks-before-you-answer). 0 events found: raise the delay.
 - **Permissions**: your own profiles read CloudTrail (`cloudtrail:LookupEvents`). The first scan builds the analysis sandbox image.
 - **No AWS credentials** (`-p none`): with `auto_minutes` set, scanned as soon as it ends; otherwise the stop prints the `cactus scan` command. The report covers the chat, commands, tool calls, requests and refused connections.
-- **A failed scan** says why, usually an expired sign-in (`aws sso login --profile <name>`, then scan again), in `cactus scan`, *Reports*, the timeline and VS Code. If only the model analysis failed, the report is still written, with the reason on top.
+- **A failed scan** says why, usually an expired sign-in (`aws sso login --profile <name>`, then scan again), in `cactus scan`, *Analysis*, the timeline and VS Code. If only the model analysis failed, the report is still written, with the reason on top.
 
 ### What a report contains
 
@@ -42,7 +42,7 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 - **The chat**, from the [journal](#the-chat-journal). For the editor's own AI, prompts and tool calls only ([why](agents-and-editors.md#the-editors-own-ai)).
 - **The analysis**, by a model: each discrepancy between request and actions, with its severity; dangerous actions, resources against AWS best practices, attempts to get around the limits, suspected prompt injection, [rewritten transcripts](#a-transcript-changed-after-the-fact).
 
-Next to it: `evidence.json` (what the analysis saw) and `observed-policy.json` (the successful actions as an `Allow` policy, a start for a narrower session policy). The Web UI's *Reports* lists them by verdict (filter by workspace, profile or verdict) and opens each on its verdict and the findings *To review*, most severe first; **Markdown**, **Copy** and **Download .md** give the file, `#/reports/<session id>` reopens it.
+Next to it: `evidence.json` (what the analysis saw) and `observed-policy.json` (the successful actions as an `Allow` policy, a start for a narrower session policy). The Web UI's *Analysis* lists them by verdict (filter by workspace, profile or verdict) and opens each on its verdict and the findings *To review*, most severe first; **Markdown**, **Copy** and **Download .md** give the file, `#/reports/<session id>` reopens it.
 
 ### Events from Athena
 

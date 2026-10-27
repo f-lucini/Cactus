@@ -21,6 +21,8 @@ egress:
 
 One session: `--egress allowlist|open`, or *Options › Network*. The agent is told what it can reach, and to report a refusal rather than work around it.
 
+The allowlist also turns on the [exfiltration guard](session-policies.md#exfiltration-guard) at `account`: copies inside AWS, such as `aws s3 cp` to someone else's bucket, never pass the proxy. Choose another level with `egress.exfiltration_guard: off|org|account` (`org`: writes allowed in your AWS Organization), or `--egress exfiltration=LEVEL` for one session.
+
 ## What is reachable
 
 HTTPS on port 443 only, for the session's own agents and editor (a Kiro session with no agent reaches Kiro and AWS, not Anthropic or OpenAI):
@@ -95,7 +97,7 @@ A refused connection gets HTTP `403` with the reason (`example.org is not reacha
 - **Every entry you add is a way out**, `undeny` and `*.domain` most of all. With `upstream`, your proxy checks where names lead.
 - **No DNS out**: a lookup cannot carry data, even on Docker Engine older than 26.0.0, 25.0.4 or 23.0.11 ([CVE-2024-29018](https://nvd.nist.gov/vuln/detail/CVE-2024-29018)); update Docker anyway.
 - **Allowed services are still a way out**: the proxy sees host names, not content. Anyone can own an S3 bucket; a request can name another site on the same CDN.
-- **Copies inside AWS bypass the proxy**: turn on the [exfiltration guard](session-policies.md#exfiltration-guard), or add a [data perimeter](session-policies.md#keeping-data-in-your-accounts). Presigned URLs, or keys the agent was handed, look like any AWS call.
+- **Copies inside AWS bypass the proxy**: keep the [exfiltration guard](session-policies.md#exfiltration-guard) on (with `open`, set it yourself), or add a [data perimeter](session-policies.md#keeping-data-in-your-accounts). Presigned URLs, or keys the agent was handed, look like any AWS call.
 - **A tool that ignores `HTTPS_PROXY`** gets no connection.
 
 ## How it works

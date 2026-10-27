@@ -1,7 +1,7 @@
 # A linux-job.sh job, after ubuntu-cactus.sh: every agent in every editor (VS Code, Cursor, Kiro)
 # on a headless desktop (Xvfb + openbox), with Cursor and Kiro as ubuntu-setup.sh installed them (not
 # signed in). Every editor attaches over SSH (the default); VS Code and Cursor once more with their
-# Dev Containers (--attach dev-container). An SSH agent with a throwaway key runs on this desktop:
+# Dev Containers (--ide NAME,attach=dev-container). An SSH agent with a throwaway key runs on this desktop:
 # over SSH it must not reach the container; with Dev Containers, whether it does is reported. Also no agent in Cursor and Kiro (their own AI: the session's hooks for it are in the
 # container, no agent's extension), and both agents together in VS Code. For each one: the editor
 # attaches, what it needs is in the container, and at stop the window closes and the container is
@@ -45,7 +45,7 @@ check() {
   pkill -f '/usr/share/code/code' ; pkill -f '/usr/share/cursor/cursor'; pkill -f '/usr/share/kiro/kiro'; sleep 3
   # What the last check left (already counted there) must not be taken for this one's.
   docker ps -aq --filter label=cactus.workspace | xargs -r docker rm -f >/dev/null
-  PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide" --attach "$attach" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
+  PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide,attach=$attach" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
   [ "$ide" = kiro ] && { trust_kiro 150 & }
   for i in $(seq 1 120); do wmctrl -l | grep -q "$marker" && break; sleep 5; done
   window=$(wmctrl -l | grep "$marker" | cut -d' ' -f5- | head -1)

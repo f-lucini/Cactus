@@ -1,6 +1,6 @@
 # Agent sign-in
 
-The agent needs a model. Choose how it reaches one with `auth:` (in the Web UI, *Local*'s bar: **Agent's sign-in**; its profile and model in *Local › Configure*).
+The agent needs a model. Choose how it reaches one with `auth:` (in the Web UI, *Local*'s bar: **Sign-in**, *Native* or *Bedrock*; its profile and model in *Local › Configure*).
 
 | Mode | You do | The container gets |
 |---|---|---|

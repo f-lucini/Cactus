@@ -1,8 +1,8 @@
 """
 The mobile channel from the Web UI: pairing Telegram, setting up the
 authenticator app, the companion's pairing code and the session bots, what
-`cactus channel setup [--totp]`, `cactus channel companion` and `cactus
-channel bots` do on a terminal (channel.py, totp.py, companion.py,
+`cactus setup channel [--totp]`, `cactus setup channel companion` and
+`cactus setup channel bots` do on a terminal (channel.py, totp.py, companion.py,
 sessionbots.py). The companion's page is hosted by Set up (remotesetup.py):
 here it is only checked, and sent again when it is not this release's.
 

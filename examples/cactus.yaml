@@ -30,24 +30,22 @@ role_name: CactusAgentRole
 roles: {}
 #   "prod-*": ClaudeReadOnly
 
-# Profiles that assume their own role (role_arn, from their source_profile)
-# with the session policy, instead of the cactus role: true, or a list of
-# profile globs, each optionally with the role of its account to assume and
-# the profile that assumes it (an Identity Center profile then stands for its
-# account). First match wins. Not recommended: no ceiling but that role's own
-# policy (docs/cli.md, "Without the cactus role").
-# CLI: -n, -p PROFILE/n, -p PROFILE:ROLE/n@SOURCE
+# Profiles without the cactus role (docs/cli.md, "Without the cactus role"):
+#   true    every profile assumes its own role (role_arn, from its
+#           source_profile) with the session policy. Not recommended: no
+#           ceiling but that role's own policy
+#   direct  every profile's own credentials (an SSO permission set's,
+#           typically) reach the container as they are. Always discouraged:
+#           no session policy, no permission requests, no revocation
+#   a list  per profile glob: its own role, optionally another role of its
+#           account and the profile that assumes it (an Identity Center
+#           profile then stands for its account), or `direct: true`.
+#           Direct entries come first, then the first matching one
+# CLI: -p PROFILE/n, -p PROFILE:ROLE/n@SOURCE, -p PROFILE/d
 no_role: false
 #   - "acme-*-admin"
 #   - {profile: "acme-*", role: OrganizationAccountAccessRole, source: acme-management}
-
-# Profiles whose own credentials (an SSO permission set's, typically) reach
-# the container as they are, with no role assumed: true, or a list of profile
-# globs; before no_role and roles. Always discouraged: no session policy, no
-# permission requests, no revocation (docs/cli.md, "The profile's own
-# credentials"). CLI: --direct, -p PROFILE/d
-direct: false
-#   - "legacy-*"
+#   - {profile: "legacy-*", direct: true}
 
 # Region of the STS calls; null: each profile's own. CLI: --region
 region: null
@@ -70,13 +68,6 @@ policies:
   #   - match: ["dev-*", "sandbox"]
   #     managed: [ReadOnlyAccess, AWSLambda_FullAccess]
   #     inline: ~/.cactus/policies/dev-extra.json
-
-# Exfiltration guard: denies against moving data out of the account through
-# AWS (writes to other accounts' resources; bucket policies and ACLs, shared
-# snapshots and images, RAM shares, Lambda permissions for other accounts).
-# A mitigation, not a perimeter; it also blocks IaC that writes bucket
-# policies. CLI: -x true|false
-exfiltration_guard: false
 
 # Privilege-escalation guard, a deny set added to every session policy:
 #   off     only the deny on sts:AssumeRole*
@@ -133,7 +124,7 @@ ide: vscode
 # dev-container (VS Code and Cursor: their Dev Containers extension, which
 # forwards your SSH agent and, with VS Code, your git and Docker credentials
 # into the container; the start lists what they reach). Kiro: ssh only.
-# CLI: --attach
+# CLI: --ide NAME,attach=WAY (--ide none: no editor)
 attach: ssh
 
 # How the agent reaches the model (the analyses on the agent sign in the same way):
@@ -200,6 +191,16 @@ egress:
   analysis: false           # confine the analysis sandbox to the model's API too
   # upstream: http://proxy.corp.example:8080   # your network's own proxy, which allowlist
   #   sessions go through; no password (a local helper signs in: docs/egress.md)
+  # Exfiltration guard: denies, in every session policy, against moving data out
+  # through AWS itself, which no proxy sees (writes to resources elsewhere;
+  # bucket policies and ACLs, shared snapshots and images, RAM shares, Lambda
+  # permissions for other accounts). A mitigation, not a perimeter; it also
+  # blocks IaC that writes bucket policies (docs/session-policies.md).
+  #   off      none
+  #   org      writes allowed in your AWS Organization's accounts
+  #   account  writes allowed in the profile's own account only
+  # Unset: account with the allowlist, off without. CLI: --egress exfiltration=LEVEL
+  # exfiltration_guard: account
 
 # Git in the container reads only the configuration cactus writes; your host
 # git config and credentials are never used.
@@ -312,7 +313,7 @@ budget:
 # ============================================================================
 
 # Telegram. The bot token and the pairing are kept in ~/.cactus/channel/
-# (Settings, or cactus channel setup), never in this file.
+# (Settings, or cactus setup channel), never in this file.
 # channel:
 #   type: telegram
 #   notify: true                 # local sessions' notifications, sent only
@@ -338,7 +339,7 @@ assistant: true
 
 # Ask GitHub once a day for a newer release (docs/updating.md): a banner in the
 # Web UI and a line at `cactus start`. An anonymous request that sends nothing
-# about you; installing stays yours to do, with `cactus update`.
+# about you; installing stays yours to do, with `./install.sh --update`.
 update_check: true
 
 # The only tools the agent may call, by the agent's own names or globs; MCP
@@ -355,7 +356,7 @@ update_check: true
 
 # When Claude Code or Codex signed in to a plan reaches its usage limit, you
 # are always told and asked whether to resume it when the limit resets (CLI:
-# cactus resume). On, the resume is set by itself; you can still move or
+# cactus start --continue). On, the resume is set by itself; you can still move or
 # cancel it. A local session resumes by running the agent's CLI (agent_cli)
 # in its container, in the same conversation; a remote one waits on its
 # instance, within remote.max_hours.

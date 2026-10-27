@@ -17,8 +17,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `default_profile` | none | Also written as the container's `[default]`; without it, commands name their profile |
 | `role_name` | `CactusAgentRole` | The IAM role assumed in every account. CLI: `-r` |
 | `roles` | `{}` | Profile glob → role name, first match wins. CLI: `-p PROFILE:ROLE` |
-| `no_role` | `false` | Assume the profile's own role (`role_arn`, from its `source_profile`) instead of the cactus role: `true`, a list of profile globs, or `{profile: GLOB, role: ROLE, source: PROFILE}` entries ([from a management profile](cli.md#from-a-management-profile)). First match wins. [Not recommended](cli.md#without-the-cactus-role): no ceiling but that role. CLI: `-n`, `-p PROFILE/n`, `-p PROFILE:ROLE/n@SOURCE` |
-| `direct` | `false` | The profile's own credentials, as they are, instead of a role: `true` or a list of profile globs; before `no_role` and `roles`. [Always discouraged](cli.md#the-profiles-own-credentials): no session policy, permission requests or revocation. CLI: `--direct`, `-p PROFILE/d` |
+| `no_role` | `false` | Without the cactus role. `true`: each profile assumes its own role (`role_arn`, from its `source_profile`); [not recommended](cli.md#without-the-cactus-role): no ceiling but that role. `direct`: each profile's own credentials, as they are; [always discouraged](cli.md#the-profiles-own-credentials): no session policy, permission requests or revocation. Or a list, per profile glob: `GLOB` (its own role), `{profile: GLOB, role: ROLE, source: PROFILE}` ([from a management profile](cli.md#from-a-management-profile)) or `{profile: GLOB, direct: true}`; direct entries come first, then the first match. CLI: `-p PROFILE/n`, `-p PROFILE:ROLE/n@SOURCE`, `-p PROFILE/d` |
 | `region` | each profile's | STS region, and the container profiles' region. CLI: `--region` |
 
 ## 2. Session policies
@@ -27,7 +26,6 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 |---|---|---|
 | `policies.default` | `managed: [ReadOnlyAccess]` | The [session policy](session-policies.md) when no rule matches. `null`: an unmatched profile is an error |
 | `policies.rules[]` | `[]` | `match` (glob or list), `managed` (up to 10 names, short forms or ARNs), `inline` (a JSON policy file). CLI: `-p`, `--policy-file` |
-| `exfiltration_guard` | `false` | Denies against moving data out of the account through AWS ([Exfiltration guard](session-policies.md#exfiltration-guard)). CLI: `-x` |
 | `escalation_guard` | `off` | `off`, `low`, `medium` or `high`: denies against privilege escalation ([Escalation guard](session-policies.md#escalation-guard)). CLI: `-g` |
 
 ## 3. Permission requests
@@ -49,7 +47,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 |---|---|---|
 | `agent` | `claude-code`; `none` with `ide: cursor` or `kiro` | `claude-code`, `codex`, both (`[claude-code, codex]`, the first is primary), or `none`: the [editor's own AI](agents-and-editors.md#the-editors-own-ai). CLI: `--agent` |
 | `ide` | `vscode` | `vscode`, `cursor` or `kiro`. CLI: `--ide` |
-| `attach` | `ssh` | `ssh`, or `dev-container` (VS Code and Cursor; forwards your SSH agent and credentials). Kiro always attaches over SSH ([how](agents-and-editors.md#how-the-editor-attaches)). CLI: `--attach` |
+| `attach` | `ssh` | `ssh`, or `dev-container` (VS Code and Cursor; forwards your SSH agent and credentials). Kiro always attaches over SSH ([how](agents-and-editors.md#how-the-editor-attaches)). CLI: `--ide NAME,attach=WAY` |
 | `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` is the host profile copied in for the agent ([Agent sign-in](sign-in.md)) |
 | `extensions` | `[]` | Extra editor extensions, besides the agents' own and Live Preview (VS Code). `-ms-vscode.live-server` leaves Live Preview out ([Agent tools and container](container.md)). CLI: `-w ext=` |
 | `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md). `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |
@@ -83,6 +81,7 @@ models:
 | `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry. CLI: `--egress packages=` |
 | `egress.analysis` | `false` | Limit the analysis sandbox to the model's API; always on with `auth: bedrock` |
 | `egress.upstream` | none | Your network's proxy, `http://HOST:PORT`, for allowlist sessions ([Behind a company proxy](egress.md#behind-a-company-proxy)). CLI: `--egress upstream=` |
+| `egress.exfiltration_guard` | `account` with `allowlist`, else `off` | Denies against moving data out through AWS: `off`, `org` (writes allowed in your AWS Organization) or `account` ([Exfiltration guard](session-policies.md#exfiltration-guard)). CLI: `--egress exfiltration=` |
 | `git.identity` | `host` | `host`, `none`, or `{name, email}`. CLI: `--git identity=` |
 | `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs). CLI: `--git token=` |
 | `git.ssh_key` | none | A private key for SSH remotes, readable by anything in the container: use a deploy key. CLI: `--git ssh_key=false` |
@@ -162,7 +161,7 @@ models:
 
 | Key | Default | What it does |
 |---|---|---|
-| `channel.type` | none | `telegram`. The bot token and pairing live in `~/.cactus/channel/`, not here (*Mobile › Status*, or `cactus channel setup`) |
+| `channel.type` | none | `telegram`. The bot token and pairing live in `~/.cactus/channel/`, not here (*Mobile › Status*, or `cactus setup channel`) |
 | `channel.notify` | `true` | Local sessions' notifications too (answered on the computer); waiting requests in one message, with their number |
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests need an authenticator code. `false` does not relax that: they then cannot be approved from the phone |
@@ -201,7 +200,7 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `cactus.yaml`, `orgs/` | Configuration | Never |
 | `sessions/<id>/meta.json` | The record: times, accounts, roles, policies, credentials issued, git review | Never |
 | `sessions/<id>/permission-requests.jsonl`, `journal/` (the [chat journal](reports.md#the-chat-journal)), `report.md`, `evidence.json`, `observed-policy.json`, `monitor.jsonl`, `budget.json` | Requests and answers, the recorded chat, reports, monitoring, budget use | Never |
-| `sessions/<id>/resume.json`, `resume-request.json` | The usage limit and its resume; an answer from the Web UI, `cactus resume` or the phone | Never |
+| `sessions/<id>/resume.json`, `resume-request.json` | The usage limit and its resume; an answer from the Web UI, `cactus start --continue` or the phone | Never |
 | `sessions/<id>/aws/` | Credentials, deleted at stop | Read-only, as `~/.aws` |
 | `sessions/<id>/git/` | Git configuration and tokens, deleted at stop | Read-only |
 | `sessions/<id>/egress/` | The network allowlist and its log | Never (only the proxy) |

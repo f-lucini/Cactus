@@ -115,7 +115,7 @@
   let scanned = null;
 
   function parsePairing(text) {
-    if (!text.startsWith(PAIR_PREFIX)) throw new Error("This is not the code of cactus channel companion.");
+    if (!text.startsWith(PAIR_PREFIX)) throw new Error("This is not the code of cactus setup channel companion.");
     const data = JSON.parse(text.slice(PAIR_PREFIX.length));
     const key = unb64u(String(data.k || ""));
     const portals = Array.isArray(data.p) ? data.p : [];

@@ -3,7 +3,7 @@ Opening and closing the editor on the session's devcontainer.
 
 The editor is an `Editor` record (`ide:` in the config, `--ide`): VS Code (the
 default), Cursor or Kiro. They attach in one of two ways (`attach:`,
-`--attach`):
+`--ide NAME,attach=WAY`):
 
 - `ssh` (the default, and Kiro's only way): cactus starts the container
   itself with the Dev Containers CLI, the same reference implementation the

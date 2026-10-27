@@ -14,7 +14,7 @@ or makes a session bot; a local session only sends. Each remote session
 reads a bot of its own, made and re-keyed by the cactus bot (sessionbots.py),
 so the cactus bot's token never leaves the computer.
 
-Pairing: `cactus channel setup` shows a code on the computer; the user opens
+Pairing: `cactus setup channel` shows a code on the computer; the user opens
 the bot's link on the mobile device, which sends `/start <code>`, and that private
 chat and account are the only ones listened to from then on.
 """
@@ -232,14 +232,14 @@ def pair(api: TelegramAPI, code: str, seconds: int = PAIRING_SECONDS,
                                   bot=str(me.get("username", ""))[:64])
                 api.updates(offset, timeout=0)  # acknowledged: the next reader does not see it again
                 return pairing
-    raise ChannelError(f"no message with the code in {seconds // 60} minutes; run cactus channel setup again")
+    raise ChannelError(f"no message with the code in {seconds // 60} minutes; run cactus setup channel again")
 
 
 def open_messenger(store: ChannelStore, opener: Any = None) -> TelegramMessenger:
     pairing = store.pairing(PROVIDER)
     token = store.secret(PROVIDER)
     if not token or pairing is None:
-        raise ChannelError("Telegram is not set up: run cactus channel setup")
+        raise ChannelError("Telegram is not set up: run cactus setup channel")
     return TelegramMessenger(TelegramAPI(token, opener), pairing)
 
 

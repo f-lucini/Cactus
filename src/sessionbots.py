@@ -114,7 +114,7 @@ class _Locked:
 
 
 def bots(store: ChannelStore) -> list[SessionBot]:
-    """The pool as it is (the Web UI and `cactus channel test` show it)."""
+    """The pool as it is (the Web UI and `cactus setup channel test` show it)."""
     return _load(store)
 
 
@@ -125,7 +125,7 @@ def cactus_bot(store: ChannelStore, opener: Any = None) -> tuple[TelegramAPI, Pa
     """The cactus bot's API and its paired chat, as only the computer has them."""
     token, pairing = store.secret(PROVIDER), store.pairing(PROVIDER)
     if not token or pairing is None:
-        raise ChannelError("Telegram is not set up: run cactus channel setup")
+        raise ChannelError("Telegram is not set up: run cactus setup channel")
     return TelegramAPI(token, opener), pairing
 
 
@@ -213,7 +213,7 @@ def retire(store: ChannelStore, busy: Callable[[str], bool], opener: Any = None,
     pairing = store.pairing(PROVIDER)
     cactus = TelegramAPI(token or store.secret(PROVIDER) or "", opener)
     if pairing is None:
-        raise ChannelError("Telegram is not set up: run cactus channel setup")
+        raise ChannelError("Telegram is not set up: run cactus setup channel")
     retired: list[SessionBot] = []
     with _Locked(store) as pool:
         kept = [b for b in pool.bots if b.session is not None and busy(b.session)]

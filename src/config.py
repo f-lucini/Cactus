@@ -11,6 +11,7 @@ import yaml
 
 from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, CLAUDE_CODE, CODEX, DEFAULT_AGENT, MCP_SERVER_NAME,
                      NO_AGENT, Agent, McpServer, agent_named, as_agents, parse_agent_names)
+from .exfiltration import EXFILTRATION_ACCOUNT, EXFILTRATION_LEVELS, EXFILTRATION_OFF
 from .launcher import ATTACH_MODES, DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, Editor, editor_named
 
 
@@ -159,10 +160,11 @@ DEFAULT_ESCALATION_LEVEL = "low"
 ESCALATION_LEVELS = ("low", "medium", "high")
 SESSION_ESCALATION_LEVELS = ("off", *ESCALATION_LEVELS)
 DEFAULT_SESSION_ESCALATION = "off"
-# Exfiltration guard: denies against moving data out of the account through
-# AWS APIs, added to every session's inline policy (exfiltration.py). Off by
-# default: it also blocks bucket policies and other sharing that IaC writes.
-DEFAULT_EXFILTRATION_GUARD = False
+# Exfiltration guard (`egress.exfiltration_guard`): denies against moving data
+# out of the account through AWS APIs, added to every session's inline policy
+# (exfiltration.py): `off`, `org` or `account`. Unset, it follows the network:
+# `account` with the allowlist, whose way out it closes inside AWS, `off`
+# without (it also blocks bucket policies and other sharing that IaC writes).
 
 # IAM Access Analyzer checks run on a permission request before it is shown for
 # approval (see policycheck.py). ValidatePolicy is on by default: it is a free,
@@ -327,9 +329,9 @@ def session_extensions(agents: Sequence[Agent], editor: Optional[Editor], extens
                                *added(extensions)]))
 
 KNOWN_KEYS = {
-    "source_profile", "profiles", "role_name", "roles", "no_role", "direct", "region", "debug_renewal_seconds", "policies",
+    "source_profile", "profiles", "role_name", "roles", "no_role", "region", "debug_renewal_seconds", "policies",
     "analysis",
-    "ask_access", "agent_cli", "escalation_guard", "exfiltration_guard", "editor", "extensions", "tools",
+    "ask_access", "agent_cli", "escalation_guard", "editor", "extensions", "tools",
     "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
     "assistant", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
@@ -760,6 +762,9 @@ class EgressConfig:
     lifts entries of the built-in deny list (AWS_DENY). `analysis` confines
     the analysis sandbox to the model's API the same way. `upstream` is the
     proxy the network requires, which the session's proxies go through.
+    `exfiltration_guard` closes the way out inside AWS, which no proxy sees
+    (exfiltration.py): `off`, `org` or `account`, or None for the mode's
+    default (Config.exfiltration_guard).
     """
 
     mode: str = EGRESS_OPEN
@@ -773,6 +778,8 @@ class EgressConfig:
     analysis: bool = False
     # The network's own proxy, `http://host:port` (EGRESS_UPSTREAM_PATTERN), or None.
     upstream: Optional[str] = None
+    # As written (EXFILTRATION_LEVELS), or None: `account` with the allowlist, `off` without.
+    exfiltration_guard: Optional[str] = None
 
     @property
     def allowlist(self) -> bool:
@@ -837,7 +844,7 @@ class OwnRole:
                 **({"source": self.source} if self.source else {})}
 
 
-# `-n`, `no_role: true`: every profile, on the role it switches to.
+# `no_role: true`: every profile, on the role it switches to.
 EVERY_OWN_ROLE = OwnRole("*")
 
 
@@ -855,12 +862,12 @@ class Config:
     # Profiles whose session assumes a role of their own account (by default
     # the profile's `role_arn`, from its `source_profile`) instead of the
     # cactus role: no role deployed, and no ceiling but that role's own policy
-    # (`-n`, `/n`). First match wins.
+    # (`no_role`, `/n`). First match wins.
     no_role: list[OwnRole] = field(default_factory=list)
     # Profiles (globs) whose own credentials reach the container as they are
-    # (`--direct`, `/d`, `direct:`): no role assumed, so no session policy, no
-    # permission requests and no revocation. Discouraged; before `no_role`
-    # and `roles` when both match.
+    # (`no_role: direct`, a `direct: true` entry of it, `/d`): no role assumed,
+    # so no session policy, no permission requests and no revocation.
+    # Discouraged; before `no_role`'s other entries and `roles` when both match.
     direct: list[str] = field(default_factory=list)
     region: Optional[str] = None
     # Renew when fewer than this many seconds remain (debug aid for testing rotation).
@@ -868,8 +875,6 @@ class Config:
     policies: PoliciesConfig = field(default_factory=PoliciesConfig)
     analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
     escalation_guard: EscalationConfig = field(default_factory=EscalationConfig)
-    # The exfiltration guard's denies in every profile's session policy (exfiltration.py).
-    exfiltration_guard: bool = DEFAULT_EXFILTRATION_GUARD
     policy_validation: PolicyCheckConfig = field(default_factory=PolicyCheckConfig)
     logging_account: LoggingAccountConfig = field(default_factory=LoggingAccountConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
@@ -959,6 +964,13 @@ class Config:
         """The editor, attached as `attach` says when it can be (Kiro attaches over SSH only)."""
         editor = editor_named(self.ide)
         return editor_named(self.ide, self.attach if self.attach in editor.attaches else None)
+
+    @property
+    def exfiltration_guard(self) -> str:
+        """The exfiltration guard's level (exfiltration.py): as set, else `account` with the allowlist, else `off`."""
+        if self.egress.exfiltration_guard is not None:
+            return self.egress.exfiltration_guard
+        return EXFILTRATION_ACCOUNT if self.egress.allowlist else EXFILTRATION_OFF
 
     @property
     def source_profile(self) -> Optional[str]:
@@ -1054,17 +1066,26 @@ class Config:
                 continue
             if key == "roles" and isinstance(value, dict) and isinstance(data.get("roles"), dict):
                 value = {**value, **{k: v for k, v in data["roles"].items() if k not in value}}
-            if key == "no_role" and isinstance(value, list):
-                # -p PROFILE/n comes before the file's entries (first match wins);
-                # -n's bare "*" after them, so it leaves the file's role and source.
-                given = _parse_no_role(value)
-                every = [r for r in given if r == EVERY_OWN_ROLE]
-                given = [r for r in given if r != EVERY_OWN_ROLE]
-                value = list(dict.fromkeys([*given, *_parse_no_role(data.get("no_role")), *every]))
-            if key == "direct" and isinstance(value, list):
-                value = list(dict.fromkeys([*value, *_parse_direct(data.get("direct"))]))  # -p PROFILE/d adds to the file's
+            if key in ("no_role", "direct") and isinstance(value, list):
+                # Both go into the file's `no_role`, which holds either kind of entry.
+                # -p PROFILE/n comes before the file's own-role entries (first match
+                # wins); -n's bare "*" after them, so it leaves the file's role and
+                # source. -p PROFILE/d (and every profile's "*") adds to its direct ones.
+                own, direct = _parse_no_role(data.get("no_role"))
+                if key == "no_role":
+                    given = _parse_no_role(value)[0]
+                    every = [r for r in given if r == EVERY_OWN_ROLE]
+                    own = list(dict.fromkeys([*(r for r in given if r != EVERY_OWN_ROLE), *own, *every]))
+                else:
+                    direct = list(dict.fromkeys([*_parse_direct(value), *direct]))
+                key, value = "no_role", [*({"profile": p, "direct": True} for p in direct), *own]
             if key == "egress" and isinstance(value, str) and isinstance(data.get("egress"), dict):
                 value = {**data["egress"], "mode": value}  # --egress sets the mode, the file keeps its hosts
+            if key == "exfiltration_guard":
+                # A setting of the network section: the file keeps the rest of it.
+                egress = data.get("egress")
+                egress = {"mode": egress} if isinstance(egress, str) else dict(egress or {})
+                key, value = "egress", {**egress, "exfiltration_guard": value}
             if key in ("analysis", "budget") and isinstance(value, dict) and isinstance(data.get(key), dict):
                 # --scan after= / every=, -b tokens= / aws= set their own key; the file
                 # keeps the rest.
@@ -1123,10 +1144,7 @@ class Config:
             config.roles = _parse_roles(data["roles"])
 
         if "no_role" in data:
-            config.no_role = _parse_no_role(data["no_role"])
-
-        if "direct" in data:
-            config.direct = _parse_direct(data["direct"])
+            config.no_role, config.direct = _parse_no_role(data["no_role"])
 
         if "region" in data:
             value = data["region"]
@@ -1148,11 +1166,6 @@ class Config:
 
         if "escalation_guard" in data:
             config.escalation_guard = _parse_escalation(data["escalation_guard"])
-
-        if data.get("exfiltration_guard") is not None:
-            if not isinstance(data["exfiltration_guard"], bool):
-                raise ValueError("exfiltration_guard must be true or false")
-            config.exfiltration_guard = data["exfiltration_guard"]
 
         if "ask_access" in data:
             if not isinstance(data["ask_access"], bool):
@@ -1300,21 +1313,52 @@ def _parse_roles(value: Any) -> dict[str, str]:
     return roles
 
 
-def _parse_no_role(value: Any) -> list[OwnRole]:
+# `no_role: direct`: every profile on its own credentials. Only the bare value:
+# in a list, "direct" is a profile name like any other.
+NO_ROLE_DIRECT = "direct"
+
+
+def _parse_no_role(value: Any) -> tuple[list[OwnRole], list[str]]:
     """
-    `no_role:` - true (every profile), false, or a list whose entries are a
-    profile glob or {profile: GLOB, role: ROLE, source: PROFILE} (role and
-    source optional).
+    `no_role:` -> (own-role entries, direct profile globs): true (every
+    profile on its own role), `direct` (every profile on its own
+    credentials), false, or a list whose entries are a profile glob,
+    {profile: GLOB, role: ROLE, source: PROFILE} (role and source optional)
+    or {profile: GLOB, direct: true}.
     """
     if value is None or value is False:
-        return []
+        return [], []
     if value is True:
-        return [EVERY_OWN_ROLE]
+        return [EVERY_OWN_ROLE], []
+    if value == NO_ROLE_DIRECT:
+        return [], ["*"]
     if isinstance(value, (str, dict, OwnRole)):
         value = [value]
     if not isinstance(value, list):
-        raise ValueError("no_role must be true, false, or a list of profile names or globs")
-    return list(dict.fromkeys(_parse_own_role(entry) for entry in value))
+        raise ValueError("no_role must be true, direct, false, or a list of profile names or globs")
+    own: list[OwnRole] = []
+    direct: list[str] = []
+    for entry in value:
+        if isinstance(entry, dict) and entry.get("direct") is not None:
+            direct.append(_parse_direct_entry(entry))
+        else:
+            own.append(_parse_own_role(entry))
+    return list(dict.fromkeys(own)), list(dict.fromkeys(direct))
+
+
+def _parse_direct_entry(entry: dict[str, Any]) -> str:
+    """{profile: GLOB, direct: true}: nothing else may come with it (a direct profile assumes no role)."""
+    profile = entry.get("profile")
+    if not isinstance(profile, str) or not PROFILE_GLOB_PATTERN.match(profile):
+        raise ValueError("no_role: each entry is a profile name or glob, or {profile: GLOB, role: ROLE, "
+                         "source: PROFILE}, or {profile: GLOB, direct: true}")
+    if entry["direct"] is not True:
+        raise ValueError(f"no_role: direct for {profile!r} must be true (leave it out for the profile's own role)")
+    unknown = set(entry) - {"profile", "direct"}
+    if unknown:
+        raise ValueError(f"no_role: {sorted(unknown)[0]!r} for {profile!r} does not go with direct: true "
+                         f"(its own credentials, with no role)")
+    return profile
 
 
 def _parse_own_role(entry: Any) -> OwnRole:
@@ -1325,11 +1369,11 @@ def _parse_own_role(entry: Any) -> OwnRole:
     if not isinstance(entry, dict) or not isinstance(entry.get("profile"), str) \
             or not PROFILE_GLOB_PATTERN.match(entry["profile"]):
         raise ValueError("no_role: each entry is a profile name or glob, or {profile: GLOB, role: ROLE, "
-                         "source: PROFILE}")
+                         "source: PROFILE}, or {profile: GLOB, direct: true}")
     unknown = set(entry) - {"profile", "role", "source"}
     if unknown:
         raise ValueError(f"no_role: unknown key {sorted(unknown)[0]!r} for {entry['profile']!r} "
-                         f"(profile, role, source)")
+                         f"(profile, role, source, direct)")
     role, source = entry.get("role"), entry.get("source")
     if role is not None and not (isinstance(role, str) and ROLE_NAME_PATTERN.match(role)):
         raise ValueError(f"no_role: {role!r} for {entry['profile']!r} is not a valid IAM role name")
@@ -1339,16 +1383,10 @@ def _parse_own_role(entry: Any) -> OwnRole:
     return OwnRole(entry["profile"], role or None, source or None)
 
 
-def _parse_direct(value: Any) -> list[str]:
-    """`direct:` - true (every profile), false, or a list of profile names or globs."""
-    if value is None or value is False:
-        return []
-    if value is True:
-        return ["*"]
-    if isinstance(value, str):
-        value = [value]
-    if not isinstance(value, list) or not all(isinstance(v, str) and PROFILE_GLOB_PATTERN.match(v) for v in value):
-        raise ValueError("direct must be true, false, or a list of profile names or globs")
+def _parse_direct(value: list[str]) -> list[str]:
+    """The direct profile globs of a start (`-p PROFILE/d`, every profile's "*")."""
+    if not all(isinstance(v, str) and PROFILE_GLOB_PATTERN.match(v) for v in value):
+        raise ValueError("direct profiles must be profile names or globs")
     return list(dict.fromkeys(value))
 
 
@@ -1501,17 +1539,18 @@ def session_roles(role_values: list[str], permission_values: list[str], no_role:
                   ) -> tuple[Optional[str], dict[str, str], Optional[list[OwnRole]]]:
     """
     The role overrides of one start: (role_name, roles, no_role) from
-    `-r`, the `:ROLE` and `/n` of `-p`, and `-n` (every profile, after the
-    `-p` entries); no_role is None when nothing asks for it, so the config's
-    stays.
+    `-r`, the `:ROLE` and `/n` of `-p`, and `no_role` (every profile on its
+    own role, after the `-p` entries); no_role is None when nothing asks for
+    it, so the config's stays.
 
     Raises:
-        ValueError: a cactus role named together with -n, or an invalid one.
+        ValueError: a cactus role named together with every profile's own
+            role, or an invalid one.
     """
     role_name = parse_role_args(role_values)
     named, own = permission_roles(permission_values)
     if no_role and (role_name or named):
-        raise ValueError("-n assumes each profile's own role: a role named with -r or -p PROFILE:ROLE "
+        raise ValueError("every profile on its own role (no_role): a role named with -r or -p PROFILE:ROLE "
                          "does not apply; give one or the other (or -p PROFILE:ROLE/n, a role of that "
                          "profile's account without the cactus role)")
     return role_name, named, ([*own, EVERY_OWN_ROLE] if no_role else own) or None
@@ -1521,20 +1560,22 @@ def session_direct(role_values: list[str], permission_values: list[str], no_role
                    direct: bool = False) -> Optional[list[str]]:
     """
     The profiles of one start whose own credentials reach the container
-    (`-p PROFILE/d`, `--direct` for every profile), or None when nothing asks
-    for it, so the config's stay. A direct profile has no role and no session
-    policy, so a role or policy named for it is refused rather than ignored.
+    (`-p PROFILE/d`; `direct`, no_role's `direct` for every profile), or None
+    when nothing asks for it, so the config's stay. A direct profile has no
+    role and no session policy, so a role or policy named for it is refused
+    rather than ignored.
 
     Raises:
-        ValueError: --direct with -r, -n or a role or policy in -p; a
-            profile given with /d and, in another -p, a role, policy or /n.
+        ValueError: every profile direct with -r, every profile's own role
+            or a role or policy in -p; a profile given with /d and, in
+            another -p, a role, policy or /n.
     """
     args = [parse_permission_arg(v) for v in permission_values]
     if direct:
         named = [a for a in args if a.role or a.policy or a.no_role]
         if role_values or no_role or named:
-            raise ValueError("--direct gives every profile its own credentials, with no role and no session "
-                             "policy: -r, -n and -p PROFILE:ROLE, =POLICY or /n do not apply; give one or the other")
+            raise ValueError("no_role direct gives every profile its own credentials, with no role and no session "
+                             "policy: -r and -p PROFILE:ROLE, =POLICY or /n do not apply; give one or the other")
         return ["*"]
     chosen = [a.profile for a in args if a.direct]
     for arg in args:
@@ -1547,7 +1588,7 @@ def session_direct(role_values: list[str], permission_values: list[str], no_role
 def refuse_direct_policies(config: "Config", permission_values: list[str], policy_files: list[str]) -> None:
     """
     A role, policy or /n given on the command line for a profile the
-    configuration makes direct (`direct:`): refused, as with /d, rather than
+    configuration makes direct (`no_role`): refused, as with /d, rather than
     left out without a word. The file's own `policies:` simply do not apply
     to a direct profile.
 
@@ -1558,7 +1599,7 @@ def refuse_direct_policies(config: "Config", permission_values: list[str], polic
         if not arg.direct and (arg.role or arg.policy or arg.no_role) and config.is_direct(arg.profile):
             raise ValueError(f"-p {arg.profile}: the configuration gives it its own credentials (direct), with no "
                              f"role and no session policy; give it without a role, policy or {NO_ROLE_SUFFIX}, or "
-                             f"take it out of `direct`")
+                             f"take it out of `no_role`'s direct ones")
     for value in policy_files:
         profile, _ = split_profile_prefix(value)
         if config.is_direct(profile or "*"):
@@ -2090,14 +2131,18 @@ def apply_settings(data: dict[str, Any], settings: Sequence[str]) -> None:
 
 
 def parse_egress(value: Any) -> EgressConfig:
-    """`egress:` - a mode (`open` | `allowlist`), or {mode, allow, deny, undeny, packages, analysis, upstream}."""
+    """
+    `egress:` - a mode (`open` | `allowlist`), or {mode, allow, deny, undeny,
+    packages, analysis, upstream, exfiltration_guard}.
+    """
     if value is None:
         return EgressConfig()
     if isinstance(value, str):
         value = {"mode": value}
     if not isinstance(value, dict):
         raise ValueError(f"egress must be one of {', '.join(EGRESS_MODES)} or a mapping with 'mode'")
-    unknown = sorted(set(value) - {"mode", "allow", "deny", "undeny", "packages", "analysis", "upstream"})
+    unknown = sorted(set(value) - {"mode", "allow", "deny", "undeny", "packages", "analysis", "upstream",
+                                   "exfiltration_guard"})
     if unknown:
         raise ValueError(f"egress: unknown keys {', '.join(unknown)}")
     egress = EgressConfig()
@@ -2135,6 +2180,13 @@ def parse_egress(value: Any) -> EgressConfig:
             raise ValueError("egress.upstream must be http://HOST:PORT, the proxy your network requires "
                              "(no user name or password: see the docs, Network access)")
         egress.upstream = upstream.lower().rstrip("/")
+    guard = value.get("exfiltration_guard")
+    if guard is not None:
+        if guard is False:  # YAML reads a bare `off` as false
+            guard = EXFILTRATION_OFF
+        if guard not in EXFILTRATION_LEVELS:
+            raise ValueError(f"egress.exfiltration_guard must be one of {', '.join(EXFILTRATION_LEVELS)}")
+        egress.exfiltration_guard = guard
     return egress
 
 
@@ -2564,7 +2616,7 @@ def parse_channel(value: Any) -> ChannelConfig:
     unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp", "voice", "commands"})
     if unknown:
         raise ValueError(f"channel: unknown keys {', '.join(unknown)} (the bot's token and the pairing are kept "
-                         f"in ~/.cactus/channel/: Settings, or cactus channel setup)")
+                         f"in ~/.cactus/channel/: Settings, or cactus setup channel)")
     channel = ChannelConfig()
     kind = value.get("type")
     if kind is not None and kind not in CHANNEL_TYPES:

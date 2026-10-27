@@ -141,7 +141,7 @@ def warning(editor: Editor, found: Exposure) -> str:
         lines.append(f"  - Docker credential for {registry} ({how})")
     lines.append("Git in the container does not use them, but any other program there can ask the extension's "
                  "sockets directly, and a prompt injection can make the agent do it.")
-    lines.append("To avoid it: attach: ssh (the default; --attach ssh), or take them off this computer while "
+    lines.append("To avoid it: attach: ssh (the default; --ide attach=ssh), or take them off this computer while "
                  "the session runs (ssh-add -D; sign out of the helpers).")
     return "\n".join(lines)
 

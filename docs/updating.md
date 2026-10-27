@@ -2,19 +2,20 @@
 
 Cactus tells you when a release is out; you install it once you have seen what changes and its signature checks out.
 
-**In short:** stop your sessions, run `cactus update`, answer `y`, then restart the Web UI (`cactus-ui --stop && cactus-ui`) and [rebuild the VS Code extension](ui.md#updating).
+**In short:** stop your sessions, run `./install.sh --update` in the Cactus folder, answer `y`, then restart the Web UI (`cactus-ui --stop && cactus-ui`) and [rebuild the VS Code extension](ui.md#updating).
 
 ## Knowing a release is out
 
 - **Web UI**: a banner, *Cactus 0.3.0 is available* (red: *fixes a security issue*). **What's new** opens *Updates*: each newer release, its changes and notes. **Dismiss** hides it until the next one.
-- **Terminal**: `cactus start` prints one line; `cactus update --check` asks GitHub now.
+- **Terminal**: `cactus start` prints one line; `./install.sh --update --check` asks GitHub now.
 
 The check runs daily, from the Web UI's server or behind `cactus start`, never blocking them. `update_check: false` (*Settings › Advanced*) turns it off; **Check now** and `--check` still work.
 
 ## Installing it
 
 ```bash
-cactus update
+cd ~/cactus                 # the folder you installed Cactus from
+./install.sh --update       # -y: do not ask; -c PATH: another configuration file
 ```
 
 1. **Refuses** while a session runs (its code would change under it) or your checkout has local changes.

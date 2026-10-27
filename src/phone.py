@@ -315,7 +315,7 @@ class PhoneCommands:
         store = ChannelStore(self.layout.channel)
         if not config.channel.totp_on(store.totp_seed() is not None) or store.totp_seed() is None:
             self.send("Starting an instance from here needs your authenticator app: set it up on your computer "
-                      "(Settings › Mobile, or cactus channel setup --totp).")
+                      "(Settings › Mobile, or cactus setup channel --totp).")
             return False
         if self.code_failures >= MAX_CODE_FAILURES:
             self.send(f"No more codes are taken here after {MAX_CODE_FAILURES} wrong ones: start it on your computer.")

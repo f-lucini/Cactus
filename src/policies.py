@@ -22,7 +22,7 @@ from .credentials import atomic_write
 from .escalation import (ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, ESCALATION_ACTIONS, ROLE_CHANGE_CHECKED,
                          ROLE_POLICY_CHANGE_CHECKED, ROLE_PROTECTION_SID, broad_iam_actions, guard_level,
                          reserved_sid, role_policies_arn)
-from .exfiltration import has_exfiltration_deny
+from .exfiltration import EXFILTRATION_OFF, exfiltration_level
 
 
 # The inline `Policy` parameter's plaintext (inline + managed ARNs combined)
@@ -351,7 +351,7 @@ def compose_inline(
         raise PolicyError(
             f"inline session policy is {len(document)} characters; AssumeRole allows {INLINE_POLICY_MAX_CHARS} "
             f"(the tool's own deny statements are ~{deny_chars} of them; a lower escalation_guard level, "
-            f"exfiltration_guard off, or fewer managed policies leaves more room)"
+            f"egress.exfiltration_guard account or off, or fewer managed policies leaves more room)"
         )
     if len(document) > INLINE_POLICY_WARN_CHARS:
         warnings.append(f"inline session policy is {len(document)}/{INLINE_POLICY_MAX_CHARS} characters")
@@ -402,8 +402,9 @@ def describe_inline(policy: ResolvedPolicy) -> str:
     level = guard_level(policy.deny_statements)
     if level != "off":
         parts.append(f"escalation guard {level}")
-    if has_exfiltration_deny(policy.deny_statements):
-        parts.append("exfiltration guard")
+    exfiltration = exfiltration_level(policy.deny_statements)
+    if exfiltration != EXFILTRATION_OFF:
+        parts.append(f"exfiltration guard {exfiltration}")
     if any(s.get("Sid") == ROLE_PROTECTION_SID for s in policy.deny_statements):
         parts.append("no change to its role")
     if parts:

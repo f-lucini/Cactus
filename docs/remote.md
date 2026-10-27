@@ -194,13 +194,13 @@ The instance commits the work, deletes every secret, tells you (with the reason)
 *Continue…* on its card in *Remote*, now or at a time, with an instruction or none (*carry on where you left off*; after a usage limit, `resume.message`). Or:
 
 ```bash
-cactus continue r20261019-213000-a1b2c3                 # by its id, or its workspace
-cactus continue ~/proj --at 07:30 --task "Now update the docs"
+cactus start --continue r20261019-213000-a1b2c3          # by its id, or its workspace
+cactus start --continue ~/proj --at 07:30 --task "Now update the docs"
 ```
 
 - **A run like a start**, after the same checks as Bring back: new credentials, bot token, logins and time limit (`remote.max_hours` from now), the template's instructions; the same conversation and folder. Bringing it back later brings every run's work.
 - **From your phone**: `/continue` in your [cactus chat](telegram.md#commands-in-your-cactus-chat). A spot instance EC2 stopped waits for EC2.
-- **At a time** (up to 8 days ahead): run by `cactus-ui` (which the VS Code extension can start) or `cactus schedule run`, one per computer, on your computer, which must be on ([The schedule](cli.md#the-schedule); [why](design/remote.md#carrying-a-session-on)). Up to 24 hours late it still runs (*ran late*); later, it is missed. Outcomes come as notifications (and from your cactus bot with `channel.notify`); a job keeps the config file it was scheduled with (`cactus continue -c`). *Sessions › Remote* lists the jobs and says when no cactus process runs the schedule.
+- **At a time** (up to 8 days ahead): run by `cactus-ui` (which the VS Code extension can start) or `cactus schedule run`, one per computer, on your computer, which must be on ([The schedule](cli.md#the-schedule); [why](design/remote.md#carrying-a-session-on)). Up to 24 hours late it still runs (*ran late*); later, it is missed. Outcomes come as notifications (and from your cactus bot with `channel.notify`); a job keeps the config file it was scheduled with (`cactus start --continue -c`). *Sessions › Remote* lists the jobs and says when no cactus process runs the schedule.
 
 ### Bringing the work back
 
@@ -295,7 +295,7 @@ Prices: AWS pricing pages. **If you lose access to the account**, someone else t
 | Bring back or Continue: *stopped by EC2 (a spot interruption)* | Only EC2 starts it again, when capacity returns: bring it back or continue it then, or *Terminate* and lose the work |
 | Continue: *the session is still running on its instance* | Answer it in its chat, or *Stop and bring back* |
 | Continue: *… was terminated: its work is gone* | Nothing to continue |
-| *No cactus process runs the schedule now* (*Remote*), *No runner* (*Schedule*) | Start `cactus-ui` or `cactus schedule run` |
+| *No cactus process runs the schedule now* (*Remote*), *No runner* (*Local*'s *Scheduled*) | Start `cactus-ui` or `cactus schedule run` |
 | A scheduled continuation *was missed* | Nothing ran it within 24 hours: continue it now, or schedule it again |
 | *… is not an available image of this account's own* | A template's `base` must be an image the instances' account owns, of the instance type's architecture |
 | *edits cannot hold Codex to file edits* | Set `remote.agent_permissions` to `ask` (with Telegram) or `all` |

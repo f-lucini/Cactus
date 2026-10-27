@@ -8,6 +8,9 @@
 #                                # agent and credentials into the container)
 #   ./install.sh --check         # only say what is missing
 #   ./install.sh --yes           # install without asking
+#   ./install.sh --update        # the newest signed release, once you have seen
+#                                # what changes (--check: only say if one exists;
+#                                # -y: do not ask; -c PATH: configuration file)
 #
 # Each prerequisite is checked first and installed only when missing: the
 # system's packages (apt on Debian and Ubuntu, Homebrew on macOS; not
@@ -31,8 +34,21 @@ MANUAL=()   # commands the user has to run
 MISSING=()  # what --check found missing
 
 usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
 }
+
+# --update: the release check and install are Cactus's own (src/updates.py), run
+# from the venv. exec: bash must read no more of this file, which the update rewrites.
+for arg in "$@"; do
+  if [ "$arg" = --update ]; then
+    if [ ! -x "$REPO/venv/bin/python" ]; then
+      echo "Cactus is not installed in $REPO/venv yet: run ./install.sh first" >&2; exit 1
+    fi
+    rest=()
+    for other in "$@"; do [ "$other" = --update ] || rest+=("$other"); done
+    exec "$REPO/venv/bin/python" -m cactus.updates ${rest[@]+"${rest[@]}"}
+  fi
+done
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -454,7 +470,7 @@ fi
 
 say "Cactus, in $REPO/venv"
 if [ -x "$REPO/venv/bin/cactus" ]; then
-  ok "installed (to update: git pull, then run this script again)"
+  ok "installed (to update: ./install.sh --update)"
   [ "$CHECK_ONLY" = 1 ] || "$REPO/venv/bin/pip" install -q -e "${REPO}[ui]"
 elif [ -z "$PYTHON" ]; then
   warn "skipped: no Python"

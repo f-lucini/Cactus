@@ -4,12 +4,16 @@ import fnmatch
 import json
 import re
 
+import pytest
+
 from cactus.escalation import DENY_SID_PREFIX, deny_chars, guard_level, inline_deny_statements, reserved_sid
 from cactus.exfiltration import (
     EXFILTRATION_BUDGET,
     EXFILTRATION_SID_PREFIX,
     exfiltration_cost,
+    exfiltration_costs,
     exfiltration_deny,
+    exfiltration_level,
     has_exfiltration_deny,
 )
 from cactus.policies import INLINE_POLICY_MAX_CHARS, ResolvedPolicy, compose_inline, describe_inline
@@ -42,8 +46,21 @@ class TestStatements:
 
     def test_writes_are_denied_outside_the_profiles_own_account(self):
         write = exfiltration_deny("210987654321")[0]
-        assert write["Condition"] == {"StringNotEqualsIfExists": {"aws:ResourceAccount": "210987654321"}}
+        assert write["Condition"] == {"StringNotEquals": {"aws:ResourceAccount": "210987654321"}}
         assert ACCOUNT not in json.dumps(exfiltration_deny("210987654321"))
+
+    def test_org_also_lets_writes_through_within_the_callers_organization(self):
+        """Both keys in one operator, so ANDed: denied only outside the account and outside the organization."""
+        write = exfiltration_deny("210987654321", "org")[0]
+        assert write["Condition"] == {"StringNotEquals": {"aws:ResourceAccount": "210987654321",
+                                                          "aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
+        # Sharing and Lambda permissions: the same at both levels.
+        assert exfiltration_deny(ACCOUNT, "org")[1:] == exfiltration_deny(ACCOUNT, "account")[1:]
+
+    def test_off_and_unknown_levels(self):
+        assert exfiltration_deny(ACCOUNT, "off") == []
+        with pytest.raises(ValueError, match="off, org, account"):
+            exfiltration_deny(ACCOUNT, "on")
 
     def test_lambda_permissions_stay_open_to_aws_services(self):
         fn = exfiltration_deny(ACCOUNT)[2]
@@ -79,6 +96,8 @@ class TestStatements:
 class TestBudget:
     def test_fits_its_budget_whatever_the_account(self):
         assert exfiltration_cost() == deny_chars(exfiltration_deny("999999999999")) <= EXFILTRATION_BUDGET == 768
+        assert exfiltration_cost("org") == deny_chars(exfiltration_deny("999999999999", "org")) <= EXFILTRATION_BUDGET
+        assert exfiltration_costs() == {"off": 0, "org": exfiltration_cost("org"), "account": exfiltration_cost()}
 
     def test_high_guard_and_exfiltration_guard_leave_room_for_grants(self):
         """Both guards at their largest and two grants: still within 2048 characters."""
@@ -87,11 +106,12 @@ class TestBudget:
              "Resource": [f"arn:aws:lambda:eu-west-1:{ACCOUNT}:function:fn-{i}"]}
             for i in range(2)
         ]
-        deny = inline_deny_statements("high", enabled=True) + exfiltration_deny(ACCOUNT)
-        document, _ = compose_inline(None, grants, deny)
-        assert len(document) <= INLINE_POLICY_MAX_CHARS
-        bare, _ = compose_inline(None, None, deny)
-        assert INLINE_POLICY_MAX_CHARS - len(bare) >= 380  # what docs/session-policies.md says is left
+        for level, left in (("account", 380), ("org", 340)):  # what docs/session-policies.md says is left
+            deny = inline_deny_statements("high", enabled=True) + exfiltration_deny(ACCOUNT, level)
+            document, _ = compose_inline(None, grants, deny)
+            assert len(document) <= INLINE_POLICY_MAX_CHARS
+            bare, _ = compose_inline(None, None, deny)
+            assert INLINE_POLICY_MAX_CHARS - len(bare) >= left
 
 
 class TestRecognised:
@@ -100,7 +120,8 @@ class TestRecognised:
         assert has_exfiltration_deny(deny) and not has_exfiltration_deny(deny[:1])
         assert guard_level(deny) == "off"  # not taken for an escalation level
         policy = ResolvedPolicy(managed_arns=[], inline_document="", deny_statements=deny)
-        assert describe_inline(policy) == "exfiltration guard"
+        assert describe_inline(policy) == "exfiltration guard account"
+        assert exfiltration_level(deny) == "account" and exfiltration_level(deny[:1]) == "off"
         high = ResolvedPolicy(managed_arns=[], inline_document="",
-                              deny_statements=inline_deny_statements("high", enabled=True) + exfiltration_deny(ACCOUNT))
-        assert describe_inline(high) == "escalation guard high + exfiltration guard"
+                              deny_statements=inline_deny_statements("high", enabled=True) + exfiltration_deny(ACCOUNT, "org"))
+        assert describe_inline(high) == "escalation guard high + exfiltration guard org"

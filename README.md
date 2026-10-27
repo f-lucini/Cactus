@@ -13,49 +13,48 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 ## Permissions and oversight
 
 <!-- cards -->
-- 🪪 [Only the accounts you choose](docs/session-policies.md#only-the-accounts-you-choose): a session sees the profiles you name, never the other accounts and roles your SSO sign-in gives you.
-- 🛡️ [A ceiling no session can pass](docs/session-policies.md#the-cactus-role-is-the-ceiling): a dedicated role is the most Cactus can ever assume, deployed by you or by an administrator across the organization.
-- 🔐 [Narrower than your own access](docs/session-policies.md#choosing-a-session-policy): each session gets a base session policy, read-only by default, with credentials that last an hour and rotate.
-- ⏱️ [Just-in-time access](docs/permission-requests.md): when the agent needs more, it asks for exact permissions and says why; you approve, edit or deny, and take them back at any time.
-- 🎯 [Least privilege, proposed](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts its requests with AWS's IAM Policy Autopilot, from the code it is about to run.
-- 📦 [Exfiltration guard](docs/session-policies.md#exfiltration-guard): optional denies against copying data out of your accounts through AWS, which the network allowlist cannot see.
-- 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): hopping to another role is always denied; on privileged roles, denies against privilege escalation, proposed at start when a session could rewrite IAM.
+- 🪪 [Account isolation](docs/session-policies.md#only-the-accounts-you-choose): sessions see only the profiles you name, never other accounts and roles your SSO sign-in gives you.
+- 🛡️ [Hard permission ceiling](docs/session-policies.md#the-cactus-role-is-the-ceiling): a dedicated role caps what Cactus can assume, deployed by you or by an administrator across the org.
+- 🔐 [Scoped, 1-hour credentials](docs/session-policies.md#choosing-a-session-policy): each session gets a base session policy, read-only by default, and credentials that rotate every hour.
+- ⏱️ [Just-in-time access](docs/permission-requests.md): the agent asks for exact permissions and says why; you approve, edit or deny, and revoke any time.
+- 🎯 [Least-privilege drafts](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts each request with AWS's IAM Policy Autopilot, from the very code it is about to run.
+- 🚫 [Privilege escalation guard](docs/session-policies.md#escalation-guard): role hopping is always denied; where a session could rewrite IAM, Cactus proposes escalation denies.
 
 ![The journal and CloudTrail feed deterministic findings and a sandboxed AI analysis: a report at the end, alerts while it runs](docs/images/cactus-observability.png)
 
 <!-- cards -->
-- 📜 [A record the agent cannot erase](docs/reports.md#the-chat-journal): the session's own CloudTrail events, and every prompt and tool call journaled on your machine before it runs.
-- 🤖 [AI comparison](docs/reports.md#what-a-report-contains): what you asked against what was done, to find unrequested or destructive actions and prompt injection.
-- 🚨 [Security alerts](docs/reports.md#live-monitoring): live monitoring interrupts you on unrequested, destructive or out-of-bounds actions, with a button to revoke the session; the report also flags resources that break AWS best practices.
-- 📊 [A report, or live monitoring](docs/reports.md#getting-a-report): a final report after the session, or a review every N minutes while it runs.
+- 📜 [Tamper-proof audit trail](docs/reports.md#the-chat-journal): the session's CloudTrail events, and each prompt and tool call journaled on your host before it runs.
+- 🤖 [AI intent check](docs/reports.md#what-a-report-contains): what you asked against what was done, to catch unrequested or destructive actions and injections.
+- 🚨 [Live security alerts](docs/reports.md#live-monitoring): unrequested, destructive or out-of-bounds actions interrupt you as they happen, with a Revoke button.
+- 📊 [Session reports](docs/reports.md#getting-a-report): a report at the end, or a review every N minutes; the report also flags AWS best-practice violations.
 
 ## Governance
 
 <!-- cards -->
-- 💰 [Budget](docs/budget.md): a limit on the agent's tokens and the estimated AWS spend, with an alert or a stop; the agent knows its budget, and costly calls are flagged at once.
-- 🌐 [Network allowlist](docs/egress.md): the container reaches only the domains you allow; AWS endpoints anyone can own, a way to smuggle data out, are refused.
-- 🌿 [Git security](docs/git.md): your identity, tokens scoped to single repositories, and clone mode, where work comes back only as branches you approve.
-- 🧰 [Agent tools and container](docs/container.md): limit the agent's tools and MCP servers, lock installs inside the session, add extensions and packages to the tools image.
+- 💰 [Token and spend budget](docs/budget.md): a cap on tokens and estimated AWS spend, with an alert or a stop; costly calls are flagged at once.
+- 🌐 [Egress allowlist](docs/egress.md): only allowed domains are reachable; AWS endpoints anyone can own, an exfiltration path, are refused.
+- 🌿 [Scoped git access](docs/git.md): your identity, per-repository tokens, and clone mode: work returns only as branches you approve.
+- 🧰 [Locked-down tools](docs/container.md): limit the agent's tools and MCP servers, lock installs, and add packages to the tools image.
 
 ## Sessions
 
 <!-- cards -->
-- ☁️ [Remote sessions on EC2](docs/remote.md): the agent keeps working while your computer is off, on your git folder with your credentials, or on a new folder from a template. *Experimental.*
-- 🔁 [Carry on after the usage limit](docs/usage-limits.md): Cactus tells you when the agent stops at its plan's limit, and resumes it when the limit resets.
-- 📱 [Telegram](docs/telegram.md): notifications, approvals, AWS sign-in on your phone, voice messages. *Experimental.*
-- 🖥️ [Web UI, VS Code and terminal](docs/ui.md): start sessions, answer requests, read reports, from the page, your editor or [the `cactus` command](docs/cli.md).
+- ☁️ [Remote sessions on EC2](docs/remote.md): the agent keeps working with your computer off, on your folder or one from a template. *Experimental.*
+- 🔁 [Usage limits and schedule](docs/usage-limits.md): Cactus resumes the agent when its plan's usage limit resets, and starts sessions at the time you set.
+- 📱 [Telegram on your phone](docs/telegram.md): notifications, approvals and AWS sign-in, with voice messages and authenticator codes. *Experimental.*
+- 🖥️ [Web UI, editor, terminal](docs/ui.md): start sessions, answer requests and read reports in the browser, your editor or [the terminal](docs/cli.md).
 
 Cactus runs on your machine; in AWS it needs only the role. It works alongside your organization's guardrails, not instead of them, and does not replace a review of the code the agent writes: [Security invariants](docs/design/overview.md#security-invariants).
 
 ## Where to start
 
 <!-- cards -->
-- ⌨️ [Getting started](docs/getting-started.md): install, deploy the role, run a first session, in about 15 minutes.
-- 🪪 [Setting up AWS](docs/aws-setup.md): one account, or a whole organization.
-- 🔐 [Session policies](docs/session-policies.md): what a session may do in AWS, and how you choose it.
-- ⚙️ [Configuration](docs/configuration.md): every setting, with its default.
+- ⌨️ [Getting started](docs/getting-started.md): install, deploy the role and run a first session, in about 15 minutes.
+- 🪪 [Setting up AWS](docs/aws-setup.md): the role Cactus needs, in one account or across a whole organization.
+- 🔐 [Session policies](docs/session-policies.md): what a session may do in AWS, how you choose it and how it widens.
+- ⚙️ [Configuration](docs/configuration.md): every setting of the configuration file, with its default value.
 
-In the Web UI, the help assistant at the bottom of the sidebar answers questions from these pages. How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Development](docs/development.md) and [Contributing](docs/contributing.md). New releases: [Updating](docs/updating.md) (`cactus update` checks the signature and asks first). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).
+In the Web UI, the help assistant at the bottom of the sidebar answers questions from these pages. How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Development](docs/development.md) and [Contributing](docs/contributing.md). New releases: [Updating](docs/updating.md) (`./install.sh --update` checks the signature and asks first). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).
 
 ## Is it vibe coded?
 

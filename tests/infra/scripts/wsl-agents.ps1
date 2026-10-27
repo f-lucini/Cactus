@@ -59,7 +59,7 @@ function Check($agent, $ide, $proc, $marker, $server) {
   # What the last check left (already counted there) must not be taken for this one's.
   foreach ($old in @(Host-Run docker ps -aq --filter label=cactus.workspace)) { Host-Run docker rm -f $old | Out-Null }
   $log = "$HOME\start-$agent-$ide.log"
-  $startArgs = '-d', 'Ubuntu-24.04', '--', $cactus, 'start', '-p', 'none', '--yes', '--agent', $agent, '--ide', $ide, '--attach', $attach, $ws
+  $startArgs = '-d', 'Ubuntu-24.04', '--', $cactus, 'start', '-p', 'none', '--yes', '--agent', $agent, '--ide', "$ide,attach=$attach", $ws
   Start-Process wsl.exe -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList $startArgs | Out-Null
   $window = $null
   for ($i = 0; $i -lt 120 -and -not $window; $i++) { $window = Titles $proc | Select-String -SimpleMatch $marker | Select-Object -First 1; if (-not $window) { Start-Sleep 5 } }

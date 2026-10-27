@@ -1581,7 +1581,7 @@ class RemoteHost:
             self.send(message(head, said, f"That is after this session's end ({self._hhmm(self.ends_by)}), so it "
                                           f"cannot wait for it here: it ends as usual, its work waiting on the "
                                           f"instance. Continue it from your computer (Continue in Sessions, "
-                                          f"cactus continue), or from your cactus chat (/sessions) with phone "
+                                          f"cactus start --continue), or from your cactus chat (/sessions) with phone "
                                           f"commands on."), [stop])
             return
         if self.resume_at is not None:
