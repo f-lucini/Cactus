@@ -7,6 +7,8 @@
  * A choice in a bar is not saved: the next sessions started from this window
  * get it (startOptions), as the start form's field it has (`start`) or as the
  * `-s KEY=VALUE` items it stands for. "Save as default" writes it to the file.
+ * The Configure tabs read the file with the choices laid over it (withChoices),
+ * so what they show follows the bars (the agents' models, the Bedrock fields...).
  */
 
 import { agentValue, asRecord, egressWith, fileAgentList, getPath, setPath, settingsBetween, type Data } from './configData';
@@ -53,8 +55,8 @@ export function localBar(config: ConfigResponse, data: Data): BarItem[] {
     withStart(pathItem('attach', 'Attach with', ['attach'], ways.includes(config.attach || 'ssh') ? config.attach || 'ssh' : ways[0],
       ways.map((w) => ({ value: w, label: ATTACH_LABELS[w] ?? w }))), (v) => ({ attach: v as StartSessionOptions['attach'] })),
     {
-      key: 'auth', label: "Agent's sign-in", value: authMode,
-      options: [{ value: 'login', label: 'Its own login' }, { value: 'bedrock', label: 'Amazon Bedrock' }],
+      key: 'auth', label: 'Sign-in', value: authMode,
+      options: [{ value: 'bedrock', label: 'Bedrock' }, { value: 'login', label: 'Native' }],
       apply: (file, v) => setPath(file, ['auth'], { ...(typeof file.auth === 'string' ? {} : asRecord(file.auth)), mode: v }),
     },
   ];
@@ -79,25 +81,11 @@ export function remoteBar(config: ConfigResponse): BarItem[] {
   ];
 }
 
-export function scheduleBar(config: ConfigResponse): BarItem[] {
-  const resume = config.resume;
-  return [
-    pathItem('local', 'Local sessions at the limit', ['resume', 'local'], resume?.local ?? false,
-      [{ value: 'false', label: 'Ask me' }, { value: 'true', label: 'Resume by themselves' }], toBool),
-    pathItem('remote', 'Remote sessions at the limit', ['resume', 'remote'], resume?.remote ?? true,
-      [{ value: 'false', label: 'Ask me' }, { value: 'true', label: 'Resume by themselves' }], toBool),
-    pathItem('perm', 'Unattended, the agent may', ['resume', 'permissions'], resume?.permissions ?? 'edits',
-      [{ value: 'edits', label: 'File edits' }, { value: 'all', label: 'Every tool' }]),
-  ];
-}
-
 export function permissionsBar(config: ConfigResponse): BarItem[] {
   const pv = config.policy_validation;
   return [
     withStart(pathItem('ask', 'Permission requests', ['ask_access'], config.ask_access, ON_OFF, toBool),
       (v) => ({ ask_access: v === 'true' })),
-    withStart(pathItem('exfil', 'Exfiltration guard', ['exfiltration_guard'], config.exfiltration_guard, ON_OFF, toBool),
-      (v) => ({ exfiltration_guard: v === 'true' })),
     withStart(pathItem('guard', 'Escalation guard', ['escalation_guard'], config.escalation_guard.level,
       config.defaults.escalation_levels.map((l) => ({ value: l, label: l[0].toUpperCase() + l.slice(1) }))),
       (v) => ({ escalation_guard: v as StartSessionOptions['escalation_guard'] })),
@@ -171,6 +159,26 @@ export function mobileBar(config: ConfigResponse): BarItem[] {
     pathItem('commands', 'Commands from the chat', ['channel', 'commands'], c.commands ?? false, ON_OFF, toBool),
     pathItem('voice', 'Voice messages', ['channel', 'voice'], c.voice, ON_OFF, toBool),
   ];
+}
+
+/** Every bar by its page, as the file `data` and the config give it. */
+function allBars(config: ConfigResponse, data: Data): Record<string, BarItem[]> {
+  return {
+    sessions: localBar(config, data), remote: remoteBar(config), permissions: permissionsBar(config),
+    guardrails: guardrailsBar(config), reports: reportsBar(config, data), mobile: mobileBar(config),
+  };
+}
+
+/**
+ * The file's mapping with the bars' choices written in: what the Configure
+ * tabs read the agents, the editor, the sign-in or the network mode from, so
+ * they show what the next sessions get. Never saved: the draft stays the file's.
+ */
+export function withChoices(config: ConfigResponse, data: Data, choices: Choices): Data {
+  return Object.entries(allBars(config, data)).reduce((acc, [page, items]) => items.reduce((d, item) => {
+    const value = choices[page]?.[item.key];
+    return value === undefined ? d : item.apply(d, value);
+  }, acc), data);
 }
 
 /** The bars whose choices reach a session started from the Web UI: the sessions' own, then the shared ones. */

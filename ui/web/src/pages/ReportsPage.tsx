@@ -1,8 +1,9 @@
 /**
- * Reports page: what the sessions did in AWS and what they do now.
+ * Analysis page: what the sessions did in AWS and what they do now.
  * Reports: a scan per session (`cactus scan`) and the report it wrote, laid
- * out by ReportView (the verdict, the counts, what to review, sections).
- * Monitoring: the alerts and the running sessions' budgets (MonitoringTab).
+ * out by ReportView (the verdict, the counts, what to review, sections); a
+ * scan started here reads at the bar's level. Monitoring: the alerts and the
+ * running sessions' budgets (MonitoringTab).
  */
 
 import { useEffect, useState, type CSSProperties } from 'react';
@@ -17,15 +18,6 @@ import { ReportView } from '../components/ReportView';
 import { MonitoringTab } from '../components/MonitoringTab';
 import { verdictTone } from '../report';
 import { agentsAndEditor } from '../cli';
-
-type Level = ReportLevel | 'off';
-
-const LEVELS: { value: Level; label: string }[] = [
-  { value: 'critical', label: 'critical (default): write events' },
-  { value: 'medium', label: 'medium' },
-  { value: 'low', label: 'low: read events too' },
-  { value: 'off', label: 'off: evidence only, no analysis' },
-];
 
 /** `#/reports/<session id>`: the report open in the page, so a reload or a link keeps it. */
 function idFromHash(): string | null {
@@ -45,7 +37,8 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
   const [loading, setLoading] = useState(true);
   const [contentLoading, setContentLoading] = useState(false);
   const [generating, setGenerating] = useState<string | null>(null);
-  const [level, setLevel] = useState<Level>('critical');
+  // The bar's Level, chosen there or the file's.
+  const level = (store.choices.reports?.level as ReportLevel | undefined) ?? store.config?.analysis.level ?? 'critical';
   const [filter, setFilter] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -101,7 +94,7 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
     setGenerating(sessionId);
     setError(null);
     try {
-      await api.generateReport(sessionId, level === 'off' ? { noAnalysis: true } : { level });
+      await api.generateReport(sessionId, { level });
       setNotice(`Scan started for ${sessionId}`);
       const data = await api.getReports();
       setReports(data);
@@ -119,19 +112,10 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
 
   return (
     <div>
-      <PageHeader title="Reports" subtitle="What each session did in AWS, next to what you asked for, and what the running ones spend.">
-        {tab === 'reports' && <>
-        <label htmlFor="report-level" style={s.muted}>Level</label>
-        <select id="report-level" style={{ ...s.input, width: 'auto' }} value={level} onChange={(e) => setLevel(e.target.value as Level)}>
-          {LEVELS.map((l) => (
-            <option key={l.value} value={l.value}>{l.label}</option>
-          ))}
-        </select>
-        </>}
-      </PageHeader>
+      <PageHeader title="Analysis" subtitle="What each session did in AWS, next to what you asked for, and what the running ones spend." />
 
       {store.config && <ContextBar page="reports" label="Report and monitoring settings" items={reportsBar(store.config, store.original)} />}
-      <PageTabs page="reports" label="Reports views" current={tab}
+      <PageTabs page="reports" label="Analysis views" current={tab}
         tabs={[{ id: 'reports', label: 'Reports' }, { id: 'monitoring', label: 'Monitoring', count: alerts },
           { id: 'configure', label: 'Configure' }]} />
 

@@ -58,7 +58,7 @@ def test_finished_session_on_disk_is_listed(page, sign_in, expect, finished_sess
     card.click()
     expect(page.get_by_role("row", name=re.compile(r"^Status\s+stopped"))).to_be_visible()
     expect(page.get_by_text("Started with (what Start again runs)")).to_be_visible()
-    expect(page.get_by_text(re.compile(r"^cactus start -p none .*--no-ide"))).to_be_visible()
+    expect(page.get_by_text(re.compile(r"^cactus start -p none .*--ide none"))).to_be_visible()
 
 
 def test_form_checks_the_workspace(session_form, server, expect, watch, tmp_path):
@@ -208,10 +208,10 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     # VS Code attaches over SSH unless Dev Containers is chosen, which says what it forwards.
     expect(session_chip(page, "Attach with")).to_contain_text("SSH")
     choose_chip(page, "Attach with", "Dev Containers")
-    expect(command).to_contain_text("--attach dev-container")
+    expect(command).to_contain_text("attach=dev-container")
     expect(page.get_by_text(re.compile(r"forwards this computer's SSH agent, git credentials and Docker credentials"))).to_be_visible()
     choose_chip(page, "Attach with", "SSH")
-    expect(command).not_to_contain_text("--attach")
+    expect(command).not_to_contain_text("attach=")
     launch_tab(page, "Network")
     expect(page.get_by_label("Network (--egress)", exact=True).locator("option:checked")).to_have_text("Open (config default)")
 
@@ -261,20 +261,24 @@ def test_escalation_slider_in_the_form(session_form, expect):
 def test_exfiltration_guard_in_the_form(session_form, expect):
     page = session_form
     command = open_advanced(page)
-    launch_tab(page, "AWS")
-    choice = page.get_by_label("Exfiltration guard (-x)", exact=True)
+    launch_tab(page, "Network")
+    choice = page.get_by_label("Exfiltration guard (--egress exfiltration=)", exact=True)
     expect(choice.locator("option:checked")).to_have_text("Off (config default)")
-    expect(command).not_to_contain_text("-x ")
+    expect(command).not_to_contain_text("exfiltration=")
+    launch_tab(page, "AWS")
     guard = page.get_by_role("group", name="Escalation guard (-g)", exact=True)
     expect(guard).not_to_contain_text(" + ")
 
-    choice.select_option("true")
-    expect(command).to_contain_text("-x true")
+    launch_tab(page, "Network")
+    choice.select_option("org")
+    expect(command).to_contain_text("exfiltration=org")
     # Its characters count with the escalation guard's, against the same limit.
+    launch_tab(page, "AWS")
     expect(guard).to_contain_text(re.compile(r"\d+ \+ \d+ of 2048 inline characters"))
 
+    launch_tab(page, "Network")
     choice.select_option("")
-    expect(command).not_to_contain_text("-x ")
+    expect(command).not_to_contain_text("exfiltration=")
 
 
 def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, watch, keep_files):
@@ -378,14 +382,15 @@ def test_launch_options_cover_clone_mode_and_config_keys(session_form, expect):
 
     # Clone mode, with the session's own branches: --git items, counted on the Git tab.
     launch_tab(page, "Git")
-    page.get_by_text("On a copy (clone mode)").click()
+    clone = page.get_by_label("Where the agent works (--git clone=)", exact=True)
+    clone.select_option("true")
     branches = page.get_by_label("Branches it may have pushed back (--git push_branches=)", exact=True)
     branches.fill("fix/*")
     branches.press("Enter")
     expect(command).to_contain_text("--git 'clone=true,push_branches=fix/*'")
     expect(page.get_by_role("tab", name=re.compile(r"^Git")).get_by_label("2 changed")).to_be_visible()
     # The config's choice is the default: picking it again sends nothing.
-    page.get_by_text("In the workspace").click()
+    clone.select_option("")
     expect(command).not_to_contain_text("clone=")
 
     # Keys of the config with a field of their own go in their option; any other is a -s item.
@@ -455,7 +460,7 @@ def test_form_sends_what_its_command_says(session_form, server, expect, watch, t
         box.press("Enter")
     page.get_by_label("Package registries (--egress packages=)", exact=True).select_option("false")
     launch_tab(page, "Git")
-    page.get_by_text("On a copy (clone mode)").click()
+    page.get_by_label("Where the agent works (--git clone=)", exact=True).select_option("true")
     branches = page.get_by_label("Branches it may have pushed back (--git push_branches=)", exact=True)
     branches.fill("fix/*")
     branches.press("Enter")
@@ -552,7 +557,7 @@ def test_start_again_keeps_the_recorded_options(page, server, sign_in, expect, w
     dialog = page.get_by_role("dialog", name="Modify session options")
     expect(dialog).to_be_visible()
     command = open_advanced(dialog)
-    for part in ("-p ui-dev", "--agent claude-code,codex", "--no-ide", "allowlist", "allow=api.example.com",
+    for part in ("-p ui-dev", "--agent claude-code,codex", "--ide none", "allowlist", "allow=api.example.com",
                  "clone=true", "push_branches=fix/*", "enforce=true", "tokens=50000"):
         expect(command).to_contain_text(part)
     dialog.get_by_role("button", name="Start with these options").click()
@@ -631,13 +636,14 @@ def test_git_access_sent_is_what_was_ticked(session_form, server, expect, watch,
         == setting_values(option_settings(body)), (shown, body)
 
 
-def test_the_allowlist_points_at_the_exfiltration_guard(session_form, expect):
+def test_the_allowlist_turns_the_exfiltration_guard_on(session_form, expect):
     page = session_form
     launch_tab(page, "Network")
+    guard = page.get_by_label("Exfiltration guard (--egress exfiltration=)", exact=True)
+    expect(guard.locator("option:checked")).to_have_text("Off (config default)")
+    # Unset in the config, the guard follows the session's network: account with the allowlist.
     page.get_by_label("Network (--egress)", exact=True).select_option("allowlist")
-    page.get_by_role("button", name=re.compile(r"^Exfiltration guard (on|off)")).click()
-    expect(page.get_by_role("tab", name=re.compile(r"^AWS"))).to_have_attribute("aria-selected", "true")
-    expect(page.get_by_label("Exfiltration guard (-x)", exact=True)).to_be_in_viewport()
+    expect(guard.locator("option:checked")).to_have_text("Account (config default)")
 
 
 def test_configure_shows_model_and_effort_for_the_agents_only(page, server, sign_in, expect, keep_files):

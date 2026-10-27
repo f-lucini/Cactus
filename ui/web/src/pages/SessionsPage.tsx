@@ -1,15 +1,20 @@
 /**
- * Local sessions: start one (every CLI option, in a panel), list them, stop
- * them, and answer their permission requests. The bar above holds the agent
- * and editor new sessions get; Configure, the rest of the container.
+ * Local sessions: start one (every CLI option, in a panel), now or at a time,
+ * list them, stop them, and answer their permission requests. Above them, the
+ * agents waiting at their usage limit (LimitBanner) and what the schedule
+ * holds for this computer (ScheduledJobs). A running session takes an
+ * instruction, now or later. The bar above holds the agent and editor new
+ * sessions get; Configure, the rest of the container and the usage limits.
  */
 
 import React, { useCallback, useEffect, useState, type ReactNode } from 'react';
 import * as api from '../api';
 import { useWebSocket } from '../hooks';
-import type { BudgetUsage, PermissionAction, PermissionStatement, ResumeState, SessionDetail, SessionSummary, StartSessionOptions, WSEvent } from '../types';
+import type { BudgetUsage, PermissionAction, PermissionStatement, ResumeState, ScheduleJob, SessionDetail, SessionSummary, StartSessionOptions, WSEvent } from '../types';
 import { Button, GroupLabel, IconGear, IconPlay, IconPlus, Modal, PageHeader, PageTabs, Pill, baseName, colors, formatDate, s, shortTime, useHashTab, type Tone } from '../ui';
 import { WhenPicker } from '../components/WhenPicker';
+import { LimitBanner } from '../components/LimitBanner';
+import { ScheduledJobs } from '../components/ScheduledJobs';
 import { NewSessionForm } from '../components/NewSessionForm';
 import { ContextBar } from '../components/ContextBar';
 import { ConfigureTab } from '../components/ConfigSections';
@@ -47,6 +52,13 @@ export function SessionsPage() {
   const [editingOptions, setEditingOptions] = useState<{ sessionId: string; options: Partial<StartSessionOptions> } | null>(null);
   // A session carried on remotely, and its next instruction.
   const [continuing, setContinuing] = useState<{ sessionId: string; task: string; busy: boolean; error: string | null } | null>(null);
+  // What the schedule holds: reloaded when the panel sets something there.
+  const [scheduleKey, setScheduleKey] = useState(0);
+  const [note, setNote] = useState<string | null>(null);
+  const scheduledNote = (job: ScheduleJob, local?: string) => {
+    setNote(`The session starts at ${local ?? shortTime(job.at)}.`);
+    setScheduleKey((n) => n + 1);
+  };
 
   const loadSessions = useCallback(async () => {
     try {
@@ -156,7 +168,7 @@ export function SessionsPage() {
   return (
     <div>
       <PageHeader title="Local sessions" subtitle="One agent, one workspace, only the AWS access you chose.">
-        <Button kind="primary" onClick={() => setShowForm(true)}><IconPlus />New session</Button>
+        <Button kind="primary" onClick={() => { setNote(null); setShowForm(true); }}><IconPlus />New session</Button>
       </PageHeader>
 
       {store.config && <ContextBar page="sessions" label="Defaults of new local sessions" items={localBar(store.config, store.original)} />}
@@ -176,12 +188,16 @@ export function SessionsPage() {
               window.location.hash = '#/sessions';
             }}
             onCancel={() => setShowForm(false)}
+            onScheduled={(job, local) => { setShowForm(false); scheduledNote(job, local); }}
           />
         </Modal>
       )}
 
-      {tab === 'configure' ? <ConfigureTab sections={['agents']} /> : <>
+      {tab === 'configure' ? <ConfigureTab sections={['agents', 'resume']} /> : <>
       {error && <div style={s.error}>{error}</div>}
+      {note && <div role="status" style={s.success}>{note}</div>}
+      <LimitBanner />
+      <ScheduledJobs where="local" refreshKey={scheduleKey} />
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 20, alignItems: 'start' }}>
         <div>
@@ -231,6 +247,7 @@ export function SessionsPage() {
               onPermissionResponse={handlePermissionResponse}
               onRestart={() => handleRestart(selectedDetail.session_id)}
               onEditRestart={() => handleEditAndRestart(selectedDetail.session_id)}
+              onInstructed={() => { setScheduleKey((n) => n + 1); loadDetail(selectedDetail.session_id); }}
               restarting={restarting === selectedDetail.session_id}
             />
           ) : (
@@ -308,6 +325,7 @@ export function SessionsPage() {
               setEditingOptions(null);
             }}
             onCancel={() => setEditingOptions(null)}
+            onScheduled={(job, local) => { setEditingOptions(null); scheduledNote(job, local); }}
             submitLabel="Start with these options"
           />
         </Modal>
@@ -385,21 +403,48 @@ function SessionDetailView({
   onPermissionResponse,
   onRestart,
   onEditRestart,
+  onInstructed,
   restarting,
 }: {
   detail: SessionDetail;
   onPermissionResponse: (sessionId: string, requestId: string, action: PermissionAction, edited?: PermissionStatement[]) => Promise<void>;
   onRestart: () => void;
   onEditRestart: () => void;
+  onInstructed: () => void;
   restarting: boolean;
 }) {
   const finished = detail.status === 'stopped' || detail.status === 'error';
   const [timeline, setTimeline] = useState(false);
+  // An instruction to the running session's agent, now or at a time (its process gives it, as after a usage limit).
+  const [instructing, setInstructing] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [instructError, setInstructError] = useState<string | null>(null);
+  const [instructNote, setInstructNote] = useState<string | null>(null);
+  const instruct = async (at: string | null, message: string) => {
+    setSending(true);
+    setInstructError(null);
+    try {
+      const outcome = await api.resumeSession(detail.session_id, at ? 'schedule' : 'now', at, message);
+      setInstructNote(at ? `The instruction goes at ${outcome.local ?? shortTime(at)}.` : 'Sent: the agent gets it in a few seconds.');
+      setInstructing(false);
+      onInstructed();
+    } catch (e) {
+      setInstructError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(false);
+    }
+  };
   return (
     <div>
       <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 12 }}>
         <h3 style={{ ...s.h3, margin: 0 }}>{baseName(detail.workspace)}</h3>
         <div style={s.row}>
+          {detail.status === 'running' && (
+            <Button small kind="outline" onClick={() => { setInstructNote(null); setInstructing(true); }}
+              title="An instruction to the agent, in its latest conversation: now or at a time">
+              Instruction…
+            </Button>
+          )}
           <Button small kind="outline" onClick={() => setTimeline(true)} title="The chat, the AWS calls, the requests and the refusals on one time axis">
             Timeline
           </Button>
@@ -415,6 +460,13 @@ function SessionDetailView({
           )}
         </div>
       </div>
+      {instructNote && <div role="status" style={{ ...s.muted, color: colors.info, marginBottom: 8 }}>{instructNote}</div>}
+      {instructing && (
+        <WhenPicker title={`Instruction · ${baseName(detail.workspace)}`} withTask
+          taskPlaceholder="Run the tests again and fix what fails (empty: resume.message)"
+          confirmLabel={(when) => (when === 'now' ? 'Send now' : `Send ${when}`)} busy={sending} error={instructError}
+          onConfirm={(choice) => void instruct(choice.at, choice.task)} onClose={() => setInstructing(false)} />
+      )}
       {timeline && (
         <Modal title={`Timeline · ${baseName(detail.workspace)}`} onClose={() => setTimeline(false)} width={1100}>
           <SessionTimeline sessionId={detail.session_id} />

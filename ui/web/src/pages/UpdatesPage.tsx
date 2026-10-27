@@ -3,7 +3,7 @@
  * a link to their notes on GitHub, and how to install one.
  *
  * Reached from the update banner and the version under the sidebar. The page
- * installs nothing: `cactus update` does, in a terminal, after checking the
+ * installs nothing: `./install.sh --update` does, in a terminal, after checking the
  * release's signature and asking. Everything shown comes from the server,
  * which reduced GitHub's answer to plain text and built the links itself.
  */
@@ -97,7 +97,7 @@ export function UpdatesPage() {
                   <p style={{ ...s.muted, margin: '6px 0' }}>
                     Stop your sessions, then run in a terminal:
                   </p>
-                  <pre style={s.pre}>cactus update</pre>
+                  <pre style={s.pre}>./install.sh --update</pre>
                   <p style={{ ...s.muted, margin: '6px 0' }}>
                     It checks the release's signature against the signers of the version you have, shows what changes
                     and asks before installing anything. Then restart the Web UI: <code>cactus-ui --stop &amp;&amp; cactus-ui</code>.

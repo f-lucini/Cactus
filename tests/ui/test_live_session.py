@@ -44,7 +44,7 @@ def test_session_started_and_stopped_from_the_ui(page, live_server, sign_in, exp
         launch_tab(page, "Container")
         page.get_by_role("checkbox", name=re.compile(r"^Do not open the editor")).check()
         expect(command).to_contain_text("-p none")
-        expect(command).to_contain_text("--no-ide")
+        expect(command).to_contain_text("--ide none")
         page.get_by_role("button", name="Start session").click()
 
         card = page.get_by_test_id("session-card").filter(has_text=workspace.name)

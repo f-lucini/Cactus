@@ -8,17 +8,20 @@
  * set shows the value that applies (from the main config for an organization,
  * else the built-in default) as its placeholder. Text stays short: the key,
  * its plain-English name, and only what the choice needs; the guide explains.
+ * What a page's context bar holds is not repeated here, and what is shown
+ * follows the bars' choices (bars.ts, withChoices): Codex chosen in the Local
+ * bar shows Codex's model, an allowlist chosen in the Guardrails bar its hosts.
  */
 
 import { createContext, useContext, useId, useState, type CSSProperties, type ReactNode } from 'react';
-import type { AnalysisEngine, EscalationLevel, GitCredential, PolicyRule, PolicySpec, RemoteTemplate, ReportLevel, SessionEscalationLevel } from '../types';
+import type { AnalysisEngine, ExfiltrationGuard, GitCredential, PolicyRule, PolicySpec, RemoteTemplate } from '../types';
 import { Button, DefaultSelect, Field, colors, s } from '../ui';
 import { changedUnder, useConfig } from '../configStore';
-import { asList, asRecord, egressWith, fileAgentList, getPath, parseList } from '../configData';
+import { asList, asRecord, egressWith, fileAgentList, getPath, parseList, type Data } from '../configData';
+import { withChoices } from '../bars';
 import { RemoteCleanup } from './RemoteCleanup';
 import { RemoteSetup } from './RemoteSetup';
 import { InlinePolicyInput } from './PolicyJsonModal';
-import { EscalationSlider } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
 import { TemplatesEditor } from './TemplatesEditor';
@@ -44,9 +47,9 @@ export type SectionId = 'aws' | 'policies' | 'requests' | 'agents' | 'network' |
 /** Each section: its title, the guide page that explains it, the keys it edits (for its unsaved mark) and its page. */
 export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: string[][]; page: string }> = {
   aws: { title: 'AWS access', doc: 'cli#working-with-several-accounts', page: '#/settings/aws',
-    paths: [['profiles'], ['role_name'], ['default_profile'], ['region'], ['roles'], ['no_role'], ['direct']] },
+    paths: [['profiles'], ['role_name'], ['default_profile'], ['region'], ['roles'], ['no_role']] },
   policies: { title: 'Session policies', doc: 'session-policies', page: '#/permissions/configure',
-    paths: [['policies'], ['exfiltration_guard'], ['escalation_guard']] },
+    paths: [['policies'], ['escalation_guard']] },
   requests: { title: 'Permission requests', doc: 'permission-requests', page: '#/permissions/configure',
     paths: [['ask_access'], ['editor'], ['policy_validation']] },
   agents: { title: 'Agent, editor and container', doc: 'agents-and-editors', page: '#/sessions/configure',
@@ -61,7 +64,7 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
   remote: { title: 'Account and instances', doc: 'remote', page: '#/remote/configure', paths: [['remote']] },
   templates: { title: 'Templates', doc: 'remote', page: '#/remote/templates', paths: [['remote', 'templates'], ['remote', 'template']] },
   channel: { title: 'Mobile', doc: 'telegram', page: '#/mobile/configure', paths: [['channel']] },
-  resume: { title: 'Usage limits', doc: 'usage-limits', page: '#/schedule/configure',
+  resume: { title: 'Usage limits', doc: 'usage-limits', page: '#/sessions/configure',
     paths: [['resume']] },
   advanced: { title: 'Advanced', doc: 'configuration#9-advanced', page: '#/settings/advanced',
     paths: [['orgs_dir'], ['assistant'], ['update_check'], ['debug_renewal_seconds']] },
@@ -69,18 +72,18 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
 
 // What each key is, in plain English, before the key itself (which stays the field's label).
 export const KEY_TITLES: Record<string, string> = {
-  profiles: 'AWS profiles', role_name: 'Role assumed', default_profile: 'Default profile', region: 'Region',
-  roles: 'Role per profile', no_role: 'Profiles that assume their own role',
-  direct: 'Profiles on their own credentials',
-  'policies.default': 'Default session policy', 'policies.rules': 'Policy rules', exfiltration_guard: 'Exfiltration guard',
+  role_name: 'Role assumed', default_profile: 'Default profile', region: 'Region',
+  roles: 'Role per profile', no_role: 'Profiles without the Cactus role',
+  'policies.default': 'Default session policy', 'policies.rules': 'Policy rules',
   escalation_guard: 'Escalation guard',
   ask_access: 'Permission requests', editor: 'Editor for requests',
   'policy_validation.validate': 'Validate requests', 'policy_validation.auto_fix': 'Fix requests automatically',
   'policy_validation.check_access_not_granted': 'Check access not granted', 'policy_validation.critical_actions': 'Critical actions',
-  agent: 'Coding agents', ide: 'Editor', attach: 'Attach with', 'auth.mode': "Agent's sign-in", 'auth.agent_profile': 'Bedrock profile',
+  agent: 'Coding agents', ide: 'Editor', attach: 'Attach with', 'auth.mode': 'Sign-in', 'auth.agent_profile': 'Bedrock profile',
   'auth.region': 'Bedrock region', 'auth.model': 'Model', extensions: 'Extensions', tools: 'Tools in the image',
   agent_cli: 'Agent CLI in the terminal', lock_installs: 'Lock installs',
   'egress.mode': 'Network', 'egress.packages': 'Package registries', 'egress.analysis': 'Confine the analysis sandbox',
+  'egress.exfiltration_guard': 'Exfiltration guard',
   'egress.allow': 'Allowed hosts', 'egress.deny': 'Denied hosts', 'egress.upstream': 'Upstream proxy',
   'git.identity': 'Identity', 'git.identity.name': 'Name', 'git.identity.email': 'Email', 'git.credentials': 'HTTPS tokens',
   'git.clone': 'Clone mode', 'git.push_branches': 'Branches it may push back', 'git.host_config': 'Config carried over',
@@ -120,16 +123,6 @@ export const ENGINE_LABELS: Record<AnalysisEngine, string> = {
 const AI_TITLES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', kiro: "Kiro's own AI", cursor: "Cursor's own AI" };
 const BUILTIN_DENY_TITLE = 'Built in, allowlist mode only: endpoints anyone can create under amazonaws.com. The AWS APIs stay reachable.';
 
-/** The file's `escalation_guard` as a session level: a string, or the older {level, inline} mapping. */
-function sessionLevel(value: unknown): SessionEscalationLevel | null {
-  const isLevel = (v: unknown): v is SessionEscalationLevel => v === 'off' || v === 'low' || v === 'medium' || v === 'high';
-  if (typeof value === 'string') return isLevel(value) ? value : null;
-  const rec = asRecord(value);
-  if (!('level' in rec) && !('inline' in rec)) return null;
-  if (rec.inline === false) return 'off';
-  return isLevel(rec.level) ? rec.level : null;
-}
-
 function spec(value: unknown): PolicySpec {
   const r = asRecord(value);
   return { managed: asList(r.managed), inline: typeof r.inline === 'string' ? r.inline : null };
@@ -157,44 +150,43 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
     const rec = asRecord(r);
     return { match: asList(rec.match), ...spec(rec) };
   });
-  const auth = asRecord(data.auth);
-  const bedrockMode = (typeof data.auth === 'string' ? data.auth : auth.mode ?? config.auth.mode) === 'bedrock';
-  // The agents and the editor the form's values give (the file's, else what applies), for the lists that follow them.
-  const fileAgents = fileAgentList(data.agent);
-  const ide = typeof data.ide === 'string' && data.ide ? data.ide : config.ide;
+  // What the fields that follow a choice read: the draft with the bars' choices laid over it.
+  const view: Data = withChoices(config, data, store.choices);
+  const auth = asRecord(view.auth);
+  const bedrockMode = (typeof view.auth === 'string' ? view.auth : auth.mode ?? config.auth.mode) === 'bedrock';
+  // The agents and the editor the bars and the form give (the file's, else what applies), for the lists that follow them.
+  const fileAgents = fileAgentList(view.agent);
+  const ide = typeof view.ide === 'string' && view.ide ? view.ide : config.ide;
   // `agent: none` (or []): the editor's own AI only. Not set: none with Cursor and Kiro, else Claude Code.
-  const fileNone = (Array.isArray(data.agent) && data.agent.length === 0) || fileAgents.join(',') === 'none';
+  const fileNone = (Array.isArray(view.agent) && view.agent.length === 0) || fileAgents.join(',') === 'none';
   const ownAi = editorHasOwnAi(d, ide);
   const defaultAgentList = ownAi ? [] : ['claude-code'];
   const agents = fileNone ? [] : fileAgents.length ? fileAgents : defaultAgentList;
   // A remote session with no agent runs Cursor's or Kiro's own CLI (remote_agent in src/remote.py).
   const nativeCli = agents.length === 0 && (ide === 'cursor' || ide === 'kiro');
-  // Unless the file names one, the analyses run on Nova when it names Nova's profile, else on the
-  // agents' own CLI, which signs in as they do (also on Bedrock): the sign-in does not choose.
-  const analysisEngine = String(getPath(data, ['analysis', 'engine'])
-    ?? (getPath(data, ['analysis', 'profile']) ? 'bedrock'
+  // Unless the file (or the Analysis bar) names one, the analyses run on Nova when it names Nova's profile,
+  // else on the agents' own CLI, which signs in as they do (also on Bedrock): the sign-in does not choose.
+  const analysisEngine = String(getPath(view, ['analysis', 'engine'])
+    ?? (getPath(view, ['analysis', 'profile']) ? 'bedrock'
       : agents.includes('claude-code') || !agents.includes('codex') ? 'claude' : 'codex'));
   // Model and effort for the agents the file gives and the editor's own AI, each once (the bar chooses them).
   const modelAgents = d.model_agents.filter((a) => agents.includes(a) || (a === ide && ownAi));
   const egressBuiltin = builtinEgressHosts(d, agents, ide, bedrockMode,
-    (getPath(data, ['egress', 'packages']) ?? config.egress.packages) !== false);
+    (getPath(view, ['egress', 'packages']) ?? config.egress.packages) !== false);
   // A built-in host taken back is still a `deny` entry, shown once: struck in egress.allow, where ↺ gives it back.
   const shownInDeny = (h: string) => !egressBuiltin.includes(h);
   const egressDeny = asList(getPath(data, ['egress', 'deny']));
   const egressUndeny = asList(getPath(data, ['egress', 'undeny']));
   const setEgress = (key: string, value: unknown) => set(['egress'], egressWith(data, key, value));
-  const egressMode = String(getPath(data, ['egress', 'mode']) ?? (typeof data.egress === 'string' ? data.egress : config.egress.mode));
+  const egressMode = String(getPath(view, ['egress', 'mode']) ?? (typeof view.egress === 'string' ? view.egress : config.egress.mode));
+  // Unset: the main config's for an organization, else account with the allowlist and off without.
+  const exfiltrationDefault: ExfiltrationGuard = (org ? config.egress.exfiltration_guard : null)
+    ?? (egressMode === 'allowlist' ? 'account' : 'off');
+  const exfiltration = (getPath(data, ['egress', 'exfiltration_guard']) as ExfiltrationGuard | undefined) ?? exfiltrationDefault;
   const athenaOn = (getPath(data, ['logging_account', 'athena', 'enabled']) ?? la.athena.enabled) === true;
   // The AWS budget is estimated by live monitoring only.
-  const monitorOn = Number(getPath(data, ['analysis', 'monitor_minutes']) ?? config.analysis.monitor_minutes) > 0;
-  const aws = (getPath(data, ['budget', 'aws_usd']) ?? config.budget.aws_usd) != null;
-  // What an unset analysis.engine means here: the main config's choice for an
-  // organization's file, else Nova when Nova's profile is set, else the session's agent (on Bedrock with auth bedrock).
-  const fileEngine = getPath(data, ['analysis', 'engine']) as AnalysisEngine | undefined;
-  const inherited = org && !fileEngine ? config.analysis.engine_preference as AnalysisEngine | null : null;
-  const engineDefault = inherited ? `${ENGINE_LABELS[inherited]}, from the main config`
-    : getPath(data, ['analysis', 'profile']) ? 'Amazon Nova, as analysis.profile is set'
-      : bedrockMode ? "The session's agent, on Amazon Bedrock" : "The session's agent";
+  const monitorOn = Number(getPath(view, ['analysis', 'monitor_minutes']) ?? config.analysis.monitor_minutes) > 0;
+  const aws = (getPath(view, ['budget', 'aws_usd']) ?? config.budget.aws_usd) != null;
   const setPolicies = (patch: Record<string, unknown>) => set(['policies'], { ...policies, ...patch });
   const setRules = (next: PolicyRule[]) =>
     setPolicies({ rules: next.map((r) => ({ match: r.match, managed: r.managed, ...(r.inline ? { inline: r.inline } : {}) })) });
@@ -224,57 +216,42 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
       />
     );
   };
-  const exfiltrationOn = Boolean(getPath(data, ['exfiltration_guard']) ?? config.exfiltration_guard);
   const bool = (path: string[], effective: boolean) => (id: string) => (
     <BoolSelect id={id} value={getPath(data, path) as boolean | undefined} effective={effective} onChange={(v) => set(path, v)} />
   );
+  // The Remote and Mobile bars show once remote.profile and channel.type are saved: until then their fields are here.
+  const remoteBar = !!config.remote.profile;
+  const mobileBar = !!config.channel.type;
+  // git.identity's name and email: typed in, they make it a {name, email} mapping; both emptied, it is unset (host).
+  const identity = asRecord(getPath(data, ['git', 'identity']));
+  const identityField = (key: 'name' | 'email', placeholder: string | null | undefined, mono = false) => (id: string) => (
+    <input id={id} style={{ ...s.input, ...(mono ? s.mono : {}) }} value={String(identity[key] ?? '')} placeholder={placeholder || ''}
+      onChange={(e) => {
+        const next = { name: String(identity.name ?? ''), email: String(identity.email ?? ''), [key]: e.target.value };
+        set(['git', 'identity'], next.name || next.email ? next : undefined);
+      }} />
+  );
+  const EXFILTRATION_LABELS: Record<ExfiltrationGuard, string> = { off: 'Off', org: 'Organization', account: 'Account' };
 
   return (
     <Shown.Provider value={new Set(sections)}>
       <Section id="aws">
         <div style={GRID}>
-          <KeyField label="profiles" hint="Names or globs, one per line. An empty list: no AWS.">
-            {(id) => <textarea id={id} style={{ ...s.input, ...s.mono, minHeight: 80 }} value={asList(data.profiles).join('\n')} placeholder={config.profiles.join('\n')} onChange={(e) => set(['profiles'], parseList(e.target.value))} />}
+          <KeyField label="default_profile" hint="Also the container's [default].">
+            {text(['default_profile'], config.default_profile || 'none')}
           </KeyField>
           <KeyField label="role_name" hint="Assumed in every account.">{text(['role_name'], config.role_name)}</KeyField>
         </div>
         <More>
           <div style={GRID}>
-            <KeyField label="default_profile" hint="Also the container's [default].">
-              {text(['default_profile'], config.default_profile || 'none')}
-            </KeyField>
             <KeyField label="region" hint="Empty: each profile's.">{text(['region'], config.region || 'from profile')}</KeyField>
           </div>
           <KeyField label="roles" hint="Profile glob → role name; first match wins.">
             <KeyValueEditor value={asRecord(data.roles) as Record<string, string>} keyLabel="Profile glob" keyPlaceholder="net-*"
               valueLabel="Role name" valuePlaceholder="CactusNetworkAdmin" onChange={(v) => set(['roles'], v)} />
           </KeyField>
-          <KeyField label="no_role" hint="Not recommended: no ceiling but that role's own policy.">
-            {(id) => (
-              <>
-                <label style={{ ...s.checkbox, marginBottom: 8 }}>
-                  <input type="checkbox" checked={data.no_role === true} onChange={(e) => set(['no_role'], e.target.checked ? true : undefined)} />
-                  Every profile
-                </label>
-                {data.no_role !== true && (
-                  <NoRoleEditor id={id} value={data.no_role} onChange={(v) => set(['no_role'], v.length ? v : undefined)} />
-                )}
-              </>
-            )}
-          </KeyField>
-          <KeyField label="direct" hint="Discouraged: no session policy, requests or revocation.">
-            {(id) => (
-              <>
-                <label style={{ ...s.checkbox, marginBottom: 8 }}>
-                  <input type="checkbox" checked={data.direct === true} onChange={(e) => set(['direct'], e.target.checked ? true : undefined)} />
-                  Every profile
-                </label>
-                {data.direct !== true && (
-                  <ListEditor id={id} fixed={[]} value={asList(data.direct)} onChange={(v) => set(['direct'], v.length ? v : undefined)}
-                    placeholder="legacy-*" emptyLabel="none" pattern={PROFILE_GLOB} hint="a profile name or glob" />
-                )}
-              </>
-            )}
+          <KeyField label="no_role">
+            {(id) => <NoRoleEditor id={id} value={data.no_role} onChange={(v) => set(['no_role'], v)} />}
           </KeyField>
         </More>
       </Section>
@@ -303,45 +280,21 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
           ))}
           <Button small onClick={() => setRules([...rules, { match: [], managed: [], inline: null }])}>+ Add rule</Button>
         </KeyField>
-        <KeyField label="exfiltration_guard"
-          hint={exfiltrationOn ? `${d.exfiltration_cost} of ${d.inline_policy_max_chars} inline characters` : undefined}>
-          {bool(['exfiltration_guard'], config.exfiltration_guard)}
-        </KeyField>
-        <KeyField label="escalation_guard" hint="A session can pick another level.">
-          <EscalationSlider
-            value={sessionLevel(data.escalation_guard)}
-            onChange={(v: EscalationLevel | null) => set(['escalation_guard'], v ?? '')}
-            levels={d.escalation_levels}
-            defaultLevel={config.escalation_guard.level}
-            costs={d.escalation_costs}
-            extraChars={exfiltrationOn ? d.exfiltration_cost : undefined}
-            maxChars={d.inline_policy_max_chars}
-          />
-        </KeyField>
       </Section>
 
       <Section id="requests">
         <div style={GRID}>
-          <KeyField label="ask_access" hint="cactus-perm in the container.">
-            {bool(['ask_access'], config.ask_access)}
-          </KeyField>
           <KeyField label="editor" hint="For a request edited in the terminal.">
             {text(['editor'], config.editor || '$VISUAL / $EDITOR / nano / vi')}
           </KeyField>
         </div>
         <Sub title="IAM Access Analyzer checks">
-          {!config.analysis.auto_minutes && (
+          {!Number(getPath(view, ['analysis', 'auto_minutes']) ?? config.analysis.auto_minutes) && (
             <div style={{ ...s.hint, marginTop: 0, marginBottom: 8 }}>
-              Off while the scan after a session is off (<a href="#/reports/configure">Reports</a>).
+              Off while the scan after a session is off (<a href="#/reports">Analysis</a>).
             </div>
           )}
           <div style={GRID}>
-            <KeyField label="policy_validation.validate" hint="Free.">
-              {bool(['policy_validation', 'validate'], config.policy_validation.validate)}
-            </KeyField>
-            <KeyField label="policy_validation.auto_fix">
-              {bool(['policy_validation', 'auto_fix'], config.policy_validation.auto_fix)}
-            </KeyField>
             <KeyField label="policy_validation.check_access_not_granted" hint="Billed per call.">
               {bool(['policy_validation', 'check_access_not_granted'], config.policy_validation.check_access_not_granted)}
             </KeyField>
@@ -424,28 +377,18 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
 
       <Section id="network">
         <div style={GRID}>
-          <KeyField label="egress.mode" hint="allowlist: HTTPS to the hosts below only.">
+          <KeyField label="egress.exfiltration_guard"
+            hint={exfiltration !== 'off' ? `${d.exfiltration_costs[exfiltration]} of ${d.inline_policy_max_chars} inline characters` : undefined}>
             {(id) => (
-              <select id={id} style={s.input} value={egressMode} onChange={(e) => setEgress('mode', e.target.value)}>
-                {d.egress_modes.map((m: string) => <option key={m} value={m}>{m}</option>)}
-              </select>
+              <DefaultSelect id={id} value={String(getPath(data, ['egress', 'exfiltration_guard']) ?? '')}
+                onChange={(v) => setEgress('exfiltration_guard', v || undefined)} configValue={exfiltrationDefault} defaultTag="default"
+                options={d.exfiltration_levels.map((l) => ({ value: l, label: EXFILTRATION_LABELS[l] }))} />
             )}
-          </KeyField>
-          <KeyField label="egress.packages" hint="PyPI, npm, Terraform registry.">
-            {bool(['egress', 'packages'], config.egress.packages)}
           </KeyField>
           <KeyField label="egress.analysis" hint="Always on with auth: bedrock.">
             {bool(['egress', 'analysis'], config.egress.analysis)}
           </KeyField>
         </div>
-        {egressMode === 'allowlist' && (
-          <div style={{ ...s.hint, marginTop: 0, marginBottom: 10 }}>
-            Copies inside AWS bypass the allowlist:{' '}
-            <a href="#/permissions/configure" style={{ color: colors.primary, fontWeight: 600 }}>
-              Exfiltration guard {exfiltrationOn ? 'on' : 'off'}
-            </a>
-          </div>
-        )}
         <More title={egressMode === 'allowlist' ? 'Allowlist hosts' : 'Allowlist hosts (for sessions started with allowlist)'} open={egressMode === 'allowlist'}>
           <KeyField label="egress.allow" hint="example.com or *.example.com">
             {(id) => <ListEditor id={id} fixed={egressBuiltin} fixedTitle="Built in, for the agents and the editor"
@@ -472,30 +415,14 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
 
       <Section id="git">
         <div style={GRID}>
-          <KeyField label="git.identity" hint="host: your git config's user.name and user.email.">
-            {(id) => (
-              <select id={id} style={s.input} value={gitIdentity(data.git, config.git.identity)}
-                onChange={(e) => set(['git', 'identity'], e.target.value === 'set'
-                  ? { name: config.git.name || '', email: config.git.email || '' } : e.target.value)}>
-                <option value="host">host</option>
-                <option value="none">none</option>
-                <option value="set">set</option>
-              </select>
-            )}
-          </KeyField>
-          {gitIdentity(data.git, config.git.identity) === 'set' && <>
-            <KeyField label="git.identity.name">{text(['git', 'identity', 'name'], config.git.name || '')}</KeyField>
-            <KeyField label="git.identity.email">{text(['git', 'identity', 'email'], config.git.email || '', { mono: true })}</KeyField>
-          </>}
+          <KeyField label="git.identity.name">{identityField('name', config.git.name)}</KeyField>
+          <KeyField label="git.identity.email">{identityField('email', config.git.email, true)}</KeyField>
         </div>
         <KeyField label="git.credentials" hint="Readable in the container: use fine-grained tokens.">
           <GitCredentialsEditor value={(getPath(data, ['git', 'credentials']) as GitCredential[] | undefined) ?? []}
             onChange={(v) => set(['git', 'credentials'], v)} />
         </KeyField>
         <div style={GRID}>
-          <KeyField label="git.clone" hint="The container gets a copy, never the workspace.">
-            {bool(['git', 'clone'], !!config.git.clone)}
-          </KeyField>
           <KeyField label="git.push_branches" hint="Globs; never the branch checked out.">
             {(id) => <ListEditor id={id} fixed={[]} value={asList(getPath(data, ['git', 'push_branches']))}
               onChange={(v) => set(['git', 'push_branches'], v.length ? v : undefined)}
@@ -543,64 +470,26 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
       </Section>
 
       <Section id="monitoring">
-        <div style={{ ...s.hint, marginTop: 0, marginBottom: 8 }}>Live monitoring sends the session's activity to a model.</div>
+        {aws && !monitorOn && <div style={{ ...s.hint, marginTop: 0, marginBottom: 8, color: colors.warning }}>Live monitoring is off: the AWS budget is not checked.</div>}
+        {aws && <div style={{ ...s.hint, marginTop: 0, marginBottom: 8, color: colors.warning }}>AWS budget: {AWS_ESTIMATE_WARNING}</div>}
         <div style={GRID}>
-          <KeyField label="analysis.monitor_minutes" hint="5-240; 0: off.">
-            {text(['analysis', 'monitor_minutes'], config.analysis.monitor_minutes || '0 (off)', { type: 'number' })}
-          </KeyField>
-          <KeyField label="analysis.notify">
-            {bool(['analysis', 'notify'], config.analysis.notify)}
+          <KeyField label="budget.pricing_profile" hint="Allowed pricing:GetProducts.">
+            {text(['budget', 'pricing_profile'], config.budget.pricing_profile || "the session's profiles", { mono: true })}
           </KeyField>
         </div>
-        <Sub title="Budget, per session">
-          {aws && !monitorOn && <div style={{ ...s.hint, marginTop: 0, marginBottom: 8, color: colors.warning }}>Live monitoring is off: the AWS budget is not checked.</div>}
-          {aws && <div style={{ ...s.hint, marginTop: 0, marginBottom: 8, color: colors.warning }}>AWS budget: {AWS_ESTIMATE_WARNING}</div>}
-          <div style={GRID}>
-            <KeyField label="budget.agent_tokens" hint="Empty: none.">
-              {text(['budget', 'agent_tokens'], config.budget.agent_tokens ?? 'none', { type: 'number' })}
-            </KeyField>
-            <KeyField label="budget.aws_usd" hint="Estimated by live monitoring. Empty: none.">
-              {text(['budget', 'aws_usd'], config.budget.aws_usd ?? 'none', { type: 'number' })}
-            </KeyField>
-            <KeyField label="budget.pricing_profile" hint="Allowed pricing:GetProducts.">
-              {text(['budget', 'pricing_profile'], config.budget.pricing_profile || "the session's profiles", { mono: true })}
-            </KeyField>
-            <KeyField label="budget.enforce" hint="On: stop the session, revoke its AWS credentials.">
-              {bool(['budget', 'enforce'], config.budget.enforce)}
-            </KeyField>
-          </div>
-        </Sub>
       </Section>
 
       <Section id="analysis">
-        <div style={{ ...s.hint, marginTop: 0, marginBottom: 8 }}>The scan sends the session's chat and AWS activity to a model.</div>
-        <div style={GRID}>
-          <KeyField label="analysis.auto_minutes" hint="0: off. Also turns on the checks on requests.">
-            {text(['analysis', 'auto_minutes'], config.analysis.auto_minutes || '0 (off)', { type: 'number' })}
-          </KeyField>
-          <KeyField label="analysis.level" hint="low also reads read events.">
-            {(id) => (
-              <select id={id} style={s.input} value={String(getPath(data, ['analysis', 'level']) ?? config.analysis.level)} onChange={(e) => set(['analysis', 'level'], e.target.value)}>
-                {d.analysis_levels.map((l: ReportLevel) => <option key={l} value={l}>{l}</option>)}
-              </select>
-            )}
-          </KeyField>
-          <KeyField label="analysis.engine" hint="Also for live monitoring.">
-            {(id) => (
-              <DefaultSelect id={id} value={String(getPath(data, ['analysis', 'engine']) ?? '')} onChange={(v) => set(['analysis', 'engine'], v || undefined)}
-                configValue={null} configLabel={engineDefault} defaultTag="default"
-                options={d.analysis_engines.map((m: AnalysisEngine) => ({ value: m, label: ENGINE_LABELS[m] }))} />
-            )}
-          </KeyField>
-          {analysisEngine === 'bedrock' && <>
+        {analysisEngine === 'bedrock' && (
+          <div style={GRID}>
             <KeyField label="analysis.profile" hint="With bedrock:InvokeModel.">
               {text(['analysis', 'profile'], config.analysis.profile || 'required', { mono: true })}
             </KeyField>
             <KeyField label="analysis.region">
               {text(['analysis', 'region'], config.analysis.region || 'from profile')}
             </KeyField>
-          </>}
-        </div>
+          </div>
+        )}
         <Sub title="CloudTrail events">
           <div style={GRID}>
             <KeyField label="Source">
@@ -669,7 +558,7 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
             </KeyField>
           )}
         </div>
-        <Sub title="Each session">
+        {!remoteBar && <Sub title="Each session">
           <div style={GRID}>
             <KeyField label="remote.idle_minutes" hint="After the agent's last turn.">
               {text(['remote', 'idle_minutes'], config.remote.idle_minutes, { type: 'number' })}
@@ -686,18 +575,20 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
               )}
             </KeyField>
           </div>
-        </Sub>
+        </Sub>}
         <More>
           <div style={GRID}>
             <KeyField label="remote.region" hint="Empty: the profile's.">
               {text(['remote', 'region'], config.remote.region || "the profile's", { mono: true })}
             </KeyField>
-            <KeyField label="remote.instance_type">
-              {text(['remote', 'instance_type'], config.remote.instance_type, { mono: true })}
-            </KeyField>
-            <KeyField label="remote.spot" hint="Cheaper; an interruption stops the instance.">
-              {bool(['remote', 'spot'], config.remote.spot)}
-            </KeyField>
+            {!remoteBar && <>
+              <KeyField label="remote.instance_type">
+                {text(['remote', 'instance_type'], config.remote.instance_type, { mono: true })}
+              </KeyField>
+              <KeyField label="remote.spot" hint="Cheaper; an interruption stops the instance.">
+                {bool(['remote', 'spot'], config.remote.spot)}
+              </KeyField>
+            </>}
             <KeyField label="remote.security_group" hint="Empty: made at the first start.">
               {text(['remote', 'security_group'], config.remote.security_group || 'made by cactus', { mono: true })}
             </KeyField>
@@ -736,21 +627,23 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
                 configLabel="none" defaultTag="default" options={d.channel_types} />
             )}
           </KeyField>
-          <KeyField label="channel.notify" hint="Local sessions' notifications too.">
-            {bool(['channel', 'notify'], config.channel.notify)}
-          </KeyField>
-          <KeyField label="channel.commands" hint="Read while cactus-ui runs.">
-            {bool(['channel', 'commands'], config.channel.commands ?? false)}
-          </KeyField>
           <KeyField label="channel.totp" hint="For high-risk requests.">
             {bool(['channel', 'totp'], config.channel.totp ?? !!config.channel.authenticator)}
           </KeyField>
-          <KeyField label="channel.agent_replies" hint="Off: only that the turn ended.">
-            {bool(['channel', 'agent_replies'], config.channel.agent_replies)}
-          </KeyField>
-          <KeyField label="channel.voice">
-            {bool(['channel', 'voice'], config.channel.voice)}
-          </KeyField>
+          {!mobileBar && <>
+            <KeyField label="channel.notify" hint="Local sessions' notifications too.">
+              {bool(['channel', 'notify'], config.channel.notify)}
+            </KeyField>
+            <KeyField label="channel.commands" hint="Read while cactus-ui runs.">
+              {bool(['channel', 'commands'], config.channel.commands ?? false)}
+            </KeyField>
+            <KeyField label="channel.agent_replies" hint="Off: only that the turn ended.">
+              {bool(['channel', 'agent_replies'], config.channel.agent_replies)}
+            </KeyField>
+            <KeyField label="channel.voice">
+              {bool(['channel', 'voice'], config.channel.voice)}
+            </KeyField>
+          </>}
         </div>
       </Section>
 
@@ -921,62 +814,85 @@ function SpecEditor({ value, placeholderManaged, onChange }: { value: PolicySpec
   );
 }
 
-type NoRoleEntry = string | { profile: string; role?: string; source?: string };
+/** A `no_role` row: a profile glob on its own role (with the role and its source profile, optional) or on its own credentials. */
+interface NoRoleRow { profile: string; direct: boolean; role: string; source: string }
 
-/** The file's `no_role` list as entries: a glob, or {profile, role, source}. */
-function noRoleEntries(value: unknown): NoRoleEntry[] {
-  const list = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
-  return list.flatMap((v): NoRoleEntry[] => {
-    if (typeof v === 'string') return [v];
+/** The file's `no_role` list as rows: a glob, {profile, role?, source?} or {profile, direct: true}. */
+function noRoleRows(value: unknown): NoRoleRow[] {
+  const list = Array.isArray(value) ? value : typeof value === 'string' && value !== 'direct' ? [value] : [];
+  return list.flatMap((v): NoRoleRow[] => {
+    if (typeof v === 'string') return [{ profile: v, direct: false, role: '', source: '' }];
     const rec = asRecord(v);
-    return typeof rec.profile === 'string'
-      ? [{ profile: rec.profile, ...(typeof rec.role === 'string' ? { role: rec.role } : {}), ...(typeof rec.source === 'string' ? { source: rec.source } : {}) }]
-      : [];
+    if (typeof rec.profile !== 'string') return [];
+    return [{ profile: rec.profile, direct: rec.direct === true, role: typeof rec.role === 'string' ? rec.role : '',
+      source: typeof rec.source === 'string' ? rec.source : '' }];
   });
 }
 
-/** An entry as the file writes it: the glob alone when no role or source is set. */
-function noRoleEntry(profile: string, role: string, source: string): NoRoleEntry {
-  return role || source ? { profile, ...(role ? { role } : {}), ...(source ? { source } : {}) } : profile;
+/** A row as the file writes it: the glob alone when it says nothing else. */
+function noRoleEntry(r: NoRoleRow): unknown {
+  if (r.direct) return { profile: r.profile, direct: true };
+  return r.role || r.source ? { profile: r.profile, ...(r.role ? { role: r.role } : {}), ...(r.source ? { source: r.source } : {}) } : r.profile;
 }
 
-/** `no_role` as rows: the profile glob, and optionally the role and the profile that assumes it. */
-function NoRoleEditor({ id, value, onChange }: { id: string; value: unknown; onChange: (v: NoRoleEntry[]) => void }) {
-  const entries = noRoleEntries(value);
-  const parts = (e: NoRoleEntry) => (typeof e === 'string' ? { profile: e, role: '', source: '' } : { role: '', source: '', ...e });
-  const [draft, setDraft] = useState({ profile: '', role: '', source: '' });
+const NO_ROLE_EVERY = [{ value: 'cactus', label: 'Cactus role' }, { value: 'own', label: 'Own role' }, { value: 'direct', label: 'Own credentials' }];
+
+/**
+ * `no_role`: every profile (the Cactus role, each one's own role, or each
+ * one's own credentials), or the profiles that differ, one row each.
+ */
+function NoRoleEditor({ id, value, onChange }: { id: string; value: unknown; onChange: (v: unknown) => void }) {
+  const every = value === true ? 'own' : value === 'direct' ? 'direct' : '';
+  const rows = noRoleRows(value);
+  const empty: NoRoleRow = { profile: '', direct: false, role: '', source: '' };
+  const [draft, setDraft] = useState(empty);
+  const write = (next: NoRoleRow[]) => onChange(next.length ? next.map(noRoleEntry) : undefined);
+  const change = (i: number, patch: Partial<NoRoleRow>) => write(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const commit = () => {
     if (!draft.profile.trim()) return;
-    onChange([...entries, noRoleEntry(draft.profile.trim(), draft.role.trim(), draft.source.trim())]);
-    setDraft({ profile: '', role: '', source: '' });
+    write([...rows, { ...draft, profile: draft.profile.trim(), role: draft.role.trim(), source: draft.source.trim() }]);
+    setDraft(empty);
   };
-  const change = (i: number, key: 'role' | 'source', v: string) => {
-    const p = parts(entries[i]);
-    const next = { ...p, [key]: v.trim() };
-    onChange(entries.map((e, j) => (j === i ? noRoleEntry(next.profile, next.role, next.source) : e)));
-  };
+  const mode = (r: NoRoleRow, label: string, set: (direct: boolean) => void) => (
+    <select style={{ ...s.input, width: 'auto', flex: '0 0 auto' }} value={r.direct ? 'direct' : 'own'} aria-label={label}
+      onChange={(e) => set(e.target.value === 'direct')}>
+      <option value="own">Own role</option>
+      <option value="direct">Own credentials</option>
+    </select>
+  );
+  const roleInputs = (r: NoRoleRow, label: string, set: (patch: Partial<NoRoleRow>) => void, onEnter?: () => void) => (r.direct ? null : <>
+    <input style={s.input} value={r.role} placeholder="role" aria-label={`Role${label}`} onChange={(e) => set({ role: e.target.value })} />
+    <input style={{ ...s.input, ...s.mono }} value={r.source} placeholder="source profile" aria-label={`Source profile${label}`}
+      onChange={(e) => set({ source: e.target.value })}
+      onKeyDown={onEnter ? (e) => { if (e.key === 'Enter') { e.preventDefault(); onEnter(); } } : undefined} />
+  </>);
+  const anyDirect = every === 'direct' || rows.some((r) => r.direct);
   return (
     <div>
-      {entries.map((e, i) => {
-        const p = parts(e);
-        return (
-          <div key={`${p.profile}-${i}`} style={{ ...s.row, marginBottom: 6 }}>
-            <input style={{ ...s.input, ...s.mono }} value={p.profile} readOnly aria-label="Profile glob" />
-            <input style={s.input} value={p.role} placeholder="the profile's role_arn" aria-label={`Role for ${p.profile}`} onChange={(ev) => change(i, 'role', ev.target.value)} />
-            <input style={{ ...s.input, ...s.mono }} value={p.source} placeholder="its source_profile" aria-label={`Source profile for ${p.profile}`} onChange={(ev) => change(i, 'source', ev.target.value)} />
-            <Button small kind="danger" aria-label={`Remove ${p.profile}`} onClick={() => onChange(entries.filter((_, j) => j !== i))}>✕</Button>
-          </div>
-        );
-      })}
-      <div style={s.row}>
-        <input id={id} style={{ ...s.input, ...s.mono }} value={draft.profile} placeholder="acme-*" aria-label="New profile glob"
-          onChange={(e) => setDraft({ ...draft, profile: e.target.value })} />
-        <input style={s.input} value={draft.role} placeholder="role (optional)" aria-label="New role"
-          onChange={(e) => setDraft({ ...draft, role: e.target.value })} />
-        <input style={{ ...s.input, ...s.mono }} value={draft.source} placeholder="source profile (optional)" aria-label="New source profile"
-          onChange={(e) => setDraft({ ...draft, source: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
-        <Button small onClick={commit} disabled={!draft.profile.trim()}>Add</Button>
+      <div style={{ ...s.row, marginBottom: 8 }}>
+        <label htmlFor={id} style={{ fontSize: 13, whiteSpace: 'nowrap' }}>Every profile</label>
+        <DefaultSelect id={id} style={{ ...s.input, maxWidth: 220 }} value={every} configValue="cactus" defaultTag="default" options={NO_ROLE_EVERY}
+          onChange={(v) => onChange(v === 'own' ? true : v === 'direct' ? 'direct' : rows.length ? rows.map(noRoleEntry) : undefined)} />
       </div>
+      {every === '' && <>
+        {rows.map((r, i) => (
+          <div key={`${r.profile}-${i}`} style={{ ...s.row, marginBottom: 6 }}>
+            <input style={{ ...s.input, ...s.mono }} value={r.profile} readOnly aria-label="Profile glob" />
+            {mode(r, `Mode for ${r.profile}`, (direct) => change(i, { direct }))}
+            {roleInputs(r, ` for ${r.profile}`, (patch) => change(i, patch))}
+            <Button small kind="danger" aria-label={`Remove ${r.profile}`} onClick={() => write(rows.filter((_, j) => j !== i))}>✕</Button>
+          </div>
+        ))}
+        <div style={s.row}>
+          <input style={{ ...s.input, ...s.mono }} value={draft.profile} placeholder="acme-*" aria-label="New profile glob"
+            onChange={(e) => setDraft({ ...draft, profile: e.target.value })}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
+          {mode(draft, 'New mode', (direct) => setDraft({ ...draft, direct }))}
+          {roleInputs(draft, ' (new)', (patch) => setDraft({ ...draft, ...patch }), commit)}
+          <Button small onClick={commit} disabled={!PROFILE_GLOB.test(draft.profile.trim())}>Add</Button>
+        </div>
+      </>}
+      {anyDirect && <div style={{ ...s.hint, color: colors.warning }}>Own credentials: no session policy, no requests, no revocation.</div>}
     </div>
   );
 }

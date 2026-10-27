@@ -269,6 +269,7 @@ export function DocsPage({ source = apiSource, wide = false, toolbar }: { source
         </div>
         {toolbar}
         </div>
+        <div className="docs-nav-list" style={styles.navList}>
         {index.map(([section, items]) => (
           <div key={section} style={{ marginBottom: 16 }}>
             <div style={styles.sectionLabel}>{section}</div>
@@ -306,6 +307,7 @@ export function DocsPage({ source = apiSource, wide = false, toolbar }: { source
           </div>
         )}
         {index.length === 0 && hits.length === 0 && <div style={{ ...s.muted, padding: '4px 10px' }}>Nothing matches.</div>}
+        </div>
       </nav>
 
       <article style={wide ? { ...styles.article, maxWidth: 'none' } : styles.article}>
@@ -386,9 +388,11 @@ const styles: Record<string, CSSProperties> = {
   // The narrow-window layouts are in index.html (.docs-grid, .docs-nav, .docs-rail).
   grid: { display: 'grid', gridTemplateColumns: '210px minmax(0, 1fr) 180px', gap: 32, alignItems: 'start' },
   gridWide: { gridTemplateColumns: '280px minmax(0, 1fr) 260px', gap: 40 },
-  nav: { position: 'sticky', top: 16, maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', fontSize: 13, paddingBottom: 16 },
-  // The search stays at the top of the index while it scrolls; its width is the column's, never more.
-  filterSticky: { position: 'sticky', top: 0, zIndex: 1, paddingBottom: 14, marginBottom: 4, backgroundColor: colors.bg },
+  // The search stays at the top of the column and only the list under it scrolls, its scrollbar starting below the search.
+  nav: { position: 'sticky', top: 16, maxHeight: 'calc(100vh - 32px)', display: 'flex', flexDirection: 'column', minHeight: 0, fontSize: 13 },
+  navList: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', paddingBottom: 16 },
+  // Its width is the column's, never more.
+  filterSticky: { flex: '0 0 auto', paddingBottom: 14, marginBottom: 4, backgroundColor: colors.bg },
   filterRow: { display: 'flex', alignItems: 'center', gap: 8 },
   filterBox: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', minWidth: 0, height: 36, padding: '0 10px', border: `1px solid ${colors.borderStrong}`, borderRadius: 9, backgroundColor: colors.surface },
   filterInput: { flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', color: colors.text, fontSize: 13, padding: '8px 0', fontFamily: 'inherit' },

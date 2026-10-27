@@ -2,9 +2,9 @@
  * Start a session with the options `cactus start` takes:
  *
  *   workspace, -p PROFILE[:ROLE][=POLICY][/n[@SOURCE]] (repeatable, -p none), -r ROLE, -n, -a, -g,
- *   -b tokens=,aws=,enforce=, -w tool=,ext=, -s KEY=VALUE, -c, -y (create the directory), --agent, --ide, --attach,
- *   --egress MODE,allow=,deny=,undeny=,packages=,analysis=, --git token=,identity=,ssh_key=,host_config=,
- *   clone=,push_branches=, --scan after=,every=,level=,notify=, --policy-file [PROFILE=]PATH, --region, --no-ide.
+ *   -b tokens=,aws=,enforce=, -w tool=,ext=, -s KEY=VALUE, -c, -y (create the directory), --agent, --ide (NAME,attach=WAY, none),
+ *   --egress MODE,allow=,deny=,undeny=,packages=,analysis=,exfiltration=, --git token=,identity=,ssh_key=,host_config=,
+ *   clone=,push_branches=, --scan after=,every=,level=,notify=, --policy-file [PROFILE=]PATH, --region.
  *
  * The form builds the same strings the CLI takes, so the backend applies the
  * CLI's own parsing and the equivalent command at the bottom is exact. A
@@ -12,32 +12,33 @@
  *
  * What most starts change comes first: the workspace, one line of chips for
  * what the page's bar holds (the agents, the editor, how it attaches, the
- * remote instance: ChipRow), which the panel opens with and can change for
- * this session, and the AWS profiles. Every other option is in a tab of
- * "Options", each tab counting what differs from the config. A policy that
- * can rewrite IAM raises the escalation guard and scrolls to it, so the
- * user sees it was raised.
+ * remote instance: ChipRow), a recap the panel opens with and can change for
+ * this session, with the container's options folded next to it, and the AWS
+ * profiles. Every other option is in a tab of "Options", each tab counting
+ * what differs from the config; none repeats a chip. A policy that can
+ * rewrite IAM raises the escalation guard and scrolls to it, so the user
+ * sees it was raised.
  *
- * With `schedule` (Schedule › New) the session starts at a time instead,
- * from this computer's schedule (src/schedule.py), with a first instruction
- * for a local one too.
+ * With "Schedule" ticked the session starts at a time instead, from this
+ * computer's schedule (src/schedule.py), with a first instruction for a
+ * local one too.
  *
  * The network and git settings are keys of the config file: they are sent
  * as fields, which the backend turns into the `--set KEY=VALUE` items they
  * stand for (so the file's own checks apply), and the command shows them as
  * the --egress and --git items that do the same. A few other keys a session
- * may change (SETTING_FIELDS) have a field too and are sent as `-s` items;
- * any other key goes in the More tab's list.
+ * may change (SETTING_FIELDS: the budget, the scans' model, the agent's tools
+ * and models...) have a field too and are sent as `-s` items; any other key goes
+ * in the More tab's list.
  * A token is a file on this machine: the form sends its path, never the token.
  */
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import * as api from '../api';
-import type { AwsProfile, ConfigResponse, EgressMode, EscalationLevel, GitCredential, OrgList, RemotePlan, StartSessionOptions } from '../types';
-import type { ScheduleJob } from '../types';
+import type { AnalysisEngine, AwsProfile, ConfigResponse, EgressMode, EscalationLevel, ExfiltrationGuard, GitCredential, OrgList, RemotePlan, ScheduleJob, StartSessionOptions } from '../types';
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { ChipRow, type Chip } from './ChipRow';
-import { WhenField } from './WhenPicker';
+import { ScheduleToggle } from './WhenPicker';
 import { ATTACH_LABELS, chipSettings, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
 import { CUSTOM, ProfilePicker, parsePermission, type ProfileEntry } from './ProfilePicker';
@@ -45,6 +46,7 @@ import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
+import { ENGINE_LABELS } from './ConfigSections';
 import { agentList, cliCommand } from '../cli';
 import { addedOnly, analysisEngineFor, AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, leftOut, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
@@ -58,32 +60,70 @@ const GIT_CONFIG_KEY = /^[A-Za-z][A-Za-z0-9-]*(\.[^\s\\"[\]]{1,128})?\.[A-Za-z][
 const BRANCH_GLOB = /^[A-Za-z0-9._*?][A-Za-z0-9._/*?-]{0,199}$/;
 // `-s KEY=VALUE` or `KEY+=VALUE` (config.py, SETTING_PATTERN).
 const SETTING_ITEM = /^\s*[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*\s*\+?=.*$/s;
+// allowed_tools: a tool name as the agents' hooks give it, or a glob (config.py, AGENT_TOOL_PATTERN).
+const TOOL_NAME = /^[A-Za-z0-9_.:*?[\]-]{1,128}$/;
+// What limiting the tools starts from, when the config has no list: Claude Code's file and shell tools.
+const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWrite'];
 
 // Keys of the config a session may change that have a field here, sent as `-s KEY=VALUE`.
-const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'agent_cli', 'lock_installs'] as const;
-type SettingField = typeof SETTING_FIELDS[number];
-type SettingValues = Partial<Record<SettingField, string>>;
+// `models` is the whole mapping: an agent's name (claude-code) cannot be a step of a KEY.
+const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine', 'agent_cli',
+  'lock_installs', 'allowed_tools', 'resume.local', 'resume.remote', 'models'];
+const isFieldKey = (key: string) => SETTING_FIELDS.includes(key);
+type ModelChoices = Record<string, { model?: string; effort?: string }>;
+
+/** A `models=` value (JSON, which YAML reads): the choices it holds, agent by agent. */
+function modelChoices(value: string | undefined): ModelChoices {
+  try {
+    const parsed: unknown = value ? JSON.parse(value) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as ModelChoices : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The config's models with this session's choices laid over them: `-s models=` replaces the whole mapping. */
+function mergedModels(config: ConfigResponse | null, choices: ModelChoices): ModelChoices {
+  const merged: ModelChoices = {};
+  for (const [agent, c] of Object.entries(config?.models ?? {})) {
+    merged[agent] = { ...(c.model ? { model: c.model } : {}), ...(c.effort ? { effort: c.effort } : {}) };
+  }
+  for (const [agent, c] of Object.entries(choices)) merged[agent] = { ...merged[agent], ...c };
+  return Object.fromEntries(Object.entries(merged).filter(([, c]) => c.model || c.effort));
+}
+type SettingValues = Record<string, string | undefined>;
 
 /** A start's `-s` items: the values of the keys with a field here (the last one wins, as in the CLI), and the others. */
 function splitSettings(items: string[]): { fields: SettingValues; other: string[] } {
   const fields: SettingValues = {};
   const other: string[] = [];
   for (const item of items) {
-    const m = /^\s*([a-z_.]+)\s*=(.*)$/s.exec(item);
-    const key = m?.[1] as SettingField | undefined;
-    if (m && key && (SETTING_FIELDS as readonly string[]).includes(key)) fields[key] = m[2].trim();
+    const m = /^\s*([a-z_.-]+)\s*=(.*)$/s.exec(item);
+    if (m && isFieldKey(m[1])) fields[m[1]] = m[2].trim();
     else other.push(item);
   }
   return { fields, other };
 }
 
+/** An `allowed_tools=` value: null (every tool), or the list it names (sent as JSON, which YAML reads). */
+function toolList(value: string | undefined): string[] | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === '' || value === 'null' || value === '~') return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed.map(String);
+  } catch {
+    // YAML's flow list, [Read, Bash]
+  }
+  return value.replace(/^\[|\]$/g, '').split(',').map((t) => t.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+}
+
 /** A minutes field: empty is "from config". */
 const minutes = (v: string): number | null => (v.trim() === '' ? null : Number(v));
 
-type Tab = 'aws' | 'container' | 'network' | 'git' | 'scans' | 'more';
+type Tab = 'aws' | 'network' | 'git' | 'scans' | 'more';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'aws', label: 'AWS' },
-  { id: 'container', label: 'Container' },
   { id: 'network', label: 'Network' },
   { id: 'git', label: 'Git' },
   { id: 'scans', label: 'Scans and budget' },
@@ -91,6 +131,14 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 const ON_OFF = [{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }];
+const EXFILTRATION_LABELS: Record<ExfiltrationGuard, string> = { off: 'Off', org: 'Organization', account: 'Account' };
+// Where each profile's credentials come from: the cactus role (the default), its own role (-n), or as they are.
+type RoleMode = 'cactus' | 'own' | 'direct';
+const ROLE_OPTIONS: { value: RoleMode; label: string }[] = [
+  { value: 'cactus', label: 'Cactus role' },
+  { value: 'own', label: "Each profile's own role" },
+  { value: 'direct', label: "Each profile's own credentials (discouraged)" },
+];
 
 interface NewSessionFormProps {
   onStarted: (sessionId: string) => void;
@@ -106,12 +154,11 @@ interface NewSessionFormProps {
   where?: 'local' | 'remote';
   /** The page bar's items that have no field here (bars.ts startPanel), shown as chips. */
   chips?: StartChips;
-  /** Start it at a time (Schedule › New): the job, once it is set. */
-  schedule?: boolean;
+  /** Offers "Schedule": the session starts at a time, and this gets the job once it is set. */
   onScheduled?: (job: ScheduleJob, local?: string) => void;
 }
 
-export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onCancel, submitLabel, where, chips, schedule, onScheduled }: NewSessionFormProps) {
+export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onCancel, submitLabel, where, chips, onScheduled }: NewSessionFormProps) {
   const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [orgs, setOrgs] = useState<OrgList | null>(null);
   // The organization whose settings apply ('' = the main config alone); starts
@@ -125,14 +172,14 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [entries, setEntries] = useState<ProfileEntry[]>([]);
   const [noAws, setNoAws] = useState(initialOptions?.no_aws === true);
   const [roleName, setRoleName] = useState('');
-  const [noRole, setNoRole] = useState(initialOptions?.no_role === true);
-  // --direct (discouraged): every profile's own credentials, with no role and no session policy.
-  const [direct, setDirect] = useState(initialOptions?.direct === true);
+  // '': the config's; else the role every profile takes (no_role: true, 'direct').
+  const [roleMode, setRoleMode] = useState<'' | RoleMode>(
+    initialOptions?.no_role === true ? 'own' : initialOptions?.no_role === 'direct' ? 'direct' : '');
   const [region, setRegion] = useState(initialOptions?.region || '');
   // '': the config's (sent as null, so the command says nothing about it).
   const [askAccess, setAskAccess] = useState<'' | 'true' | 'false'>(initialOptions?.ask_access == null ? '' : initialOptions.ask_access ? 'true' : 'false');
   const [escalation, setEscalation] = useState<EscalationLevel | null>(initialOptions?.escalation_guard || null);
-  const [exfiltration, setExfiltration] = useState<'' | 'true' | 'false'>(initialOptions?.exfiltration_guard == null ? '' : initialOptions.exfiltration_guard ? 'true' : 'false');
+  const [exfiltration, setExfiltration] = useState<'' | ExfiltrationGuard>(initialOptions?.exfiltration_guard || '');
   const [egress, setEgress] = useState<EgressMode | ''>(initialOptions?.egress || '');
   // [] = the default agents (the config's, else those of the editor); ['none'] = none, the editor's
   // own AI only; otherwise the ones ticked, the first being the primary one.
@@ -180,14 +227,17 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [configPath, setConfigPath] = useState(initialOptions?.config_path || '');
   const [profileDetails, setProfileDetails] = useState(false);
   const [tab, setTab] = useState<Tab>('aws');
+  // The container's options, folded next to the chips.
+  const [containerOpen, setContainerOpen] = useState(false);
+  const containerId = useId();
   // The chips' choices (the page bar's, then this panel's): `-s` items.
   const [picked, setPicked] = useState<Record<string, string | string[]>>(chips?.picked ?? {});
-  // Schedule › New: when it starts.
+  // "Schedule" ticked: when it starts.
+  const [later, setLater] = useState(false);
   const [when, setWhen] = useState('+1h');
   // A field the form points the user at (the escalation guard it raised): scrolled to and marked for a moment.
-  const [attention, setAttention] = useState<'guard' | 'exfil' | null>(null);
+  const [attention, setAttention] = useState(false);
   const guardRef = useRef<HTMLDivElement>(null);
-  const exfilRef = useRef<HTMLDivElement>(null);
 
   // A missing workspace, confirmed before it is created: then the session starts, or the remote start is checked.
   const [confirmCreate, setConfirmCreate] = useState<{ path: string; then: 'start' | 'plan' } | null>(null);
@@ -195,7 +245,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const setField = (key: SettingField, value: string) => setFieldSettings((f) => ({ ...f, [key]: value || undefined }));
+  const setField = (key: string, value: string | undefined) => setFieldSettings((f) => ({ ...f, [key]: value || undefined }));
+  const scheduled = later && Boolean(onScheduled);
 
   useEffect(() => {
     api.getOrgs().then((list) => {
@@ -270,26 +321,33 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
 
   const tokenHosts = useMemo(() => Array.from(new Set((config?.git?.credentials || []).map((c) => c.host))), [config]);
 
+  // The role the config gives every profile: `direct: true`, `no_role: true` (in the file), else the cactus role.
+  const configRole: RoleMode = config?.direct?.includes('*') ? 'direct' : config?.file_data?.no_role === true ? 'own' : 'cactus';
+  const role: RoleMode = roleMode || configRole;
+  const allowlistOn = (egress || config?.egress?.mode) === 'allowlist';
+  // The config's exfiltration guard: its file's level, else account with the allowlist (this session's), else off.
+  const configExfiltration: ExfiltrationGuard = config?.egress?.exfiltration_guard ?? (allowlistOn ? 'account' : 'off');
+
   const options = useMemo<StartSessionOptions>(() => {
     const permissions: string[] = [];
     const policyFiles: string[] = [];
     const roles: string[] = [];
-    // Direct: the profiles alone, as --direct refuses a role or a policy next to it.
-    const directOn = direct || Boolean(config?.direct?.includes('*'));
+    // Direct: the profiles alone, as no_role: direct refuses a role or a policy next to it.
+    const directOn = role === 'direct';
     for (const e of entries) {
       if (directOn) { permissions.push(e.name); continue; }
       const policies = e.policy === '' ? [] : e.policy === CUSTOM ? e.custom.split(',').map((x) => x.trim()).filter(Boolean) : [e.policy];
       const head = e.role.trim() ? `${e.name}:${e.role.trim()}` : e.name;
       // -n already gives every profile its own role: /n only to name a role or a source.
-      const tail = e.ownRole && (!noRole || e.role.trim() || e.source) ? `/n${e.source ? `@${e.source}` : ''}` : '';
+      const tail = e.ownRole && (role !== 'own' || e.role.trim() || e.source) ? `/n${e.source ? `@${e.source}` : ''}` : '';
       if (policies.length === 0) permissions.push(`${head}${tail}`);
       for (const p of policies) permissions.push(`${head}=${p}${tail}`);
       if (e.inlineFile.trim()) policyFiles.push(`${e.name}=${e.inlineFile.trim()}`);
     }
     if (globalPolicyFile.trim() && !directOn) policyFiles.push(globalPolicyFile.trim());
-    if (roleName.trim() && !noRole && !directOn) roles.unshift(roleName.trim());
-    // The allowlist's hosts mean nothing to an open session: not sent then.
-    const allowlist = (egress || config?.egress?.mode) === 'allowlist';
+    if (roleName.trim() && role === 'cactus') roles.unshift(roleName.trim());
+    // The cactus role, where the config gives every profile another: the config's key set back to its default.
+    const roleSettings = roleMode === 'cactus' ? [...(configRole === 'direct' ? ['direct='] : []), ...(configRole === 'own' ? ['no_role='] : [])] : [];
     return {
       // A new folder: where it comes back (remote.folders), named; the server makes nothing there until then.
       workspace: remote && onNewFolder ? `${(config?.remote?.folders || '~/cactus-remote').replace(/\/+$/, '')}/${newFolder.trim()}` : workspace.trim(),
@@ -299,12 +357,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       no_aws: noAws,
       policy_files: noAws ? [] : policyFiles,
       roles,
-      no_role: noRole && !noAws && !directOn ? true : null,
-      direct: direct && !noAws ? true : null,
+      no_role: noAws || roleMode === '' || roleMode === 'cactus' ? null : roleMode === 'own' ? true : 'direct',
       region: region.trim() || null,
       ask_access: askAccess === '' ? null : askAccess === 'true',
       escalation_guard: escalation,
-      exfiltration_guard: exfiltration === '' ? null : exfiltration === 'true',
+      exfiltration_guard: exfiltration || null,
       egress: egress || null,
       agent: agents.length === 0 ? null : agents.length === 1 ? agents[0] : agents,
       ide: ide || null,
@@ -322,12 +379,13 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       config_path: configPath.trim() || null,
       // '' asks for the main config alone; null would mean "the one in use".
       org: org ?? null,
-      settings: [...(chips ? chipSettings(chips, picked) : []), ...otherSettings,
-        ...SETTING_FIELDS.filter((k) => fieldSettings[k]).map((k) => `${k}=${fieldSettings[k]}`)],
-      egress_allow: allowlist ? egressAllow : [],
-      egress_deny: allowlist ? egressDeny : [],
-      egress_undeny: allowlist ? egressUndeny : [],
-      egress_packages: allowlist && egressPackages ? egressPackages === 'true' : null,
+      settings: [...(chips ? chipSettings(chips, picked) : []), ...(noAws ? [] : roleSettings), ...otherSettings,
+        ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined && (remote ? k !== 'resume.local' : k !== 'resume.remote'))
+          .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
+      egress_allow: allowlistOn ? egressAllow : [],
+      egress_deny: allowlistOn ? egressDeny : [],
+      egress_undeny: allowlistOn ? egressUndeny : [],
+      egress_packages: allowlistOn && egressPackages ? egressPackages === 'true' : null,
       git_identity: gitIdentity === '' ? null : gitIdentity === 'set' ? { name: gitName.trim(), email: gitEmail.trim() } : gitIdentity,
       git_host_config: gitHostConfig,
       // Only hosts the loaded config still has a token for: one kept from a
@@ -339,9 +397,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       git_clone: gitClone === '' ? null : gitClone === 'true',
       git_push_branches: gitPushBranches,
     };
-  }, [entries, noAws, noRole, direct, workspace, roleName, region, askAccess, escalation, exfiltration, egress, agents, ide, attach, extensions, tools, reportAfter, monitorEvery,
-      tokenBudget, awsBudget, launchIde, remote, task, newFolder, onNewFolder, template, egressAllow, egressDeny, egressUndeny, egressPackages, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials, gitTokens, gitSshKey,
-      gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts, chips, picked]);
+  }, [entries, noAws, role, roleMode, configRole, workspace, roleName, region, askAccess, escalation, exfiltration, egress, agents, ide, attach,
+      extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, newFolder, onNewFolder, template,
+      egressAllow, egressDeny, egressUndeny, egressPackages, allowlistOn, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials,
+      gitTokens, gitSshKey, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
+      chips, picked]);
 
   // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
   const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org,
@@ -381,15 +441,15 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     if (guardNoticed) return;
     setGuardNoticed(true);
     setTab('aws');
-    setAttention('guard');
+    setAttention(true);
     setEscalation((current) => current ?? 'medium');
   }, [escalating, noAws, guardNoticed]);
 
   useEffect(() => {
     if (!attention || tab !== 'aws') return;
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    (attention === 'guard' ? guardRef : exfilRef).current?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
-    const timer = window.setTimeout(() => setAttention(null), 2400);
+    guardRef.current?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+    const timer = window.setTimeout(() => setAttention(false), 2400);
     return () => window.clearTimeout(timer);
   }, [attention, tab]);
 
@@ -397,9 +457,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     setSubmitting(true);
     setError(null);
     try {
-      if (schedule) {
-        const scheduled = await api.scheduleStart(when, { ...options, create_workspace: createWorkspace, task: task.trim() || null });
-        onScheduled?.(scheduled.job, scheduled.local);
+      if (scheduled) {
+        const job = await api.scheduleStart(when, { ...options, create_workspace: createWorkspace, task: task.trim() || null });
+        onScheduled?.(job.job, job.local);
         return;
       }
       const result = await api.startSession({ ...options, create_workspace: createWorkspace });
@@ -409,7 +469,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         onStarted(result.session_id);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : schedule ? 'Failed to schedule the session' : 'Failed to start session');
+      setError(err instanceof Error ? err.message : scheduled ? 'Failed to schedule the session' : 'Failed to start session');
     } finally {
       setSubmitting(false);
       setConfirmCreate(null);
@@ -483,9 +543,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const configAgents = defaultAgents(config, chosenIdeKey);
   const noAgent = agents[0] === 'none';
   const chosenAgents = noAgent ? [] : agents.length ? agents : configAgents;
-  // Where this session's analyses run, as the server resolves it: bedrock when the config says so,
-  // else the CLI of the agents ticked (the config's claude or codex only a preference among them).
-  const analysisEngine = analysisEngineFor(config, chosenAgents);
+  // Where this session's analyses run, as the server resolves it: bedrock when the config (or this form) says so,
+  // else the CLI of the agents ticked (claude or codex only a preference among them).
+  const pickedEngine = fieldSettings['analysis.engine'] as AnalysisEngine | undefined;
+  const analysisEngine = analysisEngineFor(config && pickedEngine
+    ? { ...config, analysis: { ...config.analysis, engine: pickedEngine, engine_preference: pickedEngine } } : config, chosenAgents);
   const monitorOn = (minutes(monitorEvery) ?? config?.analysis.monitor_minutes ?? 0) > 0;
   const analysisOn = (minutes(reportAfter) ?? config?.analysis.auto_minutes ?? 0) > 0 || monitorOn;
   const enforce = fieldSettings['budget.enforce'] ? fieldSettings['budget.enforce'] === 'true' : Boolean(config?.budget?.enforce);
@@ -496,27 +558,43 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // A built-in allowed host taken back is still an egress.deny entry, but it is
   // shown once: struck in the allowed list, where ↺ gives it back.
   const shownInDeny = (h: string) => !egressBuiltin.includes(h);
-  const allowlistOn = (egress || config?.egress?.mode) === 'allowlist';
-  const exfiltrationOn = exfiltration ? exfiltration === 'true' : Boolean(config?.exfiltration_guard);
+  const exfiltrationLevel = exfiltration || configExfiltration;
+  const exfiltrationChars = exfiltrationLevel !== 'off' ? config?.defaults.exfiltration_costs?.[exfiltrationLevel] : undefined;
   const cloneOn = gitClone ? gitClone === 'true' : Boolean(config?.git?.clone);
   const configBranches = config?.git?.push_branches || ['agent/*'];
-
-  // --direct, chosen here or by the config for every profile (`direct: true`).
-  const directByConfig = Boolean(config?.direct?.includes('*'));
-  const directAll = direct || directByConfig;
-
-  // What each tab changes from the config: its count, and Reset all.
-  const changed: Record<Tab, number> = {
-    aws: [roleName.trim(), noRole, direct, region.trim(), askAccess, exfiltration, escalation, globalPolicyFile.trim()].filter(Boolean).length,
-    container: [extensions.length, tools.length, !launchIde, fieldSettings.agent_cli, fieldSettings.lock_installs].filter(Boolean).length,
-    network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, fieldSettings['egress.analysis']].filter(Boolean).length,
-    git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
-    scans: [reportAfter, monitorEvery, tokenBudget, awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'], fieldSettings['analysis.notify']].filter(Boolean).length,
-    more: [configPath.trim(), otherSettings.length].filter(Boolean).length,
+  // The agent's tools: the list this session gets (null: every tool), the config's, or the one set here.
+  const configTools = config?.allowed_tools ?? null;
+  const sessionTools = toolList(fieldSettings.allowed_tools);
+  const toolsShown = sessionTools === undefined ? configTools : sessionTools;
+  const setToolList = (list: string[] | null) => setField('allowed_tools',
+    JSON.stringify(list) === JSON.stringify(configTools) ? undefined : list === null ? 'null' : JSON.stringify(list));
+  // Model and effort, for the agents of this session that have them (models:).
+  const modelAgents = chosenAgents.filter((a) => (config?.defaults.model_agents || ['claude-code', 'codex']).includes(a));
+  const agentLabel = (value: string) => config?.defaults.agents?.find((a) => a.value === value)?.label || value;
+  const models = modelChoices(fieldSettings.models);
+  const setModel = (agent: string, key: 'model' | 'effort', value: string) => {
+    const next: ModelChoices = { ...models, [agent]: { ...models[agent], [key]: value || undefined } };
+    const kept = Object.fromEntries(Object.entries(next).map(([a, c]) => [a, Object.fromEntries(Object.entries(c).filter(([, v]) => v))])
+      .filter(([, c]) => Object.keys(c).length > 0));
+    setField('models', Object.keys(kept).length ? JSON.stringify(kept) : undefined);
   };
-  const changedTotal = Object.values(changed).reduce((a, b) => a + b, 0);
+  const resumeKey = remote ? 'resume.remote' : 'resume.local';
+
+  // What each part changes from the config: its count, and Reset all.
+  const modelsChanged = Object.values(models).reduce((n, c) => n + Object.keys(c).length, 0);
+  const containerChanged = [extensions.length, tools.length, !launchIde, fieldSettings.agent_cli, fieldSettings.lock_installs,
+    fieldSettings.allowed_tools !== undefined, modelsChanged].filter(Boolean).length;
+  const changed: Record<Tab, number> = {
+    aws: [roleName.trim(), roleMode, region.trim(), askAccess, escalation, globalPolicyFile.trim()].filter(Boolean).length,
+    network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, exfiltration, fieldSettings['egress.analysis']].filter(Boolean).length,
+    git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
+    scans: [reportAfter, monitorEvery, tokenBudget, awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'],
+      fieldSettings['analysis.notify'], fieldSettings['analysis.engine']].filter(Boolean).length,
+    more: [configPath.trim(), otherSettings.length, fieldSettings[resumeKey]].filter(Boolean).length,
+  };
+  const changedTotal = Object.values(changed).reduce((a, b) => a + b, 0) + containerChanged;
   const resetAll = () => {
-    setRoleName(''); setNoRole(false); setDirect(false); setRegion(''); setAskAccess(''); setExfiltration(''); setEscalation(null); setGlobalPolicyFile('');
+    setRoleName(''); setRoleMode(''); setRegion(''); setAskAccess(''); setExfiltration(''); setEscalation(null); setGlobalPolicyFile('');
     setExtensions([]); setTools([]); setLaunchIde(true);
     setEgress(''); setEgressAllow([]); setEgressDeny([]); setEgressUndeny([]); setEgressPackages('');
     setGitIdentity(''); setGitName(''); setGitEmail(''); setGitHostConfig([]); setGitCredentials(null); setGitTokens([]); setGitSshKey(true);
@@ -584,7 +662,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     ['new', where === 'remote' ? 'A new folder' : 'Remote, a new folder'],
   ] as const).filter(([value]) => (where === 'remote' ? value !== 'local' : where !== 'local'));
   const whereNow = !remote ? 'local' : onNewFolder ? 'new' : 'remote';
-  const startLabel = schedule ? `Schedule ${remote ? 'the remote session' : 'the session'}`
+  const startLabel = scheduled ? `Schedule ${remote ? 'the remote session' : 'the session'}`
     : remote ? 'Start on the remote instance' : (submitLabel || 'Start session');
 
   return (
@@ -598,7 +676,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
 
       <div style={styles.essentials}>
         {whereChoices.length > 1 && (
-          <div role="radiogroup" aria-label="Where it runs" className="segmented" style={s.segmented}>
+          <div role="radiogroup" aria-label="Where it runs" className="segmented" style={{ ...s.segmented, marginBottom: 12 }}>
             {whereChoices.map(([value, title]) => {
               const on = whereNow === value;
               const disabled = value !== 'local' && !config?.remote?.profile;
@@ -613,8 +691,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         )}
 
         {remote && onNewFolder ? (
-          <Field label="New folder" hint={`Made under ${config?.remote?.folders || '~/cactus-remote'} when you bring the work back.`}>
-            {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={newFolder} placeholder={`${template || configTemplate || 'session'}-fix`}
+          <Field label="New folder" hint={`Under ${config?.remote?.folders || '~/cactus-remote'}, made when the work comes back.`}>
+            {(id) => <input id={id} style={{ ...s.input, ...s.mono, maxWidth: 360 }} value={newFolder} placeholder={`${template || configTemplate || 'session'}-fix`}
               onChange={(e) => setNewFolder(e.target.value.replace(/[^A-Za-z0-9._-]/g, ''))} />}
           </Field>
         ) : (
@@ -639,17 +717,106 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         )}
 
         <div style={s.field}>
-          <ChipRow chips={chipList} label="This session" />
+          <div style={styles.chipLine}>
+            <div style={{ flex: '1 1 300px', minWidth: 0 }}><ChipRow chips={chipList} label="This session" /></div>
+            <button type="button" aria-expanded={containerOpen} aria-controls={containerId} onClick={() => setContainerOpen((o) => !o)}
+              className="chip" style={{ ...styles.moreButton, ...(containerOpen ? styles.moreButtonOn : {}) }}>
+              Container
+              {containerChanged > 0 && <span style={styles.tabCount} aria-label={`${containerChanged} changed`}>{containerChanged}</span>}
+              <span aria-hidden style={{ fontSize: 9, color: colors.faint }}>{containerOpen ? '▴' : '▾'}</span>
+            </button>
+          </div>
           {!remote && chosenAttach?.value === 'dev-container' && (
-            <div style={{ ...styles.warning, marginTop: 8 }}>
+            <div style={{ ...styles.warning, marginTop: 8, marginBottom: 0 }}>
               <span aria-hidden>⚠️</span>
               <span>Dev Containers forwards this computer's {forwardsText(chosenAttach.forwards)} into the container.</span>
+            </div>
+          )}
+          {containerOpen && (
+            <div id={containerId} role="region" aria-label="Container" style={styles.fold}>
+              <div style={styles.grid2}>
+                <Field label="Extensions (-w ext=)">
+                  {(id) => <BuiltInList
+                    id={id}
+                    fixed={[...new Set([...builtinExtensions(config?.defaults, chosenAgents, chosenIdeKey), ...addedOnly(config?.extensions || [])])]}
+                    fixedTitle="Installed in every session (built in, or from the config)"
+                    removable={(config?.defaults.removable_extensions || []).filter((x) => !leftOut(config?.extensions || []).includes(x))}
+                    leftOutElsewhere={leftOut(config?.extensions || [])}
+                    list={extensions}
+                    onChange={setExtensions}
+                    placeholder="publisher.name"
+                    pattern={EXTENSION_ID}
+                    hint="publisher.name"
+                  />}
+                </Field>
+                <Field label="Tools in the image (-w tool=)">
+                  {(id) => <BuiltInList
+                    id={id}
+                    fixed={[...(config?.defaults.builtin_tools || ['aws-cli', 'terraform', 'git']), ...addedOnly(config?.tools || [])]}
+                    fixedTitle="In every image (built in, or from the config)"
+                    removable={(config?.defaults.removable_tools || []).filter((x) => !leftOut(config?.tools || []).includes(x))}
+                    leftOutElsewhere={leftOut(config?.tools || [])}
+                    list={tools}
+                    onChange={setTools}
+                    placeholder="Ubuntu package, e.g. jq"
+                    pattern={PACKAGE_NAME}
+                    hint="an Ubuntu package name"
+                  />}
+                </Field>
+              </div>
+              <div style={styles.gridSelects}>
+                <Opt label="Agent CLI" flag="-s agent_cli=">
+                  {(id) => <DefaultSelect id={id} value={fieldSettings.agent_cli || ''} onChange={(v) => setField('agent_cli', v)}
+                    configValue={String(config?.agent_cli ?? false)} options={ON_OFF} />}
+                </Opt>
+                <Opt label="Lock installs" flag="-s lock_installs=">
+                  {(id) => <DefaultSelect id={id} value={fieldSettings.lock_installs || ''} onChange={(v) => setField('lock_installs', v)}
+                    configValue={String(config?.lock_installs ?? false)} options={ON_OFF} />}
+                </Opt>
+                <Opt label="Limit agent tools" flag="-s allowed_tools=">
+                  {(id) => <DefaultSelect id={id} value={sessionTools === undefined ? '' : sessionTools === null ? 'all' : 'list'}
+                    onChange={(v) => setToolList(v === '' ? configTools : v === 'all' ? null : (configTools ?? STARTER_TOOLS))}
+                    configValue={configTools === null ? 'all' : 'list'}
+                    options={[{ value: 'all', label: 'Every tool' }, { value: 'list', label: 'Only these' }]} />}
+                </Opt>
+                {!remote && (
+                  <Field label="Editor window">
+                    <label style={{ ...s.row, gap: 8, cursor: 'pointer', minHeight: 36, fontSize: 13 }}>
+                      <input type="checkbox" checked={!launchIde} onChange={(e) => setLaunchIde(!e.target.checked)} />
+                      <span>Do not open the editor (<code style={{ ...s.mono, whiteSpace: 'nowrap' }}>--ide none</code>)</span>
+                    </label>
+                  </Field>
+                )}
+              </div>
+              {toolsShown !== null && (
+                <Field label="Allowed tools">
+                  {(id) => <ListEditor id={id} fixed={[]} value={toolsShown} onChange={(v) => setToolList(v)}
+                    placeholder="Read, Bash, mcp__github__*" emptyLabel="none: every tool call is refused" pattern={TOOL_NAME} hint="a tool name or glob" />}
+                </Field>
+              )}
+              {modelAgents.length > 0 && (
+                <div style={styles.gridSelects}>
+                  {modelAgents.flatMap((agent) => [
+                    <Opt key={`${agent}-model`} label={`${agentLabel(agent)} model`} flag="-s models=">
+                      {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={models[agent]?.model || ''}
+                        placeholder={config?.models?.[agent]?.model || 'its default'}
+                        onChange={(e) => setModel(agent, 'model', e.target.value.trim())} />}
+                    </Opt>,
+                    <Opt key={`${agent}-effort`} label={`${agentLabel(agent)} effort`} flag="-s models=">
+                      {(id) => <DefaultSelect id={id} value={models[agent]?.effort || ''}
+                        onChange={(v) => setModel(agent, 'effort', v)}
+                        configValue={config?.models?.[agent]?.effort ?? null} configLabel="Its default"
+                        options={(config?.defaults.effort_levels || []).map((l) => ({ value: l, label: l }))} />}
+                    </Opt>,
+                  ])}
+                </div>
+              )}
             </div>
           )}
         </div>
 
         <Field label="AWS profiles"
-          hint={noAws ? (config?.auth.mode === 'bedrock' ? "No AWS credentials: ~/.aws holds only the agent's own Bedrock profile." : 'No AWS credentials in this session.')
+          hint={noAws ? (config?.auth.mode === 'bedrock' ? "~/.aws holds only the agent's own Bedrock profile." : undefined)
             : entries.length === 0 ? `None picked: the config's (${configProfiles}).` : undefined}>
           <div style={{ ...s.row, flexWrap: 'wrap', gap: 16, marginBottom: noAws ? 0 : 8 }}>
             <label style={{ ...s.row, gap: 6, cursor: 'pointer', fontSize: 13 }}>
@@ -668,37 +835,41 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           )}
         </Field>
 
-        {(remote || schedule) && (
-          <Field label={remote ? 'Task' : 'First instruction'}
-            hint={remote ? (chosenTemplate?.task ? "Empty: the template's task." : undefined)
-              : "Optional: the agent's CLI gets it in the container once the session runs. Empty: the session only starts."}>
+        {remote && (
+          <Field label="Task" hint={chosenTemplate?.task ? "Empty: the template's task." : undefined}>
             {(id) => (
-              <textarea id={id} style={{ ...s.input, minHeight: 72, resize: 'vertical' }} value={task}
+              <textarea id={id} rows={2} style={{ ...s.input, minHeight: 56, resize: 'vertical' }} value={task}
                 placeholder={chosenTemplate?.task || 'Fix the failing tests in api/, then sum up what you changed in NOTES.md'}
                 onChange={(e) => setTask(e.target.value)} />
             )}
           </Field>
         )}
-        {schedule && (
-          <Field label="Starts">
-            <WhenField value={when} onChange={setWhen} label="Starts" />
+        {(onScheduled || remote) && (
+          <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, marginBottom: 14 }}>
+            {onScheduled ? <ScheduleToggle on={later} onToggle={setLater} value={when} onChange={setWhen} label="Schedule" /> : <span />}
+            {remote && (
+              <Button kind="outline" small disabled={planning || !options.workspace || (onNewFolder && !newFolder.trim())} onClick={() => checkPlan(false)}>
+                {planning ? 'Checking…' : plan ? 'Check again' : 'Check what is sent'}
+              </Button>
+            )}
+          </div>
+        )}
+        {scheduled && !remote && (
+          <Field label="First instruction">
+            {(id) => (
+              <textarea id={id} rows={2} style={{ ...s.input, minHeight: 56, resize: 'vertical' }} value={task}
+                placeholder="Optional: given to the agent once the session runs" onChange={(e) => setTask(e.target.value)} />
+            )}
           </Field>
         )}
-        {remote && (
-          <div style={{ marginBottom: 14 }}>
-            <Button kind="outline" small disabled={planning || !options.workspace || (onNewFolder && !newFolder.trim())} onClick={() => checkPlan(false)}>
-              {planning ? 'Checking…' : plan ? 'Check again' : 'Check what is sent'}
-            </Button>
-            {plan && (
-              <div style={{ ...styles.note, marginTop: 8 }}>
-                {plan.lines.map((line) => <div key={line}>{line}</div>)}
-                <div style={{ marginTop: 6 }}>
-                  {onNewFolder ? 'The folder:' : plan.git ? 'The folder as it is now, uncommitted changes included, through a shadow repository (your repository is not touched):'
-                    : 'Not a git repository: cactus keeps a shadow repository for it, and the folder gets no .git:'}
-                </div>
-                {plan.folder.map((line) => <div key={line}>• {line}</div>)}
-              </div>
-            )}
+        {remote && plan && (
+          <div style={{ ...styles.note, marginTop: -6, marginBottom: 14 }}>
+            {plan.lines.map((line) => <div key={line}>{line}</div>)}
+            <div style={{ marginTop: 6 }}>
+              {onNewFolder ? 'The folder:' : plan.git ? 'The folder as it is now, uncommitted changes included, through a shadow repository (your repository is not touched):'
+                : 'Not a git repository: cactus keeps a shadow repository for it, and the folder gets no .git:'}
+            </div>
+            {plan.folder.map((line) => <div key={line}>• {line}</div>)}
           </div>
         )}
       </div>
@@ -726,60 +897,43 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
 
         <div role="tabpanel" id="launch-panel" aria-labelledby={`launch-tab-${tab}`} style={styles.panel}>
           {tab === 'aws' && <>
-            <div style={styles.grid3}>
-              <Field label="IAM role, every profile (-r)">
-                {(id) => (
-                  <>
-                    <input id={id} style={s.input} placeholder={directAll ? "each profile's own credentials" : noRole ? "each profile's own role" : config?.role_name || 'CactusAgentRole'} value={roleName} disabled={noRole || directAll} onChange={(e) => setRoleName(e.target.value)} />
-                    <label style={{ ...s.row, gap: 6, marginTop: 6, cursor: 'pointer' }} title="Every profile assumes the role it switches to (role_arn, from its source_profile) with the session policy, without the cactus role: no ceiling but those roles' own permissions. Not for SSO profiles.">
-                      <input type="checkbox" checked={noRole && !directAll} disabled={directAll} onChange={(e) => setNoRole(e.target.checked)} />
-                      <span>Each profile's own role (<code style={s.mono}>-n</code>)</span>
-                    </label>
-                    <label style={{ ...s.row, gap: 6, marginTop: 6, cursor: 'pointer' }} title="Discouraged: each profile's own credentials, as they are: no session policy, no permission requests, no revocation.">
-                      <input type="checkbox" checked={directAll} disabled={directByConfig} onChange={(e) => setDirect(e.target.checked)} />
-                      <span>Each profile's own credentials (<code style={{ ...s.mono, whiteSpace: 'nowrap' }}>--direct</code>){directByConfig ? ' (config default)' : ''}</span>
-                    </label>
-                    {directAll && !noAws && (
-                      <div style={{ ...styles.warning, marginTop: 6 }}>
-                        <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
-                        <span>Discouraged: no session policy, no permission requests, no revocation.</span>
-                      </div>
-                    )}
-                  </>
-                )}
-              </Field>
-              <Field label="Region (--region)">
+            <div style={styles.gridSelects}>
+              <Opt label="Role" flag="-n" wide={role !== 'cactus'}>
+                {(id) => <DefaultSelect id={id} value={roleMode} onChange={(v) => setRoleMode(v as '' | RoleMode)} disabled={noAws}
+                  configValue={configRole} options={ROLE_OPTIONS} />}
+              </Opt>
+              {role === 'cactus' && (
+                <Opt label="IAM role, every profile" flag="-r">
+                  {(id) => <input id={id} style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={roleName} onChange={(e) => setRoleName(e.target.value)} />}
+                </Opt>
+              )}
+              <Opt label="Region" flag="--region">
                 {(id) => <input id={id} style={s.input} placeholder={config?.region || 'from profile'} value={region} onChange={(e) => setRegion(e.target.value)} />}
-              </Field>
-              <Field label="Permission requests (-a)" hint="cactus-perm in the container, and the session's instructions to the agent.">
+              </Opt>
+              <Opt label="Permission requests" flag="-a">
                 {(id) => (
                   <DefaultSelect id={id} value={askAccess} onChange={(v) => setAskAccess(v as '' | 'true' | 'false')}
                     configValue={config ? String(config.ask_access) : 'true'} options={ON_OFF} />
                 )}
-              </Field>
-              <div ref={exfilRef} className={attention === 'exfil' ? 'attention' : undefined} style={styles.target}>
-              <Field label="Exfiltration guard (-x)">
-                {(id) => (
-                  <>
-                    <DefaultSelect id={id} value={exfiltration} onChange={(v) => setExfiltration(v as '' | 'true' | 'false')}
-                      configValue={config ? String(config.exfiltration_guard) : 'false'} options={ON_OFF} />
-                    {exfiltrationOn && config && (
-                      <div style={styles.chars}>{config.defaults.exfiltration_cost} of {config.defaults.inline_policy_max_chars} inline characters</div>
-                    )}
-                  </>
-                )}
-              </Field>
-              </div>
+              </Opt>
             </div>
-            <div ref={guardRef} className={attention === 'guard' ? 'attention' : undefined} style={styles.target}>
+            {role === 'direct' && !noAws && (
+              <div style={styles.warning}>
+                <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
+                <span>No session policy, no permission requests, no revocation.</span>
+              </div>
+            )}
+            {role === 'own' && !noAws && (
+              <div style={{ ...styles.note, marginTop: -6, marginBottom: 12 }}>No ceiling but each role's own permissions. Not for SSO profiles.</div>
+            )}
+            <div ref={guardRef} className={attention ? 'attention' : undefined} style={styles.target}>
             <Field label="Escalation guard (-g)">
               {escalating.length > 0 && !noAws && (
                 <div style={styles.warning}>
                   <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
                   <span>
                     <b>{escalating.join(', ')}</b> {escalating.length > 1 ? 'have' : 'has'} a policy that can rewrite IAM
-                    (roles, policies, <span style={s.mono}>iam:PassRole</span>), so the guard is set to{' '}
-                    <b>medium</b> for this session. Move it back to <b>off</b> to start without it.
+                    (roles, policies, <span style={s.mono}>iam:PassRole</span>): the guard is set to <b>medium</b>.
                   </span>
                 </div>
               )}
@@ -789,7 +943,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 levels={config?.defaults.escalation_levels || SESSION_LEVELS}
                 defaultLevel={config?.escalation_guard.level || 'off'}
                 costs={config?.defaults.escalation_costs}
-                extraChars={exfiltrationOn ? config?.defaults.exfiltration_cost : undefined}
+                extraChars={exfiltrationChars}
                 maxChars={config?.defaults.inline_policy_max_chars}
               />
             </Field>
@@ -799,87 +953,38 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             </Field>
           </>}
 
-          {tab === 'container' && <>
-            <div style={styles.grid2}>
-              <Field label="Extensions (-w ext=)" hint="Added to the built-in ones and the config's; ✕ on Live Preview leaves it out.">
-                {(id) => <BuiltInList
-                  id={id}
-                  fixed={[...new Set([...builtinExtensions(config?.defaults, chosenAgents, chosenIdeKey), ...addedOnly(config?.extensions || [])])]}
-                  fixedTitle="Installed in every session (built in, or from the config)"
-                  removable={(config?.defaults.removable_extensions || []).filter((x) => !leftOut(config?.extensions || []).includes(x))}
-                  leftOutElsewhere={leftOut(config?.extensions || [])}
-                  list={extensions}
-                  onChange={setExtensions}
-                  placeholder="publisher.name, e.g. ms-python.python"
-                  pattern={EXTENSION_ID}
-                  hint="publisher.name"
-                />}
-              </Field>
-              <Field label="Tools in the image (-w tool=)" hint="Ubuntu packages; a new set builds a new image once. ✕ on aws-cli or terraform leaves it out.">
-                {(id) => <BuiltInList
-                  id={id}
-                  fixed={[...(config?.defaults.builtin_tools || ['aws-cli', 'terraform', 'git']), ...addedOnly(config?.tools || [])]}
-                  fixedTitle="In every image (built in, or from the config)"
-                  removable={(config?.defaults.removable_tools || []).filter((x) => !leftOut(config?.tools || []).includes(x))}
-                  leftOutElsewhere={leftOut(config?.tools || [])}
-                  list={tools}
-                  onChange={setTools}
-                  placeholder="package name, e.g. jq ripgrep"
-                  pattern={PACKAGE_NAME}
-                  hint="an Ubuntu package name"
-                />}
-              </Field>
-            </div>
-            <div style={styles.grid2}>
-              <Field label="Agent CLI in the terminal (-s agent_cli=)" hint="Also installs claude or codex as a command in the container; the extensions do not need it.">
-                {(id) => <DefaultSelect id={id} value={fieldSettings.agent_cli || ''} onChange={(v) => setField('agent_cli', v)}
-                  configValue={String(config?.agent_cli ?? false)} options={ON_OFF} />}
-              </Field>
-              <Field label="Editor window">
-                <label style={{ ...s.row, gap: 8, cursor: 'pointer', minHeight: 38 }}>
-                  <input type="checkbox" checked={!launchIde} onChange={(e) => setLaunchIde(!e.target.checked)} />
-                  <span>Do not open the editor (<code style={s.mono}>--no-ide</code>)</span>
-                </label>
-              </Field>
-              <Field label="Lock installs (-s lock_installs=)">
-                {(id) => <DefaultSelect id={id} value={fieldSettings.lock_installs || ''} onChange={(v) => setField('lock_installs', v)}
-                  configValue={String(config?.lock_installs ?? false)} options={ON_OFF} />}
-              </Field>
-            </div>
-          </>}
-
           {tab === 'network' && <>
-            <div style={styles.grid3}>
-              <Field label="Network (--egress)" hint={allowlistOn ? 'HTTPS only, to the hosts below.' : 'Open: nothing is refused.'}>
+            <div style={styles.gridSelects}>
+              <Opt label="Network" flag="--egress">
                 {(id) => (
                   <DefaultSelect id={id} value={egress} onChange={(v) => setEgress(v as EgressMode | '')} configValue={config?.egress?.mode || 'open'}
                     options={[{ value: 'open', label: 'Open' }, { value: 'allowlist', label: 'Allowlist' }]} />
                 )}
-              </Field>
+              </Opt>
               {allowlistOn && (
-                <Field label="Package registries (--egress packages=)" hint="PyPI, npm and the Terraform registry.">
+                <Opt label="Package registries" flag="--egress packages=">
                   {(id) => (
                     <DefaultSelect id={id} value={egressPackages} onChange={(v) => setEgressPackages(v as '' | 'true' | 'false')}
                       configValue={config?.egress?.packages === false ? 'false' : 'true'} options={ON_OFF} />
                   )}
-                </Field>
+                </Opt>
               )}
-              <Field label="Confine the analysis sandbox (--egress analysis=)" hint="The scans' sandbox reaches only the model's API (always so with auth: bedrock).">
+              <Opt label="Exfiltration guard" flag="--egress exfiltration="
+                hint={exfiltrationChars && config ? `${exfiltrationChars} of ${config.defaults.inline_policy_max_chars} inline characters` : undefined}>
+                {(id) => (
+                  <DefaultSelect id={id} value={exfiltration} onChange={(v) => setExfiltration(v as '' | ExfiltrationGuard)}
+                    configValue={configExfiltration}
+                    options={(config?.defaults.exfiltration_levels || ['off', 'org', 'account']).map((l) => ({ value: l, label: EXFILTRATION_LABELS[l] ?? l }))} />
+                )}
+              </Opt>
+              <Opt label="Confine the analysis sandbox" flag="--egress analysis=">
                 {(id) => <DefaultSelect id={id} value={fieldSettings['egress.analysis'] || ''} onChange={(v) => setField('egress.analysis', v)}
                   configValue={String(config?.egress?.analysis ?? false)} options={ON_OFF} />}
-              </Field>
+              </Opt>
             </div>
             {allowlistOn && (
-              <div style={{ ...s.hint, marginTop: 0, marginBottom: 12 }}>
-                Copies inside AWS bypass the allowlist:{' '}
-                <button type="button" onClick={() => { setTab('aws'); setAttention('exfil'); }} style={styles.inlineLink}>
-                  Exfiltration guard {exfiltrationOn ? 'on' : 'off'}
-                </button>
-              </div>
-            )}
-            {allowlistOn && (
               <div style={styles.grid2}>
-                <Field label="Allowed hosts (--egress allow=)" hint="Added to what this session reaches anyway. Hover a built-in host and click ✕ to deny it.">
+                <Field label="Allowed hosts (--egress allow=)">
                   {(id) => <ListEditor
                     id={id}
                     fixed={[...new Set([...egressBuiltin, ...(config?.egress?.allow || [])])]}
@@ -889,6 +994,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                     restorable={(h) => !deniedBy(h, config?.egress?.deny || [])}
                     onRestore={(h) => setEgressDeny((d) => d.filter((x) => !deniedBy(h, [x])))}
                     fixedTitle="Reachable in this session: built in for the agents and the editor chosen, or from the config"
+                    foldAfter={8}
                     value={egressAllow}
                     onChange={setEgressAllow}
                     placeholder="registry.example.com or *.example.com"
@@ -896,11 +1002,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                     hint="a host name or *.domain"
                   />}
                 </Field>
-                <Field label="Denied hosts (--egress deny=)" hint="Checked first: wins over allow. The built-in entries refuse only endpoints anyone can own; ✕ lifts one (undeny=).">
+                <Field label="Denied hosts (--egress deny=)">
                   {(id) => <ListEditor
                     id={id}
                     fixed={[...new Set([...builtinDenied, ...(config?.egress?.deny || []).filter(shownInDeny)])]}
                     fixedTitle="Built in (instances, load balancers, API Gateway, AppSync endpoints), or from the config"
+                    foldAfter={8}
                     takeBack={builtinDenied}
                     takeBackTitle={LIFT_TITLE}
                     struck={(d) => [...(config?.egress?.undeny || []), ...egressUndeny].includes(d)}
@@ -920,48 +1027,35 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           </>}
 
           {tab === 'git' && <>
-            <Field label="Where the agent works (--git clone=)">
-              <div style={styles.grid2Tight}>
-                {([['false', 'In the workspace', 'The container edits your folder itself.'],
-                   ['true', 'On a copy (clone mode)', 'A copy of the repository; its branches come back only when you approve their diff.']] as const).map(([value, title, text]) => {
-                  const on = String(cloneOn) === value;
-                  const isDefault = String(Boolean(config?.git?.clone)) === value;
-                  return (
-                    <label key={value} style={{ ...styles.choice, ...styles.choiceTall, ...(on ? styles.choiceOn : {}) }}>
-                      <input type="radio" name="git-clone" checked={on} onChange={() => setGitClone(isDefault ? '' : value)} style={{ marginTop: 3, accentColor: 'var(--c-primary)' }} />
-                      <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                        <span style={{ fontWeight: 600 }}>{title}{isDefault && <span style={styles.defaultTag}>config default</span>}</span>
-                        <span style={{ fontSize: 12.5, color: colors.muted, lineHeight: 1.45 }}>{text}</span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </Field>
-            {cloneOn && (
-              <div style={styles.inset}>
+            <div style={styles.gridSelects}>
+              <Opt label="Where the agent works" flag="--git clone=">
+                {(id) => <DefaultSelect id={id} value={gitClone} onChange={(v) => setGitClone(v as '' | 'true' | 'false')}
+                  configValue={String(Boolean(config?.git?.clone))}
+                  options={[{ value: 'false', label: 'In the workspace' }, { value: 'true', label: 'On a copy (clone mode)' }]} />}
+              </Opt>
+              <Opt label="Identity" flag="--git identity=">
+                {(id) => <DefaultSelect id={id} value={gitIdentity} onChange={(v) => setGitIdentity(v as '' | 'host' | 'none' | 'set')}
+                  configValue={config?.git?.identity === 'set' ? null : config?.git?.identity || 'host'} configLabel={configIdentity}
+                  options={[{ value: 'host', label: 'host' }, { value: 'none', label: 'none' }, { value: 'set', label: 'set: name and email' }]} />}
+              </Opt>
+              {gitIdentity === 'set' && <>
+                <Opt label="Git user name">
+                  {(id) => <input id={id} style={s.input} placeholder="Name" value={gitName} onChange={(e) => setGitName(e.target.value)} />}
+                </Opt>
+                <Opt label="Git user email">
+                  {(id) => <input id={id} style={{ ...s.input, ...s.mono }} placeholder="name@example.com" value={gitEmail} onChange={(e) => setGitEmail(e.target.value)} />}
+                </Opt>
+              </>}
+            </div>
+            <div style={styles.grid2}>
+              {cloneOn && (
                 <Field label="Branches it may have pushed back (--git push_branches=)"
-                  hint={`Globs; a branch is created or fast-forwarded, never the one checked out. Given here, they replace the config's (${configBranches.join(', ')}). Uncommitted changes and untracked files stay behind.`}>
+                  hint={gitPushBranches.length ? `Replace the config's (${configBranches.join(', ')}).` : undefined}>
                   {(id) => <ListEditor id={id} fixed={gitPushBranches.length ? [] : configBranches} fixedTitle="From the config: what applies unless you add branches here"
                     value={gitPushBranches} onChange={setGitPushBranches} placeholder="fix/*" pattern={BRANCH_GLOB} hint="a branch name or glob" />}
                 </Field>
-              </div>
-            )}
-            <div style={styles.grid2}>
-              <Field label="Identity (--git identity=)" hint="host: user.name and user.email from your git config.">
-                {(id) => <>
-                  <DefaultSelect id={id} value={gitIdentity} onChange={(v) => setGitIdentity(v as '' | 'host' | 'none' | 'set')}
-                    configValue={config?.git?.identity === 'set' ? null : config?.git?.identity || 'host'} configLabel={configIdentity}
-                    options={[{ value: 'host', label: 'host' }, { value: 'none', label: 'none' }, { value: 'set', label: 'set: name and email' }]} />
-                  {gitIdentity === 'set' && (
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 6 }}>
-                      <input style={s.input} aria-label="Git user name" placeholder="Name" value={gitName} onChange={(e) => setGitName(e.target.value)} />
-                      <input style={{ ...s.input, ...s.mono }} aria-label="Git user email" placeholder="name@example.com" value={gitEmail} onChange={(e) => setGitEmail(e.target.value)} />
-                    </div>
-                  )}
-                </>}
-              </Field>
-              <Field label="Config carried over (--git host_config=)" hint="Added to the config's. Keys that run a command or hand out credentials are refused.">
+              )}
+              <Field label="Config carried over (--git host_config=)">
                 {(id) => <ListEditor
                   id={id}
                   fixed={config?.git?.host_config || []}
@@ -974,66 +1068,70 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 />}
               </Field>
             </div>
-            <Field label="Access (--git token=, ssh_key=)" hint="Tick which of the config's this session gets (Guardrails › Git keeps them for every session).">
-              {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config: pushes and private clones need a token (below, or in Guardrails › Git).</span>}
-              {tokenHosts.map((host) => (
-                <label key={host} style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={chosenHosts.includes(host)} onChange={() => toggleToken(host)} />
-                  <span>HTTPS token for <code style={s.mono}>{host}</code></span>
-                </label>
-              ))}
-              {config?.git?.ssh_key && (
-                <label style={{ ...s.row, gap: 8, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={gitSshKey} onChange={(e) => setGitSshKey(e.target.checked)} />
-                  <span>SSH key <code style={s.mono}>{config.git.ssh_key}</code> (whatever runs in the container can read it)</span>
-                </label>
-              )}
+            <Field label="Access (--git token=, ssh_key=)">
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 18px', fontSize: 13 }}>
+                {tokenHosts.length === 0 && !config?.git?.ssh_key && <span style={s.muted}>None in the config.</span>}
+                {tokenHosts.map((host) => (
+                  <label key={host} style={{ ...s.row, gap: 6, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={chosenHosts.includes(host)} onChange={() => toggleToken(host)} />
+                    <span>HTTPS token for <code style={s.mono}>{host}</code></span>
+                  </label>
+                ))}
+                {config?.git?.ssh_key && (
+                  <label style={{ ...s.row, gap: 6, cursor: 'pointer' }} title="Whatever runs in the container can read it">
+                    <input type="checkbox" checked={gitSshKey} onChange={(e) => setGitSshKey(e.target.checked)} />
+                    <span>SSH key <code style={s.mono}>{config.git.ssh_key}</code></span>
+                  </label>
+                )}
+              </div>
             </Field>
-            <Field label="Tokens for this session (git.credentials)" hint="Host, the file on this machine that holds the token (mode 0600), and the owner/repo globs it is for (empty: every repository). The container can read it: use a fine-grained token.">
+            <Field label="Tokens for this session (git.credentials)" hint="The container can read them: use fine-grained tokens.">
               <GitCredentialsEditor value={gitTokens} onChange={setGitTokens} />
             </Field>
           </>}
 
           {tab === 'scans' && <>
-            <div style={styles.grid2}>
-              <Field label="Scan after the session, minutes (--scan after=)" hint="0: off. Also turns on the checks and the AI review of permission requests.">
-                {(id) => <input id={id} style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.auto_minutes || 'off'}`} value={reportAfter} onChange={(e) => setReportAfter(e.target.value)} />}
-              </Field>
-              <Field label="Live monitoring every, minutes (--scan every=)" hint="0: off, or 5-240. Alerts only on anomalies.">
-                {(id) => <input id={id} style={s.input} type="number" min={0} step={1} placeholder={`from config: ${config?.analysis.monitor_minutes || 'off'}`} value={monitorEvery} onChange={(e) => setMonitorEvery(e.target.value)} />}
-              </Field>
-              <Field label="Level (--scan level=)" hint="low also reads read events: slower, costlier.">
+            <div style={styles.gridSelects}>
+              <Opt label="Scan after, minutes" flag="--scan after=">
+                {(id) => <input id={id} style={s.input} type="number" min={0} step={1} placeholder={`config: ${config?.analysis.auto_minutes || 'off'}`} value={reportAfter} onChange={(e) => setReportAfter(e.target.value)} />}
+              </Opt>
+              <Opt label="Live checks every, minutes" flag="--scan every=">
+                {(id) => <input id={id} style={s.input} type="number" min={0} step={1} placeholder={`config: ${config?.analysis.monitor_minutes || 'off'}`} value={monitorEvery} onChange={(e) => setMonitorEvery(e.target.value)} />}
+              </Opt>
+              <Opt label="Level" flag="--scan level=">
                 {(id) => <DefaultSelect id={id} value={fieldSettings['analysis.level'] || ''} onChange={(v) => setField('analysis.level', v)}
                   configValue={config?.analysis.level || 'critical'}
                   options={(config?.defaults.analysis_levels || ['critical', 'medium', 'low']).map((l) => ({ value: l, label: l }))} />}
-              </Field>
-              <Field label="Notify on danger (--scan notify=)" hint="A notification when a finding is dangerous.">
+              </Opt>
+              <Opt label="Notify on danger" flag="--scan notify=">
                 {(id) => <DefaultSelect id={id} value={fieldSettings['analysis.notify'] || ''} onChange={(v) => setField('analysis.notify', v)}
                   configValue={String(config?.analysis.notify ?? true)} options={ON_OFF} />}
-              </Field>
+              </Opt>
+              <Opt label="Model" flag="-s analysis.engine=" wide>
+                {(id) => <DefaultSelect id={id} value={fieldSettings['analysis.engine'] || ''} onChange={(v) => setField('analysis.engine', v)}
+                  configValue={config?.analysis.engine_set ? config.analysis.engine_preference ?? config.analysis.engine : null}
+                  configLabel={ENGINE_LABELS[analysisEngineFor(config, chosenAgents)]}
+                  options={(config?.defaults.analysis_engines || ['claude', 'codex', 'bedrock']).map((m) => ({ value: m, label: ENGINE_LABELS[m] }))} />}
+              </Opt>
             </div>
-            <div style={{ ...styles.note, marginBottom: 14 }}>
+            <div style={{ ...styles.note, marginTop: -4, marginBottom: 14 }}>
               {analysisOn ? 'They send' : 'When on, they send'} the session's chat and AWS activity to{' '}
-              {analysisEngine === 'bedrock' ? 'Amazon Nova on Bedrock' : analysisEngine === 'codex' ? 'Codex, on its shared login' : 'Claude, on its shared login'}
-              {' '}(<code style={s.mono}>analysis.engine: {analysisEngine}</code>
-              {chosenAgents.length === 0 && analysisEngine !== 'bedrock' && ', since the session has no agent of its own'}).
+              {analysisEngine === 'bedrock' ? 'Amazon Nova on Bedrock' : analysisEngine === 'codex' ? 'Codex, on its shared login' : 'Claude, on its shared login'}.
               {chosenAgents.length === 0 && analysisEngine === 'claude' && <> That needs a Claude login from an earlier session, or <code style={s.mono}>~/.cactus/analyzer-token</code>.</>}
               {chosenAgents.length === 0 && analysisEngine === 'codex' && <> That needs a Codex login from an earlier session.</>}
             </div>
-            <div style={styles.grid3}>
-              <Field label="Token budget (-b tokens=)" hint="The agents' tokens for this session; 0: none.">
-                {(id) => <input id={id} style={s.input} type="number" min={0} step={1000} placeholder={`from config: ${config?.budget?.agent_tokens ?? 'none'}`} value={tokenBudget} onChange={(e) => setTokenBudget(e.target.value)} />}
-              </Field>
-              <Field label="AWS budget, USD (-b aws=)" hint={monitorOn
-                ? 'An approximate estimate by live monitoring; 0: none.'
-                : 'Estimated by live monitoring, which is off for this session: not checked.'}>
-                {(id) => <input id={id} style={s.input} type="number" min={0} step={1} disabled={!monitorOn} placeholder={`from config: ${config?.budget?.aws_usd ?? 'none'}`} value={awsBudget} onChange={(e) => setAwsBudget(e.target.value)} />}
-              </Field>
-              <Field label="Over budget (-b enforce=)" hint={enforce ? 'The session stops (tokens), its AWS credentials are revoked (AWS).' : 'You are alerted and decide.'}>
+            <div style={styles.gridSelects}>
+              <Opt label="Token budget" flag="-b tokens=">
+                {(id) => <input id={id} style={s.input} type="number" min={0} step={1000} placeholder={`config: ${config?.budget?.agent_tokens ?? 'none'}`} value={tokenBudget} onChange={(e) => setTokenBudget(e.target.value)} />}
+              </Opt>
+              <Opt label="AWS budget, USD" flag="-b aws=" hint={monitorOn ? undefined : 'Needs live checks.'}>
+                {(id) => <input id={id} style={s.input} type="number" min={0} step={1} disabled={!monitorOn} placeholder={`config: ${config?.budget?.aws_usd ?? 'none'}`} value={awsBudget} onChange={(e) => setAwsBudget(e.target.value)} />}
+              </Opt>
+              <Opt label="Over budget" flag="-b enforce=" hint={enforce ? 'Stops the session, revokes AWS.' : undefined}>
                 {(id) => <DefaultSelect id={id} value={fieldSettings['budget.enforce'] || ''} onChange={(v) => setField('budget.enforce', v)}
                   configValue={String(config?.budget?.enforce ?? false)}
                   options={[{ value: 'false', label: 'Alert' }, { value: 'true', label: 'Stop or revoke' }]} />}
-              </Field>
+              </Opt>
             </div>
             {monitorOn && (minutes(awsBudget) ?? config?.budget?.aws_usd ?? 0) > 0 && (
               <div style={{ ...styles.note, marginBottom: 12 }}>AWS budget: {AWS_ESTIMATE_WARNING}</div>
@@ -1041,10 +1139,17 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           </>}
 
           {tab === 'more' && <>
-            <Field label="Config file (-c)" hint={`Default: ${config?.config_path || '~/.cactus/cactus.yaml'}`}>
-              {(id) => <PathInput id={id} value={configPath} onChange={setConfigPath} mode="file" placeholder="(default)" title="Choose the config file" />}
-            </Field>
-            <Field label="Other config keys (-s KEY=VALUE)" hint="Any key of the config file for this session only, VALUE in YAML; KEY+=VALUE adds to a list. Checked like the file is.">
+            <div style={styles.grid2}>
+              <Field label="Config file (-c)">
+                {(id) => <PathInput id={id} value={configPath} onChange={setConfigPath} mode="file" placeholder={config?.config_path || '~/.cactus/cactus.yaml'} title="Choose the config file" />}
+              </Field>
+              <Field label={`At the usage limit (-s ${resumeKey}=)`}>
+                {(id) => <DefaultSelect id={id} value={fieldSettings[resumeKey] || ''} onChange={(v) => setField(resumeKey, v)}
+                  configValue={String(remote ? config?.resume?.remote ?? true : config?.resume?.local ?? false)}
+                  options={[{ value: 'false', label: 'Ask me' }, { value: 'true', label: 'Resume by itself' }]} />}
+              </Field>
+            </div>
+            <Field label="Other config keys (-s KEY=VALUE)" hint="Any key of the config file, VALUE in YAML; KEY+=VALUE adds to a list.">
               {(id) => <ListEditor id={id} fixed={[]} value={otherSettings} onChange={setOtherSettings} split={false}
                 placeholder="analysis.engine=bedrock" pattern={SETTING_ITEM} hint="KEY=VALUE or KEY+=VALUE" />}
             </Field>
@@ -1064,10 +1169,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         </details>
         <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {onCancel && <Button onClick={onCancel} disabled={submitting}>Cancel</Button>}
-          <Button kind="primary" type="submit" disabled={submitting || !options.workspace || (schedule && !when)
+          <Button kind="primary" type="submit" disabled={submitting || !options.workspace || (scheduled && !when)
             || (remote && ((!task.trim() && !chosenTemplate?.task) || !plan)) || (remote && onNewFolder && !newFolder.trim())}
             title={remote && !plan ? 'Check what is sent first' : undefined} style={{ minHeight: 40, padding: '6px 22px' }}>
-            {submitting ? (schedule ? 'Scheduling…' : 'Starting…') : startLabel}
+            {submitting ? (scheduled ? 'Scheduling…' : 'Starting…') : startLabel}
           </Button>
         </div>
       </div>
@@ -1079,7 +1184,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           </p>
           <p style={{ ...s.muted, marginBottom: 16 }}>
             {confirmCreate.then === 'plan' ? 'It will be created, empty, and the remote start checked on it.'
-              : schedule ? 'It will be created now, and the session starts on it at its time.'
+              : scheduled ? 'It will be created now, and the session starts on it at its time.'
                 : 'It will be created, and the session starts on it.'}
           </p>
           <div style={{ ...s.row, justifyContent: 'flex-end' }}>
@@ -1088,7 +1193,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               <Button kind="primary" onClick={() => checkPlan(true)} disabled={planning}>{planning ? 'Checking…' : 'Create and check'}</Button>
             ) : (
               <Button kind="primary" onClick={() => start(true)} disabled={submitting}>
-                {submitting ? (schedule ? 'Scheduling…' : 'Starting…') : schedule ? 'Create and schedule' : 'Create and start'}
+                {submitting ? (scheduled ? 'Scheduling…' : 'Starting…') : scheduled ? 'Create and schedule' : 'Create and start'}
               </Button>
             )}
           </div>
@@ -1116,14 +1221,15 @@ const styles: Record<string, CSSProperties> = {
     padding: '2px 10px', fontSize: 11.5, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', cursor: 'pointer',
   },
   recentChipOn: { border: `1px solid ${colors.primaryRing}`, color: colors.primary, backgroundColor: colors.primaryBg },
-  choice: {
-    display: 'flex', gap: 10, alignItems: 'flex-start', padding: '9px 12px', borderRadius: 10, cursor: 'pointer',
-    border: `1px solid ${colors.borderStrong}`, backgroundColor: colors.bg, minHeight: 44,
+  // The chips' line, with the container's fold at its end.
+  chipLine: { display: 'flex', flexWrap: 'wrap', alignItems: 'stretch', gap: 6 },
+  moreButton: {
+    display: 'inline-flex', alignItems: 'center', gap: 6, minHeight: 42, padding: '5px 12px', borderRadius: 10,
+    border: `1px solid ${colors.border}`, backgroundColor: colors.bg, color: colors.text, fontFamily: 'inherit',
+    fontSize: 13, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap',
   },
-  choiceTall: { padding: '12px 14px' },
-  // Whole `border` values: React drops a longhand set next to the shorthand when it changes.
-  choiceOn: { border: `1px solid ${colors.primary}`, backgroundColor: colors.primaryBg },
-  defaultTag: { marginLeft: 8, fontSize: 11, fontWeight: 600, color: colors.faint },
+  moreButtonOn: { border: `1px solid ${colors.primary}`, backgroundColor: colors.primaryBg },
+  fold: { marginTop: 8, padding: '12px 14px 0', borderRadius: 10, border: `1px solid ${colors.border}`, backgroundColor: colors.bg },
   launch: { borderTop: `1px solid ${colors.border}` },
   launchHeader: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, padding: '12px 22px 8px' },
   countOn: { fontSize: 12, fontWeight: 650, padding: '1px 9px', borderRadius: 999, backgroundColor: colors.primaryBg, color: colors.primary },
@@ -1141,10 +1247,9 @@ const styles: Record<string, CSSProperties> = {
     minWidth: 18, height: 18, padding: '0 5px', borderRadius: 999, backgroundColor: colors.primary, color: colors.onPrimary,
     fontSize: 10.5, fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
   },
-  panel: { padding: '16px 22px 4px' },
+  panel: { padding: '14px 22px 2px' },
   // A field the form scrolls to: its mark (.attention) needs a box of its own.
   target: { borderRadius: 10, margin: '0 -8px', padding: '0 8px' },
-  inset: { padding: '12px 14px 0', marginBottom: 14, borderRadius: 10, border: `1px solid ${colors.border}`, backgroundColor: colors.bg },
   footer: {
     position: 'sticky', bottom: 0, zIndex: 3, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 16px',
     padding: '12px 22px', backgroundColor: colors.surfaceRaised, borderTop: `1px solid ${colors.borderStrong}`,
@@ -1154,20 +1259,41 @@ const styles: Record<string, CSSProperties> = {
   command: {
     ...s.pre, flex: 1, margin: 0, maxHeight: 96, overflow: 'auto', color: colors.muted, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
   },
+  // Lists side by side; selects and short inputs in narrow columns, as many as fit.
   grid2: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0 16px' },
-  grid2Tight: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 },
-  grid3: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0 16px' },
-  chars: { fontSize: 12, color: colors.faint, marginTop: 4 },
+  gridSelects: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: '0 12px', alignItems: 'start' },
+  optLabel: { ...s.label, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+  flag: { fontWeight: 500, color: colors.faint, fontSize: 12 },
   warning: {
     display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 13, lineHeight: 1.5, padding: '8px 10px', marginBottom: 10,
     borderRadius: 6, border: `1px solid ${LEVEL_COLORS.medium}`, backgroundColor: 'rgba(249, 115, 22, 0.08)',
   },
   note: { fontSize: 12, color: colors.muted, lineHeight: 1.5 },
-  inlineLink: {
-    border: 'none', background: 'none', padding: 0, color: colors.primary, fontFamily: 'inherit', fontSize: 'inherit',
-    fontWeight: 600, cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2,
-  },
 };
+
+/**
+ * A field of the options' grids: its label on one line (the flag it stands
+ * for after it, faint, cut short when the column is narrow, whole in its
+ * title), so the controls of a row line up. `wide` takes two columns.
+ */
+function Opt({ label, flag, hint, wide, children }: {
+  label: string;
+  flag?: string;
+  hint?: string;
+  wide?: boolean;
+  children: (id: string) => ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div style={{ ...s.field, minWidth: 0, ...(wide ? { gridColumn: 'span 2' } : {}) }}>
+      <label htmlFor={id} title={flag ? `${label} (${flag})` : label} style={styles.optLabel}>
+        {label}{flag && <>{' '}<span style={styles.flag}>({flag})</span></>}
+      </label>
+      {children(id)}
+      {hint && <div style={s.hint}>{hint}</div>}
+    </div>
+  );
+}
 
 /** What a Dev Containers extension forwards, in words. */
 function forwardsText(forwards: string[]): string {

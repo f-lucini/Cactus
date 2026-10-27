@@ -8,7 +8,7 @@
  *    selected profile or one by one.
  * Then "Start" (workspace: the open folder, everything else from the config)
  * or "Customize…" (workspace, --git clone=, -r, --region, -a, --agent (one or
- * both), --ide, --attach, --no-ide, --policy-file, -c).
+ * both), --ide (the editor, how it attaches, or none), --policy-file, -c).
  */
 
 import * as vscode from 'vscode';
@@ -315,7 +315,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   const idePick = await vscode.window.showQuickPick(
     [
       { label: '$(play) Open the editor on the container', value: 'ide' },
-      { label: '$(terminal) Do not open the editor (--no-ide)', value: 'no-ide' },
+      { label: '$(terminal) Do not open the editor (--ide none)', value: 'no-ide' },
       { label: '$(file) Also pick an inline policy file / config file…', value: 'files' },
     ],
     { title: 'Customize (8/8): the editor window' }
@@ -340,7 +340,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
     const cfg = await vscode.window.showOpenDialog({ canSelectFiles: true, canSelectMany: false, openLabel: 'Use as config (-c)', title: 'Config file (-c), or cancel for the default', filters: { YAML: ['yaml', 'yml'] } });
     options.config_path = (cfg?.[0] && serverPath(cfg[0].fsPath)) || null;
     const ide = await vscode.window.showQuickPick(
-      [{ label: 'Open the editor on the container', value: true }, { label: 'Do not open the editor (--no-ide)', value: false }],
+      [{ label: 'Open the editor on the container', value: true }, { label: 'Do not open the editor (--ide none)', value: false }],
       { title: 'The editor window' }
     );
     if (!ide) {
@@ -375,7 +375,7 @@ export function agentList(agent: string | string[] | null | undefined): string[]
 
 /**
  * --agent (one or both, a multi-select), --ide and, for an editor that can
- * attach both ways, --attach; null keeps the config's. undefined when cancelled.
+ * attach both ways, --ide NAME,attach=WAY; null keeps the config's. undefined when cancelled.
  */
 async function pickAgentAndEditor(
   config: ConfigInfo | undefined, agentStep: string, editorStep: string, current?: StartSessionOptions,
@@ -429,7 +429,7 @@ async function pickAgentAndEditor(
         : `forwards ${(w.forwards || ['ssh-agent']).map((f) => FORWARDED[f] || f).join(', ')} into the container; no setting turns it off`,
       value: w.value === configAttach ? null : w.value as string | null,
     })),
-    { title: `${editorStep}: attach with (--attach)`, placeHolder: current?.attach ? `Currently: ${current.attach}` : undefined }
+    { title: `${editorStep}: attach with (--ide …,attach=)`, placeHolder: current?.attach ? `Currently: ${current.attach}` : undefined }
   );
   if (!attach) {
     return undefined;
@@ -441,15 +441,14 @@ async function pickAgentAndEditor(
 function ROLE_PROMPT(roleName: string | undefined): string {
   return `Role name assumed in every account; empty keeps the config's (${roleName || 'CactusAgentRole'}). `
     + "-n: each profile's own role (its role_arn), no cactus role: not recommended, not for SSO profiles. "
-    + "--direct: each profile's own credentials, no session policy, requests or revocation: discouraged.";
+    + "-n direct: each profile's own credentials, no session policy, requests or revocation: discouraged.";
 }
 
-/** The answer to the role step: -n, --direct, a role name, or nothing (the config's). */
+/** The answer to the role step: -n, -n direct, a role name, or nothing (the config's). */
 function setRole(options: StartSessionOptions, answer: string): void {
-  const value = answer.trim();
-  options.no_role = value === '-n' ? true : null;
-  options.direct = value === '--direct' ? true : null;
-  options.roles = value && value !== '-n' && value !== '--direct' ? [value] : [];
+  const value = answer.trim().replace(/\s+/g, ' ');
+  options.no_role = value === '-n' ? true : value === '-n direct' ? 'direct' : null;
+  options.roles = value && !value.startsWith('-n') ? [value] : [];
 }
 
 /** The equivalent terminal command, shown while starting: the options this wizard sets, in the order cactus start -h lists them. */
@@ -458,18 +457,17 @@ export function describeOptions(o: StartSessionOptions): string {
   if (o.no_aws) parts.push('-p', 'none');
   else for (const p of o.permissions || []) parts.push('-p', p);
   for (const r of o.roles || []) parts.push('-r', r);
-  if (o.no_role) parts.push('-n');
-  if (o.direct) parts.push('--direct');
+  if (o.no_role === 'direct') parts.push('-n', 'direct');
+  else if (o.no_role) parts.push('-n');
   if (o.ask_access != null) parts.push('-a', String(o.ask_access));
   if (o.config_path) parts.push('-c', o.config_path);
   if (o.create_workspace) parts.push('-y');
   if (agentList(o.agent).length) parts.push('--agent', agentList(o.agent).join(','));
-  if (o.ide) parts.push('--ide', o.ide);
-  if (o.attach) parts.push('--attach', o.attach);
+  const ide = [o.launch_ide === false ? 'none' : o.ide, o.attach && `attach=${o.attach}`].filter(Boolean);
+  if (ide.length) parts.push('--ide', ide.join(','));
   if (o.git_clone != null) parts.push('--git', `clone=${o.git_clone}`);
   for (const f of o.policy_files || []) parts.push('--policy-file', f);
   if (o.region) parts.push('--region', o.region);
-  if (o.launch_ide === false) parts.push('--no-ide');
   parts.push(o.workspace || '<workspace>');
   return parts.join(' ');
 }
@@ -536,7 +534,7 @@ export async function editSessionOptions(
   }
 
   // Edit role
-  const rolesDesc = options.direct ? "each profile's own credentials (--direct)" : options.no_role ? "each profile's own role (-n)" : (options.roles || []).join(', ') || config?.role_name || 'CactusAgentRole';
+  const rolesDesc = options.no_role === 'direct' ? "each profile's own credentials (-n direct)" : options.no_role ? "each profile's own role (-n)" : (options.roles || []).join(', ') || config?.role_name || 'CactusAgentRole';
   const rolePick = await vscode.window.showQuickPick([
     { label: `$(check) Keep current: ${rolesDesc}`, value: 'keep' },
     { label: '$(edit) Change role…', value: 'edit' },
@@ -549,7 +547,7 @@ export async function editSessionOptions(
       title: 'IAM role (-r)',
       prompt: ROLE_PROMPT(config?.role_name),
       placeHolder: config?.role_name || 'CactusAgentRole',
-      value: options.direct ? '--direct' : options.no_role ? '-n' : (options.roles || [])[0] || '',
+      value: options.no_role === 'direct' ? '-n direct' : options.no_role ? '-n' : (options.roles || [])[0] || '',
     });
     if (role === undefined) {
       return undefined;
@@ -615,7 +613,7 @@ export async function editSessionOptions(
   // Edit launch_ide
   const idePick = await vscode.window.showQuickPick([
     { label: '$(play) Open the editor on the container', value: true },
-    { label: '$(terminal) Do not open the editor (--no-ide)', value: false },
+    { label: '$(terminal) Do not open the editor (--ide none)', value: false },
   ], { title: 'Edit session: the editor window', placeHolder: options.launch_ide !== false ? 'Currently: open the editor' : 'Currently: no editor' });
   if (!idePick) {
     return undefined;

@@ -145,7 +145,7 @@ describe('Sessions view: a real -p none session', function () {
         : items.find((i) => i.label.startsWith('$(check) Keep current')));
     }
     await vscode.commands.executeCommand('cactus.editAndRestartSession', last.sessionId);
-    const started = await ui.waitForMessage(/^Session \S+ starting: cactus start -p none .*--no-ide/, 'info');
+    const started = await ui.waitForMessage(/^Session \S+ starting: cactus start -p none .*--ide none/, 'info');
     const id = /^Session (\S+) starting/.exec(started.text)?.[1] as string;
     assert.notStrictEqual(id, last.sessionId);
     sessions.push({ sessionId: id, workspace });

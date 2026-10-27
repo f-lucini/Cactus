@@ -284,7 +284,7 @@ export async function newWorkspace(name: string): Promise<string> {
 
 /**
  * Start a session through the API as the Web UI does, without an editor
- * (--no-ide): the tests run `devcontainer up` themselves, as tests/e2e do.
+ * (--ide none): the tests run `devcontainer up` themselves, as tests/e2e do.
  * The scans are off: they would call the model and CloudTrail.
  */
 export async function startSession(workspace: string, options: Record<string, unknown>): Promise<TestSession> {

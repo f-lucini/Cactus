@@ -1,7 +1,7 @@
 /**
  * Pairing Telegram, setting up the authenticator app, pairing the companion
- * and giving up session bots, from the Mobile page: what `cactus channel setup
- * [--totp]`, `cactus channel companion` and `cactus channel bots --remove` do
+ * and giving up session bots, from the Mobile page: what `cactus setup channel
+ * [--totp]`, `cactus setup channel companion` and `cactus setup channel bots --cleanup` do
  * on a terminal. The companion's page is hosted by Set up (Remote), in the
  * account of remote.profile. The bot's token is sent once
  * and never shown again; the authenticator's key is shown once and kept only

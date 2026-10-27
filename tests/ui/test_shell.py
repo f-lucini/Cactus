@@ -14,7 +14,6 @@ pytestmark = pytest.mark.ui
 ROUTES = {
     "Local": ("heading", "Local sessions"),
     "Remote": ("heading", "Remote sessions"),
-    "Schedule": ("heading", "Schedule"),
     "Permissions": ("heading", "Permissions"),
     "Guardrails": ("heading", "Guardrails"),
     "Reports": ("heading", "Reports"),

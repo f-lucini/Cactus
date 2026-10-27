@@ -59,14 +59,13 @@ const WEB_UI_PAGES: { group: string; pages: [string, string, string][] }[] = [
   { group: 'Sessions', pages: [
     ['Local', '#/sessions', 'Sessions on this computer'],
     ['Remote', '#/remote', 'Sessions on an EC2 instance'],
-    ['Schedule', '#/schedule', 'Usage limits and runs set for later'],
   ] },
   { group: 'Governance', pages: [
     ['Permissions', '#/permissions', 'Requests, grants, session policies'],
     ['Guardrails', '#/guardrails', 'Network, git, the agent\'s tools'],
   ] },
   { group: 'Observability', pages: [
-    ['Reports', '#/reports', 'What each session did in AWS; alerts and budgets'],
+    ['Analysis', '#/reports', 'What each session did in AWS; alerts and budgets'],
     ['Mobile', '#/mobile', 'Telegram, phone sign-in'],
   ] },
   { group: 'Other', pages: [

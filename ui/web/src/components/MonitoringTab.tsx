@@ -1,5 +1,5 @@
 /**
- * The Reports page's Monitoring tab: what the running sessions do and spend.
+ * The Analysis page's Monitoring tab: what the running sessions do and spend.
  * The alerts of the live monitor and of the scans (NotificationBanner, also
  * shown on every page while unread), then each running session's budget,
  * with its timeline.
@@ -11,12 +11,10 @@ import type { SessionDetail } from '../types';
 import { Button, GroupLabel, Modal, baseName, colors, s } from '../ui';
 import { NotificationBanner } from './NotificationBanner';
 import { SessionTimeline } from './SessionTimeline';
-import { useConfig } from '../configStore';
 
 const POLL_MS = 30_000;
 
 export function MonitoringTab({ refreshKey = 0, onOpenReport }: { refreshKey?: number; onOpenReport: (id: string) => void }) {
-  const store = useConfig();
   const [running, setRunning] = useState<SessionDetail[] | null>(null);
   const [timeline, setTimeline] = useState<SessionDetail | null>(null);
 
@@ -36,15 +34,13 @@ export function MonitoringTab({ refreshKey = 0, onOpenReport }: { refreshKey?: n
     return () => window.clearInterval(timer);
   }, [load]);
 
-  const monitorMinutes = store.config?.analysis.monitor_minutes ?? 0;
-
   return (
     <>
       <GroupLabel>Alerts</GroupLabel>
       <NotificationBanner open refreshKey={refreshKey} onOpenReports={onOpenReport}
         empty={<div style={{ ...s.card, ...s.empty, padding: 20 }}>No alerts.</div>} />
 
-      <GroupLabel hint={monitorMinutes ? `live checks every ${monitorMinutes} min` : 'live checks off'}>Running sessions</GroupLabel>
+      <GroupLabel>Running sessions</GroupLabel>
       {running === null ? <div style={s.empty}>Loading…</div> : running.length === 0
         ? <div style={{ ...s.card, ...s.empty, padding: 20 }}>No session is running.</div> : (
           <div style={{ ...s.card, padding: 0, overflowX: 'auto' }}>

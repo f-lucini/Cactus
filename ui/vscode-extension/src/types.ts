@@ -95,13 +95,12 @@ export interface StartSessionOptions {
   no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
   roles?: string[];         // ROLE, every profile's
-  no_role?: boolean | null; // -n: every profile assumes its own role
-  direct?: boolean | null;  // --direct: every profile's own credentials, no session policy (discouraged)
+  no_role?: boolean | 'direct' | null; // -n: every profile assumes its own role; -n direct: its own credentials (discouraged)
   region?: string | null;
   ask_access?: boolean | null;
   agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)
   ide?: string | null;      // --ide vscode|cursor|kiro
-  attach?: string | null;   // --attach ssh|dev-container
+  attach?: string | null;   // --ide NAME,attach=ssh|dev-container
   git_clone?: boolean | null; // --git clone=BOOL: work on a copy of the repository
   launch_ide?: boolean;
   create_workspace?: boolean;

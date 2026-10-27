@@ -1,9 +1,10 @@
 /**
- * When something should happen: an agent resumed after its usage limit, a
- * remote session continued on its instance. The suggested time (the limit's
- * reset) comes first, then a few offsets and a time of day; the server reads
- * the same words the CLI and the phone take (HH:MM, +2h, now, an ISO time:
- * src/limits.py parse_when).
+ * When something should happen: now, or (ticked "Schedule") at a time. An
+ * agent resumed after its usage limit, a remote session continued, an
+ * instruction to a running session, a new session started later. The
+ * suggested time (the limit's reset) comes first, then a few offsets and a
+ * date and time; the server reads the same words the CLI and the phone take
+ * (HH:MM, +2h, now, an ISO time: src/limits.py parse_when).
  */
 
 import { useState } from 'react';
@@ -16,10 +17,16 @@ export interface WhenChoice {
   task: string;
 }
 
+/** What a picked time reads as on a button: "now", "in 3h", "at 14:30". */
+export function whenLabel(at: string | null): string {
+  if (!at) return 'now';
+  return at.startsWith('+') ? at.replace('+', 'in ') : `at ${shortTime(at)}`;
+}
+
 export function WhenPicker({ title, intro, suggested, suggestedLabel, allowNow = true, withTask, taskPlaceholder, confirmLabel, busy, error, onConfirm, onClose }: {
   title: string;
   intro?: React.ReactNode;
-  /** The time to offer first (UTC ISO), e.g. when the limit resets. */
+  /** The time to offer first (UTC ISO), e.g. when the limit resets: the tick starts on, with it picked. */
   suggested?: string | null;
   suggestedLabel?: string;
   allowNow?: boolean;
@@ -32,69 +39,84 @@ export function WhenPicker({ title, intro, suggested, suggestedLabel, allowNow =
   onConfirm: (choice: WhenChoice) => void;
   onClose: () => void;
 }) {
-  const options: { key: string; label: string; at: string | null }[] = [];
-  if (suggested) options.push({ key: 'suggested', label: `${suggestedLabel ?? 'Suggested'} · ${shortTime(suggested)}`, at: suggested });
-  if (allowNow) options.push({ key: 'now', label: 'Now', at: null });
-  options.push({ key: '+1h', label: 'In 1 hour', at: '+1h' }, { key: '+3h', label: 'In 3 hours', at: '+3h' });
-  const [choice, setChoice] = useState(options[0].key);
-  const [time, setTime] = useState('');
+  const [later, setLater] = useState(!allowNow || !!suggested);
+  const [at, setAt] = useState(suggested || '+1h');
   const [task, setTask] = useState('');
-  const custom = choice === 'time';
-  const picked = custom ? (time || null) : options.find((o) => o.key === choice)?.at ?? null;
-  const label = custom ? (time ? `at ${time}` : 'at a time') : choice === 'now' ? 'now' : choice === 'suggested' ? `at ${shortTime(suggested)}` : choice.replace('+', 'in ');
+  const picked = later ? at || null : null;
   return (
     <Modal title={title} onClose={onClose} width={540}>
       {intro && <div style={{ ...s.muted, marginBottom: 12 }}>{intro}</div>}
-      <div role="radiogroup" aria-label="When" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-        {options.map((o) => (
-          <button key={o.key} type="button" role="radio" aria-checked={choice === o.key} onClick={() => setChoice(o.key)}
-            style={{ ...chip, ...(choice === o.key ? chipOn : {}) }}>{o.label}</button>
-        ))}
-        <button type="button" role="radio" aria-checked={custom} onClick={() => setChoice('time')}
-          style={{ ...chip, ...(custom ? chipOn : {}) }}>At a time…</button>
-      </div>
-      {custom && (
-        <label style={{ ...s.row, gap: 10, marginBottom: 12, fontSize: 13 }}>
-          <span style={{ color: colors.muted }}>Time of day</span>
-          <input type="time" aria-label="Time of day" value={time} onChange={(e) => setTime(e.target.value)}
-            style={{ ...s.input, width: 140 }} />
-          <span style={s.hint}>today, or tomorrow once it has passed</span>
-        </label>
-      )}
       {withTask && (
-        <textarea aria-label="Instruction" style={{ ...s.input, minHeight: 80, resize: 'vertical', marginBottom: 6 }} value={task}
+        <textarea aria-label="Instruction" style={{ ...s.input, minHeight: 72, resize: 'vertical', marginBottom: 10 }} value={task}
           placeholder={taskPlaceholder ?? 'Leave empty: carry on where it left off'} onChange={(e) => setTask(e.target.value)} />
       )}
-      {error && <div style={{ ...s.error, marginTop: 6 }}>{error}</div>}
-      <div style={{ ...s.row, justifyContent: 'flex-end', marginTop: 10 }}>
+      <ScheduleToggle on={later} onToggle={allowNow ? setLater : undefined} value={at} onChange={setAt}
+        suggested={suggested} suggestedLabel={suggestedLabel} />
+      {error && <div style={{ ...s.error, marginTop: 10 }}>{error}</div>}
+      <div style={{ ...s.row, justifyContent: 'flex-end', marginTop: 14 }}>
         <Button onClick={onClose} disabled={busy}>Cancel</Button>
-        <Button kind="primary" disabled={busy || (custom && !time)} onClick={() => onConfirm({ at: picked, task: task.trim() })}>
-          {busy ? 'Saving…' : confirmLabel(label)}
+        <Button kind="primary" disabled={busy || (later && !at)} onClick={() => onConfirm({ at: picked, task: task.trim() })}>
+          {busy ? 'Saving…' : confirmLabel(whenLabel(picked))}
         </Button>
       </div>
     </Modal>
   );
 }
 
+/**
+ * A "Schedule" tick, and the time once it is ticked (WhenField), on one line.
+ * Without `onToggle` the time is always asked (nothing to do now).
+ */
+export function ScheduleToggle({ on, onToggle, value, onChange, suggested, suggestedLabel, label = 'Schedule' }: {
+  on: boolean;
+  onToggle?: (on: boolean) => void;
+  value: string;
+  onChange: (at: string) => void;
+  suggested?: string | null;
+  suggestedLabel?: string;
+  label?: string;
+}) {
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 12px', minHeight: 34 }}>
+      {onToggle ? (
+        <label style={{ ...s.row, gap: 6, cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>
+          <input type="checkbox" checked={on} onChange={(e) => onToggle(e.target.checked)} />
+          <span>{label}</span>
+        </label>
+      ) : <span style={{ fontSize: 13, fontWeight: 600, color: colors.muted }}>When</span>}
+      {on && <WhenField value={value} onChange={onChange} label={label} suggested={suggested} suggestedLabel={suggestedLabel} />}
+    </div>
+  );
+}
+
 const chip: React.CSSProperties = {
-  padding: '6px 12px', borderRadius: 999, border: `1px solid ${colors.borderStrong}`, background: 'transparent',
-  color: colors.text, fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+  padding: '4px 10px', borderRadius: 999, border: `1px solid ${colors.borderStrong}`, background: 'transparent',
+  color: colors.text, fontSize: 12.5, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap',
 };
 const chipOn: React.CSSProperties = { borderColor: colors.primary, backgroundColor: colors.primaryBg, color: colors.primary };
 
 /**
- * When, inside a form (a session started later, an instruction for later): a
- * few offsets, or a date and time in this computer's zone, up to the
- * schedule's horizon (8 days, src/schedule.py). `value` is what the server
- * reads (+1h, or 2026-10-20T07:30); '' until a time is picked.
+ * When, inside a form: the suggested time, a few offsets, or a date and time
+ * in this computer's zone, up to the schedule's horizon (8 days,
+ * src/schedule.py). `value` is what the server reads (+1h, an ISO time, or
+ * 2026-10-20T07:30); '' until a time is picked.
  */
-export function WhenField({ value, onChange, label = 'When' }: { value: string; onChange: (at: string) => void; label?: string }) {
-  const offsets = [{ at: '+1h', label: 'In 1 hour' }, { at: '+3h', label: 'In 3 hours' }];
+export function WhenField({ value, onChange, label = 'When', suggested, suggestedLabel }: {
+  value: string;
+  onChange: (at: string) => void;
+  label?: string;
+  suggested?: string | null;
+  suggestedLabel?: string;
+}) {
+  const offsets = [
+    ...(suggested ? [{ at: suggested, label: `${suggestedLabel ?? 'Suggested'} · ${shortTime(suggested)}` }] : []),
+    { at: '+1h', label: 'In 1 hour' }, { at: '+3h', label: 'In 3 hours' },
+  ];
   const custom = !offsets.some((o) => o.at === value);
   const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
   const now = new Date();
   return (
-    <div role="radiogroup" aria-label={label} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+    <div role="radiogroup" aria-label={label} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
       {offsets.map((o) => (
         <button key={o.at} type="button" role="radio" aria-checked={value === o.at} onClick={() => onChange(o.at)}
           style={{ ...chip, ...(value === o.at ? chipOn : {}) }}>{o.label}</button>
@@ -102,7 +124,7 @@ export function WhenField({ value, onChange, label = 'When' }: { value: string; 
       <input type="datetime-local" aria-label="Date and time" value={custom ? value : ''}
         min={local(now)} max={local(new Date(now.getTime() + 8 * 86_400_000))}
         onChange={(e) => onChange(e.target.value)}
-        style={{ ...s.input, width: 'auto', minWidth: 200, padding: '5px 10px', ...(custom && value ? { borderColor: colors.primary } : {}) }} />
+        style={{ ...s.input, width: 'auto', padding: '3px 8px', fontSize: 12.5, ...(custom && value ? { borderColor: colors.primary } : {}) }} />
     </div>
   );
 }

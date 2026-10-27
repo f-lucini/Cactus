@@ -11,6 +11,9 @@
  * taken back (`struck`) are shown struck through; those the caller can give
  * back (`onRestore`, when `restorable`) show ↺ on hover.
  *
+ * With `foldAfter`, a long fixed list shows its first entries (and any
+ * taken back) and a "+N more" chip that unfolds the rest.
+ *
  * `BuiltInList` is the same for `extensions` and `tools`, whose removable
  * built-in entries are left out by a `-<id>` entry in the same list.
  */
@@ -30,6 +33,7 @@ export function ListEditor({
   hint,
   emptyLabel = 'none',
   split = true,
+  foldAfter,
   takeBack,
   onTakeBack,
   takeBackTitle = 'adds it to the deny list, which wins over allow',
@@ -62,8 +66,13 @@ export function ListEditor({
   hint?: string;
   /** false: what is typed is one entry, spaces and commas included (a KEY=VALUE whose value is a list). */
   split?: boolean;
+  /** Fold the fixed entries after this many (those taken back stay shown). */
+  foldAfter?: number;
 }) {
   const [draft, setDraft] = useState('');
+  const [unfolded, setUnfolded] = useState(false);
+  const folds = foldAfter !== undefined && fixed.length > foldAfter + 1;
+  const shownFixed = folds && !unfolded ? fixed.filter((x, i) => i < foldAfter || !!struck?.(x)) : fixed;
   const [hovered, setHovered] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -85,7 +94,7 @@ export function ListEditor({
   return (
     <div>
       <div style={styles.chips}>
-        {fixed.map((x) => {
+        {shownFixed.map((x) => {
           const denied = !!struck?.(x);
           const canTakeBack = !!onTakeBack && !!takeBack?.includes(x) && !denied;
           const canRestore = denied && !!onRestore && !!restorable?.(x);
@@ -110,6 +119,11 @@ export function ListEditor({
             </span>
           );
         })}
+        {folds && (
+          <button type="button" aria-expanded={unfolded} onClick={() => setUnfolded((u) => !u)} style={styles.more}>
+            {unfolded ? 'Fewer' : `+${fixed.length - shownFixed.length} more`}
+          </button>
+        )}
         {value.map((x) => (
           <span key={x} style={styles.chip}>
             {x}
@@ -202,6 +216,10 @@ const styles: Record<string, CSSProperties> = {
     position: 'absolute', top: -7, left: -7, width: 14, height: 14, borderRadius: 7, padding: 0,
     border: `1px solid ${colors.border}`, background: colors.surface, color: colors.danger,
     fontSize: 9, lineHeight: '12px', cursor: 'pointer',
+  },
+  more: {
+    padding: '3px 9px', borderRadius: 14, fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+    border: `1px dashed ${colors.borderStrong}`, background: 'transparent', color: colors.muted,
   },
   remove: { background: 'none', border: 'none', color: colors.muted, cursor: 'pointer', padding: 0, fontSize: 11, lineHeight: 1 },
 };

@@ -246,11 +246,11 @@ export interface ChannelConfig {
   voice: boolean;
   /** The cactus chat takes commands (src/phone.py), read while the Web UI's server (cactus-ui) runs. */
   commands?: boolean;
-  /** `cactus channel setup` was run here (never the token itself). */
+  /** `cactus setup channel` was run here (never the token itself). */
   paired?: boolean;
-  /** An authenticator app was set up (`cactus channel setup --totp`). */
+  /** An authenticator app was set up (`cactus setup channel --totp`). */
   authenticator?: boolean;
-  /** The companion was paired with this computer (`cactus channel companion`). */
+  /** The companion was paired with this computer (`cactus setup channel companion`). */
   companion_paired?: boolean;
   /** The session bots the cactus bot made (src/sessionbots.py), by username. */
   session_bots?: string[];
@@ -287,23 +287,23 @@ export interface StartSessionOptions {
   no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
   roles?: string[];         // ROLE, every profile's (one profile's: PROFILE:ROLE in permissions)
-  no_role?: boolean | null; // -n: every profile assumes its own role
-  direct?: boolean | null;  // --direct: every profile's own credentials, no session policy (discouraged)
+  /** Without the cactus role: true, every profile assumes its own role (-n); 'direct', every profile's own credentials, no session policy (discouraged). */
+  no_role?: true | 'direct' | null;
   region?: string | null;
   ask_access?: boolean | null;
   escalation_guard?: SessionEscalationLevel | null;
-  exfiltration_guard?: boolean | null;
+  exfiltration_guard?: ExfiltrationGuard | null; // null: the config's (egress.exfiltration_guard)
   egress?: EgressMode | null; // --egress open|allowlist
   agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)
   ide?: string | null;      // --ide vscode|cursor|kiro
-  attach?: AttachWay | null; // --attach ssh|dev-container
+  attach?: AttachWay | null; // --ide NAME,attach=ssh|dev-container
   extensions?: string[];    // -w ext=ID
   tools?: string[];         // -w tool=PACKAGE
   report_after?: number | null;  // --scan after=MINUTES (0: off)
   monitor_every?: number | null; // --scan every=MINUTES (0: off)
   token_budget?: number | null;  // -b tokens=N (0: none)
   aws_budget?: number | null;    // -b aws=USD (0: none)
-  launch_ide?: boolean;     // --no-ide when false
+  launch_ide?: boolean;     // --ide none when false
   create_workspace?: boolean;
   config_path?: string | null;
   /** --org: the organization's settings laid over the config (default: the one selected in Settings). */
@@ -518,6 +518,8 @@ export interface AuthConfig {
 }
 
 export type EgressMode = 'open' | 'allowlist';
+/** egress.exfiltration_guard: no denies, data kept in the organization, or in the account. */
+export type ExfiltrationGuard = 'off' | 'org' | 'account';
 
 export interface EgressConfig {
   /** open: anything is reachable; allowlist: only through the session's proxy, to the built-in groups and `allow`. */
@@ -533,6 +535,8 @@ export interface EgressConfig {
   analysis: boolean;
   /** The network's own proxy, http://HOST:PORT, that the session's proxy goes through. */
   upstream?: string | null;
+  /** The file's exfiltration guard (null: account with the allowlist, else off). */
+  exfiltration_guard?: ExfiltrationGuard | null;
 }
 
 export interface GitCredential {
@@ -608,8 +612,8 @@ export interface ConfigResponse {
   };
   /** The deny set every session's inline policy carries (the deployed role's own level is not in the config). */
   escalation_guard: { level: SessionEscalationLevel };
-  /** The exfiltration guard's denies in every session's inline policy. */
-  exfiltration_guard: boolean;
+  /** The exfiltration guard's level as it applies (egress.exfiltration_guard, or the egress mode's default). */
+  exfiltration_guard: ExfiltrationGuard;
   /** IAM Access Analyzer checks run (with the AI review) before a permission request is approved. */
   policy_validation: PolicyValidationConfig;
   /** The organization's log archive account; empty unless configured. */
@@ -670,14 +674,14 @@ export interface ConfigResponse {
     policies: { default: PolicySpec; rules: PolicyRule[] };
     analysis: { auto_minutes: number; level: ReportLevel; notify: boolean };
     escalation_guard: { level: SessionEscalationLevel };
-    exfiltration_guard: boolean;
     analysis_levels: ReportLevel[];
     analysis_engines: AnalysisEngine[];
     escalation_levels: SessionEscalationLevel[];
     escalation_costs: Record<SessionEscalationLevel, number>;
     escalation_budgets: Record<'low' | 'medium' | 'high', number>;
-    /** What the exfiltration guard's statements take of the inline characters, and their budget. */
-    exfiltration_cost: number;
+    /** The exfiltration guard's levels, what each one's statements take of the inline characters, and their budget. */
+    exfiltration_levels: ExfiltrationGuard[];
+    exfiltration_costs: Record<ExfiltrationGuard, number>;
     exfiltration_budget: number;
     inline_policy_max_chars: number;
     auth: AuthConfig;
@@ -852,6 +856,6 @@ export interface UpdateStatus {
   error: string | null;
   /** The banner was closed for the newest release. */
   dismissed: boolean;
-  /** Installed from a git checkout, which `cactus update` updates. */
+  /** Installed from a git checkout, which `./install.sh --update` updates. */
   checkout: boolean;
 }

@@ -3,7 +3,7 @@
  * instance is doing, carrying it on, and bringing its work back. A start, a
  * continuation, a fetch and a termination take minutes, so each runs on the
  * server as a job, and the card shows what the job said, as `cactus start
- * --remote`, `cactus continue` or `cactus stop` prints it.
+ * --remote`, `cactus start --continue` or `cactus stop` prints it.
  *
  * Each card says its state first (a pill and the colour of its edge), then
  * offers the steps that state allows: a session still running is stopped and
@@ -237,7 +237,7 @@ export function RemoteSessions({ refreshKey, empty = null }: { refreshKey: numbe
       {continuing && (
         <WhenPicker
           title={`Continue ${baseName(continuing.workspace) || continuing.id}`}
-          intro={<>Its instance starts again and is checked as Bring back checks it (the user data it was launched with, no other way in). It gets new temporary credentials and a new token for its bot, and the agent carries on the same conversation. A time is kept on this computer: this Web UI's server (cactus-ui) or <code style={s.mono}>cactus schedule run</code> must be running then.</>}
+          intro={<>Its instance starts again with new credentials, and the agent carries on the same conversation. At a time: cactus-ui or <code style={s.mono}>cactus schedule run</code> must be running then.</>}
           withTask taskPlaceholder="Leave empty: carry on where it left off (after a usage limit: resume.message)"
           confirmLabel={(when) => (when === 'now' ? 'Continue now' : `Continue ${when}`)} busy={busy} error={error}
           onConfirm={(choice) => {

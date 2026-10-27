@@ -11,7 +11,6 @@
 import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { SessionsPage } from './pages/SessionsPage';
 import { RemotePage } from './pages/RemotePage';
-import { SchedulePage } from './pages/SchedulePage';
 import { PermissionsPage } from './pages/PermissionsPage';
 import { GuardrailsPage } from './pages/GuardrailsPage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -31,7 +30,7 @@ import { authHeaders } from './auth';
 import { applyTheme, colors, loadThemeMode, resolveTheme, s, saveThemeMode, type ThemeMode } from './ui';
 import type { NotificationRecord, PermissionRequestInfo, WSEvent } from './types';
 
-const PAGES = ['sessions', 'remote', 'schedule', 'permissions', 'guardrails', 'reports', 'mobile',
+const PAGES = ['sessions', 'remote', 'permissions', 'guardrails', 'reports', 'mobile',
   'settings', 'docs', 'updates'] as const;
 type Page = typeof PAGES[number];
 
@@ -39,21 +38,20 @@ type Page = typeof PAGES[number];
 // started before an upgrade reports a lower one: the page asks for a restart
 // instead of failing on a field that server does not send. The same number is
 // in index.html, for the other way round: a server newer than this build.
-const REQUIRED_API_REVISION = 11;
+const REQUIRED_API_REVISION = 12;
 
 // The pages by what they are for: running sessions, what holds them in, what they did; then the rest.
 const NAV: { group?: string; items: { to: Page; label: string; icon: ReactNode }[] }[] = [
   { group: 'Sessions', items: [
     { to: 'sessions', label: 'Local', icon: <IconGrid /> },
     { to: 'remote', label: 'Remote', icon: <IconCloud /> },
-    { to: 'schedule', label: 'Schedule', icon: <IconClock /> },
   ] },
   { group: 'Governance', items: [
     { to: 'permissions', label: 'Permissions', icon: <IconShield /> },
     { to: 'guardrails', label: 'Guardrails', icon: <IconLock /> },
   ] },
   { group: 'Observability', items: [
-    { to: 'reports', label: 'Reports', icon: <IconDoc /> },
+    { to: 'reports', label: 'Analysis', icon: <IconDoc /> },
     { to: 'mobile', label: 'Mobile', icon: <IconPhone /> },
   ] },
   { items: [
@@ -78,12 +76,12 @@ function pageFromHash(): Page {
 
 export function App() {
   const [page, setPage] = useState<Page>(pageFromHash);
-  // The alerts are listed on Reports › Monitoring: the banner stays off there only.
+  // The alerts are listed on Analysis › Monitoring: the banner stays off there only.
   const [alertsListed, setAlertsListed] = useState(alertsTabOpen);
   const [serverStatus, setServerStatus] = useState<'checking' | 'online' | 'offline' | 'signed-out'>('checking');
   const [apiRevision, setApiRevision] = useState<number | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
-  // Unread notices: the alerts (Reports › Monitoring) and the usage limits and what was scheduled (Schedule).
+  // Unread notices: the alerts (Analysis › Monitoring) and the usage limits and what was scheduled (Local).
   const [notices, setNotices] = useState({ alerts: 0, limits: 0 });
   // Bumped by a live-monitor alert, so the banner reloads at once instead of at its next poll.
   const [alertsVersion, setAlertsVersion] = useState(0);
@@ -229,7 +227,7 @@ export function App() {
   const badges: Partial<Record<Page, { n: number; tone: 'warning' | 'danger' | 'info' }>> = {
     permissions: { n: pendingCount, tone: 'warning' },
     reports: { n: notices.alerts, tone: 'danger' },
-    schedule: { n: notices.limits, tone: 'info' },
+    sessions: { n: notices.limits, tone: 'info' },
   };
 
   return (
@@ -277,7 +275,7 @@ export function App() {
             <code>cactus-ui</code> again — and reload this page.
           </div>
         )}
-        {/* Shows only when an alert is unread; Reports › Monitoring lists them itself. */}
+        {/* Shows only when an alert is unread; Analysis › Monitoring lists them itself. */}
         {!alertsListed && (
           <NotificationBanner refreshKey={alertsVersion} onOpenReports={(id) => { window.location.hash = `#/reports/${id}`; }} />
         )}
@@ -286,7 +284,6 @@ export function App() {
         <ErrorBoundary key={page}>
           {page === 'sessions' && <SessionsPage />}
           {page === 'remote' && <RemotePage />}
-          {page === 'schedule' && <SchedulePage />}
           {page === 'permissions' && <PermissionsPage />}
           {page === 'guardrails' && <GuardrailsPage />}
           {page === 'reports' && <ReportsPage refreshKey={alertsVersion} alerts={notices.alerts} />}
@@ -508,15 +505,6 @@ function IconCloud() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
       <path d="M4.5 12.5h7.2a2.8 2.8 0 0 0 .4-5.6A4 4 0 0 0 4.4 6a3.2 3.2 0 0 0 .1 6.5Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function IconClock() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-      <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" />
-      <path d="M8 4.8V8l2.2 1.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   );
 }

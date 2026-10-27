@@ -188,13 +188,20 @@ function renderCards(items: ListItem[], key: number): ReactNode {
   return (
     <div key={key} style={{ display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${links ? 250 : 190}px, 1fr))`, gap: 12, margin: '4px 0 18px' }}>
       {cards.map((c, i) => (
-        <div key={i} style={{ ...styles.card, ...(links ? { gap: 4, padding: '14px 16px' } : {}) }}>
-          {c.icon && (
-            <div style={styles.cardIcon}>
-              {CARD_ICONS[c.icon] ? <LineIcon>{CARD_ICONS[c.icon]}</LineIcon> : <span style={{ fontSize: 18 }}>{c.icon}</span>}
-            </div>
-          )}
-          {c.title && <div style={{ fontSize: links ? 14.5 : 15, fontWeight: 650 }}>{c.title}{links && <span style={{ color: colors.primary }}> →</span>}</div>}
+        <div key={i} style={{ ...styles.card, ...(links ? { gap: 6, padding: '14px 16px' } : {}) }}>
+          {/* A link card's icon, title and arrow share one line; a feature card's icon stands above. */}
+          <div style={links ? styles.cardHead : { display: 'contents' }}>
+            {c.icon && (
+              <div style={links ? { ...styles.cardIcon, width: 30, height: 30, borderRadius: 8, flexShrink: 0 } : styles.cardIcon}>
+                {CARD_ICONS[c.icon] ? <LineIcon>{CARD_ICONS[c.icon]}</LineIcon> : <span style={{ fontSize: links ? 15 : 18 }}>{c.icon}</span>}
+              </div>
+            )}
+            {c.title && (
+              <div style={{ fontSize: links ? 14.5 : 15, fontWeight: 650, ...(links ? { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } : {}) }}>
+                {c.title}{links && <span style={{ color: colors.primary }}> →</span>}
+              </div>
+            )}
+          </div>
           <div style={{ fontSize: 13.5, lineHeight: 1.55, color: colors.muted }}>{inline(c.body)}</div>
         </div>
       ))}
@@ -451,6 +458,7 @@ const styles: Record<string, CSSProperties> = {
   docTd: { borderBottom: `1px solid ${colors.border}`, padding: '9px 12px', verticalAlign: 'top', lineHeight: 1.55 },
   callout: { display: 'flex', gap: 12, padding: '12px 16px 0', borderRadius: 10, margin: '4px 0 16px', border: `1px solid ${colors.border}` },
   card: { display: 'flex', flexDirection: 'column', gap: 10, padding: 18, border: `1px solid ${colors.border}`, borderRadius: 12, backgroundColor: colors.surface, minWidth: 0 },
+  cardHead: { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 },
   cardIcon: { width: 38, height: 38, borderRadius: 10, backgroundColor: colors.primaryBg, display: 'flex', alignItems: 'center', justifyContent: 'center' },
   codeBox: { border: `1px solid ${colors.border}`, borderRadius: 10, backgroundColor: colors.bg, margin: '4px 0 16px', overflow: 'hidden' },
   codeHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '5px 8px 5px 14px', borderBottom: `1px solid ${colors.border}`, backgroundColor: colors.surface },

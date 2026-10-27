@@ -20,10 +20,11 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   if (options.no_aws) parts.push('-p', 'none');
   else for (const p of options.permissions || []) parts.push('-p', shellQuote(p));
   for (const r of options.roles || []) parts.push('-r', shellQuote(r));
-  if (options.no_role) parts.push('-n');
-  if (options.direct) parts.push('--direct');
+  // true: every profile's own role (-n); 'direct': every profile's own credentials (-n direct).
+  const noRole = options.no_role as boolean | 'direct' | null | undefined;
+  if (noRole === 'direct') parts.push('-n', 'direct');
+  else if (noRole) parts.push('-n');
   if (options.ask_access != null) parts.push('-a', String(options.ask_access));
-  if (options.exfiltration_guard != null) parts.push('-x', String(options.exfiltration_guard));
   if (options.escalation_guard) parts.push('-g', options.escalation_guard);
   // A -s item of a section with an option of its own is shown as that option's item, as src/cli.py reads it.
   const settings = settingItems(options);
@@ -35,10 +36,12 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   if (createWorkspace) parts.push('-y');
   const agents = agentList(options.agent);
   if (agents.length) parts.push('--agent', agents.join(','));
-  if (options.ide) parts.push('--ide', options.ide);
-  if (options.attach) parts.push('--attach', options.attach);
+  // A remote session opens no editor; a local one without it: --ide none.
+  const noEditor = !options.remote && options.launch_ide === false;
+  group('--ide', [noEditor ? 'none' : options.ide || '', item('attach', options.attach)]);
   group('--egress', [options.egress || '', ...prefixed('allow', options.egress_allow), ...prefixed('deny', options.egress_deny),
-                     ...prefixed('undeny', options.egress_undeny), item('packages', options.egress_packages), ...inSection('--egress')]);
+                     ...prefixed('undeny', options.egress_undeny), item('packages', options.egress_packages),
+                     item('exfiltration', options.exfiltration_guard), ...inSection('--egress')]);
   group('--git', [...gitItems(options), ...inSection('--git')]);
   group('--scan', [item('after', options.report_after), item('every', options.monitor_every), ...inSection('--scan')]);
   for (const f of options.policy_files || []) parts.push('--policy-file', shellQuote(f));
@@ -47,11 +50,10 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   if (options.org != null) parts.push('--org', shellQuote(options.org));
   if (options.remote) {
     parts.push('--remote');
+    if (options.continue_session) parts.push('--continue');
+    if (options.task || !options.template) parts.push('--task', options.task ? shellQuote(options.task) : "'<task>'");
     if (options.template) parts.push('--template', shellQuote(options.template));
     if (options.new_folder) parts.push('--new-folder');
-    if (options.task || !options.template) parts.push('--task', options.task ? shellQuote(options.task) : "'<task>'");
-  } else if (options.launch_ide === false) {
-    parts.push('--no-ide');
   }
   // A new folder by its name alone: the CLI makes it under remote.folders.
   parts.push(options.new_folder ? shellQuote(options.new_folder) : options.workspace ? shellQuote(options.workspace) : '<workspace>');

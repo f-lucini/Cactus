@@ -5,7 +5,7 @@
  * It reads what the server's last check found (once a day, in the
  * background, with update_check on): opening the page never waits for
  * GitHub. "What's new" opens the Updates page; installing stays the user's
- * step, in a terminal (`cactus update`), where the release is verified first.
+ * step, in a terminal (`./install.sh --update`), where the release is verified first.
  */
 
 import { useCallback, useEffect, useState } from 'react';

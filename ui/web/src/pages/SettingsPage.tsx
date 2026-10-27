@@ -54,10 +54,10 @@ const TABS = [
 const ELSEWHERE: { title: string; href: string; where: string }[] = [
   { title: 'Agent, editor, container', href: '#/sessions/configure', where: 'Local › Configure' },
   { title: 'Remote sessions', href: '#/remote/configure', where: 'Remote › Configure' },
-  { title: 'Usage limits', href: '#/schedule/configure', where: 'Schedule › Configure' },
+  { title: 'Usage limits', href: '#/sessions/configure', where: 'Local › Configure' },
   { title: 'Policies, requests', href: '#/permissions/configure', where: 'Permissions › Configure' },
   { title: 'Network, git, tools', href: '#/guardrails', where: 'Guardrails' },
-  { title: 'Reports, live monitoring, budget', href: '#/reports/configure', where: 'Reports › Configure' },
+  { title: 'Reports, live monitoring, budget', href: '#/reports/configure', where: 'Analysis › Configure' },
   { title: 'Mobile', href: '#/mobile/configure', where: 'Mobile › Configure' },
 ];
 
@@ -115,7 +115,6 @@ export function SettingsPage() {
                 {t.label}
               </a>
             ))}
-            <a href="#/updates" className="section-link" style={styles.link}>Updates</a>
           </nav>
           <div style={{ minWidth: 0 }}>
             {tab === 'files' && <Files />}

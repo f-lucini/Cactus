@@ -97,9 +97,9 @@ def test_banner_announces_a_release_and_its_dismissal_sticks(page, server, sign_
     expect(page.get_by_text("What you already have")).to_have_count(0)
     expect(page.get_by_role("link", name=re.compile(r"Release notes on GitHub"))).to_have_count(2)
     expect(page.get_by_text("security fix", exact=True)).to_have_count(0)
-    # Installing stays the user's step: `cactus update` in a clone, else the way it was installed.
+    # Installing stays the user's step: `./install.sh --update` in a clone, else the way it was installed.
     if updates.is_checkout():
-        expect(page.get_by_text("cactus update", exact=True)).to_be_visible()
+        expect(page.get_by_text("./install.sh --update", exact=True)).to_be_visible()
     else:
         expect(page.get_by_text("Update Cactus the way you installed it.")).to_be_visible()
     expect(page.get_by_role("link", name=re.compile(r"Guide: Updating"))).to_have_attribute("href", "#/docs/updating")

@@ -1,7 +1,7 @@
 """
-An agent's usage limit (its banner in Schedule and its resume), the remote sessions' cards (their state, Continue
-now or at a time, a schedule cancelled), remote templates and the usage-limit settings: what the page writes is
-checked on disk.
+An agent's usage limit (its banner in Local sessions and its resume), the remote sessions' cards (their state,
+Continue now or at a time, a schedule cancelled), a new session scheduled from its start panel, remote templates and
+the usage-limit settings: what the page writes is checked on disk.
 """
 
 import json
@@ -41,10 +41,10 @@ def check_the_banner(page, server, sign_in, expect, queue, session_id):
                          reasons=["Resets at 16:50 (session limit)."], actions=["resume", "resume-at"],
                          details={"resume_at": resume_at, "agent": "claude-code"}), queue)
     sign_in(page)
-    # The Schedule page holds it; its link counts what waits there.
-    schedule = page.locator("nav.app-nav").get_by_role("link", name=re.compile(r"^Schedule"))
-    expect(schedule).to_contain_text("1")
-    schedule.click()
+    # The Local sessions page holds it; its link counts what waits there.
+    local = page.locator("nav.app-nav").get_by_role("link", name=re.compile(r"^Local"))
+    expect(local).to_contain_text("1")
+    local.click()
     banner = page.get_by_test_id("limit-banner")
     expect(banner).to_contain_text("Claude Code reached its usage limit")
     # Not the security banner's: it asks for a decision, not a review.
@@ -78,6 +78,8 @@ def test_remote_cards_say_their_state_and_continue_later(page, server, sign_in, 
             expect(card.get_by_text(chip, exact=True)).to_be_visible()
         card.get_by_role("button", name="Continue…").click()
         dialog = page.get_by_role("dialog", name="Continue ui-remote")
+        expect(dialog.get_by_role("button", name="Continue now")).to_be_visible()  # now, unless Schedule is ticked
+        dialog.get_by_role("checkbox", name="Schedule").check()
         dialog.get_by_role("radio", name="In 1 hour").click()
         dialog.get_by_role("textbox", name="Instruction").fill("Now add the docs")
         dialog.get_by_role("button", name="Continue in 1h").click()
@@ -117,7 +119,7 @@ def test_templates_are_edited_in_the_remote_page(page, server, sign_in, expect, 
 def test_usage_limits_section_saves_resume(page, server, sign_in, expect, keep_files):
     keep_files(server.config_file)
     server.config_file.unlink(missing_ok=True)
-    sign_in(page, "schedule/configure")
+    sign_in(page, "sessions/configure")
     page.get_by_label("resume.local", exact=True).select_option("true")
     page.get_by_label("resume.message", exact=True).fill("Go on, then run the tests.")
     page.get_by_role("button", name="Save", exact=True).click()
@@ -128,14 +130,15 @@ def test_usage_limits_section_saves_resume(page, server, sign_in, expect, keep_f
 
 def test_a_new_local_session_is_scheduled_and_cancelled(page, server, sign_in, expect, keep_files, tmp_path):
     keep_files(server.layout.base / "schedule.json")
-    sign_in(page, "schedule")
-    page.get_by_role("button", name="New", exact=True).click()
-    panel = page.get_by_role("dialog", name="Schedule")
-    expect(panel.get_by_role("radio", name="New local session")).to_have_attribute("aria-checked", "true")
+    sign_in(page, "sessions")
+    page.get_by_role("button", name="New session").click()
+    panel = page.get_by_role("dialog", name="New local session")
     workspace = tmp_path / "ui-scheduled"
     workspace.mkdir()
     panel.get_by_label("Workspace", exact=True).fill(str(workspace))
     panel.get_by_role("checkbox", name=re.compile(r"^No AWS access")).check()
+    expect(panel.get_by_label("First instruction", exact=True)).to_have_count(0)
+    panel.get_by_role("checkbox", name="Schedule").check()
     panel.get_by_label("First instruction", exact=True).fill("Run the tests")
     panel.get_by_role("radio", name="In 3 hours").click()
     panel.get_by_role("button", name="Schedule the session").click()
@@ -143,16 +146,8 @@ def test_a_new_local_session_is_scheduled_and_cancelled(page, server, sign_in, e
     job, = [j for j in json.loads((server.layout.base / "schedule.json").read_text()) if j["status"] == "scheduled"]
     assert (job["kind"], job["where"], job["task"], job["target"]) == ("start", "local", "Run the tests", str(workspace))
     assert job["options"]["no_aws"] is True
-    row = page.get_by_role("row").filter(has_text="New local session · ui-scheduled")
+    row = page.get_by_test_id("scheduled-job").filter(has_text="New session · ui-scheduled")
     expect(row).to_contain_text("Run the tests")
     row.get_by_role("button", name="Cancel").click()
     expect(row).to_have_count(0)
     assert json.loads((server.layout.base / "schedule.json").read_text())[-1]["status"] == "cancelled"
-
-
-def test_an_instruction_needs_a_session_to_go_to(page, server, sign_in, expect):
-    sign_in(page, "schedule")
-    page.get_by_role("button", name="New", exact=True).click()
-    panel = page.get_by_role("dialog", name="Schedule")
-    panel.get_by_role("radio", name="Instruction to a session").click()
-    expect(panel.get_by_text(re.compile(r"^No running local session"))).to_be_visible()
