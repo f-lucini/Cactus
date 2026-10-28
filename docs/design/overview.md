@@ -12,7 +12,7 @@ What happens inside, and why it is built this way.
 - 💰 [The budget](#the-budget): tokens from the journal, AWS spend from CloudTrail.
 - 🔁 [Usage limits](#usage-limits): reading the limit, and resuming the agent.
 - 🖥️ [The Web UI](#the-web-ui-and-its-tokens): a loopback server and its tokens.
-- 🛡️ [What Cactus does not do](#what-cactus-does-not-do): choices, not gaps.
+- 🛡️ [Out of scope](#what-cactus-does-not-do): choices, not gaps.
 
 See also [The container and the platforms](container.md) and [How remote sessions work](remote.md).
 

@@ -3,9 +3,9 @@
 A session reaches only the AWS accounts you choose, with less access than you have, inside a ceiling no request can pass.
 
 <!-- cards -->
-- 🧱 [Only the accounts you choose](#only-the-accounts-you-choose): never the other accounts and roles your SSO sign-in reaches.
-- 🪪 [A dedicated role as the ceiling](#the-cactus-role-is-the-ceiling): the most Cactus can ever assume, deployable across the organization.
-- 🔐 [A narrower session policy](#choosing-a-session-policy): read-only by default, per session and profile.
+- 🧱 [Account isolation](#only-the-accounts-you-choose): never the other accounts and roles your SSO sign-in reaches.
+- 🪪 [Dedicated role](#the-cactus-role-is-the-ceiling): the most Cactus can ever assume, deployable across the organization.
+- 🔐 [Session policy](#choosing-a-session-policy): read-only by default, per session and profile.
 - 📦 [Exfiltration guard](#exfiltration-guard): optional denies against copying data out of your accounts through AWS.
 - 🚫 [Escalation guard](#escalation-guard): no hopping to another role, ever; denies against privilege escalation, proposed at start for admin-capable sessions.
 

@@ -6,7 +6,7 @@ Cactus needs one IAM role in each account the agent works in; its policy is the 
 - 🪪 [One account](#one-account): one stack, for you or your sandbox.
 - 🛡️ [An organization](#an-organization): StackSets from the management account, a ceiling per OU or team.
 - 🔍 [The Athena table](#the-athena-table): reports over the organization trail, every account and region.
-- ☁️ [Deploying from the AWS console](#deploying-from-the-aws-console): for an administrator without Cactus: a StackSet, a stack or the role by hand.
+- ☁️ [AWS console](#deploying-from-the-aws-console): for an administrator without Cactus: a StackSet, a stack or the role by hand.
 
 ## One account
 

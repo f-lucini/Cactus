@@ -4,8 +4,8 @@ When the agent stops at its plan's usage limit, Cactus tells you and can carry t
 
 <!-- cards -->
 - 🔁 [Told and resumed](#when-the-agent-reaches-its-usage-limit): Cactus sees the limit in the chat and offers to resume at the reset.
-- ⏱️ [At a time you choose](#answering): resume at the reset, at `18:30`, in two hours, or now.
-- ☁️ [Remote sessions wait](#remote-sessions): on their instance, then resume by themselves.
+- ⏱️ [Resume later](#answering): resume at the reset, at `18:30`, in two hours, or now.
+- ☁️ [Remote waits](#remote-sessions): on their instance, then resume by themselves.
 - 📱 [From your phone](#answering): resume or continue sessions from your cactus chat.
 - 🗓️ [Scheduled sessions](#scheduling-a-session): a new session at a time, or an instruction for later.
 

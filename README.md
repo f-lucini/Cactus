@@ -14,35 +14,35 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 
 <!-- cards -->
 - 🪪 [Account isolation](docs/session-policies.md#only-the-accounts-you-choose): sessions see only the profiles you name, never other accounts and roles your SSO sign-in gives you.
-- 🛡️ [Hard permission ceiling](docs/session-policies.md#the-cactus-role-is-the-ceiling): a dedicated role caps what Cactus can assume, deployed by you or by an administrator across the org.
-- 🔐 [Scoped, 1-hour credentials](docs/session-policies.md#choosing-a-session-policy): each session gets a base session policy, read-only by default, and credentials that rotate every hour.
+- 🛡️ [Dedicated role](docs/session-policies.md#the-cactus-role-is-the-ceiling): a dedicated role caps what Cactus can assume, deployed by you or by an administrator across the org.
+- 🔐 [Session policy](docs/session-policies.md#choosing-a-session-policy): each session gets a base session policy, read-only by default, and credentials that rotate every hour.
 - ⏱️ [Just-in-time access](docs/permission-requests.md): the agent asks for exact permissions and says why; you approve, edit or deny, and revoke any time.
-- 🎯 [Least-privilege drafts](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts each request with AWS's IAM Policy Autopilot, from the very code it is about to run.
-- 🚫 [Privilege escalation guard](docs/session-policies.md#escalation-guard): role hopping is always denied; where a session could rewrite IAM, Cactus proposes escalation denies.
+- 🎯 [Policy drafts](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts each request with AWS's IAM Policy Autopilot, from the very code it is about to run.
+- 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): role hopping is always denied; where a session could rewrite IAM, Cactus proposes escalation denies.
 
 ![The journal and CloudTrail feed deterministic findings and a sandboxed AI analysis: a report at the end, alerts while it runs](docs/images/cactus-observability.png)
 
 <!-- cards -->
-- 📜 [Tamper-proof audit trail](docs/reports.md#the-chat-journal): the session's CloudTrail events, and each prompt and tool call journaled on your host before it runs.
-- 🤖 [AI intent check](docs/reports.md#what-a-report-contains): what you asked against what was done, to catch unrequested or destructive actions and injections.
-- 🚨 [Live security alerts](docs/reports.md#live-monitoring): unrequested, destructive or out-of-bounds actions interrupt you as they happen, with a Revoke button.
+- 📜 [Audit trail](docs/reports.md#the-chat-journal): the session's CloudTrail events, and each prompt and tool call journaled on your host before it runs.
+- 🤖 [Intent check](docs/reports.md#what-a-report-contains): what you asked against what was done, to catch unrequested or destructive actions and injections.
+- 🚨 [Live alerts](docs/reports.md#live-monitoring): unrequested, destructive or out-of-bounds actions interrupt you as they happen, with a Revoke button.
 - 📊 [Session reports](docs/reports.md#getting-a-report): a report at the end, or a review every N minutes; the report also flags AWS best-practice violations.
 
 ## Governance
 
 <!-- cards -->
-- 💰 [Token and spend budget](docs/budget.md): a cap on tokens and estimated AWS spend, with an alert or a stop; costly calls are flagged at once.
+- 💰 [Spend budget](docs/budget.md): a cap on tokens and estimated AWS spend, with an alert or a stop; costly calls are flagged at once.
 - 🌐 [Egress allowlist](docs/egress.md): only allowed domains are reachable; AWS endpoints anyone can own, an exfiltration path, are refused.
-- 🌿 [Scoped git access](docs/git.md): your identity, per-repository tokens, and clone mode: work returns only as branches you approve.
-- 🧰 [Locked-down tools](docs/container.md): limit the agent's tools and MCP servers, lock installs, and add packages to the tools image.
+- 🌿 [Git access](docs/git.md): your identity, per-repository tokens, and clone mode: work returns only as branches you approve.
+- 🧰 [Agent tools](docs/container.md): limit the agent's tools and MCP servers, lock installs, and add packages to the tools image.
 
 ## Sessions
 
 <!-- cards -->
-- ☁️ [Remote sessions on EC2](docs/remote.md): the agent keeps working with your computer off, on your folder or one from a template. *Experimental.*
-- 🔁 [Usage limits and schedule](docs/usage-limits.md): Cactus resumes the agent when its plan's usage limit resets, and starts sessions at the time you set.
-- 📱 [Telegram on your phone](docs/telegram.md): notifications, approvals and AWS sign-in, with voice messages and authenticator codes. *Experimental.*
-- 🖥️ [Web UI, editor, terminal](docs/ui.md): start sessions, answer requests and read reports in the browser, your editor or [the terminal](docs/cli.md).
+- ☁️ [Remote on EC2](docs/remote.md): the agent keeps working with your computer off, on your folder or one from a template. *Experimental.*
+- 🔁 [Usage limits](docs/usage-limits.md): Cactus resumes the agent when its plan's usage limit resets, and starts sessions at the time you set.
+- 📱 [Telegram](docs/telegram.md): notifications, approvals and AWS sign-in, with voice messages and authenticator codes. *Experimental.*
+- 🖥️ [UI and terminal](docs/ui.md): start sessions, answer requests and read reports in the browser, your editor or [the terminal](docs/cli.md).
 
 Cactus runs on your machine; in AWS it needs only the role. It works alongside your organization's guardrails, not instead of them, and does not replace a review of the code the agent writes: [Security invariants](docs/design/overview.md#security-invariants).
 

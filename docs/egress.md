@@ -4,9 +4,9 @@ The container reaches the whole internet by default, or only an allowlist: every
 
 <!-- cards -->
 - 🌐 [Allowlist](#turning-on-the-allowlist): only AWS, the model, the editor, package registries and your hosts.
-- 🚫 [AWS names anyone can own](#aws-names-refused-by-default): refused, so data cannot leave through them disguised as AWS traffic.
+- 🚫 [Shared AWS names](#aws-names-refused-by-default): refused, so data cannot leave through them disguised as AWS traffic.
 - 🙋 [The agent asks](#letting-the-agent-reach-a-host): a host it needs comes to you as a request.
-- 🔍 [Every refusal logged](#refused-connections): and reported, with probing flagged.
+- 🔍 [Refusals logged](#refused-connections): and reported, with probing flagged.
 
 **In short:** set `egress.mode: allowlist`, add your project's hosts to `egress.allow`, and let the agent [ask](permission-requests.md#requests-for-a-host) for the rest.
 

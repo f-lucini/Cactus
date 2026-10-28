@@ -4,8 +4,8 @@ When the agent needs an AWS permission or a host the [allowlist](egress.md) refu
 
 <!-- cards -->
 - 🙋 [Just-in-time access](#answering-a-request): the agent asks for exact statements and says why; you approve, edit or deny.
-- 🎯 [Least privilege by default](#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts its request from code with IAM Policy Autopilot.
-- 🔍 [Checks before you answer](#checks-before-you-answer): IAM Access Analyzer and an AI review advise.
+- 🎯 [Least privilege](#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts its request from code with IAM Policy Autopilot.
+- 🔍 [Automatic checks](#checks-before-you-answer): IAM Access Analyzer and an AI review advise.
 - ⏱️ [Take it back](#taking-permissions-back): remove a grant or revoke the session, effective at once.
 
 **In short:** requests appear where you started the session (terminal, Web UI or VS Code). Take grants back under *Permissions* in the Web UI.

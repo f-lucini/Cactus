@@ -8,12 +8,12 @@
  * the title, numbered `Step N:` headings, code blocks with a copy button,
  * block quotes as callouts (amber when they start with **Warning** or
  * **Approximate**), images as framed figures (a click opens them at full
- * size), the README's `<img>` screenshots side by side, and a list after an
+ * size, over the page: a click outside or Escape closes them), the README's `<img>` screenshots side by side, and a list after an
  * `<!-- cards -->` comment as a grid of cards. The comment is invisible on
  * GitHub, where the same list reads as a plain list.
  */
 
-import { Fragment, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { colors, s } from '../ui';
 
 export function slugify(text: string): string {
@@ -209,6 +209,28 @@ function renderCards(items: ListItem[], key: number): ReactNode {
   );
 }
 
+/**
+ * An image a click shows at full size over the page, not in another browser
+ * window: a click outside it, or Escape, closes it.
+ */
+function Zoomable({ src, alt, style }: { src: string; alt: string; style: CSSProperties }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
+  return <>
+    <img src={src} alt={alt} title="Open at full size" onClick={() => setOpen(true)} style={{ ...style, cursor: 'zoom-in' }} />
+    {open && (
+      <div role="dialog" aria-modal="true" aria-label={alt || 'Image'} onClick={() => setOpen(false)} style={styles.zoom}>
+        <img src={src} alt={alt} onClick={(e) => e.stopPropagation()} style={styles.zoomed} />
+      </div>
+    )}
+  </>;
+}
+
 /** A fenced block in the documentation: its language and a copy button above it. */
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const [copied, setCopied] = useState(false);
@@ -383,7 +405,8 @@ export function Markdown({ text, resolver, imageResolver, doc = false }: { text:
       blocks.push(
         <div key={key++} style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-start', margin: '8px 0 22px' }}>
           {images.map((im, j) => im.src
-            ? <img key={j} src={im.src} alt={im.alt} title={im.alt} style={{ width: im.width, maxWidth: '100%', height: 'auto', borderRadius: 12, border: `1px solid ${colors.border}` }} />
+            ? <Zoomable key={j} src={im.src} alt={im.alt}
+                style={{ width: im.width, maxWidth: '100%', height: 'auto', borderRadius: 12, border: `1px solid ${colors.border}` }} />
             : <span key={j} style={s.muted}>[{im.alt}]</span>)}
         </div>
       );
@@ -399,9 +422,9 @@ export function Markdown({ text, resolver, imageResolver, doc = false }: { text:
           ? (
             <figure key={key++} style={{ margin: '8px 0 22px' }}>
               {/* A diagram is drawn wider than the page: a click opens it at full size. */}
-              <a href={src} target="_blank" rel="noopener" title="Open at full size" style={{ ...styles.figureFrame, display: 'block', cursor: 'zoom-in' }}>
-                <img src={src} alt={image[1]} style={{ display: 'block', width: '100%', height: 'auto' }} />
-              </a>
+              <div style={styles.figureFrame}>
+                <Zoomable src={src} alt={image[1]} style={{ display: 'block', width: '100%', height: 'auto' }} />
+              </div>
               {image[1] && <figcaption style={{ ...s.muted, fontSize: 12.5, textAlign: 'center', marginTop: 8 }}>{image[1]}</figcaption>}
             </figure>
           )
@@ -463,6 +486,10 @@ const styles: Record<string, CSSProperties> = {
   codeBox: { border: `1px solid ${colors.border}`, borderRadius: 10, backgroundColor: colors.bg, margin: '4px 0 16px', overflow: 'hidden' },
   codeHeader: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '5px 8px 5px 14px', borderBottom: `1px solid ${colors.border}`, backgroundColor: colors.surface },
   copyButton: { fontSize: 11.5, padding: '3px 10px', borderRadius: 6, border: `1px solid ${colors.border}`, backgroundColor: colors.surfaceRaised, color: colors.muted, cursor: 'pointer', fontFamily: 'inherit' },
+  zoom: { position: 'fixed', inset: 0, zIndex: 1000, backgroundColor: 'rgba(0, 0, 0, 0.78)', display: 'flex', alignItems: 'center',
+    justifyContent: 'center', padding: 24, cursor: 'zoom-out' },
+  zoomed: { maxWidth: '96vw', maxHeight: '92vh', objectFit: 'contain', borderRadius: 10, backgroundColor: '#ffffff', cursor: 'default',
+    boxShadow: '0 12px 48px rgba(0, 0, 0, 0.5)' },
   figureFrame: { padding: 14, borderRadius: 14, backgroundColor: '#ffffff', border: `1px solid ${colors.border}` },
   stepBadge: { width: 30, height: 30, borderRadius: 15, flexShrink: 0, backgroundColor: colors.primary, color: colors.onPrimary, fontSize: 14, fontWeight: 750, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
 };

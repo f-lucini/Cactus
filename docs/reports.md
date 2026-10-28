@@ -3,10 +3,10 @@
 Cactus records what the session did and compares it with what you asked, after the session or while it runs.
 
 <!-- cards -->
-- 📜 [A record the agent cannot erase](#the-chat-journal): the session's own CloudTrail events, and every prompt and tool call journaled on your machine before it runs.
+- 📜 [Tamper-proof log](#the-chat-journal): the session's own CloudTrail events, and every prompt and tool call journaled on your machine before it runs.
 - 🤖 [AI comparison](#what-a-report-contains): what you asked against what was done: unrequested or destructive actions, planted instructions.
 - 🚨 [Security alerts](#live-monitoring): while it runs, actions the task does not need or that get around its limits; in the report, resources that break AWS best practices.
-- 📊 [Report or live monitoring](#getting-a-report): one report after the session, or a review every N minutes.
+- 📊 [Live monitoring](#getting-a-report): one report after the session, or a review every N minutes.
 
 **In short:** `cactus scan <session id>` a few minutes after a session ends, or set `analysis.auto_minutes` and `analysis.monitor_minutes`. The analyses send session data to a model, so they are **off until you turn them on**. They advise; you decide.
 

@@ -3,10 +3,10 @@
 Every session runs in a hardened container from a **tools image**, built once on your machine. Choose what the agent may call and what the container holds.
 
 <!-- cards -->
-- 🧰 [Limit the agent's tools](#limiting-the-agents-tools): only the tools and MCP servers you list.
+- 🧰 [Agent tools](#limiting-the-agents-tools): only the tools and MCP servers you list.
 - 🚫 [Lock installs](#locking-installs): MCP servers, hooks, plugins and extensions only through cactus.
 - 📦 [The tools image](#what-is-in-the-container): AWS CLI, Terraform, git, Python, the agent; built once, reused.
-- 📦 [Extensions and packages](#extensions-and-ubuntu-packages): add yours, or leave a built-in one out.
+- 📦 [Extensions](#extensions-and-ubuntu-packages): add yours, or leave a built-in one out.
 - 🛡️ [Hardened](#security): no `sudo`, no Docker socket, read-only configuration.
 
 **In short:** `allowed_tools:` limits the agent's tools; `lock_installs: true` keeps the session from adding MCP servers, hooks, plugins and extensions, `mcp_servers:` gives it yours; `extensions:` and `tools:` add editor extensions and Ubuntu packages. For one session: `-w ext=…,tool=…` ([syntax](cli.md#options)).

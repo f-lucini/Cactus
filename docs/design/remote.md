@@ -3,10 +3,10 @@
 How a session runs on an EC2 instance and reaches your mobile device, and why. User guide: [Remote sessions](../remote.md).
 
 <!-- cards -->
-- ☁️ [The host moves with the container](#the-host-moves-with-the-container): the same session code, on an instance.
-- 🔐 [Keeping the instance to you](#keeping-the-instance-to-the-user): no Systems Manager, an SSH key, a disk key only you use.
-- 🔁 [Carrying a session on](#carrying-a-session-on): from your computer's schedule, nothing in AWS.
-- 📱 [The mobile channel](#the-mobile-channel): Telegram as a transport, never an authority.
+- ☁️ [Host on the instance](#the-host-moves-with-the-container): the same session code, on an instance.
+- 🔐 [Private instance](#keeping-the-instance-to-the-user): no Systems Manager, an SSH key, a disk key only you use.
+- 🔁 [Continuing](#carrying-a-session-on): from your computer's schedule, nothing in AWS.
+- 📱 [Mobile channel](#the-mobile-channel): Telegram as a transport, never an authority.
 
 ## The host moves with the container
 
