@@ -202,6 +202,16 @@ class StartSessionRequest(BaseModel):
     def validate_workspace(cls, v: str) -> str:
         return validate_workspace_path(v)
 
+    @field_validator("new_folder")
+    @classmethod
+    def validate_new_folder(cls, v: Optional[str]) -> Optional[str]:
+        """A bare name (under remote.folders), or an absolute path as `workspace` is: never the server's cwd."""
+        if v is None or ("/" not in v and not v.startswith("~")):
+            return v
+        if v.startswith("~") and not v.startswith("~/"):
+            raise ValueError("new_folder: a name, or an absolute path")
+        return validate_workspace_path(v)
+
     @field_validator("permissions", "policy_files", "roles", "extensions", "tools", "settings", "egress_allow",
                      "egress_deny", "egress_undeny", "git_host_config", "git_credentials", "git_push_branches", mode="before")
     @classmethod

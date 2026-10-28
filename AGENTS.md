@@ -10,7 +10,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 
 | Area | Files |
 |---|---|
-| CLI (`start`, `stop`, `scan`, `setup`, `update`) — package `cactus` = directory `src/` | `src/cli.py` |
+| CLI (`start`, `stop`, `schedule`, `scan`, `setup`, `settings`; update: `./install.sh --update`) — package `cactus` = directory `src/` | `src/cli.py` |
 | Config file, host layout under `~/.cactus` | `src/config.py`, `examples/cactus.yaml` |
 | Session lifecycle: assume, deliver, rotate, requests, revoke, stop | `src/session.py` (the centre), `credentials.py`, `revoke.py` |
 | Session policies, escalation and exfiltration guards | `policies.py`, `escalation.py`, `exfiltration.py` |

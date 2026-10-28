@@ -164,10 +164,12 @@ def generate_report(
     notify: Optional[bool] = None,
 ) -> dict:
     """`cactus scan`'s options: --level, --no-analysis, --engine, --athena, --no-notify."""
+    from cactus.report import SCAN_ENGINE_AGENT, scan_options
+
     session_id = _validate_session_id(session_id)
-    if engine is not None and engine not in ANALYSIS_ENGINES:
+    if engine is not None and engine not in (*ANALYSIS_ENGINES, SCAN_ENGINE_AGENT):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail=f"engine must be one of: {', '.join(ANALYSIS_ENGINES)}")
+                            detail=f"engine must be one of: {', '.join((*ANALYSIS_ENGINES, SCAN_ENGINE_AGENT))}")
 
     # Validate level parameter
     if level not in ("critical", "medium", "low"):
@@ -184,8 +186,6 @@ def generate_report(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Session {session_id} not found",
         )
-
-    from cactus.report import scan_options
 
     choices = {"level": level, "athena": athena, "engine": engine, "notify": notify}
     try:  # a source or model the configuration cannot reach: said now, not in a failed scan later

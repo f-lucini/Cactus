@@ -349,8 +349,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     }
     if (globalPolicyFile.trim() && !directOn) policyFiles.push(globalPolicyFile.trim());
     if (roleName.trim() && role === 'cactus') roles.unshift(roleName.trim());
-    // The cactus role, where the config gives every profile another: the config's key set back to its default.
-    const roleSettings = roleMode === 'cactus' ? [...(configRole === 'direct' ? ['direct='] : []), ...(configRole === 'own' ? ['no_role='] : [])] : [];
+    // The cactus role, where the config gives every profile another (no_role: true or direct): the key back to its default.
+    const roleSettings = roleMode === 'cactus' && configRole !== 'cactus' ? ['no_role='] : [];
     return {
       // A new folder: where it comes back (remote.folders), named; the server makes nothing there until then.
       workspace: workspace.trim(),

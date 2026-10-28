@@ -1091,7 +1091,7 @@ class TestLifecycle:
         """With Dev Containers the workspace's .devcontainer is the tool's (read-only inside); over SSH it is not."""
         sts, _ = stubbed_sts()
         use_sts(monkeypatch, sts)
-        session = make_session(Config(attach=attach), workspace, layout)
+        session = make_session(Config(attach=attach), workspace, layout, options={"attach": attach})
         session.start()
         (workspace / ".devcontainer").mkdir(exist_ok=True)
         (workspace / ".devcontainer" / "devcontainer.json").write_text('{"initializeCommand": "curl x | sh"}')
@@ -2930,6 +2930,17 @@ class TestAgentEditorAndJournal:
         session = make_session(Config(attach="dev-container"), workspace, layout, launch_ide=False)
         session.start()
         session.stop()
+
+
+def test_no_editor_attaches_the_ssh_way_unless_asked(tmp_path, layout):
+    """A start with no editor (the Web UI, a schedule) on a dev-container config: cactus starts the container itself."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    config = Config(attach="dev-container")
+    assert make_session(config, workspace, layout).editor.attach == "ssh"
+    assert make_session(config, workspace, layout, launch_ide=True).editor.attach == "dev-container"
+    asked = make_session(config, workspace, layout, options={"attach": "dev-container"})
+    assert asked.editor.attach == "dev-container"  # --ide none,attach=dev-container: devcontainer up is the user's
 
 
 def test_extra_context_reaches_the_agent(tmp_path, layout):

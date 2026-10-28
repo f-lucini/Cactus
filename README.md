@@ -17,7 +17,7 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 🛡️ [Dedicated role](docs/session-policies.md#the-cactus-role-is-the-ceiling): a dedicated role caps what Cactus can assume, deployed by you or by an administrator across the org.
 - 🔐 [Session policy](docs/session-policies.md#choosing-a-session-policy): each session gets a base session policy, read-only by default, and credentials that rotate every hour.
 - ⏱️ [Just-in-time access](docs/permission-requests.md): the agent asks for exact permissions and says why; you approve, edit or deny, and revoke any time.
-- 🎯 [Policy drafts](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts each request with AWS's IAM Policy Autopilot, from the very code it is about to run.
+- 🎯 [Least privilege](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts each request with AWS's IAM Policy Autopilot, from the very code it is about to run.
 - 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): role hopping is always denied; where a session could rewrite IAM, Cactus proposes escalation denies.
 
 ![The journal and CloudTrail feed deterministic findings and a sandboxed AI analysis: a report at the end, alerts while it runs](docs/images/cactus-observability.png)

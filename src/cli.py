@@ -666,8 +666,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     role_name, roles, no_role = session_roles(args.role or [], permission_values, own_role)
     direct = session_direct(args.role or [], permission_values, own_role, all_direct and not no_aws)
     launch_ide = grouped.get("launch_ide", True)
-    # No editor: attached the SSH way, cactus starts the container itself, for the shell (not recorded: implied).
-    attach = grouped.get("attach") or (None if launch_ide else ATTACH_SSH)
+    attach = grouped.get("attach")  # with no editor, the session attaches the SSH way itself
     if org:
         print(f"Organization settings: {org}")
     settings = [*(args.settings or []), *group_settings]
@@ -716,7 +715,8 @@ def cmd_start(args: argparse.Namespace) -> int:
     )
     options.update(recorded)  # as the Web UI records them, so its Start again shows them in their fields
     if args.remote:
-        options.update({"template": args.template, "new_folder": workspace.name if args.new_folder else None})
+        # The folder itself: Start again and a schedule's run come back to it, not to remote.folders.
+        options.update({"template": args.template, "new_folder": str(workspace) if args.new_folder else None})
         template = config.remote.template_named(args.template)  # ValueError for a name the settings lack
         if not task.strip() and not (template and template.task):
             raise ValueError("--remote needs the agent's first instruction: --task TEXT or --task @FILE")
@@ -775,11 +775,9 @@ def schedule_start(args: argparse.Namespace, workspace: Path, options: dict[str,
     from .schedule import add_start_job
 
     where = "remote" if args.remote else "local"
-    if args.new_folder and ("/" in args.workspace or args.workspace.startswith("~")):
-        raise ValueError("--at with --new-folder: a bare name, made under remote.folders")
     job_options = {**options, "remote": args.remote or None}
     job = add_start_job(Layout(), parse_when(args.at), where, job_options,
-                        workspace.name if args.new_folder else str(workspace), task, by="cli")
+                        str(workspace), task, by="cli")
     print(f"A new {where} session on {workspace} starts at {hhmm(job.when)} ({job.id}).")
     if args.remote:
         print("It starts if the Web UI's server (cactus-ui) or `cactus schedule run` is running then; otherwise as "
@@ -825,17 +823,16 @@ def container_shell_box(session: Any) -> str:
     from .devcontainer import find_container_by_workspace
     from .sshremote import CONTAINER_USER
 
-    if session.editor.attach != ATTACH_SSH:
-        lines = ["No editor: with Dev Containers the container starts when an editor opens it,",
-                 f"or with: devcontainer up --workspace-folder {shlex.quote(str(session.folder))}"]
-    else:
-        container = find_container_by_workspace(session.workspace_path)
-        if not container:
-            return "No editor, and the session's container was not found: cactus stop, then start again."
-        inside = f"/workspaces/{Path(session.folder).name}"
-        lines = ["A shell in the container, from another terminal:",
-                 f"  docker exec -it -u {CONTAINER_USER} -w {shlex.quote(inside)} {container[:12]} bash -l",
-                 "Its prompt says [cactus container]. This terminal is the host's: cactus asks here."]
+    if session.editor.attach != ATTACH_SSH:  # --ide none,attach=dev-container: asked for, so said how
+        return (f"No editor, with Dev Containers: the container starts when an editor opens the folder, or with "
+                f"devcontainer up --workspace-folder {shlex.quote(str(session.folder))}")
+    container = find_container_by_workspace(session.workspace_path)
+    if not container:
+        return "No editor, and the session's container was not found: cactus stop, then start again."
+    inside = f"/workspaces/{Path(session.folder).name}"
+    lines = ["A shell in the container, from another terminal:",
+             f"  docker exec -it -u {CONTAINER_USER} -w {shlex.quote(inside)} {container[:12]} bash -l",
+             "Its prompt says [cactus container]. This terminal is the host's: cactus asks here."]
     width = max(len(line) for line in lines)
     green = "\033[32m" if color_on() else ""
     reset = "\033[0m" if green else ""
@@ -1082,14 +1079,14 @@ def cancel_scheduled(layout: Layout, target: str) -> int:
     """
     from .devcontainer import workspace_hash
     from .limits import write_request
-    from .remote import OPEN_STATUSES, list_states
-    from .schedule import cancel_job
+    from .remote import OPEN_STATUSES, REMOTE_ID_PATTERN, list_states
+    from .schedule import JOB_ID, cancel_job
     from .session import read_active
 
     job = cancel_job(layout, target)
     running = running_sessions(layout)
     session_id = target if target in running else ""
-    if job is None and not session_id and not re.match(r"^(j[0-9a-f]{8}|r\d{8}-\d{6}-[0-9a-f]{6})$", target):
+    if job is None and not session_id and not (JOB_ID.match(target) or REMOTE_ID_PATTERN.match(target)):
         workspace = str(Path(target).expanduser().resolve())
         job = cancel_job(layout, workspace)  # a new session scheduled on it
         remote = next((s.id for s in list_states(layout) if s.workspace == workspace and s.status in OPEN_STATUSES),

@@ -1031,8 +1031,8 @@ class TestNoEditor:
         cfg.write_text("attach: dev-container\n")
         main(["start", str(tmp_path), "-c", str(cfg), "-p", "none", "--ide", "none"])
         config, launch_ide, options = seen.pop()
-        assert (launch_ide, config.attach, options["launch_ide"]) == (False, "ssh", False)
-        assert "attach" not in options  # implied by --ide none, not recorded
+        assert (launch_ide, config.attach, options["launch_ide"]) == (False, "dev-container", False)
+        assert "attach" not in options  # the session attaches the SSH way itself (test_session)
         main(["start", str(tmp_path), "-c", str(cfg), "-p", "none", "--ide", "none,attach=dev-container"])
         config, launch_ide, options = seen.pop()
         assert (launch_ide, config.attach, options["attach"]) == (False, "dev-container", "dev-container")

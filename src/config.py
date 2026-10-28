@@ -1076,6 +1076,10 @@ class Config:
                     given = _parse_no_role(value)[0]
                     every = [r for r in given if r == EVERY_OWN_ROLE]
                     own = list(dict.fromkeys([*(r for r in given if r != EVERY_OWN_ROLE), *own, *every]))
+                    if every:
+                        # -n asks for a role and a session policy everywhere: the file's own
+                        # credentials (which come first) must not still win, unseen.
+                        direct = []
                 else:
                     direct = list(dict.fromkeys([*_parse_direct(value), *direct]))
                 key, value = "no_role", [*({"profile": p, "direct": True} for p in direct), *own]

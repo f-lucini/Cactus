@@ -100,6 +100,8 @@ def test_a_missing_path_is_a_new_folder(client, monkeypatch, tmp_path):
     refused = client.post("/api/remote/plan", json={"workspace": str(tmp_path / "there"), "new_folder": str(tmp_path / "there"),
                                                     "remote": True})
     assert refused.status_code == 400 and "exists already" in refused.json()["detail"]
+    relative = client.post("/api/remote/plan", json={"workspace": str(missing), "new_folder": "tmp/x", "remote": True})
+    assert relative.status_code == 422  # never the server's working directory
 
 
 def test_fetch_asks_before_stopping_then_applies(client, monkeypatch, layout):

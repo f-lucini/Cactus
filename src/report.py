@@ -27,7 +27,7 @@ from botocore.exceptions import (BotoCoreError, ClientError, CredentialRetrieval
 from .agents import AGENTS, CLAUDE_CODE, CODEX, Agent, agent_named, agents_title, as_agents
 from .launcher import EDITORS, editor_named
 from .analyzer import AnalysisError, analysis_sandbox, ensure_image, make_nonce, run_analysis, wrap_evidence
-from .config import Config, Layout, sandbox_engine_for
+from .config import ANALYSIS_ENGINE_CLAUDE, Config, Layout, sandbox_engine_for
 from .credentials import atomic_write
 from .egress import analysis_policy, read_log as read_egress_log, summarize
 from .journal import chat_sources as journal_chat_sources, read_events as read_journal_events, read_hidden, transcripts_dir, walk_files
@@ -1309,11 +1309,17 @@ def _analyse_on_bedrock(prompt_text: str, config: Config) -> tuple[dict[str, Any
         raise AnalysisError(f"analysis.profile: {problem}" if problem else str(e)) from e
 
 
+# A scan's engine that is no engine of the file's: the session's own agents choose (sandbox_engine_for).
+SCAN_ENGINE_AGENT = "agent"
+
+
 def scan_options(config: Config, level: Optional[str] = None, athena: Optional[bool] = None,
                  engine: Optional[str] = None, notify: Optional[bool] = None) -> None:
     """
     One scan's choices over the configuration, the same from `cactus scan`
-    and the Web UI. None leaves the configuration's value.
+    and the Web UI. None leaves the configuration's value; engine `agent`
+    (the Web UI's "The session's agent") drops the file's engine, so the
+    session's own agents choose, as with no engine in the file.
 
     Raises:
         ValueError: a source or a model the configuration cannot reach.
@@ -1322,7 +1328,10 @@ def scan_options(config: Config, level: Optional[str] = None, athena: Optional[b
         config.analysis.level = level
     if athena is not None:
         config.logging_account.athena.enabled = athena
-    if engine:
+    if engine == SCAN_ENGINE_AGENT:
+        config.analysis.engine, config.analysis.engine_preference = ANALYSIS_ENGINE_CLAUDE, None
+        config.analysis.engine_forced = False  # run_report picks among the session's agents
+    elif engine:
         config.analysis.engine, config.analysis.engine_forced = engine, True
     if notify is not None:
         config.analysis.notify = notify

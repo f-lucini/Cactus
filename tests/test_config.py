@@ -791,6 +791,16 @@ class TestDirect:
         with pytest.raises(ValueError, match="/d alone"):
             parse_permission_arg(value)
 
+    def test_every_profile_s_own_role_overrides_the_file_s_direct(self, tmp_path):
+        """-n (or the Web UI's own role) on a file that says direct: a role and a session policy, never raw credentials."""
+        from cactus.config import EVERY_OWN_ROLE, Config
+
+        path = tmp_path / "cactus.yaml"
+        path.write_text("no_role: direct\n")
+        config = Config.load(config_path=path, cli_overrides={"no_role": [EVERY_OWN_ROLE]})
+        assert not config.is_direct("dev") and config.uses_profile_role("dev")
+        assert Config.load(config_path=path).is_direct("dev")
+
     def test_session_direct(self):
         from cactus.config import session_direct
         assert session_direct([], ["dev", "prod=readonly"]) is None

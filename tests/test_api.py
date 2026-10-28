@@ -1308,6 +1308,12 @@ class TestOriginAndHost:
         assert refused.status_code == 400 and "logging_account.profile" in refused.json()["detail"]
         assert client.post(f"/api/reports/{sid}?level=low&engine=codex&notify=false&no_analysis=true").status_code == 202
         assert seen == {"engine": "codex", "notify": False, "level": "low", "analyze": False}
+        # The bar's "The session's agent", over a file that names an engine: the session's agents choose.
+        config_file = layout.base / "cactus.yaml"
+        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", config_file)
+        config_file.write_text("analysis:\n  engine: codex\n")
+        assert client.post(f"/api/reports/{sid}?engine=agent").status_code == 202
+        assert seen["engine"] == "claude"
 
     def test_the_list_shows_each_report_s_verdict(self, client, layout):
         from cactus.session import SessionMetadata, save_metadata

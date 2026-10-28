@@ -94,7 +94,7 @@ from .budget import BudgetWatch, context_lines as budget_context
 from .limits import LimitWatch
 from .notify import Notification, desktop_hint, publish
 from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
-from .launcher import (ATTACH_SSH, close_editor_window, editor_version, install_extension_command,
+from .launcher import (ATTACH_DEV_CONTAINER, ATTACH_SSH, close_editor_window, editor_named, editor_version, install_extension_command,
                        open_in_devcontainer, ssh_host)
 from .login import EDITOR_LOGINS, LoginOwner, has_login, refresh_shared_login, sync_login
 from . import bridges, sshremote
@@ -689,7 +689,12 @@ class Session:
         self.ws_hash = workspace_hash(self.workspace_path)
         # The coding agents, the first being the primary one, and the editor (agents.py, launcher.py).
         self.agents = config.agent_records
-        self.editor = config.editor_record
+        # No editor to open (--ide none, the Web UI's tick, a scheduled start): attached the SSH way,
+        # whatever the config says, since then cactus starts the container itself, for the shell; only
+        # Dev Containers asked for in this start (--ide none,attach=dev-container) leaves it to `devcontainer up`.
+        asked = (options or {}).get("attach")
+        self.editor = (config.editor_record if launch_ide or asked == ATTACH_DEV_CONTAINER
+                       else editor_named(config.ide, ATTACH_SSH))
         # The editor's own AI, when it runs in the container and signs in there (Kiro's): shared like an agent's login.
         self._editor_login = EDITOR_LOGINS.get(self.editor.key)
         # The image devcontainer.json names: the editor's (its server and extensions

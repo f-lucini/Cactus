@@ -172,7 +172,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     )
     options.update(recorded_settings(request))  # recorded too, so Start again keeps them
     if request.template or request.new_folder:
-        options.update({"template": request.template, "new_folder": workspace.name if request.new_folder else None})  # as cmd_start records it
+        options.update({"template": request.template, "new_folder": str(workspace) if request.new_folder else None})  # as cmd_start records it
     return workspace, config, options, config_path
 
 
