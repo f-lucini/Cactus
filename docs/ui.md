@@ -6,7 +6,7 @@ Start sessions, answer requests, read reports and change settings from a browser
 - 🖥️ [Web UI](#using-the-web-ui): every session, request, alert, report and setting, page by page.
 - 🖥️ [VS Code extension](#the-vs-code-extension): start, approve and scan without leaving the editor.
 - 🤖 [Help assistant](#the-help-assistant): questions about Cactus, answered from these pages.
-- ⌨️ [Same code as the terminal](cli.md): `cactus-ui` runs sessions exactly as `cactus start` does.
+- ⌨️ [Same as terminal](cli.md): `cactus-ui` runs sessions exactly as `cactus start` does.
 
 **In short:** build the page once, then run `cactus-ui`:
 
@@ -62,7 +62,7 @@ The address names the page and tab (`#/remote/configure`), for bookmarks and lin
 
 **New session** and **New remote session** open `cactus start` as a panel, with its **Command** (**Copy**) next to **Start**:
 
-- **Workspace**. Remote: **Your folder** (it goes to the instance) or **A new folder** (nothing of yours goes), with **Task** and **Check what is sent**.
+- **Workspace**. Remote: it goes to the instance; a path that does not exist is offered as a [new folder](remote.md#on-a-new-folder) (nothing of yours goes). With **Task** and **Check what is sent**.
 - **One line of chips** for what the bar holds, opened with the bar's choices and changeable for this session: **Configuration** (an organization, `--org`, or **Main config only**), **Agents**, **Editor**, **Attach with** ([how](agents-and-editors.md#how-the-editor-attaches)), and the page's other choices (sign-in; remote: template, instance, idle stop…). A dot marks a value that is not the configuration's.
 - **Container**, next to the chips, opens the rest of the container's options: extensions and tools, agent CLI, locked installs, **Limit agent tools**, each agent's model and effort, and (local) **Do not open the editor**.
 - **AWS profiles**, each with a [session policy](session-policies.md); **Role and inline policy per profile** adds roles, inline policy files, **The profile's own role** (`/n`) and **Assumed from** (`/n@SOURCE`) ([from a management profile](cli.md#from-a-management-profile)). A policy that can rewrite IAM raises the [escalation guard](session-policies.md#escalation-guard): the panel opens *AWS* and scrolls to it.
@@ -92,7 +92,7 @@ Click a point to find it in the list below; lane chips, **Denials only**, the se
 
 - **Permissions**: each request with its reason, statements, warnings, review and Access Analyzer findings: **Approve**, **Always**, **Edit**, **Deny**. **Granted to running sessions** takes grants back. **Configure**: session policies, escalation guard, request checks.
 - **Guardrails**: **Network** (with the exfiltration guard), **Git** (identity, tokens, clone mode, branches), **Agent's tools**.
-- **Analysis**: **Scan** with the bar's choices (level, model, CloudTrail source, notify), as `cactus scan` with its options; **Evidence only, no model** and **Rebuild the analysis image** above the list are `--no-analysis` and `--build`. Read the report. **Monitoring**: the alerts, and each running session's tokens and AWS spend against its budget. **Configure**: what the bar does not hold, such as Athena's table.
+- **Analysis**: **Scan** with the bar's choices (level, model, CloudTrail source, notify), as `cactus scan` with its options; **Evidence only, no model**, above the list, is `--no-analysis`. Read the report. **Monitoring**: the alerts, and each running session's tokens and AWS spend against its budget. **Configure**: what the bar does not hold, such as Athena's table.
 - **Mobile**: **Status** pairs Telegram, the authenticator and the companion; **Configure** says what reaches your phone.
 - **Settings**: **Configuration files** (**Use for new sessions**, a new organization, **Delete**), **AWS access**, **Advanced**, **Raw YAML**; **Updates** is at the bottom of the sidebar. **Find a setting** searches every key and opens its page.
 - **Documentation**: the search lists matching titles, then sections holding every word typed (as the start of a word).

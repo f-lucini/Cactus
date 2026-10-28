@@ -117,10 +117,10 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     if request.new_folder:
         if not request.remote:
             raise ValueError("new_folder is for remote sessions")
-        from cactus.remote import RemoteError, new_folder_path
+        from cactus.remote import RemoteError, new_folder_target
         try:
-            workspace = new_folder_path(Config.load(config_path=Path(request.config_path) if request.config_path
-                                                    else None), request.new_folder)
+            workspace = new_folder_target(Config.load(config_path=Path(request.config_path) if request.config_path
+                                                      else None), request.new_folder)
         except RemoteError as e:
             raise ValueError(str(e)) from e
     else:
@@ -172,7 +172,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     )
     options.update(recorded_settings(request))  # recorded too, so Start again keeps them
     if request.template or request.new_folder:
-        options.update({"template": request.template, "new_folder": request.new_folder})
+        options.update({"template": request.template, "new_folder": workspace.name if request.new_folder else None})  # as cmd_start records it
     return workspace, config, options, config_path
 
 

@@ -2019,6 +2019,20 @@ def new_folder_path(config: Config, name: str) -> Path:
     return folder
 
 
+def new_folder_target(config: Config, value: str) -> Path:
+    """
+    A new folder, from `--new-folder` or the Web UI: a bare name under
+    `remote.folders`, or a path that must not exist yet (the user's choice of
+    where the work comes back).
+    """
+    if "/" not in value and not value.startswith("~"):
+        return new_folder_path(config, value)
+    folder = Path(os.path.expanduser(value)).resolve()
+    if folder.exists():
+        raise RemoteError(f"{folder} exists already: a new folder must not")
+    return folder
+
+
 def template_lines(template: Any) -> list[str]:
     if template is None:
         return []

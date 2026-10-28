@@ -82,6 +82,26 @@ def test_plan(client, monkeypatch, tmp_path):
     assert found["folder"][1].endswith(".env") and found["git"] is False
 
 
+def test_a_missing_path_is_a_new_folder(client, monkeypatch, tmp_path):
+    """The Web UI offers a workspace that does not exist as a new folder: a path, as --new-folder takes it."""
+    from cactus.remote import Plan
+
+    seen = {}
+
+    def fake_plan(config, layout, workspace, template, new_folder):
+        seen.update(workspace=workspace, new_folder=new_folder)
+        return Plan(remote_id="r1", workspace=workspace, ws_hash="h", profiles=[], lines=[], folder=[], git=False)
+    monkeypatch.setattr(routes, "plan", fake_plan)
+    missing = tmp_path / "later" / "proj"
+    found = client.post("/api/remote/plan", json={"workspace": str(missing), "new_folder": str(missing), "remote": True,
+                                                  "permissions": ["dev"]})
+    assert found.status_code == 200 and seen == {"workspace": missing, "new_folder": True} and not missing.exists()
+    (tmp_path / "there").mkdir()
+    refused = client.post("/api/remote/plan", json={"workspace": str(tmp_path / "there"), "new_folder": str(tmp_path / "there"),
+                                                    "remote": True})
+    assert refused.status_code == 400 and "exists already" in refused.json()["detail"]
+
+
 def test_fetch_asks_before_stopping_then_applies(client, monkeypatch, layout):
     remote_id = saved_state(layout)
     calls = []

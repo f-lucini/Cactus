@@ -1290,7 +1290,7 @@ class TestOriginAndHost:
         assert not (layout.session_dir(sid) / ".report-generating").exists()
 
     def test_a_scan_takes_the_cli_s_options(self, client, layout, monkeypatch):
-        """--engine, --athena, --no-notify, --build and --no-analysis from the Web UI, checked before it starts."""
+        """--engine, --athena, --no-notify and --no-analysis from the Web UI, checked before it starts."""
         from cactus.session import SessionMetadata, save_metadata
 
         sid = "cactus-00000000000000ac"
@@ -1300,14 +1300,14 @@ class TestOriginAndHost:
 
         def scan(session_id, config, layout, analyze=True, rebuild_image=False):
             seen.update(engine=config.analysis.engine, notify=config.analysis.notify, level=config.analysis.level,
-                        analyze=analyze, build=rebuild_image)
+                        analyze=analyze)
             return 0
         monkeypatch.setattr("cactus.report.run_report", scan)
         assert client.post(f"/api/reports/{sid}?engine=gpt").status_code == 400
         refused = client.post(f"/api/reports/{sid}?athena=true")
         assert refused.status_code == 400 and "logging_account.profile" in refused.json()["detail"]
-        assert client.post(f"/api/reports/{sid}?level=low&engine=codex&notify=false&build=true&no_analysis=true").status_code == 202
-        assert seen == {"engine": "codex", "notify": False, "level": "low", "analyze": False, "build": True}
+        assert client.post(f"/api/reports/{sid}?level=low&engine=codex&notify=false&no_analysis=true").status_code == 202
+        assert seen == {"engine": "codex", "notify": False, "level": "low", "analyze": False}
 
     def test_the_list_shows_each_report_s_verdict(self, client, layout):
         from cactus.session import SessionMetadata, save_metadata

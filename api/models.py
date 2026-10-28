@@ -193,8 +193,9 @@ class StartSessionRequest(BaseModel):
     template: Optional[str] = Field(None, max_length=32,
                                     description="--template: a template of remote.templates (remote sessions)")
     new_folder: Optional[str] = Field(
-        None, max_length=64, description="--new-folder: the name of a new folder under remote.folders, made on this "
-                                         "computer only when the work comes back; `workspace` is then ignored")
+        None, max_length=4096, description="--new-folder: a new folder, made on this computer only when the work "
+                                           "comes back: a name under remote.folders, or a path that does not exist "
+                                           "yet; `workspace` is then ignored")
 
     @field_validator("workspace")
     @classmethod

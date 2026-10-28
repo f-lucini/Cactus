@@ -69,7 +69,7 @@ const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWri
 // Keys of the config a session may change that have a field here, sent as `-s KEY=VALUE`.
 // `models` is the whole mapping: an agent's name (claude-code) cannot be a step of a KEY.
 const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine', 'agent_cli',
-  'lock_installs', 'allowed_tools', 'resume.local', 'resume.remote', 'resume.permissions', 'models'];
+  'lock_installs', 'allowed_tools', 'resume.local', 'resume.remote', 'models'];
 const isFieldKey = (key: string) => SETTING_FIELDS.includes(key);
 type ModelChoices = Record<string, { model?: string; effort?: string }>;
 
@@ -198,8 +198,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [remote, setRemote] = useState(where === 'remote' || (where !== 'local' && initialOptions?.remote === true));
   const [task, setTask] = useState(initialOptions?.task || '');
   // A remote session on a new folder (its name: made under remote.folders when the work comes back), and its template.
-  const [newFolder, setNewFolder] = useState(initialOptions?.new_folder || '');
-  const [onNewFolder, setOnNewFolder] = useState(!!initialOptions?.new_folder);
+  // A remote workspace that does not exist, confirmed as a new folder: nothing of this computer's is
+  // sent, and the folder is made here when the work comes back. Another path asks again.
+  const [onNewFolder, setOnNewFolder] = useState(false);
+  useEffect(() => setOnNewFolder(false), [workspace, remote]);
   const [template, setTemplate] = useState(initialOptions?.template || '');
   const [plan, setPlan] = useState<RemotePlan | null>(null);
   const [planning, setPlanning] = useState(false);
@@ -351,9 +353,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     const roleSettings = roleMode === 'cactus' ? [...(configRole === 'direct' ? ['direct='] : []), ...(configRole === 'own' ? ['no_role='] : [])] : [];
     return {
       // A new folder: where it comes back (remote.folders), named; the server makes nothing there until then.
-      workspace: remote && onNewFolder ? `${(config?.remote?.folders || '~/cactus-remote').replace(/\/+$/, '')}/${newFolder.trim()}` : workspace.trim(),
+      workspace: workspace.trim(),
       template: remote ? template || null : null,
-      new_folder: remote && onNewFolder ? newFolder.trim() || null : null,
+      new_folder: remote && onNewFolder ? workspace.trim() || null : null,
       permissions: noAws ? [] : permissions,
       no_aws: noAws,
       policy_files: noAws ? [] : policyFiles,
@@ -383,7 +385,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       settings: [...(chips ? chipSettings(chips, picked) : []), ...(noAws ? [] : roleSettings), ...otherSettings,
         // The usage-limit choices sit in Schedule: sent only with it ticked, and only this kind of session's.
         ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined
-          && (!k.startsWith('resume.') || (scheduled && (remote ? k === 'resume.remote' : k !== 'resume.remote'))))
+          && (!k.startsWith('resume.') || (scheduled && k === (remote ? 'resume.remote' : 'resume.local'))))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
       egress_deny: allowlistOn ? egressDeny : [],
@@ -401,15 +403,15 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       git_push_branches: gitPushBranches,
     };
   }, [entries, noAws, role, roleMode, configRole, workspace, roleName, region, askAccess, escalation, exfiltration, egress, agents, ide, attach,
-      extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, newFolder, onNewFolder, template,
+      extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, onNewFolder, template,
       egressAllow, egressDeny, egressUndeny, egressPackages, allowlistOn, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials,
       gitTokens, gitSshKey, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
-      chips, picked]);
+      chips, picked, scheduled]);
 
   // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
   const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org,
-    new_folder: remote && onNewFolder ? (newFolder.trim() || '<folder>') : null },
-    Boolean(confirmCreate)), [options, confirmCreate, orgs, remote, onNewFolder, newFolder]);
+    new_folder: remote && onNewFolder ? (workspace.trim() || '<folder>') : null },
+    Boolean(confirmCreate)), [options, confirmCreate, orgs, remote, onNewFolder, workspace]);
   // A plan is about one start: any change to it asks for a new one.
   useEffect(() => { setPlan(null); }, [options]);
 
@@ -505,11 +507,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     await start(false);
   };
 
-  const checkPlan = async (createWorkspace: boolean) => {
+  const checkPlan = async (asNewFolder: boolean) => {
     setPlanning(true);
     setError(null);
     try {
-      if (!createWorkspace && !options.new_folder) {
+      if (!asNewFolder && !options.new_folder) {
         const stat = await api.statPath(options.workspace);
         if (stat.exists && !stat.is_dir) throw new Error(`${stat.path} exists and is not a directory.`);
         if (!stat.exists) {
@@ -517,12 +519,13 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           return;
         }
       }
-      setPlan(await api.planRemote({ ...options, create_workspace: createWorkspace }));
+      setPlan(await api.planRemote(asNewFolder ? { ...options, new_folder: options.workspace } : options));
+      if (asNewFolder) setOnNewFolder(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to check the remote start');
     } finally {
       setPlanning(false);
-      if (createWorkspace) setConfirmCreate(null);
+      if (asNewFolder) setConfirmCreate(null);
     }
   };
 
@@ -659,12 +662,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       }),
     })),
   ];
-  const whereChoices = ([
-    ['local', 'This computer'],
-    ['remote', where === 'remote' ? 'Your folder' : 'Remote, your folder'],
-    ['new', where === 'remote' ? 'A new folder' : 'Remote, a new folder'],
-  ] as const).filter(([value]) => (where === 'remote' ? value !== 'local' : where !== 'local'));
-  const whereNow = !remote ? 'local' : onNewFolder ? 'new' : 'remote';
+  // Here or remote, when the panel is not one page's own; a new folder is a tick under the workspace.
+  const whereChoices = ([['local', 'This computer'], ['remote', 'Remote instance']] as const).filter(() => !where);
+  const whereNow = remote ? 'remote' : 'local';
   const startLabel = scheduled ? `Schedule ${remote ? 'the remote session' : 'the session'}`
     : remote ? 'Start on the remote instance' : (submitLabel || 'Start session');
 
@@ -686,38 +686,31 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               return (
                 <button key={value} type="button" role="radio" aria-checked={on} disabled={disabled}
                   title={disabled ? 'Remote instances need remote.profile, in Remote › Configure' : undefined}
-                  onClick={() => { setRemote(value !== 'local'); setOnNewFolder(value === 'new'); setPlan(null); }}
+                  onClick={() => { setRemote(value !== 'local'); setOnNewFolder(false); setPlan(null); }}
                   style={{ ...s.segment, ...(on ? s.segmentOn : {}) }}>{title}</button>
               );
             })}
           </div>
         )}
 
-        {remote && onNewFolder ? (
-          <Field label="New folder" hint={`Under ${config?.remote?.folders || '~/cactus-remote'}, made when the work comes back.`}>
-            {(id) => <input id={id} style={{ ...s.input, ...s.mono, maxWidth: 360 }} value={newFolder} placeholder={`${template || configTemplate || 'session'}-fix`}
-              onChange={(e) => setNewFolder(e.target.value.replace(/[^A-Za-z0-9._-]/g, ''))} />}
-          </Field>
-        ) : (
-          <Field label="Workspace">
-            {(id) => <>
-              <PathInput id={id} value={workspace} onChange={setWorkspace} mode="dir" placeholder="/home/me/project" title="Choose the workspace" list="recent-workspaces" />
-              <datalist id="recent-workspaces">
-                {recent.map((w) => <option key={w} value={w} />)}
-              </datalist>
-              {recent.length > 0 && (
-                <div style={styles.recent}>
-                  {recent.slice(0, 5).map((w) => (
-                    <button key={w} type="button" title={w} onClick={() => setWorkspace(w)}
-                      style={{ ...styles.recentChip, ...(w === workspace.trim() ? styles.recentChipOn : {}) }}>
-                      {w.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || w}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </>}
-          </Field>
-        )}
+        <Field label="Workspace" hint={remote && onNewFolder ? 'A new folder: made here when the work comes back.' : undefined}>
+          {(id) => <>
+            <PathInput id={id} value={workspace} onChange={setWorkspace} mode="dir" placeholder="/home/me/project" title="Choose the workspace" list="recent-workspaces" />
+            <datalist id="recent-workspaces">
+              {recent.map((w) => <option key={w} value={w} />)}
+            </datalist>
+            {recent.length > 0 && (
+              <div style={styles.recent}>
+                {recent.slice(0, 5).map((w) => (
+                  <button key={w} type="button" title={w} onClick={() => setWorkspace(w)}
+                    style={{ ...styles.recentChip, ...(w === workspace.trim() ? styles.recentChipOn : {}) }}>
+                    {w.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || w}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>}
+        </Field>
 
         {onScheduled && (
           <div style={{ ...styles.schedule, ...(later ? styles.scheduleOn : {}) }}>
@@ -730,27 +723,22 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               {!later && <span style={{ fontWeight: 400, fontSize: 12.5, color: colors.muted }}>start it later, up to 8 days ahead</span>}
             </label>
             {later && <>
-              <WhenField value={when} onChange={setWhen} label="Schedule" />
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 16px' }}>
+                <WhenField value={when} onChange={setWhen} label="Schedule" />
+                <label style={{ ...s.row, gap: 8, marginLeft: 'auto', fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap' }}>
+                  At the usage limit
+                  <DefaultSelect value={fieldSettings[resumeKey] || ''} onChange={(v) => setField(resumeKey, v)} style={{ width: 'auto' }}
+                    title={`-s ${resumeKey}=`}
+                    configValue={String(remote ? config?.resume?.remote ?? true : config?.resume?.local ?? false)}
+                    options={[{ value: 'false', label: 'Ask me' }, { value: 'true', label: 'Resume' }]} />
+                </label>
+              </div>
               {!remote && (
                 <Field label="First instruction">
                   {(id) => <textarea id={id} rows={2} style={{ ...s.input, minHeight: 52, resize: 'vertical' }} value={task}
                     placeholder="Optional: given to the agent once the session runs" onChange={(e) => setTask(e.target.value)} />}
                 </Field>
               )}
-              <div style={styles.gridSelects}>
-                <Opt label="At the usage limit" flag={`-s ${resumeKey}=`}>
-                  {(id) => <DefaultSelect id={id} value={fieldSettings[resumeKey] || ''} onChange={(v) => setField(resumeKey, v)}
-                    configValue={String(remote ? config?.resume?.remote ?? true : config?.resume?.local ?? false)}
-                    options={[{ value: 'false', label: 'Ask me' }, { value: 'true', label: 'Resume when it resets' }]} />}
-                </Opt>
-                {!remote && (
-                  <Opt label="Resumed alone, the agent may" flag="-s resume.permissions=">
-                    {(id) => <DefaultSelect id={id} value={fieldSettings['resume.permissions'] || ''} onChange={(v) => setField('resume.permissions', v)}
-                      configValue={config?.resume?.permissions ?? 'edits'}
-                      options={[{ value: 'edits', label: 'File edits' }, { value: 'all', label: 'Every tool' }]} />}
-                  </Opt>
-                )}
-              </div>
             </>}
           </div>
         )}
@@ -885,7 +873,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         )}
         {remote && (
           <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end', gap: 10, marginBottom: 14 }}>
-            <Button kind="outline" small disabled={planning || !options.workspace || (onNewFolder && !newFolder.trim())} onClick={() => checkPlan(false)}>
+            <Button kind="outline" small disabled={planning || !options.workspace} onClick={() => checkPlan(false)}>
               {planning ? 'Checking…' : plan ? 'Check again' : 'Check what is sent'}
             </Button>
           </div>
@@ -938,12 +926,6 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               <Opt label="Region" flag="--region">
                 {(id) => <input id={id} style={s.input} placeholder={config?.region || 'from profile'} value={region} onChange={(e) => setRegion(e.target.value)} />}
               </Opt>
-              <Opt label="Permission requests" flag="-a">
-                {(id) => (
-                  <DefaultSelect id={id} value={askAccess} onChange={(v) => setAskAccess(v as '' | 'true' | 'false')}
-                    configValue={config ? String(config.ask_access) : 'true'} options={ON_OFF} />
-                )}
-              </Opt>
             </div>
             {role === 'direct' && !noAws && (
               <div style={styles.warning}>
@@ -976,9 +958,17 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               />
             </Field>
             </div>
-            <Field label="Inline policy file for every profile (--policy-file PATH)">
-              {(id) => <InlinePolicyInput id={id} value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />}
-            </Field>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 220px) minmax(0, 1fr)', gap: '0 12px', alignItems: 'start' }}>
+              <Opt label="Permission requests" flag="-a">
+                {(id) => (
+                  <DefaultSelect id={id} value={askAccess} onChange={(v) => setAskAccess(v as '' | 'true' | 'false')}
+                    configValue={config ? String(config.ask_access) : 'true'} options={ON_OFF} />
+                )}
+              </Opt>
+              <Opt label="Inline policy, every profile" flag="--policy-file">
+                {(id) => <InlinePolicyInput id={id} value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />}
+              </Opt>
+            </div>
           </>}
 
           {tab === 'network' && <>
@@ -1193,7 +1183,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {onCancel && <Button onClick={onCancel} disabled={submitting}>Cancel</Button>}
           <Button kind="primary" type="submit" disabled={submitting || !options.workspace || (scheduled && !when)
-            || (remote && ((!task.trim() && !chosenTemplate?.task) || !plan)) || (remote && onNewFolder && !newFolder.trim())}
+            || (remote && ((!task.trim() && !chosenTemplate?.task) || !plan))}
             title={remote && !plan ? 'Check what is sent first' : undefined} style={{ minHeight: 40, padding: '6px 22px' }}>
             {submitting ? (scheduled ? 'Scheduling…' : 'Starting…') : startLabel}
           </Button>
@@ -1201,19 +1191,20 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       </div>
 
       {confirmCreate && (
-        <Modal title="Create the workspace directory?" onClose={() => setConfirmCreate(null)} width={520}>
+        <Modal title={confirmCreate.then === 'plan' ? 'Start on a new folder?' : 'Create the workspace directory?'}
+          onClose={() => setConfirmCreate(null)} width={520}>
           <p style={{ fontSize: 14, marginBottom: 8 }}>
             <code style={{ ...s.mono, wordBreak: 'break-all' }}>{confirmCreate.path}</code> does not exist.
           </p>
           <p style={{ ...s.muted, marginBottom: 16 }}>
-            {confirmCreate.then === 'plan' ? 'It will be created, empty, and the remote start checked on it.'
+            {confirmCreate.then === 'plan' ? "Nothing of this computer's is sent: the folder is made here when the work comes back."
               : scheduled ? 'It will be created now, and the session starts on it at its time.'
                 : 'It will be created, and the session starts on it.'}
           </p>
           <div style={{ ...s.row, justifyContent: 'flex-end' }}>
             <Button onClick={() => setConfirmCreate(null)} disabled={submitting || planning}>Cancel</Button>
             {confirmCreate.then === 'plan' ? (
-              <Button kind="primary" onClick={() => checkPlan(true)} disabled={planning}>{planning ? 'Checking…' : 'Create and check'}</Button>
+              <Button kind="primary" onClick={() => checkPlan(true)} disabled={planning}>{planning ? 'Checking…' : 'New folder, check'}</Button>
             ) : (
               <Button kind="primary" onClick={() => start(true)} disabled={submitting}>
                 {submitting ? (scheduled ? 'Scheduling…' : 'Starting…') : scheduled ? 'Create and schedule' : 'Create and start'}

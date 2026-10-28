@@ -171,15 +171,15 @@ export async function getReportContent(sessionId: string): Promise<ReportContent
 
 /** `cactus scan`'s options; an absent one keeps the configuration's. */
 export interface ScanOptions {
-  level?: ReportLevel; noAnalysis?: boolean; engine?: AnalysisEngine; athena?: boolean; notify?: boolean; build?: boolean;
+  level?: ReportLevel; noAnalysis?: boolean; engine?: AnalysisEngine; athena?: boolean; notify?: boolean;
 }
 
 export async function generateReport(
   sessionId: string,
   options: ScanOptions = {}
 ): Promise<{ status: string; session_id: string }> {
-  const { level, noAnalysis, engine, athena, notify, build } = options;
-  return apiFetch(`/reports/${sessionId}${query({ level, no_analysis: noAnalysis, engine, athena, notify, build })}`, {
+  const { level, noAnalysis, engine, athena, notify } = options;
+  return apiFetch(`/reports/${sessionId}${query({ level, no_analysis: noAnalysis, engine, athena, notify })}`, {
     method: 'POST',
   });
 }

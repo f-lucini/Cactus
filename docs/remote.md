@@ -106,7 +106,7 @@ cactus start --remote --task "Fix the failing tests in api/" ~/proj -p dev=power
 
 ### On a new folder
 
-*Remote, on a new folder* sends nothing of your computer's: an empty folder, or a [template](#templates)'s repositories cloned on the instance. The folder is made under `remote.folders` (`~/cactus-remote`) only when the work comes back.
+A new folder sends nothing of your computer's: an empty folder, or a [template](#templates)'s repositories cloned on the instance. In the Web UI, give a workspace that does not exist: **Check what is sent** asks to use it as a new folder. On a terminal, `--new-folder` with a path, or a bare name that goes under `remote.folders` (`~/cactus-remote`). The folder is made only when the work comes back.
 
 ```bash
 cactus start --remote --new-folder api-fix --template api --task "Fix issue 42"

@@ -162,9 +162,8 @@ def generate_report(
     engine: Optional[str] = None,
     athena: Optional[bool] = None,
     notify: Optional[bool] = None,
-    build: bool = False,
 ) -> dict:
-    """`cactus scan`'s options: --level, --no-analysis, --engine, --athena, --no-notify, --build."""
+    """`cactus scan`'s options: --level, --no-analysis, --engine, --athena, --no-notify."""
     session_id = _validate_session_id(session_id)
     if engine is not None and engine not in ANALYSIS_ENGINES:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
@@ -218,7 +217,6 @@ def generate_report(
         session_id,
         choices,
         not no_analysis,
-        build,
         lock_path,
     )
     
@@ -242,7 +240,6 @@ def _generate_report_task(
     session_id: str,
     choices: dict[str, Any],
     analyze: bool,
-    build: bool,
     lock_path: Path,
 ) -> None:
     """Background task to generate a report."""
@@ -252,7 +249,7 @@ def _generate_report_task(
 
         config = _scan_config(load_metadata(_get_layout().session_dir(session_id)))
         scan_options(config, **choices)
-        run_report(session_id, config, _get_layout(), analyze=analyze, rebuild_image=build)
+        run_report(session_id, config, _get_layout(), analyze=analyze)
 
     except Exception as e:
         # Nobody reads this output: the failure goes to report-status.json,

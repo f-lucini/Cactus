@@ -805,19 +805,12 @@ def task_text(value: Optional[str]) -> str:
 
 def new_folder_arg(args: argparse.Namespace) -> Path:
     """--new-folder: a path that must not exist yet, or a bare name under remote.folders."""
-    from .remote import RemoteError, new_folder_path
+    from .remote import RemoteError, new_folder_target
 
-    name = args.workspace
-    if "/" not in name and not name.startswith("~"):
-        config = Config.load(config_path=args.config, org=selected_org(args))
-        try:
-            return new_folder_path(config, name)
-        except RemoteError as e:
-            raise ValueError(str(e)) from e
-    folder = Path(name).expanduser().resolve()
-    if folder.exists():
-        raise ValueError(f"--new-folder: {folder} exists already")
-    return folder
+    try:
+        return new_folder_target(Config.load(config_path=args.config, org=selected_org(args)), args.workspace)
+    except RemoteError as e:
+        raise ValueError(f"--new-folder: {e}") from e
 
 
 # --- --ide none: the container from another terminal ------------------------------------
