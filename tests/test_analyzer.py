@@ -5,6 +5,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -168,11 +169,25 @@ class TestImage:
     def test_builds_when_missing_or_forced(self):
         runner = FakeRunner([fail(), ok()])
         ensure_image("img", runner=runner)
-        assert runner.calls[1][0] == ["docker", "build", "--pull", "-t", "img", str(ANALYZER_DIR)]
+        assert runner.calls[1][0] == ["docker", "build", "--pull", "--label", "cactus.ca=", "-t", "img", str(ANALYZER_DIR)]
 
         runner = FakeRunner([ok()])
         ensure_image("img", rebuild=True, runner=runner)
         assert runner.calls[0][0][1] == "build"
+
+    def test_extra_cas_are_built_in_and_another_set_rebuilds(self):
+        """~/.cactus/ca-certificates.pem: a build arg, and the label that tells the image built with it."""
+        pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+        runner = FakeRunner([ok(), ok()])  # an image built without them: rebuilt
+        ensure_image("img", runner=runner, ca=pem)
+        build = runner.calls[1][0]
+        assert build[1] == "build" and any(a.startswith("EXTRA_CA_CERTS=") for a in build)
+        label = next(a for a in build if a.startswith("cactus.ca="))
+        assert label.startswith("cactus.ca=+ca-")
+        built = SimpleNamespace(returncode=0, stdout=label.split("=", 1)[1] + "\n", stderr="")
+        runner = FakeRunner([built])
+        ensure_image("img", runner=runner, ca=pem)
+        assert len(runner.calls) == 1  # built with these: kept
 
     def test_build_failure(self):
         with pytest.raises(AnalysisError, match="docker build failed"):

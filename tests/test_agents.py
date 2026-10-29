@@ -101,7 +101,7 @@ class TestAnalysisEngine:
         from cactus.agents import CODEX
         from cactus.config import Layout
         seen = {}
-        monkeypatch.setattr(monitor, "ensure_image", lambda image, context=None: seen.update(image=image))
+        monkeypatch.setattr(monitor, "ensure_image", lambda image, context=None, ca="": seen.update(image=image))
         monkeypatch.setattr(monitor, "run_analysis", lambda *a, **k: seen.update(args=a, kwargs=k) or {"ok": True})
 
         class Session:

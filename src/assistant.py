@@ -305,7 +305,7 @@ def _run(config: Config, layout: Layout, prompt: str, runner: Any, bedrock_clien
         sandbox = analysis_sandbox(config, layout)
         extra = {"runner": runner} if runner is not None else {}
         if runner is None:
-            ensure_image(sandbox.image, context=sandbox.context)
+            ensure_image(sandbox.image, context=sandbox.context, ca=sandbox.ca)
         quick = {"effort": CODEX_EFFORT} if sandbox.codex else {"model": SANDBOX_MODEL}
         work = layout.base / "assistant" / make_nonce()
         work.mkdir(parents=True, exist_ok=True)

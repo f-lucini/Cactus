@@ -1500,7 +1500,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
                 engine = f"Amazon Bedrock, {model}"
             else:
                 sandbox = analysis_sandbox(config, layout)
-                ensure_image(sandbox.image, rebuild_image, context=sandbox.context)
+                ensure_image(sandbox.image, rebuild_image, context=sandbox.context, ca=sandbox.ca)
                 print(f"Running the sandboxed analysis ({sandbox.image}, {sandbox.description})...")
                 analysis = run_analysis(
                     prompt_text, session_dir / "analysis-prompt.txt", sandbox.image,

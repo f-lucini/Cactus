@@ -2739,6 +2739,7 @@ class Layout:
         workspaces/<hash>/active.json          pid of the running session, if any
         workspaces/<hash>/policies/<profile>.json   statements granted with `A`, merged into every session here
         analyzer-token                         Claude token for the analysis sandbox, mode 0600
+        ca-certificates.pem                    extra CAs the images trust (a TLS-inspecting proxy's), optional
         update-check.json                      the last check for a new release (updates.py), host only
         locks/                                 file locks: one per role, so this computer's sessions revise its
                                                revocation policy in turn (revoke.py)
@@ -2754,6 +2755,11 @@ class Layout:
     @property
     def sessions(self) -> Path:
         return self.base / "sessions"
+
+    @property
+    def ca_file(self) -> Path:
+        """Extra CAs the images trust (devcontainer.extra_ca): a company proxy's that inspects TLS."""
+        return self.base / "ca-certificates.pem"
 
     @property
     def claude_auth(self) -> Path:

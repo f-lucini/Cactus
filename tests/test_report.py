@@ -515,7 +515,7 @@ class TestRunReport:
                 "prompt_injection": [],
             }
 
-        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: None)
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None, ca="": None)
         monkeypatch.setattr(report_module, "run_analysis", fake_run_analysis)
         assert run_report(m.session_id, Config(), layout) == 0
         assert seen["image"] == "cactus-analyzer"
@@ -527,7 +527,7 @@ class TestRunReport:
         """report-status.json: done, with why the analysis failed; failed, with why the scan did."""
         layout, m = prepared
         session_dir = layout.session_dir(m.session_id)
-        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: None)
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None, ca="": None)
 
         def no_token(*a, **k):
             raise AnalysisError("token file missing")
@@ -555,7 +555,7 @@ class TestRunReport:
                 "actions_performed": [], "consistency": {"assessment": "", "discrepancies": []},
                 "operational_impact": {"assessment": "", "actions": []},
                 "security": {"assessment": "", "best_practices": [], "bypass_attempts": []}, "prompt_injection": []}
-        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: None)
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None, ca="": None)
         monkeypatch.setattr(report_module, "run_analysis",
                             lambda prompt_text, *a, **k: seen.update(prompt=prompt_text) or good)
         assert run_report(m.session_id, Config(), layout) == 0
@@ -575,7 +575,7 @@ class TestRunReport:
                 "consistency": {"assessment": "", "discrepancies": []},
                 "operational_impact": {"assessment": "", "actions": []},
                 "security": {"assessment": "", "best_practices": [], "bypass_attempts": []}, "prompt_injection": []}
-        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: seen.update(built=image))
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None, ca="": seen.update(built=image))
         monkeypatch.setattr(report_module, "run_analysis",
                             lambda prompt_text, prompt_file, image, token_file, login_file, **k:
                             seen.update(image=image, login_file=login_file, token_file=token_file, **k) or good)
@@ -618,7 +618,7 @@ class TestRunReport:
         m.agents, m.ide = [], "kiro"
         save_metadata(m, layout.session_dir(m.session_id))
         seen = {}
-        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: None)
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None, ca="": None)
         monkeypatch.setattr(report_module, "run_analysis", lambda prompt_text, prompt_file, image, *a, **k:
                             seen.update(image=image) and None)
         run_report(m.session_id, Config._from_dict({"agent": "codex"}), layout)
@@ -638,7 +638,7 @@ class TestRunReport:
             "index": 1, "start": m.start_time, "end": m.end_time, "event_ids": ["eu-west-1"], "review": review,
             "alert": None}) + "\n")
         seen = {}
-        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None: None)
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None, ca="": None)
         monkeypatch.setattr(report_module, "run_analysis",
                             lambda prompt_text, *a, **k: seen.setdefault("prompt", prompt_text) and None)
         run_report(m.session_id, Config(), layout)

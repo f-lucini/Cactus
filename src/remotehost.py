@@ -875,13 +875,14 @@ class RemoteHost:
         instance every download is a first one, and a reset connection must
         not end the session (the session itself would only warn).
         """
-        from .devcontainer import devcontainer_image, ensure_devcontainer_image, image_exists
+        from .devcontainer import devcontainer_image, ensure_devcontainer_image, extra_ca, image_exists
 
         image = devcontainer_image(self.config.agent_cli, self.config.tools, self.config.agent_records,
                                    self.config.aws_mcp)
+        ca = extra_ca(self.layout.ca_file)  # the session builds with the same, so finds this image ready
         for attempt in range(1, attempts + 1):
             _built, note = ensure_devcontainer_image(image, self.config.agent_cli, self.config.tools,
-                                                     self.config.agent_records, self.config.aws_mcp)
+                                                     self.config.agent_records, self.config.aws_mcp, ca)
             print(note, flush=True)
             if image_exists(image):
                 return

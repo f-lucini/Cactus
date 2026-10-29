@@ -216,5 +216,6 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `remote/shadow/` | Shadow repositories: remote sessions' snapshots and results | Never |
 | `schedule.json`, `schedule.lock`, `schedule-logs/` | Scheduled continuations, the lock of the process that runs them, each run's output | Never |
 | `channel/` | The cactus bot's token and pairing, its session bots (`session-bots.json`), the authenticator seed, the companion's key and page (`companion-page.json`) | Never (a remote instance gets its session bot's token and the seed, in memory) |
+| `ca-certificates.pem` | Optional: CAs of a company proxy that inspects TLS, built into the images ([how](troubleshooting.md#starting-a-session)) | In the images' certificate store |
 | `api-token`, `analyzer-token`, `notifications.jsonl`, `update-check.json` | The Web UI's token; an optional analysis token; notifications; the last release check | Never |
 | `locks/` | Locks so this computer's sessions update a role's revocation policy one at a time | Never |

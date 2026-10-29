@@ -40,7 +40,7 @@ from typing import Any, Callable, Optional
 from .agents import CLAUDE_CODE, CODEX, Agent, bedrock_env, toml_string
 from .config import ANALYSIS_ENGINE_CODEX, ANALYZER_CODEX_IMAGE, ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout, restrict
 from .credentials import atomic_write, profile_credentials, write_credential_file
-from .devcontainer import NO_DNS, bind_mount
+from .devcontainer import NO_DNS, bind_mount, ca_build_args, extra_ca, with_ca
 from .host import limits_refused, resource_limits
 from .login import (CREDENTIALS_FILE, adopt_login, has_login, login_candidates, other_logins, refresh_shared_login,
                     sync_login)
@@ -119,6 +119,7 @@ class Sandbox:
     token_file: Optional[Path] = None  # Claude only: `claude setup-token` output or an API key
     bedrock: Optional[SandboxBedrock] = None  # auth `bedrock`: the agent's profile instead of a login
     other_logins: tuple[Path, ...] = ()  # Claude only: where else a login may be (login_candidates)
+    ca: str = ""  # extra CAs built into the image (devcontainer.extra_ca)
 
     @property
     def codex(self) -> bool:
@@ -161,13 +162,17 @@ def analysis_sandbox(config: Config, layout: Layout) -> Sandbox:
     session then finds the agent's login made on the host.
     """
     bedrock = sandbox_bedrock(config)
+    try:
+        ca = extra_ca(layout.ca_file)
+    except (ValueError, OSError) as e:
+        raise AnalysisError(str(e)) from e
     if config.analysis.engine == ANALYSIS_ENGINE_CODEX:
         sandbox = Sandbox(CODEX, ANALYZER_CODEX_IMAGE, CODEX_ANALYZER_DIR,
-                          layout.agent_auth(CODEX) / CODEX.login_file, bedrock=bedrock)
+                          layout.agent_auth(CODEX) / CODEX.login_file, bedrock=bedrock, ca=ca)
     else:
         sandbox = Sandbox(CLAUDE_CODE, ANALYZER_IMAGE, ANALYZER_DIR, layout.claude_auth / CREDENTIALS_FILE,
                           ANALYZER_TOKEN_FILE, bedrock=bedrock,
-                          other_logins=() if bedrock else tuple(login_candidates(layout.workspaces)))
+                          other_logins=() if bedrock else tuple(login_candidates(layout.workspaces)), ca=ca)
     if bedrock is None:
         try:
             refresh_shared_login(sandbox.login_file, layout.workspaces, sandbox.agent)
@@ -368,11 +373,20 @@ def read_token(token_file: Path) -> tuple[str, str]:
 # --- image ------------------------------------------------------------------
 
 
-def ensure_image(image: str, rebuild: bool = False, runner: Runner = _run, context: Path = ANALYZER_DIR) -> None:
-    if not rebuild and runner(["docker", "image", "inspect", image], None, 60).returncode == 0:
-        return
+# The extra CAs an analyzer image was built with (devcontainer.with_ca): another set rebuilds it.
+CA_LABEL = "cactus.ca"
+
+
+def ensure_image(image: str, rebuild: bool = False, runner: Runner = _run, context: Path = ANALYZER_DIR,
+                 ca: str = "") -> None:
+    if not rebuild:
+        found = runner(["docker", "image", "inspect", "--format", f'{{{{index .Config.Labels "{CA_LABEL}"}}}}', image],
+                       None, 60)
+        if found.returncode == 0 and found.stdout.strip().replace("<no value>", "") == with_ca("", ca):
+            return
     print(f"Building analyzer image {image} from {context} (first time only)...")
-    result = runner(["docker", "build", "--pull", "-t", image, str(context)], None, BUILD_TIMEOUT)
+    result = runner(["docker", "build", "--pull", *ca_build_args(ca), "--label", f"{CA_LABEL}={with_ca('', ca)}",
+                     "-t", image, str(context)], None, BUILD_TIMEOUT)
     if result.returncode != 0:
         raise AnalysisError(f"docker build failed:\n{result.stderr[-2000:]}")
 

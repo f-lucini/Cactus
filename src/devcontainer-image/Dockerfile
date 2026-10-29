@@ -13,6 +13,26 @@ FROM mcr.microsoft.com/devcontainers/base:ubuntu
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
+# --- Extra certificate authorities (~/.cactus/ca-certificates.pem) -----------
+# A company proxy that inspects TLS (Zscaler and the like) signs every HTTPS
+# connection with a CA of its own: added to the system's store first, before
+# anything below downloads, as base64 PEM (devcontainer.ca_build_args).
+# Certificates are public: nothing secret in the image's history.
+ARG EXTRA_CA_CERTS=""
+RUN set -eux; \
+    if [ -n "${EXTRA_CA_CERTS}" ]; then \
+      printf '%s' "${EXTRA_CA_CERTS}" | base64 -d > /usr/local/share/ca-certificates/cactus-extra.crt; \
+      update-ca-certificates; \
+    fi
+
+# Every tool trusts the system's store, so the CAs above too: Node brings its
+# own list, and Python's requests, the AWS CLI and pip bring certifi's. With no
+# extra CA the store holds the same public ones.
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt \
+    AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+    REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+
 # --- AWS CLI v2 (GPG-verified) ----------------------------------------------
 # The installer zip and its detached signature are verified against the AWS CLI
 # team's published public key (fingerprint below, from the AWS CLI User Guide)

@@ -6,6 +6,7 @@ agent's home (~/.claude, ~/.codex) is per workspace; its login is shared
 between workspaces by the host (see login.py), not through the container.
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -104,6 +105,46 @@ NO_DNS = "192.0.2.1"
 # Dockerfile and the files it copies), so a tool upgrade that changes either
 # rebuilds it instead of silently reusing an image that is missing the new layers.
 DOCKERFILE_LABEL = "cactus.dockerfile-sha256"
+
+
+# Extra certificate authorities, for a company proxy that inspects TLS (Zscaler
+# and the like): ~/.cactus/ca-certificates.pem (Layout.ca_file), on this computer
+# only. Built into the tools image and the analysis sandboxes, whose tools trust
+# the system's store (their Dockerfiles); the image label carries their digest,
+# so a change rebuilds them.
+MAX_CA_BYTES = 256 * 1024
+
+
+def extra_ca(path: Path) -> str:
+    """
+    The extra CAs as PEM text, "" without the file.
+
+    Raises:
+        ValueError: the file is not PEM certificates (or holds a private key).
+    """
+    if not path.is_file():
+        return ""
+    data = path.read_bytes()
+    if len(data) > MAX_CA_BYTES:
+        raise ValueError(f"{path}: larger than {MAX_CA_BYTES // 1024} KiB, more than a few certificates")
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise ValueError(f"{path}: not PEM text (a DER .cer needs converting: "
+                         f"openssl x509 -inform der -in ca.cer -out ca.pem)") from None
+    if "-----BEGIN CERTIFICATE-----" not in text or "PRIVATE KEY" in text:
+        raise ValueError(f"{path}: expected PEM certificates (-----BEGIN CERTIFICATE-----) and nothing else")
+    return text
+
+
+def ca_build_args(ca: str) -> list[str]:
+    """The extra CAs for a Dockerfile's EXTRA_CA_CERTS, base64 so the PEM's lines survive the build arg."""
+    return ["--build-arg", f"EXTRA_CA_CERTS={base64.b64encode(ca.encode()).decode()}"] if ca else []
+
+
+def with_ca(digest: str, ca: str) -> str:
+    """An image's label: what it was built from, the extra CAs included."""
+    return f"{digest}+ca-{hashlib.sha256(ca.encode()).hexdigest()[:16]}" if ca else digest
 
 
 def dockerfile_digest() -> str:
@@ -505,7 +546,7 @@ def image_exists(image: str) -> bool:
 
 def ensure_devcontainer_image(
     image: str, agent_cli: bool = False, tools: Optional[list[str]] = None,
-    agents: Union[Agent, Sequence[Agent]] = CLAUDE_CODE, aws_mcp: bool = False,
+    agents: Union[Agent, Sequence[Agent]] = CLAUDE_CODE, aws_mcp: bool = False, ca: str = "",
 ) -> tuple[bool, str]:
     """
     Build the tools image if it is not present, so the container start is a plain
@@ -516,17 +557,18 @@ def ensure_devcontainer_image(
             validated as package names, so they are passed as one build arg),
             and `-<tool>` for a built-in one to leave out.
         aws_mcp: also AWS's MCP proxy (mcp_only).
+        ca: the extra CAs (extra_ca), trusted from the build's first download.
 
     Returns:
         (built, message). `built` is True when a build ran, False when the image
         was already there or Docker was unreachable; the message is for the user.
     """
-    digest = dockerfile_digest()
+    digest = with_ca(dockerfile_digest(), ca)
     existing = _docker("image", "inspect", "--format", f"{{{{index .Config.Labels \"{DOCKERFILE_LABEL}\"}}}}", image)
     if existing.returncode == 0:
         if existing.stdout.strip() == digest and digest:
             return False, f"Tools image {image}: ready."
-        reason = "rebuilding it (the Dockerfile changed)"
+        reason = "rebuilding it (the Dockerfile or the extra CAs changed)"
         print(f"Tools image {image} was built from a different Dockerfile; {reason}...")
     else:
         print(f"Building the tools image {image} from {DEVCONTAINER_IMAGE_DIR} (first time only; a few minutes)...")
@@ -538,16 +580,19 @@ def ensure_devcontainer_image(
         # The built-in tools the config leaves out (validated: config.REMOVABLE_TOOLS).
         "--build-arg", f"WITHOUT_TOOLS={' '.join(sorted(removed(tools or [])))}",
         "--build-arg", f"AWS_MCP_PROXY={'1' if aws_mcp else ''}",
+        *ca_build_args(ca),
         "--label", f"{DOCKERFILE_LABEL}={digest}",
         "-t", image, str(DEVCONTAINER_IMAGE_DIR),
         timeout=IMAGE_BUILD_TIMEOUT,
     )
     if result.returncode != 0:
-        return False, (
-            f"Warning: could not build the tools image {image} (docker: "
-            f"{(result.stderr or result.stdout or 'unreachable').strip()[-400:]}). "
-            f"`devcontainer up` will report the details."
-        )
+        detail = (result.stderr or result.stdout or "unreachable").strip()[-400:]
+        if existing.returncode == 0:  # a failed build leaves the image it would have replaced
+            return False, (f"Warning: could not rebuild the tools image {image} (docker: {detail}). "
+                           f"This session starts from the one built before.")
+        return False, (f"Could not build the tools image {image} (docker: {detail}). Its first build downloads "
+                       f"the AWS CLI, Terraform and Ubuntu packages; behind a proxy that inspects TLS, put its CA "
+                       f"in ~/.cactus/ca-certificates.pem (docs/troubleshooting.md).")
     return True, f"Tools image {image}: built."
 
 

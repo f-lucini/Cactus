@@ -51,6 +51,7 @@ from .devcontainer import (
     ensure_network,
     check_workspace_location,
     ensure_mount_sources,
+    extra_ca,
     find_container_by_workspace,
     network_name,
     remove_container,
@@ -1021,11 +1022,16 @@ class Session:
         (sshremote.ensure_editor_image), when it is on this machine: the
         container then starts with them instead of downloading them. One
         that cannot be built is a warning; the container starts from the
-        tools image and gets them as before.
+        tools image and gets them as before. A failed rebuild keeps the image
+        built before.
         """
         image = devcontainer_image(self.config.agent_cli, self.config.tools, self.agents, self.config.aws_mcp)
+        try:
+            ca = extra_ca(self.layout.ca_file)
+        except (ValueError, OSError) as e:
+            raise SessionError(str(e)) from e
         _built, message = ensure_devcontainer_image(image, self.config.agent_cli, self.config.tools, self.agents,
-                                                    self.config.aws_mcp)
+                                                    self.config.aws_mcp, ca)
         print(message)
         self._image = image
         if self.launch_ide and self.editor.attach == ATTACH_SSH and editor_version(self.editor)[1]:
@@ -2936,7 +2942,7 @@ class Session:
 
         sandbox = analysis_sandbox(self.config, self.layout)
         try:
-            ensure_image(sandbox.image, context=sandbox.context)
+            ensure_image(sandbox.image, context=sandbox.context, ca=sandbox.ca)
         except AnalysisError as e:
             print(f"Warning: the AI review of permission requests will not run: {e}")
 

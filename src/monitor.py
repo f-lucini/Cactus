@@ -448,7 +448,7 @@ class Monitor:
             return analyse_with_schema(client, model, self.prompt_file, self.schema_file, prompt,
                                        validate, BEDROCK_MAX_TOKENS), model
         sandbox = analysis_sandbox(config, self.session.layout)
-        ensure_image(sandbox.image, context=sandbox.context)
+        ensure_image(sandbox.image, context=sandbox.context, ca=sandbox.ca)
         quick = {"effort": CODEX_EFFORT} if sandbox.codex else {"model": SANDBOX_MODEL}
         work = self.session.session_dir / f"monitor-{index}"
         work.mkdir(parents=True, exist_ok=True)

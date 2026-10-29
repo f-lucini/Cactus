@@ -5,6 +5,23 @@
 # with --build-arg CLAUDE_CODE_VERSION=... if needed.
 FROM node:22-bookworm-slim
 
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# The system's CA store, which the slim image lacks: the one extra CAs join.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Extra certificate authorities (~/.cactus/ca-certificates.pem, a company proxy's
+# that inspects TLS), in the system's store before the download below; Node and
+# the CLI then trust that store as well as their own list.
+ARG EXTRA_CA_CERTS=""
+RUN if [ -n "${EXTRA_CA_CERTS}" ]; then \
+      printf '%s' "${EXTRA_CA_CERTS}" | base64 -d > /usr/local/share/ca-certificates/cactus-extra.crt \
+      && update-ca-certificates; \
+    fi
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+
 ARG CLAUDE_CODE_VERSION=2.1.71
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force

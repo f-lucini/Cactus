@@ -1,5 +1,6 @@
 """devcontainer.json generation and Docker helpers."""
 
+import base64
 import json
 import subprocess
 from pathlib import Path
@@ -422,7 +423,34 @@ class TestDocker:
     def test_ensure_image_reports_a_docker_failure(self, monkeypatch):
         monkeypatch.setattr(devcontainer, "_docker", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "boom"))
         built, msg = devcontainer.ensure_devcontainer_image("cactus-devcontainer")
-        assert not built and "could not build" in msg
+        assert not built and "Could not build" in msg and "ca-certificates.pem" in msg
+
+    def test_a_failed_rebuild_keeps_the_image_built_before(self, monkeypatch):
+        """Offline, or a download refused: the session starts from the older image instead of failing."""
+        monkeypatch.setattr(devcontainer, "_docker", lambda *a, **k: subprocess.CompletedProcess(
+            a, 0 if a[0] == "image" else 1, "an-older-digest\n" if a[0] == "image" else "", "network down"))
+        built, msg = devcontainer.ensure_devcontainer_image("cactus-devcontainer")
+        assert not built and "could not rebuild" in msg and "starts from the one built before" in msg
+
+    def test_extra_cas(self, monkeypatch, tmp_path):
+        """~/.cactus/ca-certificates.pem: checked, then a build arg and part of the image's label."""
+        path = tmp_path / "ca-certificates.pem"
+        assert devcontainer.extra_ca(path) == ""
+        for bad in ("not a certificate", "-----BEGIN CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\n"):
+            path.write_text(bad)
+            with pytest.raises(ValueError, match="expected PEM certificates"):
+                devcontainer.extra_ca(path)
+        pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+        path.write_text(pem)
+        assert devcontainer.extra_ca(path) == pem
+        calls = []
+        monkeypatch.setattr(devcontainer, "_docker", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(
+            a, 0, devcontainer.dockerfile_digest() + "\n" if a[0] == "image" else "", ""))
+        devcontainer.ensure_devcontainer_image("img", ca=pem)  # built without them: rebuilt
+        build = next(c for c in calls if c[0] == "build")
+        arg = next(a for a in build if a.startswith("EXTRA_CA_CERTS="))
+        assert base64.b64decode(arg.split("=", 1)[1]).decode() == pem
+        assert f"{devcontainer.DOCKERFILE_LABEL}={devcontainer.with_ca(devcontainer.dockerfile_digest(), pem)}" in build
 
 
 class TestAgentsAndEditors:
