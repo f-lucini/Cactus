@@ -692,3 +692,46 @@ class TestLockInstalls:
             assert "Installs locked (lock_installs): MCP servers only the config's (docs)" in capsys.readouterr().out
         finally:
             session.stop()
+
+
+class TestAwsMcp:
+    """mcp_only: the AWS MCP Server, given to the agents as one of their MCP servers."""
+
+    @pytest.mark.parametrize("region, endpoint", [("eu-west-1", "eu-west-1"), ("eu-south-1", "eu-central-1"),
+                                                  ("ap-south-1", "ap-southeast-1"), ("sa-east-1", "us-east-1")])
+    def test_the_endpoint_is_the_profiles_region_or_a_near_one(self, region, endpoint):
+        from cactus.agents import aws_mcp_server
+        server = aws_mcp_server(["acme-dev"], region)
+        assert server.args[:3] == (f"https://aws-mcp.{endpoint}.api.aws/mcp", "--region", endpoint)
+        assert f"AWS_REGION={region}" in server.args and "--disable-telemetry" in server.args
+
+    def test_every_profile_the_first_by_default(self):
+        from cactus.agents import aws_mcp_server
+        server = aws_mcp_server(["acme-dev", "acme-prod"], "us-east-1")
+        assert server.name == "aws-mcp" and server.command == "mcp-proxy-for-aws-cli"
+        assert server.args[-3:] == ("--profile", "acme-dev", "acme-prod")
+
+    def test_the_flag(self):
+        assert Config().mcp_only is False and Config().aws_mcp is False
+        assert Config._from_dict({"mcp_only": True}).aws_mcp is True
+        assert Config._from_dict({"mcp_only": True, "profiles": []}).aws_mcp is False  # no AWS: nothing to route
+        with pytest.raises(ValueError, match="mcp_only must be true or false"):
+            Config._from_dict({"mcp_only": "yes"})
+
+    def test_its_name_is_not_the_configs(self):
+        servers = {"aws-mcp": {"url": "https://mcp.example.com/mcp"}}
+        assert Config._from_dict({"mcp_servers": servers}).mcp_servers[0].name == "aws-mcp"
+        with pytest.raises(ValueError, match="that name is the AWS MCP Server's"):
+            Config._from_dict({"mcp_only": True, "mcp_servers": servers})
+
+    def test_several_profiles_are_told_how_to_pick_one(self):
+        from cactus.context import aws_mcp_lines
+        assert "aws_profile" in "\n".join(aws_mcp_lines(True))
+        assert "aws_profile" not in "\n".join(aws_mcp_lines(False))
+
+    def test_its_tools_are_always_allowed(self):
+        assert Config._from_dict({"mcp_only": True}).session_allowed_tools is None  # every tool already
+        config = Config._from_dict({"mcp_only": True, "allowed_tools": ["Read", "Bash"]})
+        assert config.allowed_tools == ["Read", "Bash"]  # the file's list, as the UI edits it
+        assert config.session_allowed_tools == ["Read", "Bash", "mcp__aws-mcp__*"]
+        assert Config._from_dict({"allowed_tools": ["Read"]}).session_allowed_tools == ["Read"]

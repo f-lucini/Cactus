@@ -295,6 +295,73 @@ class TestLifecycle:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
 
+    def test_mcp_only_leaves_aws_to_the_aws_mcp_server(self, monkeypatch, quiet_host, layout, workspace):
+        """mcp_only: the deny in the session policy, the server given to the agent, the agent told so."""
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(perm_config(mcp_only=True), workspace, layout)
+        session.start()
+        try:
+            state = session._states[0]
+            inline = json.loads(state.params.inline_policy)["Statement"]
+            assert inline[-1] == {"Sid": "CactusDenyOutsideMcp", "Effect": "Deny", "Action": "*", "Resource": "*",
+                                  "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false"}}}
+            context = layout.context_dir(session.session_id)
+            server = json.loads((context / "managed-mcp.json").read_text())["mcpServers"]["aws-mcp"]
+            assert server["command"] == "mcp-proxy-for-aws-cli"
+            assert server["args"][-2:] == ["--profile", state.name]
+            assert f"AWS_REGION={state.region}" in server["args"]
+            instructions = (context / CONTEXT_FILE).read_text()
+            assert "AWS works only through the `aws-mcp` MCP server" in instructions
+            assert "pick the credentials up from `~/.aws/config`" not in instructions
+            assert "AWS through MCP only" in "\n".join(format_policy_table(session._states))
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000001")
+            session.stop()
+
+    def test_mcp_only_off_says_and_adds_nothing(self, monkeypatch, quiet_host, layout, workspace):
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(perm_config(), workspace, layout)
+        session.start()
+        try:
+            sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            assert "CactusDenyOutsideMcp" not in sids
+            context = layout.context_dir(session.session_id)
+            assert not (context / "managed-mcp.json").exists()
+            assert "aws-mcp" not in (context / CONTEXT_FILE).read_text()
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000001")
+            session.stop()
+
+    def test_mcp_only_without_requests_still_tells_the_agent(self, monkeypatch, quiet_host, layout, workspace):
+        """No permission requests, so no AWS rules: the way to AWS is said all the same."""
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(ask_access=False, mcp_only=True), workspace, layout)
+        session.start()
+        try:
+            text = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            assert "## AWS access" in text and "the `aws-mcp` MCP server" in text
+            assert "aws_profile" not in text  # one profile: nothing to pick
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000001")
+            session.stop()
+
+    def test_the_raised_medium_guard_keeps_the_mcp_only_deny(self, monkeypatch, quiet_host, layout, workspace):
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: ["iam:PassRole"])
+        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        session = make_session(Config(mcp_only=True), workspace, layout)
+        session.start()
+        try:
+            sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            assert sids == ["CactusDenyMedium", "CactusDenyOutsideMcp"]
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000001")
+            session.stop()
+
     def test_a_remote_instance_in_the_same_account_is_denied(self, monkeypatch, quiet_host, layout, workspace):
         """remotehost.py: the profiles of the instance's account get the deny on it; other accounts do not."""
         from cactus.remote import instance_deny_statements
@@ -3041,6 +3108,16 @@ class TestDirectCredentials:
             [warning] = session.revoke_credentials()
             assert "direct credentials cannot be revoked: a copy stays valid until" in warning
             assert not (session.aws_dir / "acme-dev.json").exists()
+        finally:
+            session.stop()
+
+    def test_mcp_only_is_refused(self, monkeypatch, quiet_host, layout, workspace):
+        """mcp_only is a deny in the session policy, which direct credentials do not have."""
+        use_aws(monkeypatch, lambda p: pytest.fail("no AWS call before the refusal"))
+        session = make_session(Config(profiles=["acme-dev"], direct=["*"], mcp_only=True), workspace, layout)
+        try:
+            with pytest.raises(SessionError, match="mcp_only works through the session policy, and acme-dev"):
+                session.start()
         finally:
             session.stop()
 

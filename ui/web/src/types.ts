@@ -586,6 +586,8 @@ export interface ConfigResponse {
   agent_cli: boolean;
   /** No MCP server, hook, plugin or extension added inside the session. */
   lock_installs?: boolean;
+  /** AWS only through the AWS MCP Server: a deny in every session policy. */
+  mcp_only?: boolean;
   editor: string | null;
   extensions: string[];
   tools: string[];
@@ -656,6 +658,7 @@ export interface ConfigResponse {
     attach?: AttachWay;
     agent_cli: boolean;
     lock_installs?: boolean;
+    mcp_only?: boolean;
     editor: string | null;
     extensions: string[];
     tools: string[];

@@ -79,6 +79,11 @@ policies:
 # Quoted: YAML reads a bare off as false. CLI: -g LEVEL
 escalation_guard: "off"
 
+# AWS only through the AWS MCP Server: every session policy denies any other
+# request (the CLI, the SDKs, Terraform), and the agents get the server.
+# Not with direct profiles. CLI: -s mcp_only=true
+mcp_only: false
+
 # ============================================================================
 # 3. Permission requests                            docs/permission-requests.md
 # ============================================================================

@@ -19,8 +19,8 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import MAX_MANAGED_POLICIES, PROFILE_PATTERN, PoliciesConfig, PolicySpec
 from .credentials import atomic_write
-from .escalation import (ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, ESCALATION_ACTIONS, ROLE_CHANGE_CHECKED,
-                         ROLE_POLICY_CHANGE_CHECKED, ROLE_PROTECTION_SID, broad_iam_actions, guard_level,
+from .escalation import (ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, DENY_SID_PREFIX, ESCALATION_ACTIONS,
+                         ROLE_CHANGE_CHECKED, ROLE_POLICY_CHANGE_CHECKED, ROLE_PROTECTION_SID, broad_iam_actions, guard_level,
                          reserved_sid, role_policies_arn)
 from .exfiltration import EXFILTRATION_OFF, exfiltration_level
 
@@ -44,6 +44,14 @@ AWS_MANAGED_PREFIX = "arn:aws:iam::aws:policy/"
 # them from this module. PowerUserAccess does not exclude STS, so without at least
 # this deny the agent could hop to any role that trusts the account.
 DEFAULT_DENY_STATEMENTS = [ASSUME_ROLE_DENY]
+
+# `mcp_only`: AWS only through an AWS managed MCP server. The server marks every
+# request it forwards with aws:ViaAWSMCPService; a direct call (the CLI, an SDK,
+# Terraform) has no such key, and IfExists makes a missing key match, so it is
+# denied. What the MCP server may do is still the rest of the session policy.
+MCP_ONLY_SID = f"{DENY_SID_PREFIX}OutsideMcp"
+MCP_ONLY_DENY = {"Sid": MCP_ONLY_SID, "Effect": "Deny", "Action": "*", "Resource": "*",
+                 "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false"}}}
 
 
 class PolicyError(Exception):
@@ -407,6 +415,8 @@ def describe_inline(policy: ResolvedPolicy) -> str:
         parts.append(f"exfiltration guard {exfiltration}")
     if any(s.get("Sid") == ROLE_PROTECTION_SID for s in policy.deny_statements):
         parts.append("no change to its role")
+    if any(s.get("Sid") == MCP_ONLY_SID for s in policy.deny_statements):
+        parts.append("AWS through MCP only")
     if parts:
         return " + ".join(parts)
     if any(s.get("Sid") == ASSUME_ROLE_DENY_SID for s in policy.deny_statements):

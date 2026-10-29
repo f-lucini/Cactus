@@ -9,8 +9,8 @@ from typing import Any, Iterable, Optional, Sequence, Union
 
 import yaml
 
-from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, CLAUDE_CODE, CODEX, DEFAULT_AGENT, MCP_SERVER_NAME,
-                     NO_AGENT, Agent, McpServer, agent_named, as_agents, parse_agent_names)
+from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, AWS_MCP_SERVER, AWS_MCP_TOOLS, CLAUDE_CODE, CODEX,
+                     DEFAULT_AGENT, MCP_SERVER_NAME, NO_AGENT, Agent, McpServer, agent_named, as_agents, parse_agent_names)
 from .exfiltration import EXFILTRATION_ACCOUNT, EXFILTRATION_LEVELS, EXFILTRATION_OFF
 from .launcher import ATTACH_MODES, DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, Editor, editor_named
 
@@ -335,7 +335,7 @@ KNOWN_KEYS = {
     "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
     "assistant", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
-    "lock_installs", "mcp_servers",
+    "lock_installs", "mcp_servers", "mcp_only",
 }
 
 
@@ -929,6 +929,9 @@ class Config:
     # The MCP servers cactus gives the agents (agents.McpServer), in the
     # container's managed files: readable by the agent, so no secrets.
     mcp_servers: list[McpServer] = field(default_factory=list)
+    # AWS only through the AWS MCP Server (policies.MCP_ONLY_DENY in every
+    # session policy, the server given to the agents). Off by default.
+    mcp_only: bool = False
     # Preferred editor for the `e` (edit) answer to a permission request. None
     # falls back to $VISUAL / $EDITOR / nano / vi (see permissions.py).
     editor: Optional[str] = None
@@ -948,6 +951,18 @@ class Config:
     def no_aws(self) -> bool:
         """True for a session with no AWS credentials at all (`-p none`, `profiles: []`)."""
         return not self.profiles
+
+    @property
+    def aws_mcp(self) -> bool:
+        """True when the session reaches AWS through the AWS MCP Server alone (`mcp_only` with AWS access)."""
+        return self.mcp_only and not self.no_aws
+
+    @property
+    def session_allowed_tools(self) -> Optional[list[str]]:
+        """`allowed_tools` as the session applies it: with mcp_only, the AWS MCP Server's tools too."""
+        if self.allowed_tools is None or not self.aws_mcp or AWS_MCP_TOOLS in self.allowed_tools:
+            return self.allowed_tools
+        return [*self.allowed_tools, AWS_MCP_TOOLS]
 
     @property
     def agent(self) -> str:
@@ -1191,6 +1206,13 @@ class Config:
 
         if "mcp_servers" in data:
             config.mcp_servers = _parse_mcp_servers(data["mcp_servers"])
+
+        if data.get("mcp_only") is not None:
+            if not isinstance(data["mcp_only"], bool):
+                raise ValueError("mcp_only must be true or false")
+            config.mcp_only = data["mcp_only"]
+        if config.mcp_only and any(s.name == AWS_MCP_SERVER for s in config.mcp_servers):
+            raise ValueError(f"mcp_servers.{AWS_MCP_SERVER}: with mcp_only, that name is the AWS MCP Server's")
 
         if "agent" in data:  # one agent, or a list of them
             config.agents = parse_agent_names(data["agent"])

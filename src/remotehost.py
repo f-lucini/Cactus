@@ -877,10 +877,11 @@ class RemoteHost:
         """
         from .devcontainer import devcontainer_image, ensure_devcontainer_image, image_exists
 
-        image = devcontainer_image(self.config.agent_cli, self.config.tools, self.config.agent_records)
+        image = devcontainer_image(self.config.agent_cli, self.config.tools, self.config.agent_records,
+                                   self.config.aws_mcp)
         for attempt in range(1, attempts + 1):
             _built, note = ensure_devcontainer_image(image, self.config.agent_cli, self.config.tools,
-                                                     self.config.agent_records)
+                                                     self.config.agent_records, self.config.aws_mcp)
             print(note, flush=True)
             if image_exists(image):
                 return

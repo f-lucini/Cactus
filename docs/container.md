@@ -21,7 +21,7 @@ allowed_tools: [Read, Edit, Write, Glob, Grep, Bash, TodoWrite, "mcp__github__*"
 
 - **Names** are the agent's own, as the report's chat shows them (`Read`, `Bash`; MCP: `mcp__<server>__<tool>`). `*` and `?` are wildcards; an empty list allows nothing.
 - **Other calls are refused before they run**, by your machine: the agent reads why, you see `Tool call refused (allowed_tools)`, the report counts them. The agent is told the list.
-- **MCP servers**: Claude Code starts only those listed, unless `*` or `mcp__*` could name any; the per-call check enforces the list either way.
+- **MCP servers**: Claude Code starts only those listed, unless `*` or `mcp__*` could name any; the per-call check enforces the list either way. With [`mcp_only`](session-policies.md#aws-through-mcp-only), `mcp__aws-mcp__*` is always on the list.
 - **Codex and the editor's AI** follow it with their own names. Claude Code and Codex hook every call.
 
 ## Locking installs

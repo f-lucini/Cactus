@@ -23,7 +23,7 @@ import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
 from .config import Config, Layout, OwnRole, added, builtin_extensions, session_extensions
-from .context import render_budget_context, render_context
+from .context import aws_mcp_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
     AssumeRoleParams,
@@ -58,7 +58,8 @@ from .devcontainer import (
     workspace_hash,
     write_devcontainer_json,
 )
-from .agents import AGENTS, Agent, BedrockAccess, agents_title, editor_ai_files, managed_files
+from .agents import (AGENTS, Agent, BedrockAccess, McpServer, agents_title, aws_mcp_server, editor_ai_files,
+                     managed_files)
 from .egress import (
     EgressError,
     EgressSetup,
@@ -143,6 +144,7 @@ from .revoke import (
 )
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
+    MCP_ONLY_DENY,
     PACKED_SIZE_WARN_PERCENT,
     PolicyError,
     ResolvedPolicy,
@@ -869,6 +871,11 @@ class Session:
             grants = {p: load_grants(self.layout.workspace_policy_file(self.ws_hash, p)) for p in specs}
         except PolicyError as e:
             raise SessionError(str(e)) from e
+        direct = [p for p in profiles if self.config.is_direct(p)]
+        if self.config.mcp_only and direct:
+            raise SessionError(f"mcp_only works through the session policy, and {', '.join(direct)} "
+                               f"{'uses its' if len(direct) == 1 else 'use their'} own credentials (direct), "
+                               f"which have none")
         if self.config.auth.bedrock and self.config.auth.agent_profile in profiles:
             raise SessionError(f"profile {self.config.auth.agent_profile!r} is auth.agent_profile, copied into "
                                f"the container as it is: it cannot also be a session profile")
@@ -1013,8 +1020,9 @@ class Session:
         that cannot be built is a warning; the container starts from the
         tools image and gets them as before.
         """
-        image = devcontainer_image(self.config.agent_cli, self.config.tools, self.agents)
-        _built, message = ensure_devcontainer_image(image, self.config.agent_cli, self.config.tools, self.agents)
+        image = devcontainer_image(self.config.agent_cli, self.config.tools, self.agents, self.config.aws_mcp)
+        _built, message = ensure_devcontainer_image(image, self.config.agent_cli, self.config.tools, self.agents,
+                                                    self.config.aws_mcp)
         print(message)
         self._image = image
         if self.editor.attach == ATTACH_SSH and editor_version(self.editor)[1]:
@@ -1588,12 +1596,12 @@ class Session:
 
     def _account_deny(self, account_id: str) -> list[dict[str, Any]]:
         """
-        The denies that depend on the profile's account, after the guard's: the
-        exfiltration guard's (written for that account) and the remote
-        instances' (`extra_deny`).
+        The denies after the guard's: the exfiltration guard's (written for the
+        profile's account), the remote instances' (`extra_deny`) and, with
+        mcp_only, the one that leaves AWS only to the AWS MCP Server.
         """
         own = exfiltration_deny(account_id, self.config.exfiltration_guard)
-        return [*own, *self.extra_deny.get(account_id, [])]
+        return [*own, *self.extra_deny.get(account_id, []), *([MCP_ONLY_DENY] if self.config.mcp_only else [])]
 
     def _confirm(self, question: str, default: bool = False) -> bool:
         if self.assume_yes:
@@ -1857,8 +1865,9 @@ class Session:
     def _write_managed(self) -> None:
         """
         The agent's managed files (agents.py): the session's instructions
-        (ask_access), the journal's hooks, Bedrock. Rewritten when a grant
-        changes the table of permissions.
+        (ask_access, or mcp_only's way to AWS alone), the journal's hooks,
+        Bedrock, the MCP servers. Rewritten when a grant changes the table of
+        permissions.
         """
         instructions = editor_instructions = None
         budget = budget_context(self.config.budget, self.agents, self.config.analysis.monitor_minutes,
@@ -1868,8 +1877,12 @@ class Session:
                 self.session_id, self._states, self.config.default_profile, self.grants,
                 git_remotes=self.git.remotes, egress_hosts=self.egress.allow if self.egress else None,
                 agent_profile=self.config.auth.agent_profile, agent_title=self.ai_title, budget=budget,
-                allowed_tools=self.config.allowed_tools,
-                push_branches=self.config.git.push_branches if self.clone else None)
+                allowed_tools=self.config.session_allowed_tools,
+                push_branches=self.config.git.push_branches if self.clone else None, aws_mcp=self.config.aws_mcp)
+        elif self.config.aws_mcp:
+            # No permission requests, so none of the AWS rules above: only the way to AWS.
+            instructions = "\n".join([f"# Session {self.session_id}", "", "## AWS access", "",
+                                      *aws_mcp_lines(len(self._states) > 1), ""])
         elif self.config.no_aws and budget:
             # No AWS rules to give, but the token budget is checked all the
             # same: the agents are told it. Only theirs: without AWS the
@@ -1882,23 +1895,31 @@ class Session:
         bedrock = None
         if self._agent_profile:
             bedrock = BedrockAccess(self._agent_profile.name, self._agent_profile.region, self.config.auth.model)
+        servers = self._mcp_servers()
         context_dir = self.layout.context_dir(self.session_id)
         self.layout.ensure_dirs(context_dir)
         # One directory for every agent, mounted as each one's managed directory:
         # their files have different names (agents.py).
         for agent in self.agents:
-            for name, content in managed_files(agent, instructions, bedrock, allowed_tools=self.config.allowed_tools,
+            for name, content in managed_files(agent, instructions, bedrock,
+                                               allowed_tools=self.config.session_allowed_tools,
                                                choice=self.config.models.get(agent.name),
                                                lock_installs=self.config.lock_installs,
-                                               mcp_servers=self.config.mcp_servers).items():
+                                               mcp_servers=servers).items():
                 # The container user is mapped to the host user, like the credential files.
                 atomic_write(context_dir / name, content, 0o600)
         # And the editor's own AI (Kiro's, Cursor's), with or without an agent next to it:
         # each file is a mount of its own, which a rename would leave behind.
         for name, content in editor_ai_files(self.editor.key, editor_instructions,
                                              lock_installs=self.config.lock_installs,
-                                             mcp_servers=self.config.mcp_servers).values():
+                                             mcp_servers=servers).values():
             write_in_place(context_dir / name, content, 0o600)
+
+    def _mcp_servers(self) -> list[McpServer]:
+        """The config's MCP servers and, with mcp_only, the AWS MCP Server on the session's profiles."""
+        if not self.config.aws_mcp or not self._states:
+            return list(self.config.mcp_servers)
+        return [*self.config.mcp_servers, aws_mcp_server([s.name for s in self._states], self._states[0].region)]
 
     @staticmethod
     def _journal_event(event: dict[str, Any]) -> None:
@@ -1923,9 +1944,9 @@ class Session:
             [(agent, self.layout.agent_data_dir(self.ws_hash, agent)) for agent in self.agents],
             self.layout.journal_dir(self.session_id),
             self.layout.record_dir(self.session_id), self.layout.record_ack_dir(self.session_id),
-            on_event=self._journal_event, allowed_tools=self.config.allowed_tools, gate=self.tool_gate)
-        if self.config.allowed_tools is not None:
-            print(f"Allowed tools: {', '.join(self.config.allowed_tools) or 'none'}; any other tool call is "
+            on_event=self._journal_event, allowed_tools=self.config.session_allowed_tools, gate=self.tool_gate)
+        if self.config.session_allowed_tools is not None:
+            print(f"Allowed tools: {', '.join(self.config.session_allowed_tools) or 'none'}; any other tool call is "
                   "refused before it runs.")
         self.journal.baseline()
         self.journal.start()

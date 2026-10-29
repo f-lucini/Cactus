@@ -79,3 +79,6 @@ export function settingsBetween(before: unknown, after: unknown, prefix = ''): s
   if (JSON.stringify(before) === JSON.stringify(after)) return [];
   return [`${prefix}=${after === undefined || after === null ? '' : JSON.stringify(after)}`];
 }
+
+/** With mcp_only, the AWS MCP Server's tools are allowed whatever `allowed_tools` says (Config.session_allowed_tools). */
+export const AWS_MCP_TOOLS = 'mcp__aws-mcp__*';

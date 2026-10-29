@@ -39,7 +39,8 @@ of the config's servers, managed hooks only, plugins off). The editor's own
 AI gets what its editor allows (editor_ai_files). The servers themselves,
 `mcp_servers`, go where each agent reads its own: `managed-mcp.json`, Codex's
 system config.toml, Kiro's user mcp.json. They are in the container, readable
-by the agent: no secrets in them.
+by the agent: no secrets in them. `mcp_only` adds the AWS MCP Server to them
+(aws_mcp_server), the one way to AWS that the session policy then leaves.
 
 How the agent reaches its model (`auth:` in the config, one mode per user):
 
@@ -85,7 +86,7 @@ import fnmatch
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional, Union
+from typing import Any, Iterable, Optional, Sequence, Union
 
 AUTH_LOGIN = "login"
 AUTH_BEDROCK = "bedrock"
@@ -308,6 +309,33 @@ CLAUDE_MANAGED_MCP = "managed-mcp.json"
 def mcp_servers_json(servers: Iterable[McpServer]) -> str:
     """`{"mcpServers": {...}}`: Claude Code's managed-mcp.json, Kiro's mcp.json."""
     return json.dumps({"mcpServers": {s.name: s.entry() for s in servers}}, indent=2) + "\n"
+
+
+# `mcp_only`: the AWS MCP Server, reached through AWS's own proxy, baked into
+# the tools image for it (devcontainer-image/Dockerfile), which signs each
+# request with the session's credentials from the container's ~/.aws.
+AWS_MCP_SERVER = "aws-mcp"
+# Its tools, allowed whatever `allowed_tools` lists: without them mcp_only leaves no way to AWS.
+AWS_MCP_TOOLS = f"mcp__{AWS_MCP_SERVER}__*"
+AWS_MCP_PROXY = "mcp-proxy-for-aws-cli"
+# The Regions the server has an endpoint in (docs.aws.amazon.com/general/latest/gr/aws-mcp.html).
+AWS_MCP_REGIONS = ("us-east-1", "us-west-2", "ap-southeast-1", "ap-southeast-2", "ap-northeast-1",
+                   "eu-central-1", "eu-west-1", "eu-west-2")
+
+
+def aws_mcp_server(profiles: Sequence[str], region: str) -> McpServer:
+    """
+    The AWS MCP Server on the session's profiles, the first being the one a
+    call uses unless it names another (the proxy's `aws_profile`). Its
+    endpoint is the profile's Region when the server has one there, else one
+    on the same continent, else us-east-1; calls default to the profile's
+    Region either way.
+    """
+    endpoint = region if region in AWS_MCP_REGIONS else \
+        {"eu": "eu-central-1", "ap": "ap-southeast-1"}.get(region.split("-")[0], "us-east-1")
+    return McpServer(AWS_MCP_SERVER, command=AWS_MCP_PROXY, args=(
+        f"https://aws-mcp.{endpoint}.api.aws/mcp", "--region", endpoint, "--metadata", f"AWS_REGION={region}",
+        "--disable-telemetry", "--profile", *profiles))
 
 
 def managed_files(agent: Agent, instructions: Optional[str] = None,

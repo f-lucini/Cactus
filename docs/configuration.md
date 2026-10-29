@@ -27,6 +27,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `policies.default` | `managed: [ReadOnlyAccess]` | The [session policy](session-policies.md) when no rule matches. `null`: an unmatched profile is an error |
 | `policies.rules[]` | `[]` | `match` (glob or list), `managed` (up to 10 names, short forms or ARNs), `inline` (a JSON policy file). CLI: `-p`, `--policy-file` |
 | `escalation_guard` | `off` | `off`, `low`, `medium` or `high`: denies against privilege escalation ([Escalation guard](session-policies.md#escalation-guard)). CLI: `-g` |
+| `mcp_only` | `false` | AWS only through the AWS MCP Server: a deny on every other request in each session policy, the server given to the agents ([AWS through MCP only](session-policies.md#aws-through-mcp-only)). Not with `direct` profiles. CLI: `-s mcp_only=true` |
 
 ## 3. Permission requests
 

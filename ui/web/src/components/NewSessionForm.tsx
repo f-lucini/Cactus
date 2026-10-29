@@ -50,6 +50,7 @@ import { GitCredentialsEditor } from './GitCredentialsEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
 import { ENGINE_LABELS } from './ConfigSections';
 import { agentList, cliCommand } from '../cli';
+import { AWS_MCP_TOOLS } from '../configData';
 import { addedOnly, analysisEngineFor, AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, leftOut, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
@@ -70,7 +71,7 @@ const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWri
 // Keys of the config a session may change that have a field here, sent as `-s KEY=VALUE`.
 // `models` is the whole mapping: an agent's name (claude-code) cannot be a step of a KEY.
 const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine', 'agent_cli',
-  'lock_installs', 'allowed_tools', 'resume.local', 'resume.remote', 'models'];
+  'lock_installs', 'mcp_only', 'allowed_tools', 'resume.local', 'resume.remote', 'models'];
 const isFieldKey = (key: string) => SETTING_FIELDS.includes(key);
 type ModelChoices = Record<string, { model?: string; effort?: string }>;
 
@@ -328,6 +329,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // The role the config gives every profile: `direct: true`, `no_role: true` (in the file), else the cactus role.
   const configRole: RoleMode = config?.direct?.includes('*') ? 'direct' : config?.file_data?.no_role === true ? 'own' : 'cactus';
   const role: RoleMode = roleMode || configRole;
+  // mcp_only is a deny in the session policy: none without AWS or with each profile's own credentials.
+  const mcpOnlyAvailable = !noAws && role !== 'direct';
+  const mcpOnlyOn = mcpOnlyAvailable && (fieldSettings.mcp_only ? fieldSettings.mcp_only === 'true' : Boolean(config?.mcp_only));
   const allowlistOn = (egress || config?.egress?.mode) === 'allowlist';
   // The config's exfiltration guard: its file's level, else account with the allowlist (this session's), else off.
   const configExfiltration: ExfiltrationGuard = config?.egress?.exfiltration_guard ?? (allowlistOn ? 'account' : 'off');
@@ -386,7 +390,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       settings: [...(chips ? chipSettings(chips, picked) : []), ...(noAws ? [] : roleSettings), ...otherSettings,
         // Of the usage-limit choices, only this kind of session's: the other one's is left from before a switch.
         ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined
-          && (!k.startsWith('resume.') || k === (remote ? 'resume.remote' : 'resume.local')))
+          && (!k.startsWith('resume.') || k === (remote ? 'resume.remote' : 'resume.local'))
+          && (k !== 'mcp_only' || mcpOnlyAvailable))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
       egress_deny: allowlistOn ? egressDeny : [],
@@ -407,7 +412,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, onNewFolder, template,
       egressAllow, egressDeny, egressUndeny, egressPackages, allowlistOn, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials,
       gitTokens, gitSshKey, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
-      chips, picked]);
+      chips, picked, mcpOnlyAvailable]);
 
   // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
   const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org,
@@ -592,7 +597,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const containerChanged = [extensions.length, tools.length, !launchIde, fieldSettings.agent_cli, fieldSettings.lock_installs,
     fieldSettings.allowed_tools !== undefined, modelsChanged].filter(Boolean).length;
   const changed: Record<Tab, number> = {
-    aws: [roleName.trim(), roleMode, region.trim(), askAccess, escalation, globalPolicyFile.trim()].filter(Boolean).length,
+    aws: [roleName.trim(), roleMode, region.trim(), askAccess, escalation, globalPolicyFile.trim(), fieldSettings.mcp_only].filter(Boolean).length,
     network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, exfiltration, fieldSettings['egress.analysis']].filter(Boolean).length,
     git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
     scans: [reportAfter, monitorEvery, tokenBudget, awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'],
@@ -820,7 +825,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               </div>
               {toolsShown !== null && (
                 <Field label="Allowed tools">
-                  {(id) => <ListEditor id={id} fixed={[]} value={toolsShown} onChange={(v) => setToolList(v)}
+                  {(id) => <ListEditor id={id} fixed={mcpOnlyOn ? [AWS_MCP_TOOLS] : []} fixedTitle="Always included with mcp_only"
+                    value={toolsShown.filter((t) => !mcpOnlyOn || t !== AWS_MCP_TOOLS)} onChange={(v) => setToolList(v)}
                     placeholder="Read, Bash, mcp__github__*" emptyLabel="none: every tool call is refused" pattern={TOOL_NAME} hint="a tool name or glob" />}
                 </Field>
               )}
@@ -967,6 +973,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   <DefaultSelect id={id} value={askAccess} onChange={(v) => setAskAccess(v as '' | 'true' | 'false')}
                     configValue={config ? String(config.ask_access) : 'true'} options={ON_OFF} />
                 )}
+              </Opt>
+              <Opt label="AWS through MCP only" flag="-s mcp_only=">
+                {(id) => <DefaultSelect id={id} value={mcpOnlyAvailable ? fieldSettings.mcp_only || '' : ''}
+                  onChange={(v) => setField('mcp_only', v)} disabled={!mcpOnlyAvailable}
+                  configValue={String(config?.mcp_only ?? false)} options={ON_OFF} />}
               </Opt>
               <Opt label="Inline policy, every profile" flag="--policy-file">
                 {(id) => <InlinePolicyInput id={id} value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />}

@@ -7,6 +7,7 @@ A session reaches only the AWS accounts you choose, with less access than you ha
 - 🪪 [Dedicated role](#the-cactus-role-is-the-ceiling): the most Cactus can ever assume, deployable across the organization.
 - 🔐 [Session policy](#choosing-a-session-policy): read-only by default, per session and profile.
 - 🚫 [Escalation guard](#escalation-guard): no hopping to another role, ever; denies against privilege escalation, proposed at start for admin-capable sessions.
+- 🔌 [AWS through MCP only](#aws-through-mcp-only): the agent reaches AWS only through the AWS MCP Server, never the CLI or an SDK.
 
 **In short:** sessions get `ReadOnlyAccess` by default. Pass `-p PROFILE=POLICY` for one session, or add `policies:` rules to your configuration.
 
@@ -86,6 +87,22 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 **Automatic `medium`**: when a profile's session policy *and* role both allow IAM escalation (typically `AdministratorAccess`); the terminal asks first (Enter: yes), the Web UI shows a yellow triangle. `PowerUserAccess` and `ReadOnlyAccess` never trigger it. Such a session can never change its own role ([why](design/overview.md#why-a-dedicated-role)).
 
+## AWS through MCP only
+
+`mcp_only: true` (off by default; `-s mcp_only=true` for one session, or *Options › AWS* in the Web UI) leaves the agent one way to AWS: the [AWS MCP Server](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html). Every profile's session policy gets one more deny, on every request that does not come through an AWS managed MCP server (the `aws:ViaAWSMCPService` key):
+
+```json
+{"Sid": "CactusDenyOutsideMcp", "Effect": "Deny", "Action": "*", "Resource": "*",
+ "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false"}}}
+```
+
+- **The agent gets the server** as `aws-mcp`, next to your [`mcp_servers`](container.md#locking-installs), through AWS's MCP proxy, which signs with the session's credentials (all its profiles; the first unless a call names another). Its endpoint is the first profile's Region where the server has one, else one on the same continent. The agent is told to use it; without `mcp_only` nothing is said.
+- **The AWS CLI, the SDKs, Terraform and the CDK** get `AccessDenied`. What the server may do is the rest of the session policy, grants included: read-only with `ReadOnlyAccess`, as always.
+- **Not with each profile's own credentials** (`direct`), which have no session policy: the start stops. Without AWS (`-p none`) it does nothing.
+- **The tools image** gets the proxy in a variant of its own (`cactus-devcontainer…-aws-mcp`), built the first time, a few minutes.
+- **A granted permission** reaches the server when its credentials are renewed (within the hour), or at once when you restart the MCP server.
+- **Limits**: the Bedrock profile of `auth: bedrock` is not a session profile and gets no deny. Claude Code then runs only the config's MCP servers and `aws-mcp`, as with any `mcp_servers`. With `allowed_tools`, `mcp__aws-mcp__*` is always allowed. The deny is 136 of the 2,048 inline characters.
+
 ## Security
 
 - **Broad policies are the risk**: `PowerUserAccess` changes most resources, `AdministratorAccess` also IAM. Start narrow and let the agent [ask for more](permission-requests.md), or raise the guard.
@@ -100,13 +117,13 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 | Role policy (the ceiling) | [`cactus setup`](aws-setup.md), once per account | `PowerUserAccess` |
 | Session policies | You: up to 10 managed, one inline | `ReadOnlyAccess` (default) |
 | Grants | [Requests](permission-requests.md) you approve, in the inline policy | `s3:PutObject` on a prefix |
-| Denies | The role and Cactus: role assumption, changes to the own role, the guards | `sts:AssumeRole*` |
+| Denies | The role and Cactus: role assumption, changes to the own role, the guards, `mcp_only` | `sts:AssumeRole*` |
 
 **Role assumption is always denied.** When the role does not deny it itself ([how Cactus checks](design/overview.md#why-a-dedicated-role)), the session policy does; the start's table says which: `(deny sts:AssumeRole* only)` or `(none: the role denies sts:AssumeRole*)`.
 
 ### Size limits
 
-The inline policy holds 2,048 characters; the whole session token (all policies, compressed) has a limit Cactus shows as a percentage, warning above 80%. Guard levels reserve at most 256, 576 and 1,024 characters, the [exfiltration guard](egress.md#exfiltration-guard) 768, so grants always fit (with `high` and the exfiltration guard, about 390 characters are left, 345 with `org`). Short of space, prefer managed policies.
+The inline policy holds 2,048 characters; the whole session token (all policies, compressed) has a limit Cactus shows as a percentage, warning above 80%. Guard levels reserve at most 256, 576 and 1,024 characters, the [exfiltration guard](egress.md#exfiltration-guard) 768, [`mcp_only`](#aws-through-mcp-only) 136, so grants always fit (with `high` and the exfiltration guard, about 390 characters are left, 345 with `org`). Short of space, prefer managed policies.
 
 ## How it works
 

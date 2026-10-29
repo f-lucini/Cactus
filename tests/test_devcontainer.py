@@ -458,6 +458,18 @@ class TestAgentsAndEditors:
         assert config["name"] == "Claude Code and Codex Session hash123"
         assert devcontainer.devcontainer_image(True, None, (CODEX, CLAUDE_CODE)) == config["image"]  # not by order
 
+    def test_mcp_only_gets_its_own_image_with_the_proxy(self, monkeypatch):
+        """mcp_only: AWS's MCP proxy is installed in an image of its own; without it, the build arg is empty."""
+        assert devcontainer.devcontainer_image(False, None, aws_mcp=True) == "cactus-devcontainer-aws-mcp"
+        assert devcontainer.devcontainer_image(True, ["jq"], aws_mcp=True).startswith("cactus-devcontainer-cli-aws-mcp-")
+        calls = []
+        monkeypatch.setattr(devcontainer, "_docker", lambda *a, **k: calls.append(a) or
+                            subprocess.CompletedProcess(a, 1 if a[0] == "image" else 0, "", ""))
+        devcontainer.ensure_devcontainer_image("img", aws_mcp=True)
+        devcontainer.ensure_devcontainer_image("img")
+        with_proxy, without = (c for c in calls if c[0] == "build")
+        assert "AWS_MCP_PROXY=1" in with_proxy and "AWS_MCP_PROXY=" in without
+
     def test_both_clis_in_one_build(self, monkeypatch):
         from cactus.agents import CLAUDE_CODE, CODEX
         calls = []

@@ -133,6 +133,23 @@ RUN set -eux; \
     apt-get clean; rm -rf /var/lib/apt/lists/*; \
     python3 --version; pip --version; iam-policy-autopilot version
 
+# --- MCP Proxy for AWS (aws, Apache-2.0; with mcp_only) -----------------------
+# The bridge to the AWS MCP Server that `mcp_only` gives the agents (agents.py,
+# aws_mcp_server): it signs each MCP request with the session's credentials.
+# Its current release on purpose, as the agent's CLI: the server's tools change
+# with it. The `-cli` distribution pins its own dependency tree, so a release
+# brings the dependencies it was tested with. In a virtualenv of its own, like
+# Autopilot.
+ARG AWS_MCP_PROXY=""
+# hadolint ignore=DL3013
+RUN set -eux; \
+    if [ -n "${AWS_MCP_PROXY}" ]; then \
+      python3 -m venv /opt/mcp-proxy-for-aws; \
+      /opt/mcp-proxy-for-aws/bin/pip install --no-cache-dir --no-input mcp-proxy-for-aws-cli; \
+      ln -s /opt/mcp-proxy-for-aws/bin/mcp-proxy-for-aws-cli /usr/local/bin/mcp-proxy-for-aws-cli; \
+      mcp-proxy-for-aws-cli --help > /dev/null; \
+    fi
+
 # Commands installed by `pip install --user` are runnable without a full path.
 ENV PATH=/home/vscode/.local/bin:${PATH}
 

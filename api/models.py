@@ -558,6 +558,8 @@ class ConfigResponse(BaseModel):
     agent_cli: bool
     # No MCP server, hook, plugin or extension added inside the session (agents.py).
     lock_installs: bool = False
+    # AWS only through the AWS MCP Server (policies.MCP_ONLY_DENY).
+    mcp_only: bool = False
     editor: Optional[str]
     extensions: list[str]
     tools: list[str] = []

@@ -75,11 +75,12 @@ NO_DISPLAY = ":0"
 NO_WAYLAND_DISPLAY = "cactus-no-display"
 
 # The tools image is built once by the tool from this Dockerfile (aws + terraform,
-# the agent's CLI with agent_cli, and the config's `tools` packages), then reused:
+# the agent's CLI with agent_cli, AWS's MCP proxy with mcp_only, and the config's
+# `tools` packages), then reused:
 # `devcontainer.json` references it by name with no features, so nothing is
 # downloaded or compiled when the container starts. The name carries the variant
-# (which agent's CLI, if any, and a hash of the extra packages) so different
-# sets never rebuild over each other.
+# (which agent's CLI, if any, the MCP proxy, and a hash of the extra packages)
+# so different sets never rebuild over each other.
 DEVCONTAINER_IMAGE_DIR = Path(__file__).resolve().parent / "devcontainer-image"
 DEVCONTAINER_IMAGE = "cactus-devcontainer"
 DEVCONTAINER_IMAGE_CLI = "cactus-devcontainer-cli"
@@ -118,18 +119,20 @@ def dockerfile_digest() -> str:
 
 
 def devcontainer_image(agent_cli: bool = False, tools: Optional[list[str]] = None,
-                       agents: Union[Agent, Sequence[Agent]] = CLAUDE_CODE) -> str:
+                       agents: Union[Agent, Sequence[Agent]] = CLAUDE_CODE, aws_mcp: bool = False) -> str:
     """
     The tools image name for this session: with or without the agents' CLIs
     (Claude Code's alone keeps the name it always had; otherwise the agents'
-    names, sorted), and with a suffix for the extra `tools` packages (a hash
-    of the sorted set).
+    names, sorted), `-aws-mcp` with AWS's MCP proxy (mcp_only), and with a
+    suffix for the extra `tools` packages (a hash of the sorted set).
     """
     agents = as_agents(agents)
     name = DEVCONTAINER_IMAGE
     if agent_cli:
         name = DEVCONTAINER_IMAGE_CLI if agents == (CLAUDE_CODE,) else \
             f"{DEVCONTAINER_IMAGE_CLI}-{'-'.join(sorted(a.name for a in agents))}"
+    if aws_mcp:
+        name += "-aws-mcp"
     if tools:
         name += "-" + hashlib.sha256(" ".join(sorted(tools)).encode()).hexdigest()[:8]
     return name
@@ -502,7 +505,7 @@ def image_exists(image: str) -> bool:
 
 def ensure_devcontainer_image(
     image: str, agent_cli: bool = False, tools: Optional[list[str]] = None,
-    agents: Union[Agent, Sequence[Agent]] = CLAUDE_CODE,
+    agents: Union[Agent, Sequence[Agent]] = CLAUDE_CODE, aws_mcp: bool = False,
 ) -> tuple[bool, str]:
     """
     Build the tools image if it is not present, so the container start is a plain
@@ -512,6 +515,7 @@ def ensure_devcontainer_image(
         tools: extra Ubuntu packages to install (the config's `tools`; already
             validated as package names, so they are passed as one build arg),
             and `-<tool>` for a built-in one to leave out.
+        aws_mcp: also AWS's MCP proxy (mcp_only).
 
     Returns:
         (built, message). `built` is True when a build ran, False when the image
@@ -533,6 +537,7 @@ def ensure_devcontainer_image(
         "--build-arg", f"EXTRA_APT_PACKAGES={' '.join(sorted(added(tools or [])))}",
         # The built-in tools the config leaves out (validated: config.REMOVABLE_TOOLS).
         "--build-arg", f"WITHOUT_TOOLS={' '.join(sorted(removed(tools or [])))}",
+        "--build-arg", f"AWS_MCP_PROXY={'1' if aws_mcp else ''}",
         "--label", f"{DOCKERFILE_LABEL}={digest}",
         "-t", image, str(DEVCONTAINER_IMAGE_DIR),
         timeout=IMAGE_BUILD_TIMEOUT,

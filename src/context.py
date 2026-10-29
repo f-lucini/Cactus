@@ -14,6 +14,7 @@ the `cactus-perm` command, so it also says how to ask for more.
 
 from typing import Any, Optional
 
+from .agents import AWS_MCP_SERVER
 from .devcontainer import PERM_COMMAND
 from .policies import describe_inline, describe_managed
 
@@ -26,7 +27,8 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
                    grants: Optional[list[Any]] = None, git_remotes: Optional[dict[str, list[str]]] = None,
                    egress_hosts: Optional[list[str]] = None, agent_profile: Optional[str] = None,
                    agent_title: str = "Claude Code", budget: Optional[list[str]] = None,
-                   allowed_tools: Optional[list[str]] = None, push_branches: Optional[list[str]] = None) -> str:
+                   allowed_tools: Optional[list[str]] = None, push_branches: Optional[list[str]] = None,
+                   aws_mcp: bool = False) -> str:
     """
     Args:
         states: the session's ProfileState objects (name, account_id, params.role_arn, policy).
@@ -46,6 +48,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         budget: the section on the session's budget (budget.context_lines), if it has one.
         allowed_tools: the tools the user allows (config `allowed_tools`), or None for all.
         push_branches: in git clone mode, the branches the agent may ask to push; None otherwise.
+        aws_mcp: AWS through the AWS MCP Server alone (`mcp_only`): said instead of the CLI and SDKs.
     """
     lines = [
         "# Sandbox session (cactus)",
@@ -100,8 +103,10 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "above, minus explicit denies: role assumption always, plus the escalation guard shown in the Inline "
         "column (low: standalone credentials and identities; medium: also iam:PassRole, role creation and IAM "
         "policy edits; high: also running code as existing roles). An explicit deny cannot be granted back.",
+    ] + (aws_mcp_lines(len(states) > 1) if aws_mcp else [
         "- The AWS CLI (`aws`) and every AWS SDK pick the credentials up from `~/.aws/config` automatically; "
         "MCP servers must run inside this container to use them.",
+    ]) + [
         "",
         "## Rules",
         "",
@@ -226,6 +231,20 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         f"create IAM policies. Permissions are asked for with `{PERM_COMMAND}`, which the user answers.",
     ]
     return "\n".join(lines) + "\n"
+
+
+def aws_mcp_lines(several: bool) -> list[str]:
+    """`mcp_only`: the way to AWS the session policy leaves, the AWS MCP Server (agents.aws_mcp_server)."""
+    return [
+        f"- AWS works only through the `{AWS_MCP_SERVER}` MCP server (the AWS MCP Server): the session policy denies "
+        "every AWS request that does not come through it. The AWS CLI, the SDKs, Terraform and the CDK get "
+        "`AccessDenied` with these credentials: do not use them for AWS, and do not look for a way around the deny.",
+        f"- `{AWS_MCP_SERVER}` runs scripts against AWS and searches and reads the AWS documentation. "
+        + ("It uses the first profile above unless a call names another in `aws_profile`. " if several else "")
+        + "Its permissions are the session policy's, as the table above says.",
+        f"- A permission granted during the session reaches `{AWS_MCP_SERVER}` when its credentials are renewed "
+        "(within the hour); ask the user to restart the MCP server to use it at once.",
+    ]
 
 
 def render_budget_context(session_id: str, budget: list[str]) -> str:

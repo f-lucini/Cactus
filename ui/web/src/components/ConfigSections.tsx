@@ -17,7 +17,7 @@ import { createContext, useContext, useId, useState, type CSSProperties, type Re
 import type { AnalysisEngine, ExfiltrationGuard, GitCredential, PolicyRule, PolicySpec, RemoteTemplate } from '../types';
 import { Button, DefaultSelect, Field, colors, s } from '../ui';
 import { changedUnder, useConfig } from '../configStore';
-import { asList, asRecord, egressWith, fileAgentList, getPath, parseList, type Data } from '../configData';
+import { AWS_MCP_TOOLS, asList, asRecord, egressWith, fileAgentList, getPath, parseList, type Data } from '../configData';
 import { withChoices } from '../bars';
 import { RemoteCleanup } from './RemoteCleanup';
 import { RemoteSetup } from './RemoteSetup';
@@ -49,7 +49,7 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
   aws: { title: 'AWS access', doc: 'cli#working-with-several-accounts', page: '#/settings/aws',
     paths: [['profiles'], ['role_name'], ['default_profile'], ['region'], ['roles'], ['no_role']] },
   policies: { title: 'Session policies', doc: 'session-policies', page: '#/permissions/configure',
-    paths: [['policies'], ['escalation_guard']] },
+    paths: [['policies'], ['escalation_guard'], ['mcp_only']] },
   requests: { title: 'Permission requests', doc: 'permission-requests', page: '#/permissions/configure',
     paths: [['ask_access'], ['editor'], ['policy_validation']] },
   agents: { title: 'Agent, editor and container', doc: 'agents-and-editors', page: '#/sessions/configure',
@@ -78,7 +78,7 @@ export const KEY_TITLES: Record<string, string> = {
   role_name: 'Role assumed', default_profile: 'Default profile', region: 'Region',
   roles: 'Role per profile', no_role: 'Profiles without the Cactus role',
   'policies.default': 'Default session policy', 'policies.rules': 'Policy rules',
-  escalation_guard: 'Escalation guard',
+  escalation_guard: 'Escalation guard', mcp_only: 'AWS through MCP only',
   ask_access: 'Permission requests', editor: 'Editor for requests',
   'policy_validation.validate': 'Validate requests', 'policy_validation.auto_fix': 'Fix requests automatically',
   'policy_validation.check_access_not_granted': 'Check access not granted', 'policy_validation.critical_actions': 'Critical actions',
@@ -156,6 +156,7 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
   // What the fields that follow a choice read: the draft with the bars' choices laid over it.
   const view: Data = withChoices(config, data, store.choices);
   const auth = asRecord(view.auth);
+  const mcpOnly = (view.mcp_only ?? config.mcp_only) === true;
   const bedrockMode = (typeof view.auth === 'string' ? view.auth : auth.mode ?? config.auth.mode) === 'bedrock';
   // The agents and the editor the bars and the form give (the file's, else what applies), for the lists that follow them.
   const fileAgents = fileAgentList(view.agent);
@@ -288,6 +289,9 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
             </div>
           ))}
           <Button small onClick={() => setRules([...rules, { match: [], managed: [], inline: null }])}>+ Add rule</Button>
+        </KeyField>
+        <KeyField label="mcp_only">
+          {bool(['mcp_only'], config.mcp_only ?? false)}
         </KeyField>
       </Section>
 
@@ -462,8 +466,9 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
               </label>
               {Array.isArray(data.allowed_tools) && <ListEditor
                 id={id}
-                fixed={[]}
-                value={asList(data.allowed_tools)}
+                fixed={mcpOnly ? [AWS_MCP_TOOLS] : []}
+                fixedTitle="Always included with mcp_only"
+                value={asList(data.allowed_tools).filter((t) => !mcpOnly || t !== AWS_MCP_TOOLS)}
                 onChange={(v) => set(['allowed_tools'], v)}
                 placeholder="e.g. Read, Bash, mcp__github__*"
                 emptyLabel="none: every tool call is refused"
