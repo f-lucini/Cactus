@@ -241,7 +241,7 @@ def aws_mcp_lines(several: bool) -> list[str]:
         "`AccessDenied` with these credentials: do not use them for AWS, and do not look for a way around the deny.",
         f"- `{AWS_MCP_SERVER}` runs scripts against AWS and searches and reads the AWS documentation. "
         + ("It uses the first profile above unless a call names another in `aws_profile`. " if several else "")
-        + "Its permissions are the session policy's, as the table above says.",
+        + "What it may do is the session policy's.",
         f"- A permission granted during the session reaches `{AWS_MCP_SERVER}` when its credentials are renewed "
         "(within the hour); ask the user to restart the MCP server to use it at once.",
     ]
