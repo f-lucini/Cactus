@@ -19,10 +19,11 @@
  * rewrite IAM raises the escalation guard and scrolls to it, so the user
  * sees it was raised.
  *
- * With "Schedule" ticked, under the workspace, the session starts at a time
- * instead, from this computer's schedule (src/schedule.py), with a first
- * instruction for a local one too, and what happens at the usage limit: a
- * choice that matters to a session nobody watches, so it is asked there.
+ * Under the workspace, when it runs: with "Schedule" ticked the session
+ * starts at a time instead, from this computer's schedule (src/schedule.py),
+ * with a first instruction for a local one too; and, ticked or not, what
+ * happens at the agent's usage limit (resume.local or resume.remote), a choice
+ * that matters most to a session nobody watches.
  *
  * The network and git settings are keys of the config file: they are sent
  * as fields, which the backend turns into the `--set KEY=VALUE` items they
@@ -383,9 +384,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       // '' asks for the main config alone; null would mean "the one in use".
       org: org ?? null,
       settings: [...(chips ? chipSettings(chips, picked) : []), ...(noAws ? [] : roleSettings), ...otherSettings,
-        // The usage-limit choices sit in Schedule: sent only with it ticked, and only this kind of session's.
+        // Of the usage-limit choices, only this kind of session's: the other one's is left from before a switch.
         ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined
-          && (!k.startsWith('resume.') || (scheduled && k === (remote ? 'resume.remote' : 'resume.local'))))
+          && (!k.startsWith('resume.') || k === (remote ? 'resume.remote' : 'resume.local')))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
       egress_deny: allowlistOn ? egressDeny : [],
@@ -406,7 +407,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, onNewFolder, template,
       egressAllow, egressDeny, egressUndeny, egressPackages, allowlistOn, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials,
       gitTokens, gitSshKey, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
-      chips, picked, scheduled]);
+      chips, picked]);
 
   // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
   const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org,
@@ -712,36 +713,39 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           </>}
         </Field>
 
-        {onScheduled && (
-          <div style={{ ...styles.schedule, ...(later ? styles.scheduleOn : {}) }}>
-            <label style={styles.scheduleHead}>
-              <input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} />
-              <svg aria-hidden width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
-              </svg>
-              <span>Schedule</span>
-              {!later && <span style={{ fontWeight: 400, fontSize: 12.5, color: colors.muted }}>start it later, up to 8 days ahead</span>}
-            </label>
-            {later && <>
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 16px' }}>
+        <div style={styles.timing} role="group" aria-label="When it runs">
+          {onScheduled && (
+            <div style={{ ...styles.timingRow, ...(later ? styles.scheduleOn : {}) }}>
+              <label style={styles.scheduleHead}>
+                <input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} />
+                <svg aria-hidden width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
+                </svg>
+                <span>Schedule</span>
+                {!later && <span style={styles.timingNote}>start it later, up to 8 days ahead</span>}
+              </label>
+              {later && <>
                 <WhenField value={when} onChange={setWhen} label="Schedule" />
-                <label style={{ ...s.row, gap: 8, marginLeft: 'auto', fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap' }}>
-                  At the usage limit
-                  <DefaultSelect value={fieldSettings[resumeKey] || ''} onChange={(v) => setField(resumeKey, v)} style={{ width: 'auto' }}
-                    title={`-s ${resumeKey}=`}
-                    configValue={String(remote ? config?.resume?.remote ?? true : config?.resume?.local ?? false)}
-                    options={[{ value: 'false', label: 'Ask me' }, { value: 'true', label: 'Resume' }]} />
-                </label>
-              </div>
-              {!remote && (
-                <Field label="First instruction">
-                  {(id) => <textarea id={id} rows={2} style={{ ...s.input, minHeight: 52, resize: 'vertical' }} value={task}
-                    placeholder="Optional: given to the agent once the session runs" onChange={(e) => setTask(e.target.value)} />}
-                </Field>
-              )}
-            </>}
-          </div>
-        )}
+                {!remote && (
+                  <Field label="First instruction">
+                    {(id) => <textarea id={id} rows={2} style={{ ...s.input, minHeight: 52, resize: 'vertical' }} value={task}
+                      placeholder="Optional: given to the agent once the session runs" onChange={(e) => setTask(e.target.value)} />}
+                  </Field>
+                )}
+              </>}
+            </div>
+          )}
+          <label style={{ ...styles.timingRow, ...styles.limitRow, ...(onScheduled ? styles.timingDivider : {}) }}>
+            <svg aria-hidden width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 4v5h-5" />
+            </svg>
+            <span>At the usage limit</span>
+            <DefaultSelect value={fieldSettings[resumeKey] || ''} onChange={(v) => setField(resumeKey, v)}
+              style={{ ...s.input, width: 'auto', minWidth: 220, marginLeft: 'auto', padding: '6px 10px', fontSize: 13 }} title={`-s ${resumeKey}=`}
+              configValue={String(remote ? config?.resume?.remote ?? true : config?.resume?.local ?? false)}
+              options={[{ value: 'false', label: 'Ask me' }, { value: 'true', label: 'Resume at the reset' }]} />
+          </label>
+        </div>
 
         <div style={s.field}>
           <div style={styles.chipLine}>
@@ -1229,8 +1233,13 @@ const styles: Record<string, CSSProperties> = {
   panelForm: { margin: '0 -22px' },
   header: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '18px 22px 6px' },
   essentials: { padding: '4px 22px 0' },
-  schedule: { border: `1px solid ${colors.border}`, borderRadius: 10, padding: '10px 14px', marginBottom: 14, display: 'flex', flexDirection: 'column', gap: 10 },
-  scheduleOn: { borderColor: colors.primary, backgroundColor: colors.primaryBg },
+  // When it runs: Schedule, then the usage limit, as rows of one card.
+  timing: { border: `1px solid ${colors.border}`, borderRadius: 10, marginBottom: 14, overflow: 'hidden' },
+  timingRow: { padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 10 },
+  timingDivider: { borderTop: `1px solid ${colors.border}` },
+  timingNote: { fontWeight: 400, fontSize: 12.5, color: colors.muted },
+  limitRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 650, color: colors.text },
+  scheduleOn: { backgroundColor: colors.primaryBg, boxShadow: `inset 3px 0 0 ${colors.primary}` },
   scheduleHead: { display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 14, fontWeight: 650, color: colors.text },
   recent: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 12 },
   recentChip: {

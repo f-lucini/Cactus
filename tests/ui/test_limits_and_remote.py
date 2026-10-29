@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import yaml
 
-from .conftest import write_config, write_session
+from .conftest import open_advanced, write_config, write_session
 
 pytestmark = pytest.mark.ui
 
@@ -126,6 +126,19 @@ def test_usage_limits_section_saves_resume(page, server, sign_in, expect, keep_f
     expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
     assert yaml.safe_load(server.config_file.read_text(encoding="utf-8")) == {
         "resume": {"local": True, "message": "Go on, then run the tests."}}
+
+
+def test_the_usage_limit_choice_needs_no_schedule(page, sign_in, expect):
+    # Resuming at the reset is a choice for a session started now as well: it is
+    # sent with or without Schedule, and only for this kind of session.
+    sign_in(page, "sessions")
+    page.get_by_role("button", name="New session").click()
+    panel = page.get_by_role("dialog", name="New local session")
+    expect(panel.get_by_role("checkbox", name="Schedule")).not_to_be_checked()
+    panel.get_by_label("At the usage limit").select_option("true")
+    command = open_advanced(page)
+    expect(command).to_contain_text("-s resume.local=true")
+    expect(panel.get_by_role("button", name="Start session")).to_be_visible()
 
 
 def test_a_new_local_session_is_scheduled_and_cancelled(page, server, sign_in, expect, keep_files, tmp_path):
