@@ -21,7 +21,7 @@ egress:
 
 One session: `--egress allowlist|open`, or *Options › Network*. The agent is told what it can reach, and to report a refusal rather than work around it.
 
-The allowlist also turns on the [exfiltration guard](session-policies.md#exfiltration-guard) at `account`: copies inside AWS, such as `aws s3 cp` to someone else's bucket, never pass the proxy. Choose another level with `egress.exfiltration_guard: off|org|account` (`org`: writes allowed in your AWS Organization), or `--egress exfiltration=LEVEL` for one session.
+The allowlist also turns on the [exfiltration guard](#exfiltration-guard) at `account`: copies inside AWS, such as `aws s3 cp` to someone else's bucket, never pass the proxy. Choose another level with `egress.exfiltration_guard: off|org|account` (`org`: writes allowed in your AWS Organization), or `--egress exfiltration=LEVEL` for one session.
 
 ## What is reachable
 
@@ -76,6 +76,36 @@ The APIs (`ec2.<region>.amazonaws.com`…) keep working; only the resources are 
 cactus start --egress 'undeny=*.execute-api.*.amazonaws.com' ~/proj
 ```
 
+## Exfiltration guard
+
+Denies against moving data out through AWS's own APIs, which the allowlist cannot see, added to every profile's inline policy for that profile's account. A setting of the network section:
+
+```yaml
+egress:
+  mode: allowlist
+  exfiltration_guard: org     # off | org | account
+```
+
+| Level | Writes allowed to | Use it when |
+|---|---|---|
+| `off` | Anywhere | Open network, or a data perimeter of your own |
+| `org` | Resources in any account of the session's AWS Organization | Copies between your accounts are part of the work |
+| `account` | Resources in the profile's own account only | The default with the allowlist |
+
+Unset, it is `account` when `egress.mode` is `allowlist` and `off` otherwise. For one session: `--egress exfiltration=LEVEL`, or *Options › Network* in the Web UI.
+
+| Statement | Denies, at `org` and `account` |
+|---|---|
+| `CactusDenyExfilWrite` | Writing outside the level's accounts: S3 objects (copies, uploads, exports other services write as the session), SQS messages, SNS publishes, Kinesis records, Lambda invocations, ECR image pushes |
+| `CactusDenyExfilShare` | Sharing your own data: S3 bucket and access point policies, ACLs, replication (S3 and ECR); AMI, EBS snapshot and RDS or Aurora snapshot permissions; ECR repository policies; AWS RAM shares |
+| `CactusDenyExfilFn` | Lambda permissions (functions and layers) for anything but an AWS service: no public function URL, no other account |
+
+- **Only writes differ between the levels.** `org` compares the resource's organization (`aws:ResourceOrgID`) with the session's (`${aws:PrincipalOrgID}`). Sharing and Lambda permissions stay denied at both: no condition key says whom a policy or a snapshot permission grants, so a share inside your organization cannot be told from a public one.
+- **`org` never fails open.** A session whose account is in no organization, or a resource whose account is in none, gets `account`; so does a request with no resource account at all (an SNS text message), denied at both levels.
+- **About 700 of the 2,048 inline characters** (`org` about 740), shown with the [escalation guard](session-policies.md#escalation-guard)'s in the Web UI ([size limits](session-policies.md#size-limits)).
+- **It blocks infrastructure code** that writes bucket, access point or repository policies, ACLs or RAM shares; with `account`, copies to your other accounts too: a deny always wins.
+- **A mitigation, not a perimeter.** Not covered: SQS and SNS policies (set as attributes), KMS grants and key policies, other services' resource policies, backup copies, log subscriptions, a public endpoint the agent deploys, and uploads signed with someone else's keys (presigned URLs), which only the allowlist can stop. For an organization, SCPs and resource control policies go further; for a list of your own, a [data perimeter](session-policies.md#keeping-data-in-your-accounts).
+
 ## Behind a company proxy
 
 `egress.upstream: http://proxy.corp.example:8080` (`--egress upstream=…`, *Guardrails › Network*): the session's proxy checks the allowlist, then connects through yours. The analysis sandbox uses it too.
@@ -97,7 +127,7 @@ A refused connection gets HTTP `403` with the reason (`example.org is not reacha
 - **Every entry you add is a way out**, `undeny` and `*.domain` most of all. With `upstream`, your proxy checks where names lead.
 - **No DNS out**: a lookup cannot carry data, even on Docker Engine older than 26.0.0, 25.0.4 or 23.0.11 ([CVE-2024-29018](https://nvd.nist.gov/vuln/detail/CVE-2024-29018)); update Docker anyway.
 - **Allowed services are still a way out**: the proxy sees host names, not content. Anyone can own an S3 bucket; a request can name another site on the same CDN.
-- **Copies inside AWS bypass the proxy**: keep the [exfiltration guard](session-policies.md#exfiltration-guard) on (with `open`, set it yourself), or add a [data perimeter](session-policies.md#keeping-data-in-your-accounts). Presigned URLs, or keys the agent was handed, look like any AWS call.
+- **Copies inside AWS bypass the proxy**: keep the [exfiltration guard](#exfiltration-guard) on (with `open`, set it yourself), or add a [data perimeter](session-policies.md#keeping-data-in-your-accounts). Presigned URLs, or keys the agent was handed, look like any AWS call.
 - **A tool that ignores `HTTPS_PROXY`** gets no connection.
 
 ## How it works

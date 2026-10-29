@@ -6,7 +6,6 @@ A session reaches only the AWS accounts you choose, with less access than you ha
 - 🧱 [Account isolation](#only-the-accounts-you-choose): never the other accounts and roles your SSO sign-in reaches.
 - 🪪 [Dedicated role](#the-cactus-role-is-the-ceiling): the most Cactus can ever assume, deployable across the organization.
 - 🔐 [Session policy](#choosing-a-session-policy): read-only by default, per session and profile.
-- 📦 [Exfiltration guard](#exfiltration-guard): optional denies against copying data out of your accounts through AWS.
 - 🚫 [Escalation guard](#escalation-guard): no hopping to another role, ever; denies against privilege escalation, proposed at start for admin-capable sessions.
 
 **In short:** sessions get `ReadOnlyAccess` by default. Pass `-p PROFILE=POLICY` for one session, or add `policies:` rules to your configuration.
@@ -50,7 +49,7 @@ policies:
 
 ## Keeping data in your accounts
 
-`aws s3 cp s3://yours/data s3://theirs/data` copies inside AWS, unseen by the [network allowlist](egress.md). The [exfiltration guard](#exfiltration-guard) denies the main ways out. For a list of your own (your organization allowed, other services), a data perimeter, [examples/policies/data-perimeter.json](../examples/policies/data-perimeter.json), denies writes to other accounts' resources:
+`aws s3 cp s3://yours/data s3://theirs/data` copies inside AWS, unseen by the [network allowlist](egress.md). The [exfiltration guard](egress.md#exfiltration-guard) denies the main ways out. For a list of your own (your organization allowed, other services), a data perimeter, [examples/policies/data-perimeter.json](../examples/policies/data-perimeter.json), denies writes to other accounts' resources:
 
 ```json
 {
@@ -70,37 +69,7 @@ policies:
 - **Use it as a rule's `inline:`** (one file per rule: merge it in). About 400 of the 2,048 characters; one file serves every account.
 - **Your other accounts are denied too.** To allow your organization, compare `"aws:ResourceOrgID": "${aws:PrincipalOrgID}"`.
 - **Add only actions whose service sets `aws:ResourceAccount`** ([Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/reference.html)), or your own resources are denied too.
-- **Not covered**: other keys or presigned URLs (need TLS inspection); exposing your own resources, such as a public bucket policy or a shared snapshot (the exfiltration guard, a narrower policy or SCPs).
-
-## Exfiltration guard
-
-Denies against moving data out through AWS's own APIs, which the [network allowlist](egress.md) cannot see, added to every profile's inline policy for that profile's account. A setting of the network section:
-
-```yaml
-egress:
-  mode: allowlist
-  exfiltration_guard: org     # off | org | account
-```
-
-| Level | Writes allowed to | Use it when |
-|---|---|---|
-| `off` | Anywhere | Open network, or a data perimeter of your own |
-| `org` | Resources in any account of the session's AWS Organization | Copies between your accounts are part of the work |
-| `account` | Resources in the profile's own account only | The default with the allowlist |
-
-Unset, it is `account` when `egress.mode` is `allowlist` and `off` otherwise. For one session: `--egress exfiltration=LEVEL`, or *Options › Network* in the Web UI.
-
-| Statement | Denies, at `org` and `account` |
-|---|---|
-| `CactusDenyExfilWrite` | Writing outside the level's accounts: S3 objects (copies, uploads, exports other services write as the session), SQS messages, SNS publishes, Kinesis records, Lambda invocations, ECR image pushes |
-| `CactusDenyExfilShare` | Sharing your own data: S3 bucket and access point policies, ACLs, replication (S3 and ECR); AMI, EBS snapshot and RDS or Aurora snapshot permissions; ECR repository policies; AWS RAM shares |
-| `CactusDenyExfilFn` | Lambda permissions (functions and layers) for anything but an AWS service: no public function URL, no other account |
-
-- **Only writes differ between the levels.** `org` compares the resource's organization (`aws:ResourceOrgID`) with the session's (`${aws:PrincipalOrgID}`). Sharing and Lambda permissions stay denied at both: no condition key says whom a policy or a snapshot permission grants, so a share inside your organization cannot be told from a public one.
-- **`org` never fails open.** A session whose account is in no organization, or a resource whose account is in none, gets `account`; so does a request with no resource account at all (an SNS text message), denied at both levels.
-- **About 700 of the 2,048 inline characters** (`org` about 740), shown with the escalation guard's in the Web UI.
-- **It blocks infrastructure code** that writes bucket, access point or repository policies, ACLs or RAM shares; with `account`, copies to your other accounts too: a deny always wins.
-- **A mitigation, not a perimeter.** Not covered: SQS and SNS policies (set as attributes), KMS grants and key policies, other services' resource policies, backup copies, log subscriptions, a public endpoint the agent deploys, and uploads signed with someone else's keys (presigned URLs), which only the [network allowlist](egress.md) can stop. For an organization, SCPs and resource control policies go further.
+- **Not covered**: other keys or presigned URLs (need TLS inspection); exposing your own resources, such as a public bucket policy or a shared snapshot (the [exfiltration guard](egress.md#exfiltration-guard), a narrower policy or SCPs).
 
 ## Escalation guard
 
@@ -137,7 +106,7 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 ### Size limits
 
-The inline policy holds 2,048 characters; the whole session token (all policies, compressed) has a limit Cactus shows as a percentage, warning above 80%. Guard levels reserve at most 256, 576 and 1,024 characters, the exfiltration guard 768, so grants always fit (with `high` and the exfiltration guard, about 390 characters are left, 345 with `org`). Short of space, prefer managed policies.
+The inline policy holds 2,048 characters; the whole session token (all policies, compressed) has a limit Cactus shows as a percentage, warning above 80%. Guard levels reserve at most 256, 576 and 1,024 characters, the [exfiltration guard](egress.md#exfiltration-guard) 768, so grants always fit (with `high` and the exfiltration guard, about 390 characters are left, 345 with `org`). Short of space, prefer managed policies.
 
 ## How it works
 

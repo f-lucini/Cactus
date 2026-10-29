@@ -57,7 +57,7 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 | `-y`, `--yes` | Do not ask to confirm the policies or a new workspace |
 | `--agent claude-code\|codex\|none` | The [agent](agents-and-editors.md); both: `claude-code,codex`; `none`: the editor's own AI (default with Cursor and Kiro) |
 | `--ide NAME[,attach=WAY]\|none` | The editor, `vscode` (default), `cursor` or `kiro`, and how it attaches: `attach=ssh` (default) or `attach=dev-container`, which forwards your SSH agent and credentials ([how](agents-and-editors.md#how-the-editor-attaches)); `none`: no editor ([below](#without-an-editor)) |
-| `--egress MODE,KEY=VALUE,…` | [Network](egress.md): `open` or `allowlist`; `allow=`, `deny=`, `undeny=HOST`; `packages=false`; `upstream=http://HOST:PORT`; `exfiltration=off\|org\|account`: the [exfiltration guard](session-policies.md#exfiltration-guard) (default `account` with the allowlist, `off` without) |
+| `--egress MODE,KEY=VALUE,…` | [Network](egress.md): `open` or `allowlist`; `allow=`, `deny=`, `undeny=HOST`; `packages=false`; `upstream=http://HOST:PORT`; `exfiltration=off\|org\|account`: the [exfiltration guard](egress.md#exfiltration-guard) (default `account` with the allowlist, `off` without) |
 | `--git KEY=VALUE,…` | [Git](#the---git-option) in the container |
 | `--scan KEY=VALUE,…` | `after=MINUTES`: a [report](reports.md) after the session; `every=MINUTES` (5 to 240): reviews while it runs; `0`: off |
 | `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`) |
@@ -257,7 +257,7 @@ cactus ~/proj -p 'acme-*' -n direct   # every profile
 
 What the session lacks, and the start says so in the terminal and the Web UI:
 
-- **No session policy**: no `=POLICY`, no `--policy-file`, no [escalation](session-policies.md#escalation-guard) or [exfiltration guard](session-policies.md#exfiltration-guard). A role, policy or `/n` given for the profile is refused; the configuration's `policies:` do not apply to it.
+- **No session policy**: no `=POLICY`, no `--policy-file`, no [escalation](session-policies.md#escalation-guard) or [exfiltration guard](egress.md#exfiltration-guard). A role, policy or `/n` given for the profile is refused; the configuration's `policies:` do not apply to it.
 - **No [permission requests](permission-requests.md)**: there is nothing to add a grant to. With direct profiles only, `cactus-perm` is not in the container.
 - **No revocation**: revoking deletes the credential files, but a copy stays valid until it expires (up to the permission set's session duration, often hours), even after the stop, which prints that time.
 - **The user in reports comes from the host's record**: no AssumeRole of Cactus's issues the keys, so no source identity. CloudTrail events are still found by access key.
