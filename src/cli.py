@@ -52,7 +52,7 @@ from .launcher import ATTACH_MODES, ATTACH_SSH, EDITORS
 from .session import Session, SessionError, list_sessions, option_settings, start_options, stop_workspace
 
 # In the order of the help: the everyday commands first, the one-off setup last.
-COMMANDS = ("start", "stop", "schedule", "scan", "setup", "settings")
+COMMANDS = ("start", "stop", "shell", "schedule", "scan", "setup", "settings")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
@@ -68,6 +68,7 @@ TOP_USAGE = "cactus <command> [options]\n       cactus [start options] <workspac
 COMMAND_HELP = {
     "start": ("<workspace>", "start a session; --continue carries one on (usage limit, remote)"),
     "stop": ("<workspace>", "stop a workspace's session; a remote one's work comes back"),
+    "shell": ("<workspace> [command]", "a shell, or the agent's CLI, in a running session's container"),
     "schedule": ("[list|run|cancel]", "what is scheduled; run: keep running the schedule and phone commands"),
     "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
     "setup": ("[<file>|remote|channel]", "deploy the cactus role; remote sessions; Telegram on your phone"),
@@ -153,9 +154,11 @@ KEY=VALUE OPTIONS
   configuration key, VALUE in YAML; KEY+=VALUE adds to a list.
 
 NO EDITOR
-  --ide none starts the container without an editor and prints the command
-  that opens a shell in it from another terminal. This terminal stays the
-  host's: cactus asks its questions here (lines tagged "cactus (host)").
+  --ide none starts the container without an editor, with the agents' CLI,
+  and nothing of the editor's is installed or downloaded. From another
+  terminal, cactus shell <workspace> opens a shell in it, cactus shell
+  <workspace> claude the agent. This terminal stays the host's: cactus asks
+  its questions here (lines tagged "cactus (host)").
 
 EXAMPLES
   cactus ~/proj -p dev=poweruser -p prod
@@ -491,6 +494,18 @@ def build_parser() -> argparse.ArgumentParser:
     _help_option(stop)
     stop.set_defaults(func=cmd_stop)
 
+    shell = _command(sub, "shell", usage="cactus shell [options] <workspace> [command ...]",
+                     description="Open a shell in the container of the session running on <workspace>, as\n"
+                                 "the agent's user, in its folder; with a command, run it there instead (the\n"
+                                 "agent's CLI: claude, codex). The session's own terminal stays the host's.",
+                     epilog="EXAMPLES\n  cactus shell ~/proj\n  cactus shell ~/proj claude\n\n"
+                            "SEE ALSO\n  docs/cli.md#without-an-editor")
+    shell.add_argument("workspace", help="the session's workspace directory")
+    shell.add_argument("shell_command", nargs=argparse.REMAINDER, metavar="command",
+                       help="what to run instead of bash -l")
+    _help_option(shell)
+    shell.set_defaults(func=cmd_shell)
+
     schedule = _command(sub, "schedule", usage="cactus schedule [list | run | cancel <job | session id | workspace>]",
                         description="What is scheduled: remote sessions to continue and new sessions to start\n"
                                     "(start --at), and local sessions to resume after their usage limit. `run`\n"
@@ -820,18 +835,18 @@ def container_shell_box(session: Any) -> str:
     another terminal, framed so it stands out from the start's output. The
     session's terminal stays the host's: its questions are answered there.
     """
-    from .devcontainer import find_container_by_workspace
-    from .sshremote import CONTAINER_USER
+    from .devcontainer import running_container
 
     if session.editor.attach != ATTACH_SSH:  # --ide none,attach=dev-container: asked for, so said how
         return (f"No editor, with Dev Containers: the container starts when an editor opens the folder, or with "
                 f"devcontainer up --workspace-folder {shlex.quote(str(session.folder))}")
-    container = find_container_by_workspace(session.workspace_path)
-    if not container:
+    if not running_container(session.workspace_path):
         return "No editor, and the session's container was not found: cactus stop, then start again."
-    inside = f"/workspaces/{Path(session.folder).name}"
+    workspace = shlex.quote(session.workspace_path)
     lines = ["A shell in the container, from another terminal:",
-             f"  docker exec -it -u {CONTAINER_USER} -w {shlex.quote(inside)} {container[:12]} bash -l",
+             f"  cactus shell {workspace}",
+             *(f"  cactus shell {workspace} {agent.cli_command}" + ("   (the agent)" if i == 0 else "")
+               for i, agent in enumerate(session.agents)),
              "Its prompt says [cactus container]. This terminal is the host's: cactus asks here."]
     width = max(len(line) for line in lines)
     green = "\033[32m" if color_on() else ""
@@ -1815,6 +1830,32 @@ def edit_settings(args: argparse.Namespace, path: Path, main_path: Path) -> int:
             return 0
     finally:
         Path(draft).unlink(missing_ok=True)
+
+
+def shell_command(container: str, folder: Optional[str], command: list[str], terminal: bool) -> list[str]:
+    """`docker exec` into the session's container as the agent's user, in its folder."""
+    from .sshremote import CONTAINER_USER
+
+    return ["docker", "exec", *(["-it"] if terminal else ["-i"]), "-u", CONTAINER_USER,
+            *(["-w", folder] if folder else []), container, *(command or ["bash", "-l"])]
+
+
+def cmd_shell(args: argparse.Namespace) -> int:
+    """`cactus shell`: the running session's container from another terminal (--ide none's way in)."""
+    from .devcontainer import container_folder, running_container
+
+    workspace = str(resolve_workspace(args.workspace))
+    container = running_container(workspace)
+    if not container:
+        print(f"Error: no session's container runs on {workspace} (cactus start {shlex.quote(workspace)} "
+              f"--ide none starts one)", file=sys.stderr)
+        return 1
+    command = shell_command(container, container_folder(container), args.shell_command,
+                            sys.stdin.isatty() and sys.stdout.isatty())
+    try:
+        return subprocess.run(command, check=False).returncode
+    except KeyboardInterrupt:
+        return 130
 
 
 def cmd_stop(args: argparse.Namespace) -> int:

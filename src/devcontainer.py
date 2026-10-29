@@ -586,6 +586,26 @@ def find_container_by_workspace(workspace_path: str) -> Optional[str]:
     return None
 
 
+def running_container(workspace_path: str) -> Optional[str]:
+    """The workspace's devcontainer when it runs (find_container_by_workspace also finds a stopped one)."""
+    result = _docker("ps", "-q", "--filter", f"label={WORKSPACE_LABEL}={workspace_hash(workspace_path)}")
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.split()[0]
+    return None
+
+
+def container_folder(container_id: str) -> Optional[str]:
+    """
+    The folder the session opens in the container (/workspaces/<name>): the
+    workspace, or with git.clone the session's copy, whose name differs.
+    """
+    result = _docker("inspect", "--format", "{{range .Mounts}}{{println .Destination}}{{end}}", container_id)
+    if result.returncode != 0:
+        return None
+    return next((line for line in result.stdout.split() if line.startswith("/workspaces/")
+                 and line.count("/") == 2), None)
+
+
 def docker_context() -> Optional[str]:
     """
     The docker CLI's current context when it is not the default one, else None.

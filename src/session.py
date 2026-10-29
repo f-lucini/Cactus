@@ -691,6 +691,9 @@ class Session:
         self.ws_hash = workspace_hash(self.workspace_path)
         # The coding agents, the first being the primary one, and the editor (agents.py, launcher.py).
         self.agents = config.agent_records
+        # No editor, so no extension: the agents run from their CLI, in a shell in the container (cactus shell).
+        if not launch_ide and self.agents:
+            config.agent_cli = True
         # No editor to open (--ide none, the Web UI's tick, a scheduled start): attached the SSH way,
         # whatever the config says, since then cactus starts the container itself, for the shell; only
         # Dev Containers asked for in this start (--ide none,attach=dev-container) leaves it to `devcontainer up`.
@@ -1025,7 +1028,7 @@ class Session:
                                                     self.config.aws_mcp)
         print(message)
         self._image = image
-        if self.editor.attach == ATTACH_SSH and editor_version(self.editor)[1]:
+        if self.launch_ide and self.editor.attach == ATTACH_SSH and editor_version(self.editor)[1]:
             editor_image, message = sshremote.ensure_editor_image(
                 image, self.editor, session_extensions(self.agents, self.editor, self.config.extensions))
             print(message)
@@ -1167,8 +1170,8 @@ class Session:
         """
         The editor on the container. One that attaches over SSH needs the
         container started, its server installed and the SSH entry written
-        first (sshremote.py); that is done even with --ide none, so the editor
-        can be opened by hand. With Dev Containers, the user is told first
+        first (sshremote.py). With --ide none only the container is started:
+        no editor, its server or extensions, nothing downloaded for them. With Dev Containers, the user is told first
         what its bridges reach on this computer (bridges.py); a remote
         session's instance, which opens no editor, has none.
         """
@@ -1206,21 +1209,17 @@ class Session:
 
     def _start_ssh_container(self) -> None:
         editor = self.editor
-        if sshremote.editor_has_extension(editor) is False:
+        if self.launch_ide and sshremote.editor_has_extension(editor) is False:
             minimum = f" {editor.remote_extension_min} or later" if editor.remote_extension_min else ""
             print(f"Warning: {editor.name} does not have {editor.remote_extension}{minimum} "
                   f"({editor.remote_extension_name}), which it needs to attach: "
                   f"{install_extension_command(editor)}")
         try:
             container = sshremote.start_container(Path(self.folder), self._devcontainer_file())
-            if self.launch_ide or editor_version(editor)[1]:
+            if self.launch_ide:
                 print(sshremote.prepare_editor_server(container, editor,
                                                       session_extensions(self.agents, editor, self.config.extensions),
                                                       self._ssh_editor_settings()))
-            else:
-                # --ide none on a machine without the editor (a terminal-only use): the container is all it needs.
-                print(f"{editor.name} is not on this machine: its server and the session's extensions were not "
-                      f"installed in the container.")
             if self.config.lock_installs:
                 print(sshremote.lock_extensions(container, editor))
             for change in sshremote.ensure_ssh_config(sshremote.client_key(self.layout.base)):

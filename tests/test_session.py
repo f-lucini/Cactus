@@ -2910,21 +2910,22 @@ class TestAgentEditorAndJournal:
         finally:
             session.stop()
 
-    def test_no_ide_without_the_editor_still_starts_the_container(self, monkeypatch, quiet_host, layout, workspace,
-                                                                  capsys):
-        """A terminal-only start (--ide none) on a machine without the editor: no server to install, the container all the same."""
+    def test_no_ide_starts_the_container_with_the_agents_cli_alone(self, monkeypatch, quiet_host, layout, workspace):
+        """--ide none: the container and the agent's CLI; nothing of the editor's, even with it on this machine."""
         from cactus import sshremote
         sts, _ = stubbed_sts()
         use_sts(monkeypatch, sts)
         started = []
         monkeypatch.setattr(sshremote, "start_container", lambda ws, config=None: started.append(ws) or "c1")
-        monkeypatch.setattr(session_module, "editor_version", lambda editor: (None, None))
-        monkeypatch.setattr(sshremote, "prepare_editor_server", lambda *a: pytest.fail("no editor to match"))
+        monkeypatch.setattr(session_module, "editor_version", lambda editor: ("1.99.0", "abc123"))
+        monkeypatch.setattr(sshremote, "prepare_editor_server", lambda *a: pytest.fail("no editor server"))
+        monkeypatch.setattr(sshremote, "ensure_editor_image", lambda *a: pytest.fail("no editor image"))
+        monkeypatch.setattr(sshremote, "editor_has_extension", lambda editor: pytest.fail("no editor to ask"))
         session = make_session(Config(), workspace, layout, launch_ide=False)
         session.start()
         try:
-            assert started == [workspace]
-            assert "VS Code is not on this machine" in capsys.readouterr().out
+            assert started == [workspace] and session.config.agent_cli is True
+            assert json.loads(session._devcontainer_file().read_text())["image"] == "cactus-devcontainer-cli"
         finally:
             session.stop()
 
@@ -2963,7 +2964,8 @@ class TestAgentEditorAndJournal:
         session.start()
         try:
             devcontainer = json.loads(session._devcontainer_file().read_text())
-            assert devcontainer["image"] == "cactus-devcontainer"
+            # No editor: the agent runs from its CLI, baked into the image.
+            assert devcontainer["image"] == ("cactus-devcontainer-cli" if case == "no editor" else "cactus-devcontainer")
         finally:
             session.stop()
 

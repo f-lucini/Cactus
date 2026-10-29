@@ -2,6 +2,7 @@
 
 import builtins
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1045,14 +1046,33 @@ class TestNoEditor:
 
         from cactus import devcontainer
 
-        monkeypatch.setattr(devcontainer, "find_container_by_workspace", lambda ws: "0123456789abcdef0123")
+        from cactus.agents import CLAUDE_CODE
+
+        monkeypatch.setattr(devcontainer, "running_container", lambda ws: "0123456789abcdef0123")
         session = SimpleNamespace(editor=SimpleNamespace(attach="ssh"), workspace_path="/home/me/my proj",
-                                  folder="/home/me/my proj")
+                                  folder="/home/me/my proj", agents=(CLAUDE_CODE,))
         box = REAL_SHELL_BOX(session)
-        assert "docker exec -it -u vscode -w '/workspaces/my proj' 0123456789ab bash -l" in box
+        assert "cactus shell '/home/me/my proj'  " in box and "cactus shell '/home/me/my proj' claude" in box
         assert "\033[" not in box and box.splitlines()[1].startswith("┌")  # not a terminal: no colour
         session.editor.attach = "dev-container"
         assert "devcontainer up --workspace-folder '/home/me/my proj'" in REAL_SHELL_BOX(session)
+
+    def test_shell_opens_the_running_container_in_its_folder(self, monkeypatch, tmp_path, capsys):
+        from cactus import devcontainer
+
+        ran = []
+        monkeypatch.setattr(devcontainer, "running_container", lambda ws: "c0ffee" if ws == str(tmp_path) else None)
+        monkeypatch.setattr(devcontainer, "container_folder", lambda c: "/workspaces/proj-clone")
+        monkeypatch.setattr(cli.subprocess, "run", lambda cmd, check: ran.append(cmd) or SimpleNamespace(returncode=0))
+        assert main(["shell", str(tmp_path)]) == 0
+        assert main(["shell", str(tmp_path), "claude", "--resume"]) == 0
+        assert ran == [["docker", "exec", "-i", "-u", "vscode", "-w", "/workspaces/proj-clone", "c0ffee", "bash", "-l"],
+                       ["docker", "exec", "-i", "-u", "vscode", "-w", "/workspaces/proj-clone", "c0ffee", "claude",
+                        "--resume"]]  # not a terminal here: no -t
+        other = tmp_path / "other"
+        other.mkdir()
+        assert main(["shell", str(other)]) == 1
+        assert "no session's container runs on" in capsys.readouterr().err
 
     def test_the_sessions_questions_are_tagged_as_the_hosts(self, monkeypatch):
         asked = []

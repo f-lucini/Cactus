@@ -70,7 +70,7 @@ Cactus starts the container, installs the editor's server and the session's exte
 - **Kiro asks to trust the remote host**, since an extension in the container can act on your machine. Answer **Trust and Connect** (*Always trust*: asked once per workspace). With **Don't Connect** nothing starts: no agent, no window closing, and Kiro's sign-in waits forever.
 - **Ports**: none forwarded on its own; use the editor's *Ports* view. The editor gets the session's editor settings.
 - **The editor's image.** The first session (and the first after an editor update, a new tools image, other `extensions:`, or a week) builds `cactus-devcontainer…-<editor>`: the tools image with the editor's server and the session's extensions, about a minute to two, on your machine's Docker and network (`Building the VS Code image…`, then how long it took). Later sessions start from it and open in seconds; the older one is removed. If the build fails, Cactus warns and installs them in the container as before.
-- **`--ide none`** starts the container without an editor and prints the command that opens a shell in it ([Without an editor](cli.md#without-an-editor)). Without the editor on this machine, its server and extensions are not installed, and no editor image is built.
+- **`--ide none`** starts the container without an editor, with the agents' CLI; `cactus shell` opens a shell or the agent in it ([Without an editor](cli.md#without-an-editor)). The editor's server and extensions are not installed and no editor image is built, even with the editor on this machine.
 
 ### With Dev Containers
 

@@ -13,6 +13,7 @@ Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the 
 | `cactus <workspace>` or `cactus start <workspace>` | [Starts a session](#starting-a-session) and keeps it running (credentials, requests) until you stop it |
 | `cactus start --continue <workspace\|id>` | [Carries a session on](#continuing-a-session): a local one after its usage limit, a remote one on its instance |
 | `cactus stop <workspace>` | [Stops it](#stopping-a-session) from any terminal, or cleans up after a process that died |
+| `cactus shell <workspace> [command]` | A shell in the running session's container, or a command there such as the agent's CLI ([without an editor](#without-an-editor)) |
 | `cactus schedule [list\|run\|cancel <target>]` | [What is scheduled](#the-schedule), and the process that runs it |
 | `cactus scan [<session id>]` | [The activity report](#scanning-a-session); without an id, the recent sessions |
 | `cactus setup …` | [Deploys the roles](aws-setup.md); `setup remote` prepares [remote sessions](#setting-up-aws), `setup channel` [Telegram](#telegram) |
@@ -104,15 +105,18 @@ Before an `undeny`, read [AWS names refused by default](egress.md#aws-names-refu
 
 ### Without an editor
 
-`--ide none` starts the session and its container without opening an editor. Once it runs, a box shows the command that opens a shell in the container, to run from another terminal:
+`--ide none` starts the session and its container without an editor: the agents run from their CLI (`agent_cli` is on), and nothing of the editor's is installed or downloaded, even when it is on your machine. Once it runs, a box shows the commands to run from another terminal:
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────────┐
 │ A shell in the container, from another terminal:                                   │
-│   docker exec -it -u vscode -w /workspaces/proj 0123456789ab bash -l               │
+│   cactus shell /home/me/proj                                                       │
+│   cactus shell /home/me/proj claude   (the agent)                                  │
 │ Its prompt says [cactus container]. This terminal is the host's: cactus asks here. │
 └────────────────────────────────────────────────────────────────────────────────────┘
 ```
+
+`cactus shell <workspace>` opens a shell in the running session's container, as the agent's user, in the session's folder; with a command (`claude`, `codex --resume`), it runs that instead. It works with an editor too.
 
 Keep the two apart: the container's shell starts its prompt with a green `[cactus container]`, and the session's terminal, which stays on your machine, asks its questions (permission requests, alerts, budget) with `cactus (host)` in front. The command works the same on WSL, Linux and macOS. With `--ide none,attach=dev-container` Cactus does not start the container: an editor's Dev Containers does when it opens the folder, or `devcontainer up --workspace-folder <folder>`.
 

@@ -52,7 +52,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` is the host profile copied in for the agent ([Agent sign-in](sign-in.md)) |
 | `extensions` | `[]` | Extra editor extensions, besides the agents' own and Live Preview (VS Code). `-ms-vscode.live-server` leaves Live Preview out ([Agent tools and container](container.md)). CLI: `-w ext=` |
 | `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md). `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |
-| `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image |
+| `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image; always on without an editor (`--ide none`) |
 | `lock_installs` | `false` | No MCP server, hook, plugin or editor extension added inside the session: only this config's ([Locking installs](container.md#locking-installs)). CLI: `-s lock_installs=true` |
 | `mcp_servers` | none | The MCP servers cactus gives the agents: `name: {command, args, env}` or `name: {url}`. Claude Code then runs only these. No secrets: the agent can read them ([Locking installs](container.md#locking-installs)) |
 
