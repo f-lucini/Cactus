@@ -89,11 +89,12 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 ## AWS through MCP only
 
-`mcp_only: true` (off by default; `-s mcp_only=true` for one session, or *Options › AWS* in the Web UI) leaves the agent one way to AWS: the [AWS MCP Server](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html). Every profile's session policy gets one more deny, on every request that does not come through an AWS managed MCP server (the `aws:ViaAWSMCPService` key):
+`mcp_only: true` (off by default; `-s mcp_only=true` for one session, or *Options › AWS* in the Web UI) leaves the agent one way to AWS: the [AWS MCP Server](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html). Every profile's session policy gets one more deny, on every request that does not come through an AWS managed MCP server (the `aws:ViaAWSMCPService` key), apart from the server's check of its own action (`aws:IsMcpServiceAction`) and what a service does on the session's behalf after such a request (`aws:ViaAWSService`, S3 decrypting with KMS, say):
 
 ```json
 {"Sid": "CactusDenyOutsideMcp", "Effect": "Deny", "Action": "*", "Resource": "*",
- "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false"}}}
+ "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false", "aws:IsMcpServiceAction": "false",
+                                "aws:ViaAWSService": "false"}}}
 ```
 
 - **The agent gets the server** as `aws-mcp`, next to your [`mcp_servers`](container.md#locking-installs), through AWS's MCP proxy, which signs with the session's credentials (all its profiles; the first unless a call names another). Its endpoint is the first profile's Region where the server has one, else one on the same continent. The agent is told to use it; without `mcp_only` nothing is said.
@@ -101,7 +102,7 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 - **Not with each profile's own credentials** (`direct`), which have no session policy: the start stops. Without AWS (`-p none`) it does nothing.
 - **The tools image** gets the proxy in a variant of its own (`cactus-devcontainer…-aws-mcp`), built the first time, a few minutes.
 - **A granted permission** reaches the server when its credentials are renewed (within the hour), or at once when you restart the MCP server.
-- **Limits**: the Bedrock profile of `auth: bedrock` is not a session profile and gets no deny. Claude Code then runs only the config's MCP servers and `aws-mcp`, as with any `mcp_servers`. With `allowed_tools`, `mcp__aws-mcp__*` is always allowed. The deny is 136 of the 2,048 inline characters.
+- **Limits**: the Bedrock profile of `auth: bedrock` is not a session profile and gets no deny. Claude Code then runs only the config's MCP servers and `aws-mcp`, as with any `mcp_servers`. With `allowed_tools`, `mcp__aws-mcp__*` is always allowed. The deny is 197 of the 2,048 inline characters.
 
 ## Security
 
@@ -123,7 +124,7 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 ### Size limits
 
-The inline policy holds 2,048 characters; the whole session token (all policies, compressed) has a limit Cactus shows as a percentage, warning above 80%. Guard levels reserve at most 256, 576 and 1,024 characters, the [exfiltration guard](egress.md#exfiltration-guard) 768, [`mcp_only`](#aws-through-mcp-only) 136, so grants always fit (with `high` and the exfiltration guard, about 390 characters are left, 345 with `org`). Short of space, prefer managed policies.
+The inline policy holds 2,048 characters; the whole session token (all policies, compressed) has a limit Cactus shows as a percentage, warning above 80%. Guard levels reserve at most 256, 576 and 1,024 characters, the [exfiltration guard](egress.md#exfiltration-guard) 768, [`mcp_only`](#aws-through-mcp-only) 197, so grants always fit (with `high` and the exfiltration guard, about 390 characters are left, 345 with `org`; with `mcp_only` too, about 190 and 150). Short of space, prefer managed policies.
 
 ## How it works
 

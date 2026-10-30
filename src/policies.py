@@ -48,10 +48,19 @@ DEFAULT_DENY_STATEMENTS = [ASSUME_ROLE_DENY]
 # `mcp_only`: AWS only through an AWS managed MCP server. The server marks every
 # request it forwards with aws:ViaAWSMCPService; a direct call (the CLI, an SDK,
 # Terraform) has no such key, and IfExists makes a missing key match, so it is
-# denied. What the MCP server may do is still the rest of the session policy.
+# denied. Two other requests may carry no such key and are let through: the
+# server's check of its own action (aws-mcp:*, aws:IsMcpServiceAction in AWS's
+# documentation; in October 2026 that check passed without the exemption, AWS
+# being about to drop those actions), and a call a service makes on the
+# session's behalf after one that came through the server (S3 decrypting with
+# KMS: aws:ViaAWSService), since AWS does not say the MCP key follows it there.
+# The keys of one operator are ANDed, and AWS sets all three, never the caller:
+# a direct call has none.
+# What the MCP server may do is still the rest of the session policy.
 MCP_ONLY_SID = f"{DENY_SID_PREFIX}OutsideMcp"
 MCP_ONLY_DENY = {"Sid": MCP_ONLY_SID, "Effect": "Deny", "Action": "*", "Resource": "*",
-                 "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false"}}}
+                 "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false", "aws:IsMcpServiceAction": "false",
+                                                "aws:ViaAWSService": "false"}}}
 
 
 class PolicyError(Exception):

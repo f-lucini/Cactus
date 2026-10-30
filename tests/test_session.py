@@ -305,7 +305,9 @@ class TestLifecycle:
             state = session._states[0]
             inline = json.loads(state.params.inline_policy)["Statement"]
             assert inline[-1] == {"Sid": "CactusDenyOutsideMcp", "Effect": "Deny", "Action": "*", "Resource": "*",
-                                  "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false"}}}
+                                  "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false",
+                                                                 "aws:IsMcpServiceAction": "false",
+                                                                 "aws:ViaAWSService": "false"}}}
             context = layout.context_dir(session.session_id)
             server = json.loads((context / "managed-mcp.json").read_text())["mcpServers"]["aws-mcp"]
             assert server["command"] == "mcp-proxy-for-aws-cli"
