@@ -1887,7 +1887,7 @@ class Session:
         elif self.config.aws_mcp:
             # No permission requests, so none of the AWS rules above: only the way to AWS.
             instructions = "\n".join([f"# Session {self.session_id}", "", "## AWS access", "",
-                                      *aws_mcp_lines(len(self._states) > 1), ""])
+                                      *aws_mcp_lines([s.name for s in self._states]), ""])
         elif self.config.no_aws and budget:
             # No AWS rules to give, but the token budget is checked all the
             # same: the agents are told it. Only theirs: without AWS the

@@ -726,8 +726,9 @@ class TestAwsMcp:
 
     def test_several_profiles_are_told_how_to_pick_one(self):
         from cactus.context import aws_mcp_lines
-        assert "aws_profile" in "\n".join(aws_mcp_lines(True))
-        assert "aws_profile" not in "\n".join(aws_mcp_lines(False))
+        several = "\n".join(aws_mcp_lines(["acme-dev", "acme-prod"]))
+        assert "It uses `acme-dev` unless a call names another in `aws_profile` (`acme-prod`)." in several
+        assert "aws_profile" not in "\n".join(aws_mcp_lines(["acme-dev"]))
 
     def test_its_tools_are_always_allowed(self):
         assert Config._from_dict({"mcp_only": True}).session_allowed_tools is None  # every tool already

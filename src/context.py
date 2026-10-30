@@ -103,7 +103,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "above, minus explicit denies: role assumption always, plus the escalation guard shown in the Inline "
         "column (low: standalone credentials and identities; medium: also iam:PassRole, role creation and IAM "
         "policy edits; high: also running code as existing roles). An explicit deny cannot be granted back.",
-    ] + (aws_mcp_lines(len(states) > 1) if aws_mcp else [
+    ] + (aws_mcp_lines([s.name for s in states]) if aws_mcp else [
         "- The AWS CLI (`aws`) and every AWS SDK pick the credentials up from `~/.aws/config` automatically; "
         "MCP servers must run inside this container to use them.",
     ]) + [
@@ -233,14 +233,20 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
     return "\n".join(lines) + "\n"
 
 
-def aws_mcp_lines(several: bool) -> list[str]:
-    """`mcp_only`: the way to AWS the session policy leaves, the AWS MCP Server (agents.aws_mcp_server)."""
+def aws_mcp_lines(profiles: list[str]) -> list[str]:
+    """
+    `mcp_only`: the way to AWS the session policy leaves, the AWS MCP Server
+    (agents.aws_mcp_server), which signs with the first of `profiles` unless a
+    call names another. They are named here: without permission requests no
+    table of profiles comes before these lines.
+    """
     return [
         f"- AWS works only through the `{AWS_MCP_SERVER}` MCP server (the AWS MCP Server): the session policy denies "
         "every AWS request that does not come through it. The AWS CLI, the SDKs, Terraform and the CDK get "
         "`AccessDenied` with these credentials: do not use them for AWS, and do not look for a way around the deny.",
         f"- `{AWS_MCP_SERVER}` runs scripts against AWS and searches and reads the AWS documentation. "
-        + ("It uses the first profile above unless a call names another in `aws_profile`. " if several else "")
+        + (f"It uses `{profiles[0]}` unless a call names another in `aws_profile` "
+           f"({', '.join(f'`{p}`' for p in profiles[1:])}). " if len(profiles) > 1 else "")
         + "What it may do is the session policy's.",
         f"- A permission granted during the session reaches `{AWS_MCP_SERVER}` when its credentials are renewed "
         "(within the hour); ask the user to restart the MCP server to use it at once.",
