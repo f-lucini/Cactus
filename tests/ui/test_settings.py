@@ -93,7 +93,7 @@ def test_context_bar_choices_reach_new_sessions_and_save_on_request(settings, se
     expect(network).to_contain_text("Allowlist")
     expect(bar.get_by_text("For new sessions from here")).to_be_visible()
     assert not server.config_file.exists()  # nothing written
-    expect(page.get_by_label("egress.mode", exact=True)).to_have_value("open")  # the file's value
+    assert server.api("GET", "/config")[1]["egress"]["mode"] == "open"  # the file's value
 
     bar.get_by_role("button", name="Reset", exact=True).click()
     expect(network).to_contain_text("Open")
@@ -102,7 +102,7 @@ def test_context_bar_choices_reach_new_sessions_and_save_on_request(settings, se
     bar.get_by_role("button", name="Save as default", exact=True).click()
     expect(bar.get_by_role("status")).to_contain_text("Saved to cactus.yaml")
     assert saved_config(server) == {"egress": {"mode": "allowlist"}}
-    expect(page.get_by_label("egress.mode", exact=True)).to_have_value("allowlist")
+    assert server.api("GET", "/config")[1]["egress"]["mode"] == "allowlist"
     bar.get_by_role("button", name="Undo", exact=True).click()
     expect(bar.get_by_role("status")).to_have_count(0)
     assert saved_config(server) == {}
@@ -140,7 +140,7 @@ def test_an_invalid_file_says_why_and_is_fixed_as_text(page, server, sign_in, ke
     page.get_by_role("button", name="Save", exact=True).click()
     expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
     go(page, "guardrails")
-    expect(page.get_by_label("egress.mode", exact=True)).to_be_visible()
+    expect(page.get_by_label("egress.exfiltration_guard", exact=True)).to_be_visible()
 
 
 def test_raw_yaml_is_checked_before_it_is_written(settings, server, expect, watch):
@@ -171,22 +171,26 @@ def test_raw_yaml_is_checked_before_it_is_written(settings, server, expect, watc
     expect(page.get_by_label("role_name", exact=True)).to_have_value("UiRawTwo")
 
 
-def test_escalation_slider_saves_the_level(settings, server, expect):
+def test_escalation_guard_is_saved_from_the_bar(settings, server, expect):
+    """The escalation guard is one of the Permissions bar's choices: written only by Save as default, undone by Undo."""
     page = settings
     go(page, "permissions/configure")
-    guard = page.get_by_role("group", name="escalation_guard", exact=True)
-    slider = guard.get_by_role("slider", name="Escalation guard level")
-    expect(slider).to_have_value("0")
+    bar = page.get_by_role("group", name="Permission settings", exact=True)
+    guard = bar.get_by_role("button", name=re.compile(r"^Escalation guard"))
+    expect(guard).to_contain_text("Off")
 
-    guard.get_by_role("button", name=re.compile(r"^\s*high\s*$", re.I)).click()
-    expect(slider).to_have_value("3")
-    save_and_wait(page, server, expect)
+    guard.click()
+    bar.get_by_role("option", name=re.compile(r"^High")).click()
+    expect(guard).to_contain_text("High")
+    assert not server.config_file.exists()  # a choice for new sessions, not the file
+    bar.get_by_role("button", name="Save as default", exact=True).click()
+    expect(bar.get_by_role("status")).to_contain_text("Saved to cactus.yaml")
     assert saved_config(server) == {"escalation_guard": "high"}
 
-    guard.get_by_role("button", name=re.compile(r"^use the config default")).click()
-    save_and_wait(page, server, expect)
+    bar.get_by_role("button", name="Undo", exact=True).click()
+    expect(bar.get_by_role("status")).to_have_count(0)
     assert saved_config(server) == {}
-    expect(slider).to_have_value("0")
+    expect(guard).to_contain_text("Off")
 
 
 def test_organization_is_created_used_and_deleted(settings, server, expect, keep_files):
@@ -259,7 +263,11 @@ def test_egress_allowlist_and_upstream_are_saved_and_checked(settings, server, e
     """
     page = settings
     go(page, "guardrails/network")
-    page.get_by_label("egress.mode", exact=True).select_option("allowlist")
+    bar = page.get_by_role("group", name="Guardrails", exact=True)
+    bar.get_by_role("button", name=re.compile(r"^Network")).click()
+    bar.get_by_role("option", name=re.compile(r"^Allowlist")).click()
+    bar.get_by_role("button", name="Save as default", exact=True).click()
+    expect(bar.get_by_role("status")).to_contain_text("Saved to cactus.yaml")
     page.get_by_label("egress.allow", exact=True).fill("registry.example.com")
     page.get_by_label("egress.allow", exact=True).press("Enter")
     page.get_by_label("egress.deny", exact=True).fill("leaky.example.com")
@@ -289,9 +297,12 @@ def test_egress_allowlist_and_upstream_are_saved_and_checked(settings, server, e
     assert server.api("GET", "/config")[1]["egress"]["upstream"] == "http://proxy.example.com:3128"
 
     # Back to open: the hosts stay in the file for the sessions started with allowlist.
-    page.get_by_label("egress.mode", exact=True).select_option("open")
-    save_and_wait(page, server, expect)
-    assert saved_config(server)["egress"]["mode"] == "open"
+    bar.get_by_role("button", name=re.compile(r"^Network")).click()
+    bar.get_by_role("option", name=re.compile(r"^Open")).click()
+    bar.get_by_role("button", name="Save as default", exact=True).click()
+    expect(bar.get_by_role("status")).to_contain_text("Saved to cactus.yaml")
+    assert saved_config(server)["egress"] == {"mode": "open", "allow": ["registry.example.com"],
+                                              "deny": ["leaky.example.com"], "upstream": "http://proxy.example.com:3128"}
 
 
 def test_update_check_turned_off_is_saved(settings, server, expect):

@@ -16,7 +16,7 @@ ROUTES = {
     "Remote": ("heading", "Remote sessions"),
     "Permissions": ("heading", "Permissions"),
     "Guardrails": ("heading", "Guardrails"),
-    "Reports": ("heading", "Reports"),
+    "Analysis": ("heading", "Analysis"),
     "Mobile": ("heading", "Mobile"),
     "Settings": ("heading", "Settings"),
     "Documentation": ("navigation", "Documentation pages"),
@@ -35,7 +35,7 @@ def test_every_route_renders_without_errors(page, server, sign_in, expect, watch
 
     # Straight to an address, as a bookmark or the extension opens it, a tab
     # of a page included; an unknown one is the local sessions page.
-    for route, heading in (("#/reports", "Reports"), ("#/reports/monitoring", "Alerts"), ("#/permissions", "Permissions"),
+    for route, heading in (("#/reports", "Analysis"), ("#/reports/monitoring", "Alerts"), ("#/permissions", "Permissions"),
                            ("#/remote/configure", "Remote sessions"), ("#/nowhere", "Local sessions")):
         page.goto(f"{server.ui_url}/{route}")
         expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()

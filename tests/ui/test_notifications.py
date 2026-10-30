@@ -42,7 +42,7 @@ def test_notification_banner_shows_and_dismisses(page, server, sign_in, expect, 
     watch.allow(r"/api/reports/cactus-00000000000000a")
     banner.get_by_role("button", name="Open report").first.click()
     expect(page).to_have_url(re.compile(r"#/reports/cactus-00000000000000a\d$"))
-    expect(page.get_by_role("heading", name="Reports", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Analysis", exact=True)).to_be_visible()
 
     banner.get_by_role("button", name="Dismiss", exact=True).first.click()  # the newest: the credentials one
     expect(banner).not_to_contain_text("Credentials exposed in the chat")
@@ -55,5 +55,5 @@ def test_notification_banner_shows_and_dismisses(page, server, sign_in, expect, 
     assert all(r["read"] for r in records(queue))
     page.reload()
     expect(page.get_by_text(CONNECTED, exact=True)).to_be_visible()
-    expect(page.get_by_role("heading", name="Reports", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Analysis", exact=True)).to_be_visible()
     expect(banner).to_have_count(0)

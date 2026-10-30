@@ -139,7 +139,9 @@ def test_reports_list_and_render_session_records(page, sign_in, expect, watch, s
     # Without a report: a scan is offered, at the level chosen above the list.
     sessions.get_by_role("button", name=re.compile(r"^ui-report-beta")).click()
     expect(page.get_by_text("No report for this session yet.")).to_be_visible()
-    page.get_by_label("Level", exact=True).select_option("low")
+    bar = page.get_by_role("group", name="Report and monitoring settings", exact=True)
+    bar.get_by_role("button", name=re.compile(r"^Level")).click()
+    bar.get_by_role("option", name=re.compile(r"^Low")).click()
     scan = page.get_by_role("button", name="Scan (level low)")
     expect(scan).to_be_visible()
     watch.allow(rf"/api/reports/{without}")

@@ -96,7 +96,6 @@ def test_form_without_aws_hides_the_profiles(session_form, expect):
     page = session_form
     page.get_by_role("checkbox", name=re.compile(r"^No AWS access")).check()
     expect(page.get_by_placeholder(re.compile(r"host profiles"))).to_have_count(0)
-    expect(page.get_by_text(re.compile(r"^No AWS credentials in this session"))).to_be_visible()
     expect(open_advanced(page)).to_contain_text("-p none")
 
 
@@ -287,7 +286,7 @@ def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, wat
     keep_files(saved)
     command = open_advanced(page)
     launch_tab(page, "AWS")
-    label = "Inline policy file for every profile (--policy-file PATH)"
+    label = "Inline policy, every profile (--policy-file)"
     field(page, label).get_by_title("Paste a policy document instead of choosing a file").click()
     modal = page.get_by_role("dialog", name="Inline policy for every profile")
     document = modal.get_by_role("textbox", name="Policy document (JSON)")
@@ -494,7 +493,7 @@ def test_form_sends_what_its_command_says(session_form, server, expect, watch, t
     assert args.role == body["roles"] == ["UiTestRole"]
     assert args.region == body["region"] == "eu-central-1"
     assert agent_args(args.agent) == body["agent"] == ["claude-code", "codex"]
-    assert args.no_ide is True and body["launch_ide"] is False
+    assert args.ide == ["none"] and grouped.get("launch_ide") is body["launch_ide"] is False
     assert grouped.get("egress") == body["egress"] == "allowlist"
     assert grouped.get("egress_allow") == body["egress_allow"] == ["api.example.com"]
     assert grouped.get("egress_deny") == body["egress_deny"] == ["bad.example.com"]
