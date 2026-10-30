@@ -4,7 +4,7 @@
  * start, for the choice in the form rather than the config's alone.
  */
 
-import type { AnalysisEngine, ConfigResponse } from './types';
+import type { AnalysisEngine, ConfigResponse, ExfiltrationGuard } from './types';
 
 type Defaults = ConfigResponse['defaults'];
 
@@ -85,6 +85,20 @@ export function leftOut(list: string[]): string[] {
 /** The entries of `extensions` or `tools` that add one. */
 export function addedOnly(list: string[]): string[] {
   return list.filter((x) => !x.startsWith('-'));
+}
+
+// The exfiltration guard's levels (exfiltration.py), as the session form and Settings show them.
+export const EXFILTRATION_LABELS: Record<ExfiltrationGuard, string> = { off: 'Off', org: 'Organization', account: 'Account' };
+const EXFILTRATION_DESCRIPTIONS: Record<ExfiltrationGuard, string> = {
+  off: 'AWS calls may copy data to any account.',
+  org: "Data written only to your organization's accounts; nothing shared or made public.",
+  account: "Data written only to the profile's own account; nothing shared or made public.",
+};
+
+/** What a level does, in a few words, and what its statements take of the inline policy. */
+export function exfiltrationHint(level: ExfiltrationGuard, defaults: Defaults | undefined): string {
+  const chars = level !== 'off' ? defaults?.exfiltration_costs?.[level] : undefined;
+  return EXFILTRATION_DESCRIPTIONS[level] + (chars && defaults ? ` ${chars} of ${defaults.inline_policy_max_chars} inline characters.` : '');
 }
 
 export const LEAVE_OUT_TITLE = 'leaves it out (a -<id> entry)';

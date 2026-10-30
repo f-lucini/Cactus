@@ -51,7 +51,7 @@ import { InlinePolicyInput } from './PolicyJsonModal';
 import { ENGINE_LABELS } from './ConfigSections';
 import { agentList, cliCommand } from '../cli';
 import { AWS_MCP_TOOLS } from '../configData';
-import { addedOnly, analysisEngineFor, AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, leftOut, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
+import { addedOnly, analysisEngineFor, AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, EXFILTRATION_LABELS, exfiltrationHint, leftOut, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
@@ -134,7 +134,6 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 const ON_OFF = [{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }];
-const EXFILTRATION_LABELS: Record<ExfiltrationGuard, string> = { off: 'Off', org: 'Organization', account: 'Account' };
 // Where each profile's credentials come from: the cactus role (the default), its own role (-n), or as they are.
 type RoleMode = 'cactus' | 'own' | 'direct';
 const ROLE_OPTIONS: { value: RoleMode; label: string }[] = [
@@ -967,7 +966,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               />
             </Field>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 220px) minmax(0, 1fr)', gap: '0 12px', alignItems: 'start' }}>
+            <div style={styles.gridSelects}>
               <Opt label="Permission requests" flag="-a">
                 {(id) => (
                   <DefaultSelect id={id} value={askAccess} onChange={(v) => setAskAccess(v as '' | 'true' | 'false')}
@@ -979,7 +978,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   onChange={(v) => setField('mcp_only', v)} disabled={!mcpOnlyAvailable}
                   configValue={String(config?.mcp_only ?? false)} options={ON_OFF} />}
               </Opt>
-              <Opt label="Inline policy, every profile" flag="--policy-file">
+              <Opt label="Inline policy, every profile" flag="--policy-file" wide>
                 {(id) => <InlinePolicyInput id={id} value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />}
               </Opt>
             </div>
@@ -1002,7 +1001,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 </Opt>
               )}
               <Opt label="Exfiltration guard" flag="--egress exfiltration="
-                hint={exfiltrationChars && config ? `${exfiltrationChars} of ${config.defaults.inline_policy_max_chars} inline characters` : undefined}>
+                hint={exfiltrationHint(exfiltrationLevel, config?.defaults)}>
                 {(id) => (
                   <DefaultSelect id={id} value={exfiltration} onChange={(v) => setExfiltration(v as '' | ExfiltrationGuard)}
                     configValue={configExfiltration}

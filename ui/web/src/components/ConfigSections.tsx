@@ -25,7 +25,7 @@ import { InlinePolicyInput } from './PolicyJsonModal';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
 import { TemplatesEditor } from './TemplatesEditor';
-import { AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, deniedBy, editorHasOwnAi, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
+import { AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, deniedBy, editorHasOwnAi, EXFILTRATION_LABELS, exfiltrationHint, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
 const EXTENSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
@@ -241,7 +241,6 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
         set(['git', 'identity'], next.name || next.email ? next : undefined);
       }} />
   );
-  const EXFILTRATION_LABELS: Record<ExfiltrationGuard, string> = { off: 'Off', org: 'Organization', account: 'Account' };
 
   return (
     <Shown.Provider value={new Set(sections)}>
@@ -391,7 +390,7 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
       <Section id="network">
         <div style={GRID}>
           <KeyField label="egress.exfiltration_guard"
-            hint={exfiltration !== 'off' ? `${d.exfiltration_costs[exfiltration]} of ${d.inline_policy_max_chars} inline characters` : undefined}>
+            hint={exfiltrationHint(exfiltration, d)}>
             {(id) => (
               <DefaultSelect id={id} value={String(getPath(data, ['egress', 'exfiltration_guard']) ?? '')}
                 onChange={(v) => setEgress('exfiltration_guard', v || undefined)} configValue={exfiltrationDefault} defaultTag="default"
