@@ -111,8 +111,9 @@ DOCKERFILE_LABEL = "cactus.dockerfile-sha256"
 # and the like): ~/.cactus/ca-certificates.pem (Layout.ca_file), on this computer
 # only. Built into the tools image and the analysis sandboxes, whose tools trust
 # the system's store (their Dockerfiles); the image label carries their digest,
-# so a change rebuilds them.
-MAX_CA_BYTES = 256 * 1024
+# so a change rebuilds them. The cap keeps the file, base64 in one build arg,
+# under Linux's limit on a single argument (128 KiB): dozens of certificates.
+MAX_CA_BYTES = 64 * 1024
 
 
 def extra_ca(path: Path) -> str:

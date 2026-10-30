@@ -452,6 +452,17 @@ class TestDocker:
         assert base64.b64decode(arg.split("=", 1)[1]).decode() == pem
         assert f"{devcontainer.DOCKERFILE_LABEL}={devcontainer.with_ca(devcontainer.dockerfile_digest(), pem)}" in build
 
+    def test_extra_cas_fit_one_build_arg(self, tmp_path):
+        """The largest file accepted still fits Linux's limit on one argument (MAX_ARG_STRLEN, 128 KiB)."""
+        path = tmp_path / "ca-certificates.pem"
+        head, tail = "-----BEGIN CERTIFICATE-----\n", "-----END CERTIFICATE-----\n"
+        path.write_text(head + "A" * (devcontainer.MAX_CA_BYTES - len(head) - len(tail)) + tail)
+        arg = devcontainer.ca_build_args(devcontainer.extra_ca(path))[1]
+        assert len(arg.encode()) < 128 * 1024
+        path.write_text(head + "A" * devcontainer.MAX_CA_BYTES + tail)
+        with pytest.raises(ValueError, match="larger than"):
+            devcontainer.extra_ca(path)
+
 
 class TestAgentsAndEditors:
     """What the container sees with Codex, and with an editor that attaches over SSH (Kiro)."""
