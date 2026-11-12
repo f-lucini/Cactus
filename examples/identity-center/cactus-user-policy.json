@@ -17,7 +17,9 @@
         "iam:GetRolePolicy",
         "iam:PutRolePolicy",
         "iam:DeleteRolePolicy",
-        "iam:SimulatePrincipalPolicy"
+        "iam:SimulatePrincipalPolicy",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRolePolicies"
       ],
       "Resource": "arn:aws:iam::*:role/Cactus*"
     },

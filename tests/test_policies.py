@@ -5,6 +5,7 @@ import os
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 
 from cactus.config import DEFAULT_SESSION_POLICY_ARN, PoliciesConfig, PolicyRule, PolicySpec
@@ -389,8 +390,9 @@ class TestEffectiveEscalationActions:
     ADMIN = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}
 
     class Iam:
-        def __init__(self, documents, role_allows):
+        def __init__(self, documents, role_allows, role_inline=None, can_list=True):
             self.documents, self.role_allows, self.simulated = documents, role_allows, []
+            self.role_inline, self.can_list = role_inline or {}, can_list
 
         def get_policy(self, PolicyArn):
             return {"Policy": {"DefaultVersionId": "v1"}}
@@ -399,10 +401,29 @@ class TestEffectiveEscalationActions:
             return {"PolicyVersion": {"Document": self.documents[PolicyArn]}}
 
         def simulate_principal_policy(self, PolicySourceArn, ActionNames):
+            # As IAM's: no ResourceArns is "*", which a statement on specific ARNs does not match.
             self.simulated.append(ActionNames)
             return {"EvaluationResults": [
                 {"EvalActionName": a, "EvalDecision": "allowed" if a in self.role_allows else "implicitDeny"}
                 for a in ActionNames]}
+
+        def _listing(self):
+            if not self.can_list:
+                raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "ListRolePolicies")
+
+        def list_attached_role_policies(self, RoleName, **_):
+            self._listing()
+            return {"AttachedPolicies": [], "IsTruncated": False}
+
+        def list_role_policies(self, RoleName, **_):
+            self._listing()
+            return {"PolicyNames": list(self.role_inline), "IsTruncated": False}
+
+        def get_role_policy(self, RoleName, PolicyName):
+            return {"PolicyDocument": self.role_inline[PolicyName]}
+
+    PASS_SOME = {"Statement": [{"Effect": "Allow", "Action": "iam:PassRole",
+                                "Resource": "arn:aws:iam::123456789012:role/app-*"}]}
 
     def policy(self, arn):
         from cactus.policies import compose_inline, ResolvedPolicy
@@ -414,6 +435,19 @@ class TestEffectiveEscalationActions:
         arn = "arn:aws:iam::aws:policy/AdministratorAccess"
         iam = self.Iam({arn: self.ADMIN}, role_allows={"iam:PassRole"})
         assert effective_escalation_actions(iam, self.policy(arn), "arn:aws:iam::1:role/R") == ["iam:PassRole"]
+
+    def test_a_role_allowed_on_some_roles_only_counts(self):
+        """The simulator says implicitDeny on "*"; the role's own policy allows iam:PassRole on app-*."""
+        from cactus.policies import effective_escalation_actions
+        arn = "arn:aws:iam::aws:policy/AdministratorAccess"
+        iam = self.Iam({arn: self.ADMIN}, role_allows=set(), role_inline={"pass": self.PASS_SOME})
+        assert effective_escalation_actions(iam, self.policy(arn), "arn:aws:iam::1:role/R") == ["iam:PassRole"]
+
+    def test_without_the_reads_the_simulator_stands(self):
+        from cactus.policies import effective_escalation_actions
+        arn = "arn:aws:iam::aws:policy/AdministratorAccess"
+        iam = self.Iam({arn: self.ADMIN}, role_allows=set(), role_inline={"pass": self.PASS_SOME}, can_list=False)
+        assert effective_escalation_actions(iam, self.policy(arn), "arn:aws:iam::1:role/R") == []
 
     def test_a_read_only_session_is_never_simulated(self):
         from cactus.policies import effective_escalation_actions

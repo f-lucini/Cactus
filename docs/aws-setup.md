@@ -92,7 +92,7 @@ logging_account:                 # only with the Athena table
 |---|---|
 | `sts:AssumeRole`, `sts:SetSourceIdentity` on `role/Cactus*` | Starting a session under your user name |
 | `iam:GetRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` on `role/Cactus*` | [Revoking credentials](permission-requests.md#taking-permissions-back); without them, issued credentials stay valid until they expire |
-| `iam:SimulatePrincipalPolicy` on `role/Cactus*`, `iam:GetPolicy`, `iam:GetPolicyVersion` | The [escalation guard](session-policies.md#escalation-guard) |
+| `iam:SimulatePrincipalPolicy`, `iam:ListAttachedRolePolicies`, `iam:ListRolePolicies` on `role/Cactus*`, `iam:GetPolicy`, `iam:GetPolicyVersion` | The [escalation guard](session-policies.md#escalation-guard); without the two lists, a role allowed IAM changes on some resources only is not seen as able to escalate |
 | `iam:GetPolicy`, `iam:ListPolicies`, `access-analyzer:ValidatePolicy` | Resolving policy names; checking requests |
 | `cloudtrail:LookupEvents` | Reports and live monitoring without Athena |
 | `pricing:GetProducts` | Optional: prices for an [AWS budget](budget.md) (else public EC2 prices and the model's estimate) |

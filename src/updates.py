@@ -284,8 +284,13 @@ def verify(tag: str, root: Path = CHECKOUT) -> Optional[str]:
     signers = _git("show", f"HEAD:{SIGNERS_FILE}", cwd=root)
     if signers.returncode != 0 or not signers.stdout.strip():
         return f"the installed version lists no release signers ({SIGNERS_FILE})"
-    if "-----BEGIN SSH SIGNATURE-----" not in _git("cat-file", "tag", tag, cwd=root).stdout:
+    signed = _git("cat-file", "tag", tag, cwd=root).stdout
+    if "-----BEGIN SSH SIGNATURE-----" not in signed:
         return f"{tag} is not a tag signed with SSH"
+    # The signature covers the name the signer gave the tag, not the name it is fetched under: an older
+    # release's genuine tag, pushed again as a newer one, would check out and pin the checkout to it.
+    if f"tag {tag}" not in signed.split("\n\n", 1)[0].splitlines():
+        return f"{tag} is another release's signed tag under this name"
     with tempfile.TemporaryDirectory(prefix="cactus-update-") as tmp:
         allowed = Path(tmp) / "allowed_signers"
         allowed.write_text(signers.stdout, encoding="utf-8")

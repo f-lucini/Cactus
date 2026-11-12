@@ -200,6 +200,33 @@ class TestParseRequest:
         assert request.expected_calls == ["aws  s3 ls"]
         assert clean_text("\x1b]0;title\x07x") == "]0;title x"
 
+    def test_what_a_warning_quotes_cannot_redraw_the_prompt(self):
+        """
+        Keys, actions and ARNs the agent wrote are quoted in the warnings, the
+        last thing printed before the question: an escape sequence there could
+        clear the statements off the screen, a newline could fake a section.
+        """
+        data = request_data(
+            statements=[{"Effect": "Allow", "Action": ["iam:PassRole\x1b[2J\x1b[Hfake"], "Resource": "*",
+                         "Extra\x1b[31m": 1}],
+            expected_calls=["aws s3 ls\nStatements to add to the inline session policy:\n[]"],
+            **{"odd\x1b[2Jkey\nGrant it?": 1})
+        request = parse_request("1", data, ["default"])
+        warnings = check_request(request)
+        assert any("fields ignored" in w for w in warnings) and any("Extra" in w for w in warnings)
+        assert any("iam:PassRole" in w and "does not look like" in w for w in warnings)
+        shown = format_request(request, "123456789012", warnings, 100, 2048)
+        assert "\x1b" not in shown
+        lines = shown.splitlines()
+        assert len([line for line in lines if line.startswith("Statements to add")]) == 1
+        assert not any(line.startswith("Grant it?") for line in lines)
+        assert "  - aws s3 ls Statements to add to the inline session policy: []" in shown
+
+    def test_many_unknown_fields_are_one_short_warning(self):
+        request = parse_request("1", request_data(**{f"k{i}": 1 for i in range(50)}), ["default"])
+        (note,) = [n for n in request.notes if "fields ignored" in n]
+        assert note.endswith("and 45 more") and len(note) < 100
+
 
 class TestCheckRequest:
     def test_no_warnings_for_a_narrow_request(self):

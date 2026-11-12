@@ -295,7 +295,7 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
     notes: list[str] = []
     unknown = sorted(set(data) - {"profile", "reason", "statements", "expected_calls", "type", "remove"})
     if unknown:
-        notes.append(f"fields ignored: {', '.join(unknown)}")
+        notes.append(f"fields ignored: {_named(unknown)}")
     if data.get("type", TYPE_AWS) != TYPE_AWS:
         raise RequestError(f"'type' must be {TYPE_AWS!r} (an AWS permission, the default), {TYPE_NETWORK!r} "
                            f"(hosts to reach) or {TYPE_GIT_PUSH!r} (a branch to push, in git clone mode)")
@@ -356,7 +356,7 @@ def parse_network_request(request_id: str, data: Any) -> NetworkRequest:
     notes: list[str] = []
     unknown = sorted(set(data) - {"type", "reason", "hosts", "expected_calls"})
     if unknown:
-        notes.append(f"fields ignored: {', '.join(unknown)}")
+        notes.append(f"fields ignored: {_named(unknown)}")
     hosts = data.get("hosts")
     if isinstance(hosts, str):
         hosts = [hosts]
@@ -395,7 +395,7 @@ def parse_push_request(request_id: str, data: Any) -> PushRequest:
     notes: list[str] = []
     unknown = sorted(set(data) - {"type", "reason", "branch"})
     if unknown:
-        notes.append(f"fields ignored: {', '.join(unknown)}")
+        notes.append(f"fields ignored: {_named(unknown)}")
     branch = data.get("branch")
     if not isinstance(branch, str) or not branch:
         raise RequestError("'branch' must name the branch of your copy to push")
@@ -426,7 +426,7 @@ def format_push_request(request: PushRequest, target: str, commits: list[str], s
     ]
     if truncated:
         out.append(f"  ... (cut: the whole diff is `git diff <base> {incoming_ref}` in your repository)")
-    out += ["Warnings:", *(f"  ! {w}" for w in request.notes)] if request.notes else []
+    out += ["Warnings:", *(f"  ! {clean_line(w)}" for w in request.notes)] if request.notes else []
     return "\n".join(out)
 
 
@@ -488,7 +488,7 @@ def _parse_statement(statement: Any, index: int, request_id: str, notes: list[st
         notes.append(f"{where} is a Deny: it only takes access away")
     dropped = sorted(set(statement) - {"Sid", "Effect", "Action", "NotAction", "Resource", "NotResource", "Condition"})
     if dropped:
-        notes.append(f"{where}: {', '.join(dropped)} dropped (not valid in a session policy)")
+        notes.append(f"{where}: {_named(dropped)} dropped (not valid in a session policy)")
     clean: dict[str, Any] = {
         # A stable, unique Sid ties the statement to the request in meta.json and the log.
         "Sid": f"Grant{request_id}" + (f"S{index}" if index else ""),
@@ -504,7 +504,7 @@ def _parse_statement(statement: Any, index: int, request_id: str, notes: list[st
             notes.append(f"{where}: Allow with {negative} grants everything EXCEPT what it lists")
         odd = [v for v in values if not pattern.match(v)]
         if odd:
-            notes.append(f"{where}.{key}: {', '.join(odd[:3])} does not look like {what}; AWS may refuse the policy")
+            notes.append(f"{where}.{key}: {_named(odd, 3)} does not look like {what}; AWS may refuse the policy")
         clean[key] = values
     condition = statement.get("Condition")
     if condition is not None:
@@ -548,6 +548,21 @@ def clean_text(text: str) -> str:
     return "".join(ch if ch.isprintable() or ch == "\n" else " " for ch in text).strip()
 
 
+def clean_line(text: str) -> str:
+    """As `clean_text`, on one line: a warning or a list item cannot start a line of its own making."""
+    return clean_text(text).replace("\n", " ")
+
+
+def _named(values: list[str], limit: int = 5) -> str:
+    """
+    Names the agent wrote (a JSON key, an action, an ARN), quoted in a
+    warning: they reach the terminal just before the question, so they are
+    cleaned as the reason is, and neither long nor many.
+    """
+    shown = ", ".join(clean_line(str(v))[:200] for v in values[:limit])
+    return shown + (f" and {len(values) - limit} more" if len(values) > limit else "")
+
+
 # --- checks -----------------------------------------------------------------
 
 
@@ -569,7 +584,7 @@ def check_request(request: PermissionRequest) -> list[str]:
         for action in actions:
             for pattern, why in SENSITIVE_ACTIONS:
                 if pattern.search(action):
-                    warnings.append(f"{where}: {action}: {why}")
+                    warnings.append(f"{where}: {_named([action])}: {why}")
                     break
     if request.statements and not request.expected_calls:
         warnings.append("no expected_calls listed: the scope cannot be compared with what the agent intends to run")
@@ -592,7 +607,7 @@ def format_request(request: PermissionRequest, account_id: str, warnings: list[s
         "Reason:",
         *(f"  {line}" for line in request.reason.splitlines()),
         "Expected calls:",
-        *([f"  - {c}" for c in request.expected_calls] or ["  (none listed)"]),
+        *([f"  - {clean_line(c)}" for c in request.expected_calls] or ["  (none listed)"]),
     ]
     if removing:
         out += ["Permissions granted earlier that the agent gives back (taken away, older credentials revoked):",
@@ -602,7 +617,7 @@ def format_request(request: PermissionRequest, account_id: str, warnings: list[s
                 json.dumps(request.statements, indent=2, ensure_ascii=True)]
     out.append(f"Inline session policy after approval: {inline_chars}/{inline_max} characters.")
     if warnings:
-        out += ["Warnings:", *(f"  ! {w}" for w in warnings)]
+        out += ["Warnings:", *(f"  ! {clean_line(w)}" for w in warnings)]
     if analyzer_lines:
         out += ["IAM Access Analyzer:", *(f"  * {line}" for line in analyzer_lines)]
     return "\n".join(out)
@@ -643,12 +658,12 @@ def format_network_request(request: NetworkRequest, warnings: list[str]) -> str:
         "Reason:",
         *(f"  {line}" for line in request.reason.splitlines()),
         "Expected calls:",
-        *([f"  - {c}" for c in request.expected_calls] or ["  (none listed)"]),
+        *([f"  - {clean_line(c)}" for c in request.expected_calls] or ["  (none listed)"]),
         "Hosts to allow:",
         *(f"  - {h}" for h in request.hosts),
     ]
     if warnings:
-        out += ["Warnings:", *(f"  ! {w}" for w in warnings)]
+        out += ["Warnings:", *(f"  ! {clean_line(w)}" for w in warnings)]
     return "\n".join(out)
 
 

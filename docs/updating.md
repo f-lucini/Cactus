@@ -20,7 +20,7 @@ cd ~/cactus                 # the folder you installed Cactus from
 
 1. **Refuses** while a session runs (its code would change under it) or your checkout has local changes.
 2. **Fetches the release tags** from the repository you cloned. Refuses a tag that changed since your last fetch, or a release that does not follow from your commit (your own commits, another branch): merge or rebase that one [by hand](#by-hand).
-3. **Checks** that the newest tag is signed by a key in `.github/release-signers` **of the version you have now**.
+3. **Checks** that the newest tag is signed, under its own name, by a key in `.github/release-signers` **of the version you have now**.
 4. **Shows** the version, changes, commit count and notes, and asks.
 5. **On `y`**, moves your branch to the release, reinstalls the Python package and, if you built it, rebuilds the Web UI with `npm ci`.
 

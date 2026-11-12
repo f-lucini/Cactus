@@ -198,6 +198,15 @@ class TestUpdate:
             self.run(repos)
         assert git(repos["root"], "rev-parse", "HEAD") == before
 
+    def test_a_signed_tag_under_another_name_stops_the_update(self, repos):
+        """A genuine release's tag pushed again as a newer version: signed, but not as that version."""
+        repos["release"]()
+        git(repos["origin"], "update-ref", "refs/tags/v0.3.0", git(repos["origin"], "rev-parse", "v0.2.0"))
+        before = git(repos["root"], "rev-parse", "HEAD")
+        with pytest.raises(updates.UpdateError, match="another release's signed tag"):
+            self.run(repos)
+        assert git(repos["root"], "rev-parse", "HEAD") == before
+
     def test_an_unsigned_tag_stops_the_update(self, repos):
         repos["release"](None)
         with pytest.raises(updates.UpdateError, match="not a tag signed with SSH"):

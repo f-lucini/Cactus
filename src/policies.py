@@ -445,19 +445,57 @@ def effective_escalation_actions(iam_client: Any, policy: ResolvedPolicy, role_a
     the session side allows are simulated, so an ordinary read-only session
     costs a couple of reads and no simulation. Host credentials only.
 
+    The simulator, given no resource, asks about "*": a role allowed
+    iam:PassRole on `role/app-*` only comes back implicitDeny, yet it can
+    escalate through those roles. Such actions are looked up in the role's
+    own policies, read as the session side is (erring towards "allowed");
+    without the permission to read them, the simulator's answer stands.
+
     Raises:
         ClientError / BotoCoreError: an IAM call failed.
     """
     documents = [json.loads(policy.inline_document)] if policy.inline_document else []
     for arn in policy.managed_arns:
-        version = iam_client.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
-        document = iam_client.get_policy_version(PolicyArn=arn, VersionId=version)["PolicyVersion"]["Document"]
-        documents.append(json.loads(document) if isinstance(document, str) else document)
+        documents.append(_managed_document(iam_client, arn))
     wanted = broad_iam_actions(documents, ESCALATION_ACTIONS)
     if not wanted:
         return []
     results = iam_client.simulate_principal_policy(PolicySourceArn=role_arn, ActionNames=wanted)["EvaluationResults"]
-    return [r["EvalActionName"] for r in results if r.get("EvalDecision") == "allowed"]
+    allowed = {r["EvalActionName"] for r in results if r.get("EvalDecision") == "allowed"}
+    unsure = tuple(r["EvalActionName"] for r in results if r.get("EvalDecision") == "implicitDeny")
+    if unsure:
+        try:
+            allowed.update(broad_iam_actions(_role_documents(iam_client, role_arn), unsure))
+        except (ClientError, BotoCoreError):
+            pass  # no iam:ListAttachedRolePolicies/ListRolePolicies/GetRolePolicy here: the simulator's word
+    return [a for a in wanted if a in allowed]
+
+
+def _managed_document(iam_client: Any, arn: str) -> dict[str, Any]:
+    version = iam_client.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
+    document = iam_client.get_policy_version(PolicyArn=arn, VersionId=version)["PolicyVersion"]["Document"]
+    return json.loads(document) if isinstance(document, str) else document
+
+
+def _role_documents(iam_client: Any, role_arn: str) -> list[dict[str, Any]]:
+    """The role's attached and inline policies, as documents."""
+    name = role_arn.rsplit("/", 1)[-1]
+    documents: list[dict[str, Any]] = []
+    for list_call, key in ((iam_client.list_attached_role_policies, "AttachedPolicies"),
+                           (iam_client.list_role_policies, "PolicyNames")):
+        marker: Optional[str] = None
+        while True:
+            page = list_call(RoleName=name, **({"Marker": marker} if marker else {}))
+            for item in page.get(key, []):
+                if key == "AttachedPolicies":
+                    documents.append(_managed_document(iam_client, item["PolicyArn"]))
+                else:
+                    document = iam_client.get_role_policy(RoleName=name, PolicyName=item)["PolicyDocument"]
+                    documents.append(json.loads(document) if isinstance(document, str) else document)
+            marker = page.get("Marker")
+            if not page.get("IsTruncated") or not marker:
+                break
+    return documents
 
 
 # An account id for a role that is not the session's own (role_self_denies).
