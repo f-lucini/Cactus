@@ -20,12 +20,29 @@ export interface ProfileEntry {
   policy: string; // '' = the config's; 'custom' = names/ARNs below; else a managed policy name
   custom: string;
   inlineFile: string;
+  // The cactus role's name (-p NAME:ROLE); with ownRole, `ROLE[@SOURCE]` (-p NAME:ROLE/n@SOURCE): a role name of
+  // the profile's account (empty: its role_arn) and the host profile that assumes it (empty: its source_profile).
   role: string;
-  ownRole: boolean; // -p NAME/n: a role of the profile's account, not the cactus role
-  source: string; // -p NAME/n@SOURCE: the host profile that assumes it ('' the profile's source_profile)
+  ownRole: boolean; // -p NAME/n: the profile's own access, not the cactus role
 }
 
 export const CUSTOM = 'custom';
+
+/** An own-access entry's `ROLE[@SOURCE]`, split at the last '@' (a source profile name holds none). */
+export function roleAndSource(text: string): { role: string; source: string } {
+  const at = text.lastIndexOf('@');
+  return at < 0 ? { role: text.trim(), source: '' } : { role: text.slice(0, at).trim(), source: text.slice(at + 1).trim() };
+}
+
+/**
+ * Whether an entry, without the Cactus role (every profile's own access, or its /n), ends on its own credentials:
+ * a host profile with no role_arn and no role named (SSO). It then has no session policy to choose.
+ */
+export function onOwnCredentials(e: ProfileEntry, hostProfiles: AwsProfile[], everyOwn: boolean): boolean {
+  if (!(everyOwn || e.ownRole) || roleAndSource(e.role).role) return false;
+  const host = hostProfiles.find((p) => p.name === e.name);
+  return host?.role_arn === false; // a glob, or a server that does not say: unknown, the policy stays
+}
 
 // The tool's NO_ROLE_SUFFIX_PATTERN: `/n[@SOURCE]` taken off the end first, SOURCE without '/'.
 const NO_ROLE_SUFFIX = /\/n(?:@([^/]*))?$/;
@@ -82,7 +99,7 @@ export function configPolicyFor(name: string, config: ConfigResponse | null): st
 }
 
 export function newEntry(name: string, pattern = false): ProfileEntry {
-  return { name, pattern, policy: '', custom: '', inlineFile: '', role: '', ownRole: false, source: '' };
+  return { name, pattern, policy: '', custom: '', inlineFile: '', role: '', ownRole: false };
 }
 
 export function ProfilePicker({
@@ -91,12 +108,15 @@ export function ProfilePicker({
   onChange,
   config,
   showAdvanced,
+  everyOwn = false,
 }: {
   hostProfiles: AwsProfile[];
   entries: ProfileEntry[];
   onChange: (entries: ProfileEntry[]) => void;
   config: ConfigResponse | null;
   showAdvanced: boolean;
+  /** Every profile on its own access (-n): an SSO profile then has no session policy. */
+  everyOwn?: boolean;
 }) {
   // The labels of each profile's role and inline policy point at ids made from it.
   const baseId = useId();
@@ -228,6 +248,12 @@ export function ProfilePicker({
                   <span style={{ ...s.muted, marginLeft: 8 }}>{hostProfiles.find((p) => p.name === e.name)?.region || ''}</span>
                 </div>
                 <div style={{ flex: '2 1 260px', minWidth: 0 }}>
+                  {onOwnCredentials(e, hostProfiles, everyOwn) ? (
+                    <div style={{ ...s.muted, fontSize: 13, padding: '6px 0' }}
+                      title="No role_arn and no role named: without the Cactus role this profile hands over its own credentials, which take no session policy. Name a role (Role and inline policy per profile) to have one.">
+                      Own credentials: no session policy
+                    </div>
+                  ) : <>
                   <DefaultSelect value={e.policy} onChange={(v) => update(e.name, { policy: v })} title="Session policy (-p PROFILE=POLICY)"
                     configValue={configPolicyFor(e.name, config)}
                     options={[...groups.flatMap((g) => policyOptions.filter((p: PolicyOption) => p.group === g)
@@ -242,6 +268,7 @@ export function ProfilePicker({
                       onChange={(ev) => update(e.name, { custom: ev.target.value })}
                     />
                   )}
+                  </>}
                 </div>
                 <button type="button" aria-label={`Remove ${e.name}`} title="Remove from the session" onClick={() => onChange(entries.filter((x) => x.name !== e.name))} style={styles.remove}>
                   ✕
@@ -250,24 +277,21 @@ export function ProfilePicker({
               {showAdvanced && (
                 <div style={styles.entryAdvanced}>
                   <div>
-                    <label htmlFor={`${baseId}${e.name}-role`} style={s.label}>IAM role (-p {e.name}:ROLE)</label>
-                    <input id={`${baseId}${e.name}-role`} style={s.input} placeholder={e.ownRole ? "the profile's role_arn" : config?.role_name || 'CactusAgentRole'} value={e.role} onChange={(ev) => update(e.name, { role: ev.target.value })} />
-                    <label style={{ ...s.row, gap: 6, marginTop: 4, cursor: 'pointer' }} title="No Cactus role for this profile: the IAM role named above, else the role it switches to (role_arn), with the session policy; an SSO profile with no role named hands over its own credentials, with no session policy.">
-                      <input type="checkbox" checked={e.ownRole} onChange={(ev) => update(e.name, { ownRole: ev.target.checked, source: '' })} />
-                      <span>No Cactus role (<code style={s.mono}>/n</code>)</span>
-                    </label>
-                    {e.ownRole && (
-                      <>
-                        <label htmlFor={`${baseId}${e.name}-source`} style={{ ...s.label, marginTop: 6 }}>Assumed from (/n@SOURCE)</label>
-                        <input id={`${baseId}${e.name}-source`} style={{ ...s.input, ...s.mono }} placeholder="the profile's source_profile" value={e.source}
-                          title="The host profile that assumes the role, the management account's typically."
-                          onChange={(ev) => update(e.name, { source: ev.target.value.trim() })} />
-                        <div style={s.hint}>
-                          For an SSO profile: name a role of its account above (such as OrganizationAccountAccessRole)
-                          and the host profile allowed to assume it here. Left empty, an SSO profile hands over its own
-                          credentials.
-                        </div>
-                      </>
+                    {e.ownRole || everyOwn ? <>
+                      <label htmlFor={`${baseId}${e.name}-role`} style={s.label}>Role name@source profile (-p {e.name}:ROLE/n@SOURCE)</label>
+                      <input id={`${baseId}${e.name}-role`} style={{ ...s.input, ...s.mono }} placeholder="its role_arn, or OrganizationAccountAccessRole@acme-management"
+                        title="A role name of this profile's account (not an ARN: the account is the profile's), and after @ the host profile that assumes it. Empty: the role it switches to (role_arn), from its source_profile; an SSO profile then hands over its own credentials."
+                        value={e.role} onChange={(ev) => update(e.name, { role: ev.target.value, ownRole: true })} />
+                    </> : <>
+                      <label htmlFor={`${baseId}${e.name}-role`} style={s.label}>IAM role name (-p {e.name}:ROLE)</label>
+                      <input id={`${baseId}${e.name}-role`} style={s.input} placeholder={config?.role_name || 'CactusAgentRole'} value={e.role} onChange={(ev) => update(e.name, { role: ev.target.value })} />
+                    </>}
+                    {!everyOwn && (
+                      <label style={{ ...s.row, gap: 6, marginTop: 4, cursor: 'pointer' }} title="This profile's own access: the role named above, else the role it switches to (role_arn), with the session policy; an SSO profile with no role named hands over its own credentials.">
+                        <input type="checkbox" checked={e.ownRole}
+                          onChange={(ev) => update(e.name, { ownRole: ev.target.checked, role: ev.target.checked ? e.role : roleAndSource(e.role).role })} />
+                        <span>No Cactus role (<code style={s.mono}>/n</code>)</span>
+                      </label>
                     )}
                   </div>
                   <div>

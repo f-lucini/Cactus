@@ -43,7 +43,7 @@ import { ChipRow, type Chip } from './ChipRow';
 import { WhenField } from './WhenPicker';
 import { ATTACH_LABELS, chipSettings, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
-import { CUSTOM, ProfilePicker, parsePermission, type ProfileEntry } from './ProfilePicker';
+import { CUSTOM, ProfilePicker, onOwnCredentials, parsePermission, roleAndSource, type ProfileEntry } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
@@ -70,7 +70,8 @@ const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWri
 
 // Keys of the config a session may change that have a field here, sent as `-s KEY=VALUE`.
 // `models` is the whole mapping: an agent's name (claude-code) cannot be a step of a KEY.
-const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine', 'agent_cli',
+const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine',
+  'logging_account.athena.enabled', 'agent_cli',
   'lock_installs', 'mcp_only', 'allowed_tools', 'resume.local', 'resume.remote', 'models'];
 const isFieldKey = (key: string) => SETTING_FIELDS.includes(key);
 type ModelChoices = Record<string, { model?: string; effort?: string }>;
@@ -139,7 +140,7 @@ const ON_OFF = [{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }
 type RoleMode = 'cactus' | 'own';
 const ROLE_OPTIONS: { value: RoleMode; label: string }[] = [
   { value: 'cactus', label: 'Cactus role' },
-  { value: 'own', label: "Each profile's own access, no Cactus role" },
+  { value: 'own', label: "Each profile's own access" },
 ];
 
 interface NewSessionFormProps {
@@ -282,12 +283,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           if (policy && existing.policy === CUSTOM) {
             existing.custom = existing.custom ? `${existing.custom}, ${policy}` : policy;
           }
-          existing.role = existing.role || named;
+          existing.role = existing.role || (source ? `${named}@${source}` : named);
           existing.ownRole = existing.ownRole || ownRole;
-          existing.source = existing.source || source;
         } else {
-          // The inline file for this profile (its role is in -p PROFILE:ROLE)
-          const role = named;
+          // The inline file for this profile (its role is in -p PROFILE:ROLE; without the cactus role, ROLE@SOURCE)
+          const role = source ? `${named}@${source}` : named;
           const fileEntry = policyFiles.find((f) => f.startsWith(`${profile}=`));
           const inlineFile = fileEntry ? fileEntry.split('=', 2)[1] : '';
 
@@ -299,7 +299,6 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             inlineFile,
             role,
             ownRole,
-            source,
           });
         }
       }
@@ -340,13 +339,17 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     const policyFiles: string[] = [];
     const roles: string[] = [];
     for (const e of entries) {
-      const policies = e.policy === '' ? [] : e.policy === CUSTOM ? e.custom.split(',').map((x) => x.trim()).filter(Boolean) : [e.policy];
-      const head = e.role.trim() ? `${e.name}:${e.role.trim()}` : e.name;
-      // -n already gives every profile its own role: /n only to name a role or a source.
-      const tail = e.ownRole && (role !== 'own' || e.role.trim() || e.source) ? `/n${e.source ? `@${e.source}` : ''}` : '';
+      // On its own credentials (SSO, no role named) a profile takes no session policy: none is sent, which the
+      // start would refuse.
+      const own = onOwnCredentials(e, hostProfiles, role === 'own');
+      const policies = own || e.policy === '' ? [] : e.policy === CUSTOM ? e.custom.split(',').map((x) => x.trim()).filter(Boolean) : [e.policy];
+      const { role: named, source } = e.ownRole ? roleAndSource(e.role) : { role: e.role.trim(), source: '' };
+      const head = named ? `${e.name}:${named}` : e.name;
+      // -n already gives every profile its own access: /n only to name a role or a source.
+      const tail = e.ownRole && (role !== 'own' || named || source) ? `/n${source ? `@${source}` : ''}` : '';
       if (policies.length === 0) permissions.push(`${head}${tail}`);
       for (const p of policies) permissions.push(`${head}=${p}${tail}`);
-      if (e.inlineFile.trim()) policyFiles.push(`${e.name}=${e.inlineFile.trim()}`);
+      if (e.inlineFile.trim() && !own) policyFiles.push(`${e.name}=${e.inlineFile.trim()}`);
     }
     if (globalPolicyFile.trim()) policyFiles.push(globalPolicyFile.trim());
     if (roleName.trim() && role === 'cactus') roles.unshift(roleName.trim());
@@ -408,14 +411,19 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, onNewFolder, template,
       egressAllow, egressDeny, egressUndeny, egressPackages, allowlistOn, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials,
       gitTokens, gitSshKey, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
-      chips, picked, mcpOnlyAvailable]);
+      chips, picked, mcpOnlyAvailable, hostProfiles]);
 
   // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
   const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org,
     new_folder: remote && onNewFolder ? (workspace.trim() || '<folder>') : null },
     Boolean(confirmCreate)), [options, confirmCreate, orgs, remote, onNewFolder, workspace]);
-  // A plan is about one start: any change to it asks for a new one.
-  useEffect(() => { setPlan(null); }, [options]);
+  // A remote session without the Cactus role starts once its warnings are confirmed (confirm_no_role).
+  const fileNoRole = config?.file_data?.no_role;
+  const withoutRole = remote && !noAws && (role === 'own' || entries.some((e) => e.ownRole)
+    || (Array.isArray(fileNoRole) && fileNoRole.length > 0));
+  const [confirmNoRole, setConfirmNoRole] = useState(false);
+  // A plan is about one start: any change to it asks for a new one, and a new confirmation.
+  useEffect(() => { setPlan(null); setConfirmNoRole(false); }, [options]);
 
   const chosenHosts = gitCredentials ?? tokenHosts;
   const toggleToken = (host: string) => {
@@ -465,11 +473,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     setError(null);
     try {
       if (scheduled) {
-        const job = await api.scheduleStart(when, { ...options, create_workspace: createWorkspace, task: task.trim() || null });
+        const job = await api.scheduleStart(when, { ...options, create_workspace: createWorkspace, task: task.trim() || null,
+          confirm_no_role: withoutRole && confirmNoRole });
         onScheduled?.(job.job, job.local);
         return;
       }
-      const result = await api.startSession({ ...options, create_workspace: createWorkspace });
+      const result = await api.startSession({ ...options, create_workspace: createWorkspace, confirm_no_role: withoutRole && confirmNoRole });
       if (result.remote_id) {
         onRemoteStarted?.(result.remote_id);
       } else {
@@ -597,7 +606,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, exfiltration, fieldSettings['egress.analysis']].filter(Boolean).length,
     git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
     scans: [reportAfter, monitorEvery, tokenBudget, awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'],
-      fieldSettings['analysis.notify'], fieldSettings['analysis.engine']].filter(Boolean).length,
+      fieldSettings['analysis.notify'], fieldSettings['analysis.engine'], fieldSettings['logging_account.athena.enabled']].filter(Boolean).length,
     more: [configPath.trim(), otherSettings.length].filter(Boolean).length,
   };
   const changedTotal = Object.values(changed).reduce((a, b) => a + b, 0) + containerChanged;
@@ -863,7 +872,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             )}
           </div>
           {!noAws && (
-            <ProfilePicker hostProfiles={hostProfiles} entries={entries} onChange={setEntries} config={config} showAdvanced={profileDetails} />
+            <ProfilePicker hostProfiles={hostProfiles} entries={entries} onChange={setEntries} config={config} showAdvanced={profileDetails}
+              everyOwn={role === 'own'} />
           )}
         </Field>
 
@@ -891,6 +901,17 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 : 'Not a git repository: cactus keeps a shadow repository for it, and the folder gets no .git:'}
             </div>
             {plan.folder.map((line) => <div key={line}>• {line}</div>)}
+          </div>
+        )}
+        {withoutRole && (
+          <div style={{ ...styles.warning, flexDirection: 'column', alignItems: 'stretch' }}>
+            <div><span aria-hidden>⚠️ </span><b>No Cactus role on an instance that runs alone.</b></div>
+            {(plan?.warnings || []).map((line) => <div key={line} style={s.mono}>{line}</div>)}
+            {!plan && <div>Check what is sent to see each profile's role.</div>}
+            <label style={{ ...s.row, gap: 6, cursor: 'pointer' }}>
+              <input type="checkbox" checked={confirmNoRole} onChange={(e) => setConfirmNoRole(e.target.checked)} />
+              <span>I confirm: start it without the Cactus role</span>
+            </label>
           </div>
         )}
       </div>
@@ -934,19 +955,15 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             </div>
             {role === 'cactus' && !noAws && (
               <div style={{ ...styles.note, marginTop: -6, marginBottom: 12 }}>
-                Recommended. Each profile assumes the Cactus role of its account, with the session policy: the role
-                caps what any session there can do.
+                Recommended: the Cactus role caps what any session can do.
               </div>
             )}
             {role === 'own' && !noAws && (
               <div style={styles.warning}>
                 <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
                 <span>
-                  For accounts without a Cactus role. A profile with a <span style={s.mono}>role_arn</span> assumes
-                  that role with the session policy: no ceiling but the role's own. An SSO profile hands over its own
-                  credentials: no session policy, no permission requests, no revocation. To assume a role of an SSO
-                  profile's account instead, tick <b>Role and inline policy per profile</b> above and fill in its IAM
-                  role and <b>Assumed from</b> (<span style={s.mono}>@SOURCE</span>).
+                  No Cactus role. <span style={s.mono}>role_arn</span> profiles: that role, with the session policy.
+                  SSO profiles: their own credentials, no policy or revocation; or a role named per profile.
                 </span>
               </div>
             )}
@@ -1151,6 +1168,14 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 {(id) => <DefaultSelect id={id} value={fieldSettings['analysis.notify'] || ''} onChange={(v) => setField('analysis.notify', v)}
                   configValue={String(config?.analysis.notify ?? true)} options={ON_OFF} />}
               </Opt>
+              {config?.logging_account?.profile && (
+                <Opt label="CloudTrail" flag="-s logging_account.athena.enabled=">
+                  {(id) => <DefaultSelect id={id} value={fieldSettings['logging_account.athena.enabled'] || ''}
+                    onChange={(v) => setField('logging_account.athena.enabled', v)}
+                    configValue={String(Boolean(config.logging_account.athena.enabled))}
+                    options={[{ value: 'false', label: "The account's" }, { value: 'true', label: 'Organization trail (Athena)' }]} />}
+                </Opt>
+              )}
               <Opt label="Model" flag="-s analysis.engine=" wide>
                 {(id) => <DefaultSelect id={id} value={fieldSettings['analysis.engine'] || ''} onChange={(v) => setField('analysis.engine', v)}
                   configValue={config?.analysis.engine_set ? config.analysis.engine_preference ?? config.analysis.engine : null}
@@ -1209,8 +1234,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {onCancel && <Button onClick={onCancel} disabled={submitting}>Cancel</Button>}
           <Button kind="primary" type="submit" disabled={submitting || !options.workspace || (scheduled && !when)
-            || (remote && ((!task.trim() && !chosenTemplate?.task) || !plan))}
-            title={remote && !plan ? 'Check what is sent first' : undefined} style={{ minHeight: 40, padding: '6px 22px' }}>
+            || (remote && ((!task.trim() && !chosenTemplate?.task) || !plan)) || (withoutRole && !confirmNoRole)}
+            title={remote && !plan ? 'Check what is sent first' : withoutRole && !confirmNoRole ? 'Confirm the start without the Cactus role'
+              : undefined} style={{ minHeight: 40, padding: '6px 22px' }}>
             {submitting ? (scheduled ? 'Scheduling…' : 'Starting…') : startLabel}
           </Button>
         </div>

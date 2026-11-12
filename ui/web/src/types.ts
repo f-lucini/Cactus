@@ -289,6 +289,8 @@ export interface StartSessionOptions {
   roles?: string[];         // ROLE, every profile's (one profile's: PROFILE:ROLE in permissions)
   /** -n, without the cactus role: every profile assumes the role it switches to (role_arn), or hands over its own credentials (SSO: no session policy, discouraged). */
   no_role?: true | null;
+  /** A remote session without the Cactus role: the user confirmed the plan's warnings. */
+  confirm_no_role?: boolean;
   region?: string | null;
   ask_access?: boolean | null;
   escalation_guard?: SessionEscalationLevel | null;
@@ -728,6 +730,8 @@ export interface DirListing {
 export interface AwsProfile {
   name: string;
   region?: string | null;
+  /** It switches to a role (role_arn): without the Cactus role, that role with the session policy; else its own credentials. */
+  role_arn?: boolean;
 }
 
 export interface WSEvent {
@@ -794,6 +798,8 @@ export interface RemotePlan {
   folder: string[];
   git: boolean;
   profiles: string[];
+  /** Without the Cactus role: what the start needs confirmed (confirm_no_role). */
+  warnings?: string[];
 }
 
 /** A long action on a remote session, and what it said so far. */

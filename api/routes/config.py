@@ -14,6 +14,7 @@ import yaml
 from fastapi import APIRouter, HTTPException, Query, status
 
 import boto3
+import botocore.session
 from botocore.exceptions import BotoCoreError
 
 from cactus.egress import AWS_DENY, AWS_HOSTS, CLAUDE_HOSTS, EDITOR_HOSTS, PACKAGE_HOSTS
@@ -607,6 +608,9 @@ def list_profiles() -> list[dict[str, Any]]:
         try:
             session = boto3.Session(profile_name=name)
             info["region"] = session.region_name
+            # Whether it switches to a role (role_arn): without the cactus role it then assumes that role with
+            # the session policy; else (SSO, credential_process) it hands over its own credentials, with none.
+            info["role_arn"] = bool(botocore.session.Session(profile=name).get_scoped_config().get("role_arn"))
         except BotoCoreError:
             pass
 

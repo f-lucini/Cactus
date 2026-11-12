@@ -852,7 +852,7 @@ function noRoleEntry(r: NoRoleRow): unknown {
   return r.role || r.source ? { profile: r.profile, ...(r.role ? { role: r.role } : {}), ...(r.source ? { source: r.source } : {}) } : r.profile;
 }
 
-const NO_ROLE_EVERY = [{ value: 'cactus', label: 'Cactus role' }, { value: 'own', label: 'Own access, no Cactus role' }];
+const NO_ROLE_EVERY = [{ value: 'cactus', label: 'Cactus role' }, { value: 'own', label: 'Own access' }];
 
 /**
  * `no_role`: every profile (the Cactus role, or each one's own access), or
@@ -901,8 +901,8 @@ function NoRoleEditor({ id, value, onChange }: { id: string; value: unknown; onC
         </div>
       </>}
       {anyOwn && <div style={{ ...s.hint, color: colors.warning }}>
-        A profile with a role_arn, or a role named here, assumes that role with the session policy. One with neither
-        (SSO) hands over its own credentials: no session policy, no requests, no revocation.
+        No Cactus role: a role_arn or named role, with the session policy; else (SSO) the profile's own credentials,
+        no policy or revocation.
       </div>}
     </div>
   );
