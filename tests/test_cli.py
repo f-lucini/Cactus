@@ -100,7 +100,9 @@ class TestArgv:
             < out.index("setup [<file>|remote|channel]") < out.index("settings [KEY[=VALUE]]")
         commands = out.split("commands:")[1]
         assert "report" not in commands and "continue <" not in commands and "update" not in commands
-        assert "devcontainer" not in out and "in a container" in out
+        assert "devcontainer" not in out and "in a container with temporary, restricted AWS credentials." in out
+        assert "rotated" not in out
+        assert out.index("stop <workspace>") < out.index("status ") < out.index("shell <workspace>")
 
     def test_start_help_lists_the_short_options_first(self, capsys):
         with pytest.raises(SystemExit):
@@ -809,6 +811,36 @@ class TestCommands:
         save_metadata(SessionMetadata("cactus-abc", "2024-01-01T00:00:00+00:00", profiles=["default"]), session_dir)
         assert main(["scan"]) == 0
         assert "cactus scan <session-id>" in capsys.readouterr().out
+
+    def test_status_lists_the_running_sessions_and_the_version(self, monkeypatch, tmp_path, capsys):
+        """Local sessions whose process is alive, remote ones not brought back; a dead pid is not listed."""
+        import json
+        import os
+
+        from cactus import __version__, remote
+        from cactus.config import Layout
+        from cactus.session import SessionMetadata, save_metadata
+
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "home")  # never the real ~/.cactus
+        layout = Layout()
+        assert main(["status"]) == 0
+        out = capsys.readouterr().out
+        assert f"Cactus {__version__}" in out and "No session is running." in out
+
+        for name, pid in (("live", os.getpid()), ("dead", 2 ** 22 + 7)):
+            active = layout.active_file(name)
+            active.parent.mkdir(parents=True, exist_ok=True)
+            active.write_text(json.dumps({"session_id": f"cactus-{name}", "pid": pid, "workspace": f"/w/{name}"}))
+        save_metadata(SessionMetadata("cactus-live", "2030-01-01T09:30:00+00:00", profiles=["dev"],
+                                      agents=["claude-code"], ide="vscode", direct=["dev"]),
+                      layout.session_dir("cactus-live"))
+        remote.RemoteState(id="r20300101-000000-abcdef", workspace="/w/far", ws_hash="h", profile="sandbox",
+                           region="eu-west-1", status="launched", instance_id="i-0123456789abcdef0").save(layout)
+        assert main(["status"]) == 0
+        out = capsys.readouterr().out
+        assert "cactus-live  started 2030-01-01 09:30  /w/live" in out and "claude-code; vscode; dev=direct" in out
+        assert "cactus-dead" not in out
+        assert "r20300101-000000-abcdef" in out and "sandbox, eu-west-1; instance i-0123456789abcdef0" in out
 
     def test_scan_dispatches(self, monkeypatch, tmp_path):
         seen = []

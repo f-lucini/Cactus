@@ -13,6 +13,7 @@ Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the 
 | `cactus <workspace>` or `cactus start <workspace>` | [Starts a session](#starting-a-session) and keeps it running (credentials, requests) until you stop it |
 | `cactus start --continue <workspace\|id>` | [Carries a session on](#continuing-a-session): a local one after its usage limit, a remote one on its instance |
 | `cactus stop <workspace>` | [Stops it](#stopping-a-session) from any terminal, or cleans up after a process that died |
+| `cactus status` | The Cactus version and the sessions running now: local ones (agent, editor, AWS access) and remote ones whose work has not come back. From this computer's records, without an AWS call |
 | `cactus shell <workspace> [command]` | A shell in the running session's container, or a command there such as the agent's CLI ([without an editor](#without-an-editor)) |
 | `cactus schedule [list\|run\|cancel <target>]` | [What is scheduled](#the-schedule), and the process that runs it |
 | `cactus scan [<session id>]` | [The activity report](#scanning-a-session); without an id, the recent sessions |

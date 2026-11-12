@@ -52,7 +52,7 @@ from .launcher import ATTACH_MODES, ATTACH_SSH, EDITORS
 from .session import Session, SessionError, list_sessions, option_settings, start_options, stop_workspace
 
 # In the order of the help: the everyday commands first, the one-off setup last.
-COMMANDS = ("start", "stop", "shell", "schedule", "scan", "setup", "settings")
+COMMANDS = ("start", "stop", "status", "shell", "schedule", "scan", "setup", "settings")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
@@ -68,6 +68,7 @@ TOP_USAGE = "cactus <command> [options]\n       cactus [start options] <workspac
 COMMAND_HELP = {
     "start": ("<workspace>", "start a session; --continue carries one on (usage limit, remote)"),
     "stop": ("<workspace>", "stop a workspace's session; a remote one's work comes back"),
+    "status": ("", "the sessions running now, local and remote, and the Cactus version"),
     "shell": ("<workspace> [command]", "a shell, or the agent's CLI, in a running session's container"),
     "schedule": ("[list|run|cancel]", "what is scheduled; run: keep running the schedule and phone commands"),
     "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
@@ -112,8 +113,8 @@ BANNER = r"""
      | |   |   |  | |       Coding Agents Cloud
      | |   |   |  | |       Temporary User Sessions
      | |___|   |__| |
-      \____|   |___/        temporary, restricted, rotated
-           |   |            AWS credentials for coding agents
+      \____|   |___/        AWS credentials for coding agents
+           |   |
       ~~~~~|___|~~~~~
 """
 
@@ -227,8 +228,8 @@ def top_help() -> str:
     width = max(len(f"{name} {arg}") for name, (arg, _) in COMMAND_HELP.items()) + 2
     rows = "\n".join(f"  {f'{name} {arg}':<{width}}{text}" for name, (arg, text) in COMMAND_HELP.items())
     return (f"usage: {TOP_USAGE}\n\n"
-            "Run a coding agent (Claude Code, Codex) in a container with temporary, restricted\n"
-            f"AWS credentials.\n\ncommands:\n{rows}\n\n"
+            "Run a coding agent (Claude Code, Codex) in a container with temporary, restricted AWS credentials.\n\n"
+            f"commands:\n{rows}\n\n"
             "cactus <workspace> is short for cactus start <workspace>.\n"
             "cactus <command> -h: a command's manual. Docs: docs/cli.md")
 
@@ -243,7 +244,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if reason := unsupported_platform():
         print(f"Error: {reason}", file=sys.stderr)
         return 1
-    if args.command not in ("stop", "settings"):
+    if args.command not in ("stop", "status", "settings"):  # status lists the remote sessions itself
         print_remote_notices()
     try:
         return args.func(args)
@@ -493,6 +494,14 @@ def build_parser() -> argparse.ArgumentParser:
     stop.add_argument("-y", "--yes", action="store_true", help="a remote session: do not ask")
     _help_option(stop)
     stop.set_defaults(func=cmd_stop)
+
+    status = _command(sub, "status", usage="cactus status",
+                      description="The Cactus version, and the sessions running now: local ones (their agent,\n"
+                                  "editor and AWS access) and remote ones whose work has not come back. From\n"
+                                  "this computer's records: no AWS call, no sign-in needed.",
+                      epilog="SEE ALSO\n  cactus scan: the recent sessions, finished ones too. docs/cli.md")
+    _help_option(status)
+    status.set_defaults(func=cmd_status)
 
     shell = _command(sub, "shell", usage="cactus shell [options] <workspace> [command ...]",
                      description="Open a shell in the container of the session running on <workspace>, as\n"
@@ -1894,6 +1903,55 @@ def cmd_stop(args: argparse.Namespace) -> int:
     except (ClientError, BotoCoreError) as e:
         print(f"AWS error: {e}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _when(stamp: str) -> str:
+    """An ISO time as `YYYY-MM-DD HH:MM`, or `?`."""
+    return stamp[:16].replace("T", " ") if stamp else "?"
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    """
+    `cactus status`: the version, and the sessions running now. Local ones are
+    those whose process is alive (active.json); remote ones those whose work has
+    not come back. From this computer's records only: no AWS or network call, so
+    it answers at once and without a sign-in (a remote instance's own state is in
+    the Web UI's Sessions).
+    """
+    from . import __version__
+    from .remote import OPEN_STATUSES, list_states
+    from .session import live_sessions, permission_summary
+    from .updates import status as update_status
+
+    layout = Layout()
+    update = update_status(None, layout)
+    newer = f" ({update['latest']} is available: ./install.sh --update)" if update["newer"] else ""
+    print(f"Cactus {__version__}{newer}")
+
+    local = live_sessions(layout)
+    remote = [s for s in list_states(layout) if s.status in OPEN_STATUSES and s.instance_id]
+    if not local and not remote:
+        print("No session is running.")
+        return 0
+    if local:
+        print("\nLocal sessions (cactus stop <workspace>):")
+        for active, meta in sorted(local, key=lambda item: item[1].start_time if item[1] else ""):
+            workspace = str(active.get("workspace") or (meta.workspace_path if meta else "") or "?")
+            print(f"  {active.get('session_id', '?')}  started {_when(meta.start_time if meta else '')}  {workspace}")
+            if meta:
+                what = [", ".join(meta.agents) or "no agent", meta.ide or "no editor"]
+                if active.get("api"):
+                    what.append("Web UI")
+                aws = permission_summary(meta)
+                what.append(", ".join(aws) if aws else "no AWS")
+                print(f"      {'; '.join(what)}")
+    if remote:
+        print("\nRemote sessions, work not yet brought back (cactus stop <id>):")
+        for state in remote:
+            print(f"  {state.id}  started {_when(state.launched_at)}  {state.workspace}"
+                  f"{'  (new folder)' if state.new_folder else ''}")
+            print(f"      {state.profile}, {state.region}; instance {state.instance_id}")
     return 0
 
 

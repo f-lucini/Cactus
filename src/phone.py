@@ -197,7 +197,7 @@ class PhoneCommands:
             session_id = str(active.get("session_id", ""))
             ref = f"L{number}"
             self.local_refs[ref] = session_id
-            folder = Path(str(active.get("workspace_path") or (meta.workspace_path if meta else "") or "?")).name
+            folder = Path(str(active.get("workspace") or (meta.workspace_path if meta else "") or "?")).name
             resume = resume_state(self.layout.session_dir(session_id)) or {}
             line = f"{ref} · {folder} (local)"
             limit = resume.get("limit") or {}

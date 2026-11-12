@@ -270,7 +270,7 @@ def test_local_resume_by_button(phone, layout, monkeypatch):
     (session_dir / "resume.json").write_text(json.dumps({"status": "waiting", "limit": {
         "agent": "claude-code", "resets_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}}))
     monkeypatch.setattr("cactus.session.live_sessions", lambda layout_: [(
-        {"session_id": session_id, "workspace_path": "/home/u/demo"}, None)])
+        {"session_id": session_id, "workspace": "/home/u/demo"}, None)])
     commands.on_event(text("/sessions"))
     listing, buttons = chat.sent[-1]
     assert "L1 · demo" in listing and "usage limit" in listing
@@ -326,7 +326,7 @@ def test_resume_a_local_session_from_the_chat(phone, layout, monkeypatch):
     session_id = "cactus-0123456789abcdef"
     layout.session_dir(session_id).mkdir(parents=True)
     monkeypatch.setattr("cactus.session.live_sessions", lambda layout_: [(
-        {"session_id": session_id, "workspace_path": "/home/u/demo"}, None)])
+        {"session_id": session_id, "workspace": "/home/u/demo"}, None)])
     commands.on_event(text("/sessions"))
     commands.on_event(text("/resume L1 +1h"))
     request = json.loads((layout.session_dir(session_id) / "resume-request.json").read_text())
