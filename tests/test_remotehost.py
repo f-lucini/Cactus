@@ -507,6 +507,23 @@ def test_the_instance_side_never_touches_the_home_directory(host, monkeypatch, t
     assert (home / ".aws" / "config").read_text() == "[profile mine]\n" and not h.secrets.exists()
 
 
+def test_a_profile_without_the_cactus_role_assumes_its_role_from_its_source(host):
+    """own_roles: the profile as role_arn and source_profile over the source's copy; a malformed one is refused."""
+    role = {"role_arn": "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole", "source": "dev",
+            "external_id": "x-1"}
+    h = host(bundle_extra={"profiles": ["acme-dev", "dev"], "own_roles": {"acme-dev": role}})
+    h.write_aws_config()
+    text = (h.secrets / "aws-config").read_text()
+    section = text.split("[profile acme-dev]\n")[1].split("[profile")[0]
+    assert section.splitlines()[:3] == ["role_arn = arn:aws:iam::222222222222:role/OrganizationAccountAccessRole",
+                                        "source_profile = dev", "external_id = x-1"]
+    assert "credential_process" not in section and "credential_process" in text.split("[profile dev]\n")[1]
+    for bad in ({**role, "role_arn": "arn:aws:iam::2:role/R\ncredential_process = /bin/sh"},
+                {**role, "source": "acme-dev"}, {**role, "external_id": "a\nb"}):
+        with pytest.raises(ValueError, match="malformed"):
+            host(bundle_extra={"profiles": ["acme-dev", "dev"], "own_roles": {"acme-dev": bad}}).write_aws_config()
+
+
 class TestCommands:
     def test_the_agents_slashes_stay_inert(self, host):
         h = host()

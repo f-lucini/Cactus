@@ -684,6 +684,14 @@ class TestCommands:
         assert main(["start", str(tmp_path), "-p", "dev:Role", "-p", "dev:Other"]) == 1
         assert "two roles" in capsys.readouterr().err
 
+    def test_a_remote_start_without_the_cactus_role_takes_the_word_yes(self, monkeypatch):
+        answers = iter(["y", "yes", "y"])
+        monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+        assert cli.confirm_plan(["sso: its own credentials"], "Start?", False) is False  # a reflex y is not enough
+        assert cli.confirm_plan(["sso: its own credentials"], "Start?", False) is True
+        assert cli.confirm_plan([], "Start?", False) is True
+        assert cli.confirm_plan(["x"], "Start?", True) is True  # -y
+
     def test_start_refuses_the_direct_spellings(self, monkeypatch, tmp_path, capsys):
         """-n direct and -p PROFILE/d are gone: -n works out each profile's own access by itself."""
         monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("Session must not be created"))

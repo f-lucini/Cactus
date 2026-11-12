@@ -166,10 +166,56 @@ class TestRemoteConfig:
         assert result.egress.exfiltration_guard == "account" and config.egress.exfiltration_guard is None
         assert decode(Config, encode(result)).exfiltration_guard == "account"
 
-    def test_no_role_refused(self, tmp_path):
-        config = Config._from_dict({"no_role": ["*"]})
-        with pytest.raises(RemoteError, match="no_role"):
+    def test_no_role_the_role_way_is_refused(self, tmp_path):
+        config = Config._from_dict({"no_role": ["*"], "remote": {"profile": "sandbox", "credentials": "role"}})
+        with pytest.raises(RemoteError, match="remote.credentials: user"):
             remote_config(config, ["dev"], Bundle(public=tmp_path, secret=tmp_path), "r1")
+
+    def test_no_role_goes_by_name(self, tmp_path):
+        """The instance's no_role: the profiles own_access found, their role and source in its AWS config."""
+        from cactus.remote import OwnAccess
+        from cactus.session import ProfileRole
+
+        config = Config._from_dict({"no_role": [{"profile": "acme-*", "role": "Org", "source": "mgmt"}, "sso"]})
+        own = OwnAccess(roles={"acme-dev": ProfileRole("arn:aws:iam::222222222222:role/Org", "mgmt")}, direct=["sso"])
+        result = remote_config(config, ["acme-dev", "sso"], Bundle(public=tmp_path, secret=tmp_path), "r1", own)
+        assert result.no_role == [OwnRole("acme-dev"), OwnRole("sso")]
+
+
+class TestOwnAccess:
+    """-n and /n on a remote session, worked out on this computer before anything is sent."""
+
+    @pytest.fixture(autouse=True)
+    def aws_config(self, monkeypatch, tmp_path):
+        path = tmp_path / "aws-config"
+        path.write_text("[profile sso]\nsso_session = org\nsso_account_id = 111111111111\nsso_role_name = Admin\n"
+                        "[profile switch]\nrole_arn = arn:aws:iam::222222222222:role/R\nsource_profile = sso\n"
+                        "[profile mgmt]\nsso_session = org\nsso_account_id = 333333333333\nsso_role_name = Admin\n")
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(path))
+
+    def test_roles_sources_and_own_credentials(self):
+        from cactus.remote import own_access
+
+        config = Config._from_dict({"no_role": [{"profile": "*", "role": "Org", "source": "mgmt"}]})
+        config.no_role = [OwnRole("switch"), OwnRole("sso"), *config.no_role]
+        found = own_access(config, ["switch", "sso", "mgmt"])
+        assert found.roles["switch"].role_arn == "arn:aws:iam::222222222222:role/R" and found.roles["switch"].source == "sso"
+        assert found.direct == ["sso"] and found.left_out == ["mgmt"]  # mgmt assumes Org from itself
+        assert found.sources == ["sso"]
+        assert any("sso: its own credentials" in w for w in found.warnings())
+        assert own_access(Config._from_dict({}), ["sso"]).warnings() == []
+
+    @pytest.mark.parametrize("data, options, message", [
+        ({"no_role": True, "remote": {"credentials": "role"}}, {}, "remote.credentials: user"),
+        ({"no_role": True}, {"permissions": ["sso=readonly"]}, "-p sso=readonly cannot apply"),
+        ({"no_role": [{"profile": "sso", "source": "mgmt"}]}, {}, "name the role 'mgmt' assumes"),
+    ])
+    def test_what_cannot_apply_is_refused(self, data, options, message):
+        from cactus.remote import own_access
+
+        with pytest.raises(RemoteError, match=message):
+            own_access(Config._from_dict({**data, "remote": {"profile": "x", **data.get("remote", {})}}), ["sso"],
+                       options)
 
 
 class TestInstance:

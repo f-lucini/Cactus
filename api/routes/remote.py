@@ -160,11 +160,11 @@ def remote_plan(request: StartSessionRequest) -> dict[str, Any]:
     try:
         workspace, config, _options, _path = session_config(request)
         chosen = apply_template(config, request.template)
-        found = plan(config, _layout(), workspace, chosen, bool(request.new_folder))
+        found = plan(config, _layout(), workspace, chosen, bool(request.new_folder), _options)
     except (ValueError, RemoteError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     return {"lines": found.lines, "folder": found.folder, "git": found.git, "profiles": found.profiles,
-            "workspace": str(workspace)}
+            "workspace": str(workspace), "warnings": found.warnings}
 
 
 class ContinueRequest(BaseModel):
@@ -204,7 +204,7 @@ def schedule_start(request: ScheduleStartRequest) -> dict[str, Any]:
     from cactus.limits import hhmm, parse_when
     from cactus.schedule import add_start_job
 
-    from .sessions import session_config
+    from .sessions import refuse_unconfirmed_no_role, session_config
 
     start = request.start
     try:
@@ -213,6 +213,7 @@ def schedule_start(request: ScheduleStartRequest) -> dict[str, Any]:
         workspace, config, _options, _path = session_config(start)
         task = (start.task or "").strip()
         if start.remote:
+            refuse_unconfirmed_no_role(config, start)  # confirmed now: nobody is asked when it starts
             chosen = config.remote.template_named(start.template)
             if not task and not (chosen and chosen.task):
                 raise ValueError("a remote session needs the agent's first instruction (task)")

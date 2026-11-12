@@ -272,7 +272,7 @@ What the session lacks, and the start says so in the terminal and the Web UI:
 - **No [permission requests](permission-requests.md)**: there is nothing to add a grant to. When every profile is on its own credentials, `cactus-perm` is not in the container.
 - **No revocation**: revoking deletes the credential files, but a copy stays valid until it expires (up to the permission set's session duration, often hours), even after the stop, which prints that time.
 - **The user in reports comes from the host's record**: no AssumeRole of Cactus's issues the keys, so no source identity. CloudTrail events are still found by access key.
-- **Local sessions only**: [remote sessions](remote.md) refuse `-n` and `/n`.
+- **Remote sessions** take it only once you confirm it, with your own credentials (`remote.credentials: user`): [Without the cactus role](remote.md#without-the-cactus-role).
 
 The credentials are resolved on the host, written as the other profiles' are and renewed by the same rotation; your `~/.aws` and SSO cache stay on the host. A session that uses them is marked *direct* in the Web UI and the reports.
 

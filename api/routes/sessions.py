@@ -86,6 +86,7 @@ def _start(request: StartSessionRequest) -> dict:
         workspace, config, options, config_path = session_config(request)
         if request.remote:
             from .remote import launch_job
+            refuse_unconfirmed_no_role(config, request)
             return launch_job(config, workspace, options, request.task or "", request.continue_session,
                               template=request.template, new_folder=bool(request.new_folder))
         if request.task or request.continue_session or request.template or request.new_folder:
@@ -102,6 +103,20 @@ def _start(request: StartSessionRequest) -> dict:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+
+
+def refuse_unconfirmed_no_role(config: Config, request: StartSessionRequest) -> None:
+    """
+    A remote session without the cactus role starts only once the user
+    confirmed the plan's warnings (`confirm_no_role`), as the terminal asks:
+    the instance runs alone, with no ceiling but each role's own.
+
+    Raises:
+        ValueError: not confirmed.
+    """
+    if config.no_role and config.profiles and not request.confirm_no_role:
+        raise ValueError("a remote session without the cactus role needs your confirmation: check what is sent, "
+                         "read its warnings, then confirm them (confirm_no_role)")
 
 
 def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str, Any], Optional[Path]]:

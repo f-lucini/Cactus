@@ -712,7 +712,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         if not task.strip() and not (template and template.task):
             raise ValueError("--remote needs the agent's first instruction: --task TEXT or --task @FILE")
     if scheduled:
-        return schedule_start(args, workspace, options, task)
+        return schedule_start(args, workspace, options, task, without_role=bool(config.no_role and config.profiles))
     if args.remote:
         return start_remote(args, config, workspace, options, task)
     session = Session(
@@ -744,8 +744,9 @@ def start_remote(args: argparse.Namespace, config: Config, workspace: Path, opti
     try:
         carry = continue_locally_started(config, layout, workspace) if args.continue_session else None
         launch(config, layout, workspace, task.strip(), options, carry_on=carry,
-               confirm_send=lambda plan: args.yes or input("Start the instance and send these files? [y/N] ")
-               .strip().lower() in ("y", "yes"), template=args.template, new_folder=args.new_folder)
+               confirm_send=lambda plan: confirm_plan(plan.warnings, "Start the instance and send these files?",
+                                                      args.yes),
+               template=args.template, new_folder=args.new_folder)
     except RemoteError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
@@ -755,16 +756,37 @@ def start_remote(args: argparse.Namespace, config: Config, workspace: Path, opti
     return 0
 
 
-def schedule_start(args: argparse.Namespace, workspace: Path, options: dict[str, Any], task: str) -> int:
+def confirm_plan(warnings: list[str], question: str, assume_yes: bool) -> bool:
+    """
+    A remote start's yes (`-y`: given). With warnings (no cactus role on the
+    instance, printed with the plan), the word itself: a reflex `y` is not enough.
+    """
+    if assume_yes:
+        return True
+    if warnings:
+        return input(f"{question} Without the cactus role: type yes to confirm: ").strip().lower() == "yes"
+    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+
+
+def schedule_start(args: argparse.Namespace, workspace: Path, options: dict[str, Any], task: str,
+                   without_role: bool = False) -> int:
     """
     `start --at TIME` without --continue: a new session started then, as the
     Web UI's Schedule > New schedules one (schedule.py). Its options are the
     start's record, which is what the Web UI's form sends: they are checked
-    again, on the settings of then, when it starts.
+    again, on the settings of then, when it starts. A remote one without the
+    cactus role (`without_role`) is confirmed now: nobody is asked when it starts.
     """
     from .limits import hhmm, parse_when
     from .schedule import add_start_job
 
+    if args.remote and without_role:
+        print("WITHOUT THE CACTUS ROLE, on an instance that runs alone (discouraged): each profile's own role, with "
+              "no ceiling but that role's, its source's credentials on the instance; an SSO profile's own credentials, "
+              "with no session policy, requests or revocation.")
+        if not confirm_plan(["no cactus role"], "Schedule it?", args.yes):
+            print("Not scheduled.")
+            return 1
     where = "remote" if args.remote else "local"
     job_options = {**options, "remote": args.remote or None}
     job = add_start_job(Layout(), parse_when(args.at), where, job_options,
@@ -940,8 +962,8 @@ def continue_remote(args: argparse.Namespace, layout: Layout, target: str, task:
         cancel_job(layout, target)
     try:
         continue_session(config, layout, target, task,
-                         confirm_send=lambda _plan: args.yes or input("Start the instance and continue it? [y/N] ")
-                         .strip().lower() in ("y", "yes"))
+                         confirm_send=lambda plan: confirm_plan(plan.warnings, "Start the instance and continue it?",
+                                                                args.yes))
     except RemoteError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

@@ -1287,22 +1287,27 @@ class Bundle:
     source_expiry: Optional[datetime] = None
 
 
-def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id: str) -> Config:
+def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id: str,
+                  own: Optional["OwnAccess"] = None) -> Config:
     """
     The session's config as the instance uses it: the profiles already
     expanded, the computer's file paths replaced by the copies sent, and what
     belongs to the computer (the editor, the automatic scan, the Athena
-    reporting, the clone mode, the analysis on Bedrock) left out.
+    reporting, the clone mode, the analysis on Bedrock) left out. `no_role`
+    becomes the profiles own_access found, by name: their role and source are
+    in the instance's AWS config already.
     """
     from copy import deepcopy
 
+    from .config import OwnRole
     from .gitaccess import host_identity
 
-    if config.no_role:
-        raise RemoteError("a remote session assumes the cactus role in each account: no_role, -n and /n are not "
-                          "supported remotely")
+    own = own or OwnAccess()
+    if config.no_role and config.remote.credentials == "role":
+        raise RemoteError("without the cactus role (-n, /n), a remote session needs remote.credentials: user")
     remote = deepcopy(config)
     remote.profiles = list(profiles)
+    remote.no_role = [OwnRole(p) for p in [*own.roles, *own.direct]]
     remote.egress.exfiltration_guard = config.exfiltration_guard  # resolved here, as this computer showed it
     remote.agent_cli = True  # the agent runs from its CLI
     remote.ide = "vscode"
@@ -1360,12 +1365,14 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
                    identities: Optional[dict[str, tuple[str, str]]] = None,
                    handoff: Optional["Handoff"] = None, channel_lease: Any = None, aws: Any = None,
                    say: Callable[[str], None] = print, instance_role: Optional[str] = None,
-                   template: Any = None, new_folder: bool = False) -> Bundle:
+                   template: Any = None, new_folder: bool = False, own: Optional["OwnAccess"] = None) -> Bundle:
     """
     Everything the instance gets, in two staging directories. `channel_lease`:
     the session's own bot (sessionbots.Lease), whose files are all of the
     channel the instance gets, with the authenticator's seed. `aws`: the
-    session of remote.profile, where the companion's page is hosted.
+    session of remote.profile, where the companion's page is hosted. `own`:
+    the profiles on a role of their own account, which go as their source
+    profile's credentials, and the instance assumes the role (own_access).
     """
     from .agents import AUTH_LOGIN
     from .channel import TOTP_SEED_FILE, ChannelStore
@@ -1379,8 +1386,10 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     secrets_dir = f"{SECRETS_ROOT}/{remote_id}"
 
     role_way = remote.credentials == "role"
+    own = own or OwnAccess()
     # The role way sends none of the session profiles' credentials: the instance's role is trusted instead.
-    exported = [] if role_way else list(profiles)
+    # A profile on a role of its own account goes as its source's credentials: the instance assumes the role.
+    exported = [] if role_way else list(dict.fromkeys([*(p for p in profiles if p not in own.roles), *own.sources]))
     if config.auth.bedrock and config.auth.agent_profile:
         exported.append(config.auth.agent_profile)
     aws_dir = bundle.secret / "aws"
@@ -1450,7 +1459,11 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     ends_by = started + timedelta(hours=remote.max_hours)
     signin = None
     if profiles and mobile_signin_on(config, layout):
-        signin, key = mobile_signin_request(config, layout, profiles, full_config, identities, ends_by,
+        # What signs in is what was exported: a role's source, not the profile on the role.
+        signs_in = [p for p in exported if p in profiles or p in own.sources]
+        missing = [p for p in signs_in if p not in identities]
+        known = {**identities, **(profile_identities(missing) if missing else {})}
+        signin, key = mobile_signin_request(config, layout, signs_in, full_config, known, ends_by,
                                             channel_lease.bot.username, session=aws, say=say)
         _write_bytes(bundle.secret / "signin-key", b64u(key).encode())
     guarded = sorted(p for p, (account, _arn) in identities.items() if account == instance_account)
@@ -1458,7 +1471,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         bundle.notes.append(f"{', '.join(guarded)}: in the account that runs the instance; the session policy "
                             f"denies every way into the instance (by its tag {REMOTE_TAG}), the companion's page "
                             f"and passing the instances' role")
-    session_config = remote_config(config, profiles, bundle, remote_id)
+    session_config = remote_config(config, profiles, bundle, remote_id, own)
     bundle.data = {
         "version": 1,
         "id": remote_id,
@@ -1472,6 +1485,10 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "options": {**options, "remote": True, "remote_id": remote_id},
         "profiles": list(dict.fromkeys([*profiles, *exported])),
         "credentials": remote.credentials,
+        # Without the cactus role: the role each such profile assumes, and the exported profile it is assumed
+        # from (remotehost writes them as role_arn and source_profile).
+        "own_roles": {p: {"role_arn": r.role_arn, "source": r.source, "external_id": r.external_id}
+                      for p, r in own.roles.items()},
         # The role way: the account of each session profile and the user it is for (the source identity),
         # which the instance's role cannot tell.
         "role_accounts": {p: a for p, (a, _arn) in identities.items()} if role_way else {},
@@ -1835,6 +1852,83 @@ def remote_agent(config: Config) -> str:
 
 
 @dataclass
+class OwnAccess:
+    """
+    What the profiles of a remote session get without the cactus role (`-n`,
+    `/n`), worked out on this computer: the role each one assumes (with the
+    host profile it is assumed from), or its own credentials.
+    """
+
+    roles: dict[str, Any] = field(default_factory=dict)  # profile -> session.ProfileRole
+    direct: list[str] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)  # sources of the others' role, assumed from themselves
+
+    @property
+    def sources(self) -> list[str]:
+        return list(dict.fromkeys(role.source for role in self.roles.values()))
+
+    def warnings(self) -> list[str]:
+        """What the user confirms: no ceiling, on an instance that runs alone."""
+        lines = [f"{p}: no cactus role, {role.role_arn.rsplit('/', 1)[-1]} assumed from {role.source} (its "
+                 f"credentials go to the instance); no ceiling but that role's" for p, role in self.roles.items()]
+        lines += [f"{p}: its own credentials, with no session policy, requests or revocation" for p in self.direct]
+        return lines
+
+
+def own_access(config: Config, profiles: list[str], options: Optional[dict[str, Any]] = None) -> OwnAccess:
+    """
+    `-n` and `/n` on a remote session, as Session._own_credentials and
+    profile_role decide them on a local one, but here, before anything is
+    sent: the instance gets the source profile's credentials and assumes the
+    role itself, with the session policy; a profile with no role to assume
+    goes as its own credentials. The user way only: the role way's instance
+    has no credential of the user's to assume another role from.
+
+    Raises:
+        RemoteError: the role way; what a local start refuses (a policy for a
+            profile on its own credentials, a source with no role named, a
+            role_arn profile with MFA or no source_profile).
+    """
+    import botocore.session
+
+    from .config import chosen_policies
+    from .session import SessionError, profile_role
+
+    found = OwnAccess()
+    own = [p for p in profiles if config.own_role(p) is not None]
+    if not own:
+        return found
+    if config.remote.credentials == "role":
+        raise RemoteError("without the cactus role (-n, /n), a remote session needs remote.credentials: user: the "
+                          "instances' role is trusted by the cactus roles only")
+    options = options or {}
+    for profile in own:
+        rule = config.own_role(profile)
+        scoped = botocore.session.Session(profile=profile).get_scoped_config()
+        if not rule.role and not scoped.get("role_arn"):
+            if rule.source:
+                raise RemoteError(f"profile {profile!r} has no role_arn: name the role {rule.source!r} assumes in its "
+                                  f"account (-p {profile}:ROLE/n@{rule.source})")
+            named = chosen_policies(profile, list(options.get("permissions") or []),
+                                    list(options.get("policy_files") or []))
+            if named:
+                raise RemoteError(f"profile {profile!r} has no role to assume, so it goes as its own credentials, "
+                                  f"with no session policy: {', '.join(named)} cannot apply")
+            found.direct.append(profile)
+            continue
+        try:
+            role = profile_role(profile, rule)
+        except SessionError as e:
+            raise RemoteError(str(e)) from e
+        if role.source == profile:
+            # A profile cannot be its own source_profile on the instance: it only assumes the role for the others.
+            found.left_out.append(profile)
+            continue
+        found.roles[profile] = role
+    return found
+
+
+@dataclass
 class Plan:
     """What a remote start will do, worked out before anything leaves: shown to the user, who confirms it."""
 
@@ -1847,6 +1941,9 @@ class Plan:
     git: bool
     snapshot: Any = None
     agent: str = ""
+    own: OwnAccess = field(default_factory=OwnAccess)
+    # What the start needs confirmed beyond the plan: no cactus role on an instance that runs alone.
+    warnings: list[str] = field(default_factory=list)
 
 
 def instance_address(remote: Any) -> str:
@@ -2043,10 +2140,15 @@ def template_lines(template: Any) -> list[str]:
     return lines
 
 
-def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, new_folder: bool = False) -> Plan:
-    """The checks a remote start makes, and what it would send (the folder's files, minus what is left out)."""
+def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, new_folder: bool = False,
+         options: Optional[dict[str, Any]] = None) -> Plan:
+    """
+    The checks a remote start makes, and what it would send (the folder's
+    files, minus what is left out). `options`: the start's, for the policies
+    it names (own_access).
+    """
     from .devcontainer import workspace_hash
-    from .policies import PolicyError, expand_profiles, select_spec
+    from .policies import PolicyError, expand_profiles
     from .shadow import WARN_TOTAL_BYTES, ShadowRepo, is_git_repository
 
     remote = config.remote
@@ -2071,16 +2173,16 @@ def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, 
     lines = plan_lines(config, layout, native.title if native else config.agents[0], permissions, mobile, bool(native),
                        template=template)
     lines += template_lines(template)
-    for profile in profiles:
-        spec = select_spec(profile, config.policies)
-        inline = f", inline {spec.inline_file}" if spec.inline_file else ""
-        lines.append(f"Profile {profile}: {', '.join(spec.managed) or 'no managed policy'}{inline}")
+    own = own_access(config, profiles, options)
+    profiles = [p for p in profiles if p not in own.left_out]
+    lines += profile_lines(config, profiles, own)
+    extra = dict(own=own, warnings=own.warnings())
     if new_folder:
         repos = template.repos if template else []
         folder = [f"A new folder: nothing of this computer's is sent. The work comes back to {workspace} when you "
                   f"bring it back" + (", over fresh clones of the template's repositories" if repos else "") + "."]
         return Plan(remote_id=new_remote_id(), workspace=workspace, ws_hash=ws_hash, profiles=profiles, lines=lines,
-                    folder=folder, git=False, snapshot=None, agent=agent)
+                    folder=folder, git=False, snapshot=None, agent=agent, **extra)
     shadow = ShadowRepo(layout.shadow_repo(ws_hash), workspace)
     shadow.ensure()
     _tree, snapshot = shadow._tree_of_folder(workspace)
@@ -2088,7 +2190,33 @@ def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, 
     if snapshot.total_bytes > WARN_TOTAL_BYTES:
         folder.append("That is a lot to send; a .gitignore in the folder leaves out what the agent does not need.")
     return Plan(remote_id=new_remote_id(), workspace=workspace, ws_hash=ws_hash, profiles=profiles, lines=lines,
-                folder=folder, git=is_git_repository(workspace), snapshot=snapshot, agent=agent)
+                folder=folder, git=is_git_repository(workspace), snapshot=snapshot, agent=agent, **extra)
+
+
+def say_warnings(the_plan: Plan, say: Say) -> None:
+    """The plan's warnings, set apart: what the user confirms with it."""
+    if the_plan.warnings:
+        say("  WITHOUT THE CACTUS ROLE, on an instance that runs alone (discouraged):")
+        for line in the_plan.warnings:
+            say(f"    ! {line}")
+
+
+def profile_lines(config: Config, profiles: list[str], own: OwnAccess) -> list[str]:
+    """One line per session profile: its session policy, and the role it is on when not the cactus role."""
+    from .policies import select_spec
+
+    lines = [f"Left out: {p}, which assumes the others' role from itself (not possible on the instance)"
+             for p in own.left_out]
+    for profile in profiles:
+        if profile in own.direct:
+            lines.append(f"Profile {profile}: its own credentials, no session policy")
+            continue
+        spec = select_spec(profile, config.policies)
+        inline = f", inline {spec.inline_file}" if spec.inline_file else ""
+        role = own.roles.get(profile)
+        on = f", on {role.role_arn} from {role.source}" if role else ""
+        lines.append(f"Profile {profile}: {', '.join(spec.managed) or 'no managed policy'}{inline}{on}")
+    return lines
 
 
 def launch(config: Config, layout: Layout, workspace: Path, task: str, options: dict[str, Any],
@@ -2109,7 +2237,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     chosen = apply_template(config, template)
     if new_folder and handoff is not None:
         raise RemoteError("a session on a new folder carries on no local conversation")
-    the_plan = plan(config, layout, workspace, chosen, new_folder)
+    the_plan = plan(config, layout, workspace, chosen, new_folder, options)
     if remote_id:
         the_plan.remote_id = remote_id
     remote_id, ws_hash, profiles = the_plan.remote_id, the_plan.ws_hash, the_plan.profiles
@@ -2120,7 +2248,8 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     say(f"Remote session {remote_id}: {workspace}" + (" (a new folder)" if new_folder else ""))
     for line in the_plan.lines:
         say(f"  {line}")
-    empty_dir = Path(tempfile.mkdtemp(prefix="cactus-new-folder-")) if new_folder else None
+    say_warnings(the_plan, say)
+    empty_dir =Path(tempfile.mkdtemp(prefix="cactus-new-folder-")) if new_folder else None
     shadow = ShadowRepo(layout.shadow_repo(ws_hash), empty_dir or workspace)
     if not new_folder:
         say(("The folder goes as it is now, uncommitted changes included, through a shadow repository "
@@ -2194,7 +2323,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,
                                 instance_account=instance_account, identities=identities, handoff=handoff,
                                 channel_lease=channel_lease, aws=session, say=say, instance_role=found.role,
-                                template=chosen, new_folder=new_folder)
+                                template=chosen, new_folder=new_folder, own=the_plan.own)
         for note in bundle.notes:
             say(f"  Note: {note}")
         if bundle.source_expiry:
@@ -2324,8 +2453,11 @@ def continue_plan(config: Config, layout: Layout, state: RemoteState) -> Plan:
                        existing=True)
     lines = [f"Continues on its instance {state.instance_id} (run {state.runs + 1}), its folder and the agent's "
              f"conversation as the last run left them"] + lines[1:2] + lines[4:]
+    own = own_access(config, profiles)
+    profiles = [p for p in profiles if p not in own.left_out]
+    lines += profile_lines(config, profiles, own)
     return Plan(remote_id=state.id, workspace=Path(state.workspace), ws_hash=state.ws_hash, profiles=profiles,
-                lines=lines, folder=[], git=False, agent=agent)
+                lines=lines, folder=[], git=False, agent=agent, own=own, warnings=own.warnings())
 
 
 def continue_session(config: Config, layout: Layout, remote_id: str, task: str = "",
@@ -2345,6 +2477,7 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
     say(f"Remote session {remote_id}: continuing ({state.workspace})")
     for line in the_plan.lines:
         say(f"  {line}")
+    say_warnings(the_plan, say)
     if not confirm_send(the_plan):
         raise RemoteError("aborted by the user")
     try:
@@ -2425,7 +2558,7 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
                                 {"remote": True, "remote_id": remote_id}, the_plan.profiles, staging,
                                 instance_account=instance_account, identities=identities,
                                 channel_lease=channel_lease, aws=session, say=say, instance_role=state.instance_role,
-                                template=template)
+                                template=template, own=the_plan.own)
         bundle.data.update({"continued": True, "thread_id": thread_id, "runs": runs, "setup": None})
         atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
         for note in bundle.notes:

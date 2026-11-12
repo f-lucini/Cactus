@@ -88,7 +88,7 @@ def test_a_missing_path_is_a_new_folder(client, monkeypatch, tmp_path):
 
     seen = {}
 
-    def fake_plan(config, layout, workspace, template, new_folder):
+    def fake_plan(config, layout, workspace, template, new_folder, options=None):
         seen.update(workspace=workspace, new_folder=new_folder)
         return Plan(remote_id="r1", workspace=workspace, ws_hash="h", profiles=[], lines=[], folder=[], git=False)
     monkeypatch.setattr(routes, "plan", fake_plan)

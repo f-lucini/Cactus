@@ -655,6 +655,10 @@ class TestOriginAndHost:
         assert r.status_code == 202, r.text
         assert seen["config"].direct == [] and seen["config"].uses_profile_role("acme-dev")
         assert seen["options"]["no_role"] is True
+        # Remote, it starts only once the plan's warnings are confirmed.
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev"], "no_role": True,
+                                               "remote": True, "task": "do it"})
+        assert r.status_code == 400 and "confirm_no_role" in r.json()["detail"]
         for value in ("yes", "role", "direct", 1):
             r = client.post("/api/sessions", json={"workspace": str(ws), "no_role": value})
             assert r.status_code == 422, value

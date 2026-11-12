@@ -187,6 +187,9 @@ class StartSessionRequest(BaseModel):
         None, description="--remote: run the session on an EC2 instance (remote:), with no editor; the agent "
                           "works on `task`")
     task: Optional[str] = Field(None, max_length=20000, description="--task: a remote session's first instruction")
+    confirm_no_role: bool = Field(
+        False, description="A remote session without the cactus role (no_role, -n, /n): the user's confirmation "
+                           "of the plan's warnings, as the terminal asks for it; refused without it")
     continue_session: Optional[str] = Field(
         None, description="A local session to carry on remotely: stopped if it runs, its conversation resumed "
                           "on the instance")

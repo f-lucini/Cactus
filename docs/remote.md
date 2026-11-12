@@ -75,6 +75,17 @@ cactus setup remote --remote my-sandbox=CactusRemoteHost --roles-in <profile>   
 
 > **Warning** If the instances' account is outside your organisation, sessions assume your organisation's cactus roles from outside it, which audits spot. Do it only where your rules allow; a resource control policy (RCP) can rule it out.
 
+### Without the cactus role
+
+`-n` and `/n` ([without the cactus role](cli.md#without-the-cactus-role)) work remotely with `remote.credentials: user` only, and the start asks you to confirm them: in the terminal, typing `yes` (a `y` is not enough; `-y` skips it); in the Web UI, a box under the plan. What goes to the instance:
+
+| The profile | On the instance |
+|---|---|
+| A `role_arn`, or a role named (`:ROLE`, `@SOURCE`) | The source profile's temporary credentials; the session assumes the role there, with the session policy |
+| Neither (SSO) | Its own temporary credentials, with no session policy, permission requests or revocation |
+
+So the instance holds the source profile's credentials too (often the management account's), and nothing caps the session but each role: discouraged on an instance that runs alone. A profile that assumes the others' role from itself (`-p 'acme-*:Org/n@acme-mgmt'` matching `acme-mgmt`) is left out. With the mobile sign-in, the sources sign in, so they must be on the same IAM Identity Center portal.
+
 ## Starting a remote session
 
 *Remote session* (next to *New session*), or *New session › Where it runs: A remote instance*; a *Task*, *Check what is sent*, *Start*. Or:
@@ -253,7 +264,7 @@ On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there)
 
 | | Risk |
 |---|---|
-| `user` | Your credentials sit in the instance's memory, out of the container, until they end; whoever got into the instance could use them |
+| `user` | Your credentials sit in the instance's memory, out of the container, until they end; whoever got into the instance could use them. [Without the cactus role](#without-the-cactus-role), a role's source profile too |
 | `role` | Nothing of yours leaves your computer, but anyone allowed to launch an instance with that role (`ec2:RunInstances`, `iam:PassRole`) could assume the cactus roles trusting it: keep that account to Cactus. The report marks the user as stated until CloudTrail shows who launched the instance |
 | Mobile sign-in | Reaches every account and role you have in that Identity Center while it lasts: off by default |
 
