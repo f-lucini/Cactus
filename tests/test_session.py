@@ -2484,6 +2484,28 @@ class TestRemovingPermissions:
         finally:
             session.stop()
 
+    def test_revoking_does_not_wait_for_an_open_question(self, monkeypatch, quiet_host, layout, workspace):
+        """The budget's enforce or the phone revoke while the terminal asks; the approval then grants nothing."""
+        import threading
+
+        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        try:
+            def revoke_then_approve(_prompt):
+                revoking = threading.Thread(target=session.revoke_credentials)
+                revoking.start()
+                revoking.join(timeout=10)
+                assert not revoking.is_alive(), "the revocation waited for the question"
+                return "y"
+
+            drop_request(session, "301", REQUEST)
+            session.handle_requests(prompt_input=revoke_then_approve)
+            assert session.credentials_revoked and not session.grants
+            response = read_response(session, "301")
+            assert response["status"] == "rejected" and "revoked" in response["message"]
+            assert not (session.aws_dir / "default.json").exists()
+        finally:
+            session.stop()
+
 
 def test_format_policy_table():
     from cactus.credentials import AssumeRoleParams

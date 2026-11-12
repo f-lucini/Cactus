@@ -1284,16 +1284,13 @@ class Session:
             return
         print("\nStopping session...")
 
-        if self.monitor:
-            self.monitor.stop()  # the final report covers what it did not get to
-        if self.budget:
-            self.budget.stop()
-        if self.limits:
-            self.limits.stop()
-        if self._rotator:
-            self._rotator.stop()
-        if self._phone:
-            self._phone.stop()
+        # The monitor first: the final report covers what it did not get to.
+        for part in (self.monitor, self.budget, self.limits, self._rotator, self._phone):
+            if part:
+                try:
+                    part.stop()
+                except Exception as e:  # whatever a watcher's last pass raises, the credential files below still go
+                    print(f"Warning: {type(part).__name__} did not stop cleanly: {e}")
         # Credentials and tokens first, under the lock: a renewal still running
         # sees _stopped and writes nothing after this, and nothing below (the
         # login sync reads files the container wrote) can keep them on disk.
@@ -2489,6 +2486,13 @@ class Session:
         # The policy changes under the lock, rollback included: a renewal in
         # between would otherwise write credentials with a policy taken back.
         with self._lock:
+            if self.credentials_revoked:
+                # Revoked while the question was open (revoke_credentials does not wait for it): nothing to grant.
+                revoked = "the user revoked this session's AWS credentials; nothing can be granted"
+                print(f"Request {request.id}: {revoked}.")
+                channel.log(request.id, STATUS_REJECTED, revoked, original, original_warnings, answer, extra=edit_record)
+                channel.respond(request.id, STATUS_REJECTED, revoked)
+                return
             state.policy = candidate
             state.params.inline_policy = candidate.inline_document
             try:
@@ -2731,6 +2735,8 @@ class Session:
             previous = state.policy
             failed: Optional[Exception] = None
             with self._lock:  # as in _handle_request: no renewal between the change and its rollback
+                if self.credentials_revoked:  # revoked meanwhile: every credential is gone already
+                    raise SessionError("this session's AWS credentials were revoked; there is nothing left to remove")
                 state.policy = previous.with_grants(without_statements(previous.grants, removed))
                 state.params.inline_policy = state.policy.inline_document
                 try:
@@ -2766,7 +2772,6 @@ class Session:
             self._write_managed()
         return warnings
 
-    @_one_change_at_a_time
     def revoke_credentials(self) -> list[str]:
         """
         End the session's AWS access and leave the container running: renewal
@@ -2774,15 +2779,20 @@ class Session:
         fails from then on), permission requests are refused, and every
         credential issued so far is revoked in AWS.
 
+        Not one change at a time (_changes): a permission question open in the
+        terminal holds that lock until it is answered, and a revocation (the
+        budget's enforce, the phone) must not wait for it. `_lock` is enough:
+        an approval or a removal checks `credentials_revoked` under it.
+
         Returns:
             Warnings: profiles whose credentials could not be revoked in AWS
             (they stay valid until they expire, at most one hour).
         """
-        if self.credentials_revoked:
-            return []
         # Under the lock: a renewal in progress finishes first, and every key it
         # issued is older than the cutoff, so it is revoked below with the rest.
         with self._lock:
+            if self.credentials_revoked:  # here, not before the lock: two revocations at once revoke once
+                return []
             # Past the latest credentials by STS's clock as well as by the host's, whichever is later: a
             # host clock that is behind must not leave the newest ones valid (revoke.issued_at).
             now = cutoff_now()

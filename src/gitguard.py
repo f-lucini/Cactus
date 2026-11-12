@@ -280,7 +280,12 @@ def snapshot_git_state(workspace_path: Path, own_devcontainer: bool = True) -> s
             for key, value in _config_findings(config, state):
                 if key == "core.hookspath" and value:
                     # Husky, lefthook: hooks in the worktree, which the container can write.
-                    hooks_path = Path(value).expanduser()
+                    try:
+                        hooks_path = Path(value).expanduser()
+                    except RuntimeError:
+                        # `~nobody/hooks`: a home that does not exist, so no hooks to list there. The key is
+                        # already a finding; a value the container wrote must not end the whole review.
+                        continue
                     hook_dirs.append(hooks_path if hooks_path.is_absolute() else git_dir.parent / hooks_path)
         _pointer_finding(git_dir / "commondir", state)
         _remote_refs(git_dir, state)
