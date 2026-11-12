@@ -820,11 +820,14 @@ _FROM_DATA = object()
 @dataclass(frozen=True)
 class OwnRole:
     """
-    One `no_role` entry: profiles (a glob) whose session assumes a role of
-    their own account instead of the cactus role.
+    One `no_role` entry: profiles (a glob) whose session uses their own
+    access instead of the cactus role.
 
     By default that is the role the profile switches to (its `role_arn`,
-    assumed from its `source_profile`). `role` names another role in the
+    assumed from its `source_profile`, with the session policy); a profile
+    with no role to switch to (IAM Identity Center, credential_process) hands
+    over its own credentials, with no session policy (the session decides,
+    `Session._own_credentials`). `role` names another role in the
     profile's account and `source` the host profile that makes the AssumeRole
     (the management account's, typically), so an Identity Center profile, with
     no role_arn, can stand for its account: the session is then what a
@@ -859,15 +862,15 @@ class Config:
     # to another one (profile glob -> role name, first match wins).
     role_name: str = DEFAULT_ROLE_NAME
     roles: dict[str, str] = field(default_factory=dict)
-    # Profiles whose session assumes a role of their own account (by default
-    # the profile's `role_arn`, from its `source_profile`) instead of the
-    # cactus role: no role deployed, and no ceiling but that role's own policy
-    # (`no_role`, `/n`). First match wins.
+    # Profiles whose session uses their own access instead of the cactus role
+    # (`no_role`, `-n`, `/n`): the role the profile switches to (or the one the
+    # entry names), with the session policy and no ceiling but that role's
+    # own; else the profile's own credentials. First match wins.
     no_role: list[OwnRole] = field(default_factory=list)
-    # Profiles (globs) whose own credentials reach the container as they are
-    # (`no_role: direct`, a `direct: true` entry of it, `/d`): no role assumed,
-    # so no session policy, no permission requests and no revocation.
-    # Discouraged; before `no_role`'s other entries and `roles` when both match.
+    # The `no_role` profiles that turned out to have no role to assume, so
+    # their own credentials reach the container as they are: no session
+    # policy, no permission requests, no revocation. Never read from a file
+    # or a flag: the session fills it in from ~/.aws/config at start.
     direct: list[str] = field(default_factory=list)
     region: Optional[str] = None
     # Renew when fewer than this many seconds remain (debug aid for testing rotation).
@@ -1008,7 +1011,7 @@ class Config:
         return not self.is_direct(profile) and self.own_role(profile) is not None
 
     def is_direct(self, profile: str) -> bool:
-        """True when the (concrete) host profile's own credentials reach the container as they are (`direct`)."""
+        """True when the (concrete) host profile's own credentials reach the container as they are."""
         return any(fnmatch.fnmatchcase(profile, pattern) for pattern in self.direct)
 
     def keep_git_tokens(self, hosts: Iterable[str]) -> None:
@@ -1081,23 +1084,14 @@ class Config:
                 continue
             if key == "roles" and isinstance(value, dict) and isinstance(data.get("roles"), dict):
                 value = {**value, **{k: v for k, v in data["roles"].items() if k not in value}}
-            if key in ("no_role", "direct") and isinstance(value, list):
-                # Both go into the file's `no_role`, which holds either kind of entry.
-                # -p PROFILE/n comes before the file's own-role entries (first match
-                # wins); -n's bare "*" after them, so it leaves the file's role and
-                # source. -p PROFILE/d (and every profile's "*") adds to its direct ones.
-                own, direct = _parse_no_role(data.get("no_role"))
-                if key == "no_role":
-                    given = _parse_no_role(value)[0]
-                    every = [r for r in given if r == EVERY_OWN_ROLE]
-                    own = list(dict.fromkeys([*(r for r in given if r != EVERY_OWN_ROLE), *own, *every]))
-                    if every:
-                        # -n asks for a role and a session policy everywhere: the file's own
-                        # credentials (which come first) must not still win, unseen.
-                        direct = []
-                else:
-                    direct = list(dict.fromkeys([*_parse_direct(value), *direct]))
-                key, value = "no_role", [*({"profile": p, "direct": True} for p in direct), *own]
+            if key == "no_role" and isinstance(value, list):
+                # -p PROFILE/n comes before the file's entries (first match wins); -n's
+                # bare "*" after them, so it leaves the file's role and source.
+                given = _parse_no_role(value)
+                every = [r for r in given if r == EVERY_OWN_ROLE]
+                own = list(dict.fromkeys([*(r for r in given if r != EVERY_OWN_ROLE),
+                                          *_parse_no_role(data.get("no_role")), *every]))
+                value = [r.to_data() for r in own]
             if key == "egress" and isinstance(value, str) and isinstance(data.get("egress"), dict):
                 value = {**data["egress"], "mode": value}  # --egress sets the mode, the file keeps its hosts
             if key == "exfiltration_guard":
@@ -1163,7 +1157,7 @@ class Config:
             config.roles = _parse_roles(data["roles"])
 
         if "no_role" in data:
-            config.no_role, config.direct = _parse_no_role(data["no_role"])
+            config.no_role = _parse_no_role(data["no_role"])
 
         if "region" in data:
             value = data["region"]
@@ -1339,52 +1333,24 @@ def _parse_roles(value: Any) -> dict[str, str]:
     return roles
 
 
-# `no_role: direct`: every profile on its own credentials. Only the bare value:
-# in a list, "direct" is a profile name like any other.
-NO_ROLE_DIRECT = "direct"
-
-
-def _parse_no_role(value: Any) -> tuple[list[OwnRole], list[str]]:
+def _parse_no_role(value: Any) -> list[OwnRole]:
     """
-    `no_role:` -> (own-role entries, direct profile globs): true (every
-    profile on its own role), `direct` (every profile on its own
-    credentials), false, or a list whose entries are a profile glob,
-    {profile: GLOB, role: ROLE, source: PROFILE} (role and source optional)
-    or {profile: GLOB, direct: true}.
+    `no_role:` -> its entries: true (every profile), false, or a list whose
+    entries are a profile glob or {profile: GLOB, role: ROLE, source: PROFILE}
+    (role and source optional).
     """
     if value is None or value is False:
-        return [], []
+        return []
     if value is True:
-        return [EVERY_OWN_ROLE], []
-    if value == NO_ROLE_DIRECT:
-        return [], ["*"]
+        return [EVERY_OWN_ROLE]
+    if value == "direct":  # no profile is named `direct` alone: the spelling before -n chose by itself
+        raise ValueError("no_role: direct is no longer a value: no_role: true gives a profile with no role_arn "
+                         "(IAM Identity Center) its own credentials, and one with a role_arn that role")
     if isinstance(value, (str, dict, OwnRole)):
         value = [value]
     if not isinstance(value, list):
-        raise ValueError("no_role must be true, direct, false, or a list of profile names or globs")
-    own: list[OwnRole] = []
-    direct: list[str] = []
-    for entry in value:
-        if isinstance(entry, dict) and entry.get("direct") is not None:
-            direct.append(_parse_direct_entry(entry))
-        else:
-            own.append(_parse_own_role(entry))
-    return list(dict.fromkeys(own)), list(dict.fromkeys(direct))
-
-
-def _parse_direct_entry(entry: dict[str, Any]) -> str:
-    """{profile: GLOB, direct: true}: nothing else may come with it (a direct profile assumes no role)."""
-    profile = entry.get("profile")
-    if not isinstance(profile, str) or not PROFILE_GLOB_PATTERN.match(profile):
-        raise ValueError("no_role: each entry is a profile name or glob, or {profile: GLOB, role: ROLE, "
-                         "source: PROFILE}, or {profile: GLOB, direct: true}")
-    if entry["direct"] is not True:
-        raise ValueError(f"no_role: direct for {profile!r} must be true (leave it out for the profile's own role)")
-    unknown = set(entry) - {"profile", "direct"}
-    if unknown:
-        raise ValueError(f"no_role: {sorted(unknown)[0]!r} for {profile!r} does not go with direct: true "
-                         f"(its own credentials, with no role)")
-    return profile
+        raise ValueError("no_role must be true, false, or a list of profile names or globs")
+    return list(dict.fromkeys(_parse_own_role(entry) for entry in value))
 
 
 def _parse_own_role(entry: Any) -> OwnRole:
@@ -1395,11 +1361,14 @@ def _parse_own_role(entry: Any) -> OwnRole:
     if not isinstance(entry, dict) or not isinstance(entry.get("profile"), str) \
             or not PROFILE_GLOB_PATTERN.match(entry["profile"]):
         raise ValueError("no_role: each entry is a profile name or glob, or {profile: GLOB, role: ROLE, "
-                         "source: PROFILE}, or {profile: GLOB, direct: true}")
+                         "source: PROFILE}")
+    if "direct" in entry:
+        raise ValueError(f"no_role: direct for {entry['profile']!r} is no longer needed: a profile with no "
+                         f"role_arn (IAM Identity Center) gets its own credentials; leave direct out")
     unknown = set(entry) - {"profile", "role", "source"}
     if unknown:
         raise ValueError(f"no_role: unknown key {sorted(unknown)[0]!r} for {entry['profile']!r} "
-                         f"(profile, role, source, direct)")
+                         f"(profile, role, source)")
     role, source = entry.get("role"), entry.get("source")
     if role is not None and not (isinstance(role, str) and ROLE_NAME_PATTERN.match(role)):
         raise ValueError(f"no_role: {role!r} for {entry['profile']!r} is not a valid IAM role name")
@@ -1407,13 +1376,6 @@ def _parse_own_role(entry: Any) -> OwnRole:
         raise ValueError(f"no_role: source {source!r} for {entry['profile']!r} is not a host profile name "
                          f"(a name, not a glob)")
     return OwnRole(entry["profile"], role or None, source or None)
-
-
-def _parse_direct(value: list[str]) -> list[str]:
-    """The direct profile globs of a start (`-p PROFILE/d`, every profile's "*")."""
-    if not all(isinstance(v, str) and PROFILE_GLOB_PATTERN.match(v) for v in value):
-        raise ValueError("direct profiles must be profile names or globs")
-    return list(dict.fromkeys(value))
 
 
 def split_profile_prefix(value: str) -> tuple[Optional[str], str]:
@@ -1447,29 +1409,25 @@ def parse_role_args(values: list[str]) -> Optional[str]:
     return role_name
 
 
-# `-p PROFILE/n[@SOURCE]`: the profile assumes a role of its own account, not
-# the cactus role; @SOURCE names the host profile that makes the AssumeRole.
+# `-p PROFILE/n[@SOURCE]`: the profile's own access, not the cactus role (a
+# role of its own account, else its own credentials); @SOURCE names the host
+# profile that makes the AssumeRole.
 # Taken off the end before anything else, and SOURCE holds no '/': so a '@' or
 # a '/n' inside a policy (IAM allows '@' in names, '/' in paths) stays in the
 # policy, and only the last "/n" counts. '/' is in no profile or role name.
 NO_ROLE_SUFFIX = "/n"
 NO_ROLE_SUFFIX_PATTERN = re.compile(r"/n(?:@(?P<source>[^/]*))?$")
-# `-p PROFILE/d`: the profile's own credentials, as they are (`direct`): no
-# role, no policy, so nothing else may come with it. A policy ending in "/d"
-# is read as this suffix and then refused, never taken silently.
-DIRECT_SUFFIX = "/d"
 
 
 @dataclass
 class PermissionArg:
-    """One `-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]`, or `-p PROFILE/d`."""
+    """One `-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]`."""
 
     profile: str
     role: Optional[str] = None
     policy: Optional[str] = None
     no_role: bool = False
     source: Optional[str] = None
-    direct: bool = False
 
 
 def parse_permission_arg(value: str) -> PermissionArg:
@@ -1477,25 +1435,16 @@ def parse_permission_arg(value: str) -> PermissionArg:
     `-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]` -> its parts.
 
     ROLE is the IAM role to assume for that profile instead of `role_name`;
-    `/n` (at the very end) assumes a role of the profile's own account
-    without the cactus role (no_role): ROLE if given, else the profile's
-    role_arn, from SOURCE if given, else from the profile's source_profile.
-    The profile part ends at the first '=', so a policy may hold ':' and '='
-    (ARNs, IAM names).
-
-    `PROFILE/d` (direct) delivers the profile's own credentials, with no
-    role and no policy: nothing else may come with it.
+    `/n` (at the very end) uses the profile's own access without the cactus
+    role (no_role): ROLE if given, else the profile's role_arn, from SOURCE
+    if given, else from the profile's source_profile; a profile with neither
+    hands over its own credentials. The profile part ends at the first '=',
+    so a policy may hold ':' and '=' (ARNs, IAM names).
 
     Raises:
         ValueError: a part that is not a valid profile glob, role name or
-            source profile name; a role, policy or /n with /d.
+            source profile name.
     """
-    if value.endswith(DIRECT_SUFFIX):
-        profile = value[:-len(DIRECT_SUFFIX)]
-        if not PROFILE_GLOB_PATTERN.match(profile):
-            raise ValueError(f"-p {value!r}: {DIRECT_SUFFIX} gives the profile's own credentials, with no role, "
-                             f"session policy or {NO_ROLE_SUFFIX}: write -p PROFILE{DIRECT_SUFFIX} alone")
-        return PermissionArg(profile, direct=True)
     suffix = NO_ROLE_SUFFIX_PATTERN.search(value)
     no_role, source = suffix is not None, suffix and suffix.group("source")
     rest = value[:suffix.start()] if suffix else value
@@ -1582,55 +1531,21 @@ def session_roles(role_values: list[str], permission_values: list[str], no_role:
     return role_name, named, ([*own, EVERY_OWN_ROLE] if no_role else own) or None
 
 
-def session_direct(role_values: list[str], permission_values: list[str], no_role: bool = False,
-                   direct: bool = False) -> Optional[list[str]]:
+def chosen_policies(profile: str, permission_values: list[str], policy_files: list[str]) -> list[str]:
     """
-    The profiles of one start whose own credentials reach the container
-    (`-p PROFILE/d`; `direct`, no_role's `direct` for every profile), or None
-    when nothing asks for it, so the config's stay. A direct profile has no
-    role and no session policy, so a role or policy named for it is refused
-    rather than ignored.
-
-    Raises:
-        ValueError: every profile direct with -r, every profile's own role
-            or a role or policy in -p; a profile given with /d and, in
-            another -p, a role, policy or /n.
+    The session policies the start itself names for a (concrete) profile:
+    the `=POLICY` of a matching `-p` and the matching `--policy-file` (one
+    without a profile matches every profile), as written. A profile that turns
+    out to hand over its own credentials refuses them (Session._own_credentials)
+    rather than leaving them out without a word.
     """
-    args = [parse_permission_arg(v) for v in permission_values]
-    if direct:
-        named = [a for a in args if a.role or a.policy or a.no_role]
-        if role_values or no_role or named:
-            raise ValueError("no_role direct gives every profile its own credentials, with no role and no session "
-                             "policy: -r and -p PROFILE:ROLE, =POLICY or /n do not apply; give one or the other")
-        return ["*"]
-    chosen = [a.profile for a in args if a.direct]
-    for arg in args:
-        if arg.profile in chosen and (arg.role or arg.policy or arg.no_role):
-            raise ValueError(f"-p {arg.profile}{DIRECT_SUFFIX}: a direct profile has no role and no session "
-                             f"policy; -p {arg.profile} with a role, policy or {NO_ROLE_SUFFIX} does not apply")
-    return list(dict.fromkeys(chosen)) or None
-
-
-def refuse_direct_policies(config: "Config", permission_values: list[str], policy_files: list[str]) -> None:
-    """
-    A role, policy or /n given on the command line for a profile the
-    configuration makes direct (`no_role`): refused, as with /d, rather than
-    left out without a word. The file's own `policies:` simply do not apply
-    to a direct profile.
-
-    Raises:
-        ValueError: such a -p or --policy-file.
-    """
-    for arg in map(parse_permission_arg, permission_values):
-        if not arg.direct and (arg.role or arg.policy or arg.no_role) and config.is_direct(arg.profile):
-            raise ValueError(f"-p {arg.profile}: the configuration gives it its own credentials (direct), with no "
-                             f"role and no session policy; give it without a role, policy or {NO_ROLE_SUFFIX}, or "
-                             f"take it out of `no_role`'s direct ones")
+    named = [f"-p {value}" for value in permission_values
+             if (arg := parse_permission_arg(value)).policy and fnmatch.fnmatchcase(profile, arg.profile)]
     for value in policy_files:
-        profile, _ = split_profile_prefix(value)
-        if config.is_direct(profile or "*"):
-            raise ValueError(f"--policy-file {value!r}: {profile or 'every profile'} has its own credentials "
-                             f"(direct), with no session policy to add a file to")
+        pattern, _ = split_profile_prefix(value)
+        if fnmatch.fnmatchcase(profile, pattern or "*"):
+            named.append(f"--policy-file {value}")
+    return named
 
 
 def apply_cli_policies(

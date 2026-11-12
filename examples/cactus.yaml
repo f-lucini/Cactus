@@ -31,21 +31,19 @@ roles: {}
 #   "prod-*": ClaudeReadOnly
 
 # Profiles without the cactus role (docs/cli.md, "Without the cactus role"):
-#   true    every profile assumes its own role (role_arn, from its
-#           source_profile) with the session policy. Not recommended: no
-#           ceiling but that role's own policy
-#   direct  every profile's own credentials (an SSO permission set's,
-#           typically) reach the container as they are. Always discouraged:
-#           no session policy, no permission requests, no revocation
-#   a list  per profile glob: its own role, optionally another role of its
+#   true    every profile uses its own access: the role it switches to
+#           (role_arn, from its source_profile) with the session policy, not
+#           recommended (no ceiling but that role's own policy); a profile
+#           with no role_arn (an SSO permission set's) hands over its own
+#           credentials, always discouraged: no session policy, no permission
+#           requests, no revocation
+#   a list  per profile glob, the same, optionally with another role of its
 #           account and the profile that assumes it (an Identity Center
-#           profile then stands for its account), or `direct: true`.
-#           Direct entries come first, then the first matching one
-# CLI: -p PROFILE/n, -p PROFILE:ROLE/n@SOURCE, -p PROFILE/d
+#           profile then stands for its account). The first match applies
+# CLI: -n, -p PROFILE/n, -p PROFILE:ROLE/n@SOURCE
 no_role: false
 #   - "acme-*-admin"
 #   - {profile: "acme-*", role: OrganizationAccountAccessRole, source: acme-management}
-#   - {profile: "legacy-*", direct: true}
 
 # Region of the STS calls; null: each profile's own. CLI: --region
 region: null
@@ -81,7 +79,7 @@ escalation_guard: "off"
 
 # AWS only through the AWS MCP Server: every session policy denies any other
 # request (the CLI, the SDKs, Terraform), and the agents get the server.
-# Not with direct profiles. CLI: -s mcp_only=true
+# Not with a profile on its own credentials (no session policy). CLI: -s mcp_only=true
 mcp_only: false
 
 # ============================================================================

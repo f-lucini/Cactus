@@ -1299,11 +1299,8 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
     from .gitaccess import host_identity
 
     if config.no_role:
-        raise RemoteError("a remote session assumes the cactus role in each account: no_role and /n are not "
+        raise RemoteError("a remote session assumes the cactus role in each account: no_role, -n and /n are not "
                           "supported remotely")
-    if config.direct:
-        raise RemoteError("a remote session assumes the cactus role in each account: direct credentials (direct, "
-                          "/d) are not supported remotely")
     remote = deepcopy(config)
     remote.profiles = list(profiles)
     remote.egress.exfiltration_guard = config.exfiltration_guard  # resolved here, as this computer showed it

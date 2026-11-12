@@ -505,9 +505,10 @@ class TestLifecycle:
             return set(self_denies)
         monkeypatch.setattr(session_module, "role_self_denies", denies)
         monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
-        if no_role:
+        if no_role:  # a profile with a role_arn
             monkeypatch.setattr(session_module, "profile_role", lambda p, rule: session_module.ProfileRole(
                 "arn:aws:iam::123456789012:role/OrganizationAccountAccessRole", "src"))
+            monkeypatch.setattr(Session, "_own_credentials", lambda self, profiles: None)
         config = Config(no_role=[OwnRole("*")] if no_role else [])
         session = make_session(config, workspace, layout, options=start_options(str(workspace), escalation_guard="off"))
         session.start()
@@ -716,7 +717,7 @@ class TestLifecycle:
         session.stop()
 
     def test_profile_own_role_needs_a_role_arn(self, monkeypatch, tmp_path):
-        """An Identity Center profile has no role of its own to assume with a session policy."""
+        """An Identity Center profile has no role of its own to assume (Session._own_credentials gives it its own credentials first)."""
         aws_config = tmp_path / "config"
         aws_config.write_text("[profile sso]\nsso_session = org\nsso_account_id = 111111111111\nsso_role_name = Admin\n"
                               "[profile switch]\nrole_arn = arn:aws:iam::222222222222:role/OrganizationAccountAccessRole\n"
@@ -727,7 +728,7 @@ class TestLifecycle:
         own = OwnRole("*")
         assert session_module.profile_role("switch", own) == session_module.ProfileRole(
             "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole", "sso", "x", switched=True)
-        with pytest.raises(SessionError, match="Identity Center"):
+        with pytest.raises(SessionError, match="has no role_arn"):
             session_module.profile_role("sso", own)
         for profile in ("mfa", "instance"):
             with pytest.raises(SessionError, match="not supported"):
@@ -747,7 +748,7 @@ class TestLifecycle:
         # An Identity Center profile stands for its account.
         assert role("sso", OwnRole("*", "OrgRole", "mgmt")) == session_module.ProfileRole(
             "arn:aws:iam::111111111111:role/OrgRole", "mgmt", None, switched=False)
-        with pytest.raises(SessionError, match="Identity Center"):
+        with pytest.raises(SessionError, match="has no role_arn"):
             role("sso", OwnRole("*", source="mgmt"))  # no role named, none to switch to
         with pytest.raises(SessionError, match="/n@SOURCE"):
             role("sso", OwnRole("*", "OrgRole"))  # no source named, none in the profile
@@ -3037,9 +3038,38 @@ def direct_credentials(access_key, minutes=60):
 
 
 class TestDirectCredentials:
-    """`direct` (discouraged): the profile's own credentials reach the container as they are."""
+    """A no_role profile with no role to assume (discouraged): its own credentials reach the container as they are."""
 
     CALLER = "arn:aws:sts::222222222222:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"
+
+    @pytest.fixture
+    def aws_config(self, monkeypatch, tmp_path):
+        path = tmp_path / "aws-config"
+        path.write_text("[profile sso]\nsso_session = org\nsso_account_id = 111111111111\nsso_role_name = Admin\n"
+                        "[profile switch]\nrole_arn = arn:aws:iam::222222222222:role/R\nsource_profile = sso\n")
+        monkeypatch.setenv("AWS_CONFIG_FILE", str(path))
+
+    def test_only_profiles_with_no_role_to_assume(self, aws_config, layout, workspace):
+        """-n: a role_arn profile assumes its role, an SSO one hands over its credentials, a named role wins."""
+        config = Config(profiles=["sso", "switch", "other"],
+                        no_role=[OwnRole("other", "OrgRole", "sso"), OwnRole("s*")])
+        session = make_session(config, workspace, layout)
+        session._own_credentials(["sso", "switch", "other", "unlisted"])
+        assert config.direct == ["sso"]
+        assert not config.uses_profile_role("sso") and config.uses_profile_role("switch")
+
+    @pytest.mark.parametrize("permissions, policy_files, message", [
+        (["s*=readonly/n"], [], "-p s\\*=readonly/n cannot apply"),
+        (["sso/n"], ["/tmp/p.json"], "--policy-file /tmp/p.json cannot apply"),
+        (["sso/n@mgmt"], [], "name the role 'mgmt' assumes"),
+    ])
+    def test_what_cannot_apply_is_refused(self, aws_config, layout, workspace, permissions, policy_files, message):
+        from cactus.config import permission_roles
+        config = Config(profiles=["sso"], no_role=permission_roles(permissions)[1])
+        session = make_session(config, workspace, layout,
+                               options={"permissions": permissions, "policy_files": policy_files})
+        with pytest.raises(SessionError, match=message):
+            session._own_credentials(["sso"])
 
     def start(self, monkeypatch, layout, workspace, config, others=None):
         """Every new boto3 session on the direct profile resolves new credentials (a new GetRoleCredentials)."""
@@ -3069,7 +3099,7 @@ class TestDirectCredentials:
             state = session._states[0]
             assert state.direct and state.account_id == "222222222222" and state.policy.inline_document == ""
             out = capsys.readouterr().out
-            assert "DIRECT CREDENTIALS (discouraged): acme-dev" in out
+            assert "OWN CREDENTIALS (discouraged): acme-dev has no role to assume" in out
             assert "no permission requests" in out and "no revocation" in out
             assert f"{PERM_COMMAND}: disabled (direct credentials only" in out
             # No request channel and no managed instructions: nothing could be granted.

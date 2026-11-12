@@ -134,12 +134,12 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 const ON_OFF = [{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }];
-// Where each profile's credentials come from: the cactus role (the default), its own role (-n), or as they are.
-type RoleMode = 'cactus' | 'own' | 'direct';
+// Where each profile's access comes from: the cactus role (the default), or the profile's own (-n): the role it
+// switches to (role_arn), else its own credentials.
+type RoleMode = 'cactus' | 'own';
 const ROLE_OPTIONS: { value: RoleMode; label: string }[] = [
   { value: 'cactus', label: 'Cactus role' },
-  { value: 'own', label: "Each profile's own role" },
-  { value: 'direct', label: "Each profile's own credentials (discouraged)" },
+  { value: 'own', label: "Each profile's own access, no Cactus role" },
 ];
 
 interface NewSessionFormProps {
@@ -174,9 +174,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [entries, setEntries] = useState<ProfileEntry[]>([]);
   const [noAws, setNoAws] = useState(initialOptions?.no_aws === true);
   const [roleName, setRoleName] = useState('');
-  // '': the config's; else the role every profile takes (no_role: true, 'direct').
-  const [roleMode, setRoleMode] = useState<'' | RoleMode>(
-    initialOptions?.no_role === true ? 'own' : initialOptions?.no_role === 'direct' ? 'direct' : '');
+  // '': the config's; else the role every profile takes (no_role: true).
+  const [roleMode, setRoleMode] = useState<'' | RoleMode>(initialOptions?.no_role === true ? 'own' : '');
   const [region, setRegion] = useState(initialOptions?.region || '');
   // '': the config's (sent as null, so the command says nothing about it).
   const [askAccess, setAskAccess] = useState<'' | 'true' | 'false'>(initialOptions?.ask_access == null ? '' : initialOptions.ask_access ? 'true' : 'false');
@@ -325,11 +324,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
 
   const tokenHosts = useMemo(() => Array.from(new Set((config?.git?.credentials || []).map((c) => c.host))), [config]);
 
-  // The role the config gives every profile: `direct: true`, `no_role: true` (in the file), else the cactus role.
-  const configRole: RoleMode = config?.direct?.includes('*') ? 'direct' : config?.file_data?.no_role === true ? 'own' : 'cactus';
+  // The role the config gives every profile: `no_role: true` (in the file), else the cactus role.
+  const configRole: RoleMode = config?.file_data?.no_role === true ? 'own' : 'cactus';
   const role: RoleMode = roleMode || configRole;
-  // mcp_only is a deny in the session policy: none without AWS or with each profile's own credentials.
-  const mcpOnlyAvailable = !noAws && role !== 'direct';
+  // mcp_only is a deny in the session policy: none without AWS (an SSO profile's own credentials have none either:
+  // the start refuses it then).
+  const mcpOnlyAvailable = !noAws;
   const mcpOnlyOn = mcpOnlyAvailable && (fieldSettings.mcp_only ? fieldSettings.mcp_only === 'true' : Boolean(config?.mcp_only));
   const allowlistOn = (egress || config?.egress?.mode) === 'allowlist';
   // The config's exfiltration guard: its file's level, else account with the allowlist (this session's), else off.
@@ -339,10 +339,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     const permissions: string[] = [];
     const policyFiles: string[] = [];
     const roles: string[] = [];
-    // Direct: the profiles alone, as no_role: direct refuses a role or a policy next to it.
-    const directOn = role === 'direct';
     for (const e of entries) {
-      if (directOn) { permissions.push(e.name); continue; }
       const policies = e.policy === '' ? [] : e.policy === CUSTOM ? e.custom.split(',').map((x) => x.trim()).filter(Boolean) : [e.policy];
       const head = e.role.trim() ? `${e.name}:${e.role.trim()}` : e.name;
       // -n already gives every profile its own role: /n only to name a role or a source.
@@ -351,9 +348,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       for (const p of policies) permissions.push(`${head}=${p}${tail}`);
       if (e.inlineFile.trim()) policyFiles.push(`${e.name}=${e.inlineFile.trim()}`);
     }
-    if (globalPolicyFile.trim() && !directOn) policyFiles.push(globalPolicyFile.trim());
+    if (globalPolicyFile.trim()) policyFiles.push(globalPolicyFile.trim());
     if (roleName.trim() && role === 'cactus') roles.unshift(roleName.trim());
-    // The cactus role, where the config gives every profile another (no_role: true or direct): the key back to its default.
+    // The cactus role, where the config gives every profile its own access (no_role: true): the key back to its default.
     const roleSettings = roleMode === 'cactus' && configRole !== 'cactus' ? ['no_role='] : [];
     return {
       // A new folder: where it comes back (remote.folders), named; the server makes nothing there until then.
@@ -364,7 +361,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       no_aws: noAws,
       policy_files: noAws ? [] : policyFiles,
       roles,
-      no_role: noAws || roleMode === '' || roleMode === 'cactus' ? null : roleMode === 'own' ? true : 'direct',
+      no_role: noAws || roleMode !== 'own' ? null : true,
       region: region.trim() || null,
       ask_access: askAccess === '' ? null : askAccess === 'true',
       escalation_guard: escalation,
@@ -935,14 +932,23 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 {(id) => <input id={id} style={s.input} placeholder={config?.region || 'from profile'} value={region} onChange={(e) => setRegion(e.target.value)} />}
               </Opt>
             </div>
-            {role === 'direct' && !noAws && (
-              <div style={styles.warning}>
-                <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
-                <span>No session policy, no permission requests, no revocation.</span>
+            {role === 'cactus' && !noAws && (
+              <div style={{ ...styles.note, marginTop: -6, marginBottom: 12 }}>
+                Recommended. Each profile assumes the Cactus role of its account, with the session policy: the role
+                caps what any session there can do.
               </div>
             )}
             {role === 'own' && !noAws && (
-              <div style={{ ...styles.note, marginTop: -6, marginBottom: 12 }}>No ceiling but each role's own permissions. Not for SSO profiles.</div>
+              <div style={styles.warning}>
+                <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
+                <span>
+                  For accounts without a Cactus role. A profile with a <span style={s.mono}>role_arn</span> assumes
+                  that role with the session policy: no ceiling but the role's own. An SSO profile hands over its own
+                  credentials: no session policy, no permission requests, no revocation. To assume a role of an SSO
+                  profile's account instead, tick <b>Role and inline policy per profile</b> above and fill in its IAM
+                  role and <b>Assumed from</b> (<span style={s.mono}>@SOURCE</span>).
+                </span>
+              </div>
             )}
             <div ref={guardRef} className={attention ? 'attention' : undefined} style={styles.target}>
             <Field label="Escalation guard (-g)">

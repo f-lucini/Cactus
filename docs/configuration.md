@@ -17,7 +17,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `default_profile` | none | Also written as the container's `[default]`; without it, commands name their profile |
 | `role_name` | `CactusAgentRole` | The IAM role assumed in every account. CLI: `-r` |
 | `roles` | `{}` | Profile glob → role name, first match wins. CLI: `-p PROFILE:ROLE` |
-| `no_role` | `false` | Without the cactus role. `true`: each profile assumes its own role (`role_arn`, from its `source_profile`); [not recommended](cli.md#without-the-cactus-role): no ceiling but that role. `direct`: each profile's own credentials, as they are; [always discouraged](cli.md#the-profiles-own-credentials): no session policy, permission requests or revocation. Or a list, per profile glob: `GLOB` (its own role), `{profile: GLOB, role: ROLE, source: PROFILE}` ([from a management profile](cli.md#from-a-management-profile)) or `{profile: GLOB, direct: true}`; direct entries come first, then the first match. CLI: `-p PROFILE/n`, `-p PROFILE:ROLE/n@SOURCE`, `-p PROFILE/d` |
+| `no_role` | `false` | [Without the cactus role](cli.md#without-the-cactus-role). `true`: each profile uses its own access: the role it switches to (`role_arn`, from its `source_profile`) with the session policy, not recommended (no ceiling but that role); with no `role_arn` (SSO), its own credentials, [always discouraged](cli.md#the-profiles-own-credentials): no session policy, permission requests or revocation. Or a list, per profile glob: `GLOB` or `{profile: GLOB, role: ROLE, source: PROFILE}` ([from a management profile](cli.md#from-a-management-profile)); the first match applies. CLI: `-n`, `-p PROFILE/n`, `-p PROFILE:ROLE/n@SOURCE` |
 | `region` | each profile's | STS region, and the container profiles' region. CLI: `--region` |
 
 ## 2. Session policies
@@ -27,7 +27,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `policies.default` | `managed: [ReadOnlyAccess]` | The [session policy](session-policies.md) when no rule matches. `null`: an unmatched profile is an error |
 | `policies.rules[]` | `[]` | `match` (glob or list), `managed` (up to 10 names, short forms or ARNs), `inline` (a JSON policy file). CLI: `-p`, `--policy-file` |
 | `escalation_guard` | `off` | `off`, `low`, `medium` or `high`: denies against privilege escalation ([Escalation guard](session-policies.md#escalation-guard)). CLI: `-g` |
-| `mcp_only` | `false` | AWS only through the AWS MCP Server: a deny on every other request in each session policy, the server given to the agents ([AWS through MCP only](session-policies.md#aws-through-mcp-only)). Not with `direct` profiles. CLI: `-s mcp_only=true` |
+| `mcp_only` | `false` | AWS only through the AWS MCP Server: a deny on every other request in each session policy, the server given to the agents ([AWS through MCP only](session-policies.md#aws-through-mcp-only)). Not with a profile on [its own credentials](cli.md#the-profiles-own-credentials). CLI: `-s mcp_only=true` |
 
 ## 3. Permission requests
 

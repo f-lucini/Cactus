@@ -20,8 +20,6 @@ from cactus.config import (
     apply_cli_policies,
     parse_permission_args,
     read_active_org,
-    refuse_direct_policies,
-    session_direct,
     session_roles,
 )
 from cactus import timeline
@@ -130,10 +128,8 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     # `cactus start` without --org, so the UI and the terminal start the same session.
     org = read_active_org() if request.org is None else (request.org or None)
     profiles, permissions = parse_permission_args([] if no_aws else request.permissions)
-    own_role, all_direct = request.no_role is True, request.no_role == "direct"
-    role_name, roles, no_role = session_roles(request.roles, [] if no_aws else request.permissions, own_role)
-    direct = session_direct(request.roles, [] if no_aws else request.permissions, own_role,
-                            all_direct and not no_aws)
+    role_name, roles, no_role = session_roles(request.roles, [] if no_aws else request.permissions,
+                                              request.no_role is True)
     config_path = Path(request.config_path) if request.config_path else None
     config = Config.load(
         config_path=config_path,
@@ -142,7 +138,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
-            "role_name": role_name, "roles": roles or None, "no_role": no_role, "direct": direct,
+            "role_name": role_name, "roles": roles or None, "no_role": no_role,
             "region": request.region, "ask_access": request.ask_access,
             "escalation_guard": request.escalation_guard, "exfiltration_guard": request.exfiltration_guard,
             "egress": request.egress,
@@ -151,7 +147,6 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
             "attach": request.attach, "budget": budget_overrides(request.token_budget, request.aws_budget),
         },
     )
-    refuse_direct_policies(config, [] if no_aws else request.permissions, request.policy_files)
     if permissions or request.policy_files:
         config.policies = apply_cli_policies(config.policies, permissions, request.policy_files)
     keep_git_tokens(config, request)

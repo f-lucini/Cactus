@@ -49,7 +49,7 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 |---|---|
 | `-p`, `--permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]` | A profile and its session policy. Repeatable ([below](#the--p-option)) |
 | `-r`, `--role ROLE` | The role assumed in every profile (default `CactusAgentRole`) |
-| `-n`, `--no-role [direct]` | Every profile assumes its own role ([without the cactus role](#without-the-cactus-role)); `no_role` entries and `-p …/n@SOURCE` keep theirs. `-n direct`, discouraged: every profile's own credentials, with no session policy, permission requests or revocation ([the profile's own credentials](#the-profiles-own-credentials)) |
+| `-n`, `--no-role` | No cactus role: every profile uses its own access ([without the cactus role](#without-the-cactus-role)). A profile with a `role_arn` assumes that role with the session policy; one without (SSO), discouraged, hands over its own credentials, with no session policy, permission requests or revocation. `no_role` entries and `-p …/n@SOURCE` keep their role and source |
 | `-a`, `--ask-access true\|false` | Let the agent [ask for permissions](permission-requests.md) (default `true`) |
 | `-g`, `--escalation-guard off\|low\|medium\|high` | The [escalation guard](session-policies.md#escalation-guard) |
 | `-b`, `--budget KEY=VALUE,…` | [Budget](budget.md): `tokens=N`, `aws=USD` (needs live monitoring), `0` for none; `enforce=true` stops the session or its AWS access instead of alerting |
@@ -77,8 +77,7 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 - **PROFILE**: a name or glob from `~/.aws/config`. `-p none`: no AWS credentials (with `auth: bedrock`, only the agent's profile); git and the editor still work.
 - **=POLICY**: `readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`, a managed policy name or an ARN, within the role's ceiling. Without it, the configuration's (`ReadOnlyAccess` by default).
 - **:ROLE**: the role to assume in that account instead of `CactusAgentRole`.
-- **/n**: the profile's own role, or with `:ROLE` that role of its account; **/n@SOURCE**: assumed from host profile `SOURCE` ([without the cactus role](#without-the-cactus-role)).
-- **/d**: alone (`-p PROFILE/d`), the profile's own credentials, with no role or policy. Discouraged ([the profile's own credentials](#the-profiles-own-credentials)).
+- **/n**: no cactus role for this profile: with `:ROLE` that role of its account, else the role it switches to (`role_arn`), else (SSO) its own credentials; **/n@SOURCE**: the role assumed from host profile `SOURCE` ([without the cactus role](#without-the-cactus-role)).
 
 ### The --git option
 
@@ -247,32 +246,35 @@ Design: [Sessions side by side](design/container.md#sessions-side-by-side).
 
 ## Without the cactus role
 
-**Recommended: a [deployed cactus role](aws-setup.md)**, whose ceiling no session can pass. Without one, two ways, both with less protection.
+**Recommended: a [deployed cactus role](aws-setup.md)**, whose ceiling no session can pass. Without one, `-n` (every profile) or `/n` (one profile) uses each profile's own access, with less protection. What that is depends on the profile:
+
+| The profile | What the session gets |
+|---|---|
+| A `role_arn` (from a `source_profile`), or a role named with `:ROLE` | [That role](#an-administrator-role), with the session policy: no ceiling but the role's own |
+| Neither: an SSO permission set, a `credential_process` | [Its own credentials](#the-profiles-own-credentials), with no session policy. Always discouraged |
+
+```bash
+cactus ~/proj -p 'acme-*' -n          # every profile: its role_arn, else its own credentials
+cactus ~/proj -p acme-dev/n           # this profile only
+```
+
+The plan shows which is which before you confirm.
 
 ### The profile's own credentials
 
 > **Warning** Always discouraged. The agent gets the profile's own credentials, as they are: whatever the profile can do, the agent can.
 
-For an account where you have no cactus role and no administrator role to assume, typically a permission set you sign in to with `aws sso login`. Any profile whose credentials expire works (SSO, `role_arn`, `credential_process`); long-term access keys are refused.
-
-```bash
-cactus ~/proj -p acme-dev/d            # this profile
-cactus ~/proj -p 'acme-*' -n direct   # every profile
-```
+For an account where you have no cactus role and no administrator role to assume, typically a permission set you sign in to with `aws sso login`: such a profile has no role Cactus could assume with a session policy, so without the cactus role its credentials are the only way. Long-term access keys are refused, so what the container holds always expires. To assume a role of the account instead, name it: `-p acme-dev:OrganizationAccountAccessRole/n@acme-management` ([from a management profile](#from-a-management-profile)).
 
 What the session lacks, and the start says so in the terminal and the Web UI:
 
-- **No session policy**: no `=POLICY`, no `--policy-file`, no [escalation](session-policies.md#escalation-guard) or [exfiltration guard](egress.md#exfiltration-guard). A role, policy or `/n` given for the profile is refused; the configuration's `policies:` do not apply to it.
-- **No [permission requests](permission-requests.md)**: there is nothing to add a grant to. With direct profiles only, `cactus-perm` is not in the container.
+- **No session policy**: no [escalation](session-policies.md#escalation-guard) or [exfiltration guard](egress.md#exfiltration-guard). A policy given for the profile (`=POLICY`, `--policy-file`) is refused, since it could not apply; the configuration's `policies:` do not apply to it.
+- **No [permission requests](permission-requests.md)**: there is nothing to add a grant to. When every profile is on its own credentials, `cactus-perm` is not in the container.
 - **No revocation**: revoking deletes the credential files, but a copy stays valid until it expires (up to the permission set's session duration, often hours), even after the stop, which prints that time.
 - **The user in reports comes from the host's record**: no AssumeRole of Cactus's issues the keys, so no source identity. CloudTrail events are still found by access key.
-- **Local sessions only**: [remote sessions](remote.md) refuse it.
+- **Local sessions only**: [remote sessions](remote.md) refuse `-n` and `/n`.
 
-The credentials are resolved on the host, written as the other profiles' are and renewed by the same rotation; your `~/.aws` and SSO cache stay on the host. In the configuration, `no_role: direct` (every profile) or a `{profile: GLOB, direct: true}` entry; direct entries come before the others and `roles`.
-
-```yaml
-no_role: [{profile: "legacy-*", direct: true}]
-```
+The credentials are resolved on the host, written as the other profiles' are and renewed by the same rotation; your `~/.aws` and SSO cache stay on the host. A session that uses them is marked *direct* in the Web UI and the reports.
 
 ### An administrator role
 
@@ -288,7 +290,7 @@ role_arn = arn:aws:iam::111122223333:role/OrganizationAccountAccessRole
 source_profile = acme-management
 ```
 
-`-p acme-dev-admin=readonly/n` for this profile, `-n` for every profile. Identity Center profiles (`sso_session`, `sso_role_name`) have no such role (theirs trusts only SSO): name one with `:ROLE` and `@SOURCE`, below. Profiles with `mfa_serial` or `credential_source` are not supported.
+`-p acme-dev-admin=readonly/n` for this profile, `-n` for every profile. Identity Center profiles (`sso_session`, `sso_role_name`) have no such role (theirs trusts only SSO): name one with `:ROLE` and `@SOURCE`, below, or they get [their own credentials](#the-profiles-own-credentials). Profiles with `mfa_serial` or `credential_source` are not supported.
 
 #### From a management profile
 
@@ -308,7 +310,9 @@ In the configuration, `no_role: true`, a list of profile globs, or entries namin
 ```yaml
 no_role:
   - {profile: "acme-*", role: OrganizationAccountAccessRole, source: acme-management}
-  - "legacy-*-admin"   # the role the profile switches to
+  - "legacy-*-admin"   # the role the profile switches to (an SSO one: its own credentials)
 ```
+
+In the Web UI, **Role and inline policy per profile** shows, for each profile, its **IAM role**, **No Cactus role** (`/n`) and, once that is ticked, **Assumed from** (`@SOURCE`).
 
 Design: [Without the cactus role](design/overview.md#without-the-cactus-role).

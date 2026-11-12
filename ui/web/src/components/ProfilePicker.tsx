@@ -252,16 +252,21 @@ export function ProfilePicker({
                   <div>
                     <label htmlFor={`${baseId}${e.name}-role`} style={s.label}>IAM role (-p {e.name}:ROLE)</label>
                     <input id={`${baseId}${e.name}-role`} style={s.input} placeholder={e.ownRole ? "the profile's role_arn" : config?.role_name || 'CactusAgentRole'} value={e.role} onChange={(ev) => update(e.name, { role: ev.target.value })} />
-                    <label style={{ ...s.row, gap: 6, marginTop: 4, cursor: 'pointer' }} title="Assume a role of this profile's account with the session policy, without the cactus role: the role it switches to (role_arn, from its source_profile), or the IAM role named above. No ceiling but that role's own permissions.">
+                    <label style={{ ...s.row, gap: 6, marginTop: 4, cursor: 'pointer' }} title="No Cactus role for this profile: the IAM role named above, else the role it switches to (role_arn), with the session policy; an SSO profile with no role named hands over its own credentials, with no session policy.">
                       <input type="checkbox" checked={e.ownRole} onChange={(ev) => update(e.name, { ownRole: ev.target.checked, source: '' })} />
-                      <span>The profile's own role (<code style={s.mono}>/n</code>)</span>
+                      <span>No Cactus role (<code style={s.mono}>/n</code>)</span>
                     </label>
                     {e.ownRole && (
                       <>
                         <label htmlFor={`${baseId}${e.name}-source`} style={{ ...s.label, marginTop: 6 }}>Assumed from (/n@SOURCE)</label>
                         <input id={`${baseId}${e.name}-source`} style={{ ...s.input, ...s.mono }} placeholder="the profile's source_profile" value={e.source}
-                          title="The host profile that assumes the role, the management account's typically: with it and a role named above, an SSO profile stands for its account."
+                          title="The host profile that assumes the role, the management account's typically."
                           onChange={(ev) => update(e.name, { source: ev.target.value.trim() })} />
+                        <div style={s.hint}>
+                          For an SSO profile: name a role of its account above (such as OrganizationAccountAccessRole)
+                          and the host profile allowed to assume it here. Left empty, an SSO profile hands over its own
+                          credentials.
+                        </div>
                       </>
                     )}
                   </div>

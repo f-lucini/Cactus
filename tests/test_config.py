@@ -774,93 +774,35 @@ class TestGitClone:
 
 
 class TestDirect:
-    """`-p PROFILE/d`, `no_role: direct` and its entries: the profile's own credentials, with no role and no policy."""
+    """A no_role profile with no role to assume gets its own credentials: decided by the session, never configured."""
 
-    def test_the_suffix(self):
-        from cactus.config import PermissionArg
-        assert parse_permission_arg("acme-dev/d") == PermissionArg("acme-dev", direct=True)
-        assert parse_permission_arg("acme-*/d").direct
-        assert not parse_permission_arg("dev=readonly/n").direct
-        assert parse_permission_args(["acme-dev/d", "prod"]) == (["acme-dev", "prod"], {})
-        assert permission_roles(["acme-dev/d"]) == ({}, [])
-
-    @pytest.mark.parametrize("value", ["dev=readonly/d", "dev:Role/d", "dev/n/d", "dev:Role/n@mgmt/d",
-                                       "dev=arn:aws:iam::123456789012:policy/d"])
-    def test_nothing_comes_with_it(self, value):
-        """A policy ending in /d is read as the suffix and refused, never taken silently."""
-        with pytest.raises(ValueError, match="/d alone"):
-            parse_permission_arg(value)
-
-    def test_every_profile_s_own_role_overrides_the_file_s_direct(self, tmp_path):
-        """-n (or the Web UI's own role) on a file that says direct: a role and a session policy, never raw credentials."""
-        from cactus.config import EVERY_OWN_ROLE, Config
-
-        path = tmp_path / "cactus.yaml"
-        path.write_text("no_role: direct\n")
-        config = Config.load(config_path=path, cli_overrides={"no_role": [EVERY_OWN_ROLE]})
-        assert not config.is_direct("dev") and config.uses_profile_role("dev")
-        assert Config.load(config_path=path).is_direct("dev")
-
-    def test_session_direct(self):
-        from cactus.config import session_direct
-        assert session_direct([], ["dev", "prod=readonly"]) is None
-        assert session_direct([], ["acme-dev/d", "prod=readonly"]) == ["acme-dev"]
-        assert session_direct([], ["dev"], direct=True) == ["*"]
-        with pytest.raises(ValueError, match="no role and no session policy"):
-            session_direct([], ["acme-dev/d", "acme-dev=readonly"])
-        with pytest.raises(ValueError, match="no role and no session policy"):
-            session_direct([], ["acme-dev/d", "acme-dev:Role/n"])
-        for roles, permissions, no_role in ((["Team"], [], False), ([], ["dev=readonly"], False),
-                                            ([], ["dev:Team"], False), ([], [], True)):
-            with pytest.raises(ValueError, match="no_role direct gives every profile"):
-                session_direct(roles, permissions, no_role, direct=True)
-
-    def test_in_the_file_and_from_the_cli(self, tmp_path):
+    def test_never_read_from_the_file_or_a_flag(self, tmp_path, capsys):
         cfg = tmp_path / "c.yaml"
-        cfg.write_text("no_role:\n  - {profile: 'legacy-*', direct: true}\n  - '*'\n")
-        config = Config.load(config_path=cfg)
-        assert config.direct == ["legacy-*"] and config.no_role == [OwnRole("*")]
-        assert config.is_direct("legacy-dev") and not config.is_direct("acme-dev")
-        # Before the own-role entries when both match.
-        assert not config.uses_profile_role("legacy-dev") and config.uses_profile_role("acme-dev")
-        config = Config.load(config_path=cfg, cli_overrides={"direct": ["sbx"]})
-        assert config.direct == ["sbx", "legacy-*"] and config.no_role == [OwnRole("*")]
-        # -p PROFILE/n and /d together: each kind keeps the file's entries.
-        config = Config.load(config_path=cfg, cli_overrides={"no_role": [OwnRole("mgmt")], "direct": ["sbx"]})
-        assert config.direct == ["sbx", "legacy-*"] and config.no_role == [OwnRole("mgmt"), OwnRole("*")]
-        cfg.write_text("no_role: direct\n")
-        assert Config.load(config_path=cfg).direct == ["*"] and Config.load(config_path=cfg).no_role == []
+        cfg.write_text("no_role: ['*']\n")
+        assert Config.load(config_path=cfg).direct == [] and Config().direct == []
         cfg.write_text("no_role: [direct]\n")  # in a list, a profile named direct
         assert Config.load(config_path=cfg).no_role == [OwnRole("direct")]
-        cfg.write_text("no_role: false\n")
-        assert Config.load(config_path=cfg).direct == []
-        assert Config().direct == []
-
-    @pytest.mark.parametrize("entry, message", [
-        ("{profile: ../x, direct: true}", "profile name or glob"),
-        ("{profile: dev, direct: false}", "must be true"),
-        ("{profile: dev, direct: true, role: R}", "does not go with direct"),
-        ("{profile: dev, direct: yes please}", "must be true"),
-    ])
-    def test_direct_entries_refused(self, tmp_path, entry, message):
-        cfg = tmp_path / "c.yaml"
-        cfg.write_text(f"no_role: [{entry}]\n")
-        with pytest.raises(ValueError, match=message):
-            Config.load(config_path=cfg)
-
-    def test_the_old_key_is_gone(self, tmp_path, capsys):
-        cfg = tmp_path / "c.yaml"
         cfg.write_text("direct: true\n")
         assert Config.load(config_path=cfg).direct == []
         assert "unknown config keys: direct" in capsys.readouterr().err
 
-    def test_a_policy_for_a_profile_the_file_makes_direct(self):
-        from cactus.config import refuse_direct_policies
-        config = Config(direct=["acme-*"])
-        refuse_direct_policies(config, ["acme-dev", "dev=readonly", "acme-dev/d"], ["dev=/tmp/p.json", "/tmp/p.json"])
-        for permissions, files in ((["acme-dev=readonly"], []), (["acme-dev:Role"], []), (["acme-*/n"], []),
-                                   ([], ["acme-dev=/tmp/p.json"])):
-            with pytest.raises(ValueError, match="direct"):
-                refuse_direct_policies(config, permissions, files)
-        with pytest.raises(ValueError, match="every profile"):
-            refuse_direct_policies(Config(direct=["*"]), [], ["/tmp/p.json"])
+    @pytest.mark.parametrize("value, message", [
+        ("direct", "no_role: true gives a profile with no role_arn"),
+        ("[{profile: dev, direct: true}]", "leave direct out"),
+    ])
+    def test_the_direct_spelling_says_what_replaced_it(self, tmp_path, value, message):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(f"no_role: {value}\n")
+        with pytest.raises(ValueError, match=message):
+            Config.load(config_path=cfg)
+
+    def test_a_d_suffix_is_no_profile(self):
+        with pytest.raises(ValueError, match="not a valid profile name"):
+            parse_permission_arg("acme-dev/d")
+
+    def test_chosen_policies(self):
+        """What the start names for a profile: -p's =POLICY (globs match) and --policy-file (bare: every profile)."""
+        from cactus.config import chosen_policies
+        assert chosen_policies("acme-dev", ["acme-dev", "dev=readonly", "acme-*/n"], ["dev=/tmp/p.json"]) == []
+        assert chosen_policies("acme-dev", ["acme-*=readonly/n"], ["acme-dev=/tmp/p.json", "/tmp/q.json"]) == [
+            "-p acme-*=readonly/n", "--policy-file acme-dev=/tmp/p.json", "--policy-file /tmp/q.json"]

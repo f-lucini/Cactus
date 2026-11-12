@@ -95,7 +95,7 @@ export interface StartSessionOptions {
   no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
   roles?: string[];         // ROLE, every profile's
-  no_role?: boolean | 'direct' | null; // -n: every profile assumes its own role; -n direct: its own credentials (discouraged)
+  no_role?: boolean | null; // -n: every profile's own access (its role_arn, else its own credentials), no cactus role
   region?: string | null;
   ask_access?: boolean | null;
   agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)

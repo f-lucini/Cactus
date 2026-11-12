@@ -111,7 +111,7 @@ class TestArgv:
         options = out.split("OPTIONS")[1].split("\n\n")[0]
         assert options.index("-y, --yes") < options.index("--agent")
         assert "    -p, --permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]\n        host AWS profile" in options  # once
-        assert "-n, --no-role [direct]" in options
+        assert "-n, --no-role\n" in options and "direct" not in options.split("--no-role")[1].split("\n")[0]
 
     def test_a_manual_piped_is_plain_text(self, capsys):
         """Not a terminal (capsys): no pager, no bold, the man page's sections."""
@@ -138,14 +138,12 @@ class TestArgv:
         cli.show_page("\033[1mNAME\033[0m\n" * 30)  # another pager: the bold left out
         assert paged[0][0] == ["more"] and "\033" not in paged[0][1]
 
-    def test_no_role_takes_direct_only(self):
-        """-n takes a value only when it is `direct`: the workspace after it stays the workspace."""
+    def test_no_role_takes_no_value(self):
+        """-n is a switch: the workspace after it stays the workspace."""
         parse = lambda argv: build_parser().parse_args(normalize_argv(argv))  # noqa: E731
-        assert (parse(["-n", "~/p"]).workspace, parse(["-n", "~/p"]).no_role) == ("~/p", "role")
-        assert (parse(["-n", "direct", "~/p"]).workspace, parse(["-n", "direct", "~/p"]).no_role) == ("~/p", "direct")
-        assert parse(["~/p", "--no-role"]).no_role == "role"
-        assert parse(["~/p", "-p", "dev", "-n", "direct", "-y"]).no_role == "direct"
-        assert parse(["~/p"]).no_role is None
+        assert (parse(["-n", "~/p"]).workspace, parse(["-n", "~/p"]).no_role) == ("~/p", True)
+        assert parse(["~/p", "--no-role"]).no_role is True
+        assert parse(["~/p"]).no_role is False
         assert normalize_argv(["stop", "-n"]) == ["stop", "-n"]  # another command's arguments are left alone
 
 
@@ -686,36 +684,13 @@ class TestCommands:
         assert main(["start", str(tmp_path), "-p", "dev:Role", "-p", "dev:Other"]) == 1
         assert "two roles" in capsys.readouterr().err
 
-    def test_start_direct(self, monkeypatch, tmp_path, capsys):
-        """-p PROFILE/d and -n direct: the profiles' own credentials; a role or policy with them is refused."""
-        seen = []
-
-        class FakeSession:
-            def __init__(self, config, workspace, launch_ide=True, assume_yes=False, config_path=None, options=None):
-                seen.append((config, options))
-
-            def start(self):
-                pass
-
-            def wait(self):
-                pass
-
-            def stop(self):
-                pass
-
-        monkeypatch.setattr(cli, "Session", FakeSession)
-        assert main(["start", str(tmp_path), "-y", "--ide", "none", "-p", "acme-dev/d", "-p", "dev=readonly"]) == 0
-        config, options = seen.pop()
-        assert config.profiles == ["acme-dev", "dev"] and config.direct == ["acme-dev"]
-        assert config.is_direct("acme-dev") and not config.is_direct("dev")
-        assert options["permissions"] == ["acme-dev/d", "dev=readonly"] and "direct" not in options
-        assert main(["start", "-n", "direct", str(tmp_path), "-y", "--ide", "none", "-p", "a"]) == 0
-        config, options = seen.pop()
-        assert config.direct == ["*"] and options["no_role"] == "direct"
-        assert main(["start", str(tmp_path), "-p", "dev=readonly", "-n", "direct"]) == 1
-        assert "gives every profile its own credentials" in capsys.readouterr().err
-        assert main(["start", str(tmp_path), "-p", "dev=readonly/d"]) == 1
-        assert "/d alone" in capsys.readouterr().err
+    def test_start_refuses_the_direct_spellings(self, monkeypatch, tmp_path, capsys):
+        """-n direct and -p PROFILE/d are gone: -n works out each profile's own access by itself."""
+        monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("Session must not be created"))
+        assert main(["start", str(tmp_path), "-p", "dev/d"]) == 1
+        assert "not a valid profile name" in capsys.readouterr().err
+        with pytest.raises(SystemExit):  # `direct` is taken for the workspace, the real one is one too many
+            main(["start", "-n", "direct", str(tmp_path)])
 
     def test_start_reports_session_errors_and_cleans_up(self, monkeypatch, tmp_path, capsys):
         events = []

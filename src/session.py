@@ -22,7 +22,7 @@ import boto3
 import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import Config, Layout, OwnRole, added, builtin_extensions, session_extensions
+from .config import Config, Layout, OwnRole, added, builtin_extensions, chosen_policies, session_extensions
 from .context import aws_mcp_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
@@ -444,13 +444,9 @@ def profile_role(profile: str, rule: OwnRole) -> ProfileRole:
     """
     config = botocore.session.Session(profile=profile).get_scoped_config()
     own_arn, own_source = config.get("role_arn"), config.get("source_profile")
-    if not own_arn and not rule.role:
-        raise SessionError(
-            f"profile {profile!r} has no role_arn, so it has no role of its own to assume with a session policy "
-            f"(-n, -p {profile}/n): an IAM Identity Center profile's role trusts only SSO. Name the role to assume "
-            f"in its account and the profile that assumes it (-p {profile}:ROLE/n@SOURCE, or no_role's role and "
-            f"source), leave /n out to assume the cactus role (cactus setup), or use a profile with role_arn and "
-            f"source_profile.")
+    if not own_arn and not rule.role:  # Session._own_credentials gives such a profile its own credentials first
+        raise SessionError(f"profile {profile!r} has no role_arn, so it has no role of its own to assume: name "
+                           f"one (-p {profile}:ROLE/n@SOURCE)")
     source = rule.source or own_source
     if not source or (not rule.source and config.get("mfa_serial")):
         raise SessionError(
@@ -628,8 +624,9 @@ DIRECT_ROLE = "its own credentials"
 
 def direct_warning(profiles: list[str]) -> str:
     """The start's warning for the profiles whose own credentials reach the container (`direct`)."""
-    return (f"DIRECT CREDENTIALS (discouraged): {', '.join(profiles)} reach the container with the profile's own "
-            f"credentials, as they are. No session policy (so no escalation or exfiltration guard), no permission "
+    return (f"OWN CREDENTIALS (discouraged): {', '.join(profiles)} {'has' if len(profiles) == 1 else 'have'} no role "
+            f"to assume (no role_arn), so without the cactus role (-n, /n) the profile's own credentials reach the "
+            f"container, as they are. No session policy (so no escalation or exfiltration guard), no permission "
             f"requests, and no revocation: a copy stays valid until it expires, even after the stop. The agent can "
             f"do whatever the profile can. Prefer a deployed cactus role (cactus setup).")
 
@@ -866,6 +863,7 @@ class Session:
         # touches AWS if one of them is wrong.
         try:
             profiles = expand_profiles(self.config.profiles, self._available_profiles())
+            self._own_credentials(profiles)
             # A direct profile gets no session policy: the configured one does not apply.
             specs = {p: select_spec(p, self.config.policies) for p in profiles if not self.config.is_direct(p)}
             for spec in specs.values():
@@ -1354,6 +1352,47 @@ class Session:
                 pass
 
     # --- internals ---------------------------------------------------------
+
+    def _own_credentials(self, profiles: list[str]) -> None:
+        """
+        The `no_role` profiles with no role to assume: no role named for them
+        and no role_arn of their own (IAM Identity Center, whose role trusts
+        only SSO; credential_process). Their own credentials reach the
+        container as they are (`config.direct`), as the only way to use them
+        without a cactus role. Read from ~/.aws/config, no AWS call. A session
+        policy the start itself names for one of them is refused, since it
+        could not apply; the configuration's simply does not, and the plan
+        says so before anything is confirmed.
+
+        Raises:
+            SessionError: such a policy; a source named without the role it
+                would assume (`/n@SOURCE` with no `:ROLE`).
+        """
+        options = self.metadata.start_options or {}
+        for profile in profiles:
+            rule = self.config.own_role(profile)
+            if rule is None or rule.role or self.config.is_direct(profile):
+                continue
+            try:
+                scoped = botocore.session.Session(profile=profile).get_scoped_config()
+            except BotoCoreError:
+                continue  # an unknown profile: its own resolution says what is wrong
+            if scoped.get("role_arn"):
+                continue
+            if rule.source:
+                raise SessionError(
+                    f"profile {profile!r} has no role_arn: name the role {rule.source!r} assumes in its account "
+                    f"(-p {profile}:ROLE/n@{rule.source}, or no_role's role), or leave the source out to use the "
+                    f"profile's own credentials")
+            named = chosen_policies(profile, list(options.get("permissions") or []),
+                                    list(options.get("policy_files") or []))
+            if named:
+                raise SessionError(
+                    f"profile {profile!r} has no role to assume (no role_arn: IAM Identity Center or "
+                    f"credential_process), so without the cactus role it hands over its own credentials, with no "
+                    f"session policy: {', '.join(named)} cannot apply. Leave the policy out, name a role of its "
+                    f"account (-p {profile}:ROLE/n@SOURCE), or use the cactus role (no -n, /n).")
+            self.config.direct.append(profile)
 
     def _source_without_its_role(self, profile: str) -> bool:
         """

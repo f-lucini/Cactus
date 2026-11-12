@@ -99,7 +99,7 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 - **The agent gets the server** as `aws-mcp`, next to your [`mcp_servers`](container.md#locking-installs), through AWS's MCP proxy, which signs with the session's credentials (all its profiles; the first unless a call names another). Its endpoint is the first profile's Region where the server has one, else one on the same continent. The agent is told to use it; without `mcp_only` nothing is said.
 - **The AWS CLI, the SDKs, Terraform and the CDK** get `AccessDenied`. What the server may do is the rest of the session policy, grants included: read-only with `ReadOnlyAccess`, as always.
-- **Not with each profile's own credentials** (`direct`), which have no session policy: the start stops. Without AWS (`-p none`) it does nothing.
+- **Not with a profile on [its own credentials](cli.md#the-profiles-own-credentials)**, which have no session policy: the start stops. Without AWS (`-p none`) it does nothing.
 - **The tools image** gets the proxy in a variant of its own (`cactus-devcontainer…-aws-mcp`), built the first time, a few minutes.
 - **A granted permission** reaches the server when its credentials are renewed (within the hour), or at once when you restart the MCP server.
 - **Limits**: the Bedrock profile of `auth: bedrock` is not a session profile and gets no deny. Claude Code then runs only the config's MCP servers and `aws-mcp`, as with any `mcp_servers`. With `allowed_tools`, `mcp__aws-mcp__*` is always allowed. The deny is 197 of the 2,048 inline characters.

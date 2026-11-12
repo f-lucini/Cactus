@@ -93,11 +93,11 @@ class StartSessionRequest(BaseModel):
         default_factory=list,
         description="--role ROLE: IAM role name to assume in every profile (one profile's: PROFILE:ROLE in permissions)",
     )
-    no_role: Optional[Union[bool, Literal["direct"]]] = Field(
+    no_role: Optional[bool] = Field(
         None,
-        description="Without the cactus role: true, every profile assumes its own role (role_arn from "
-                    "source_profile); \"direct\" (discouraged), every profile's own credentials reach the "
-                    "container as they are: no session policy, no permission requests, no revocation")
+        description="-n, without the cactus role: every profile assumes the role it switches to (role_arn from "
+                    "source_profile) with the session policy; one with no role_arn (SSO) hands over its own "
+                    "credentials (discouraged): no session policy, no permission requests, no revocation")
     region: Optional[str] = Field(None, description="--region")
     ask_access: Optional[bool] = Field(None, description="--ask-access: the agent's managed instructions and cactus-perm (default from config)")
     agent: Optional[Union[str, list[str]]] = Field(
@@ -221,9 +221,9 @@ class StartSessionRequest(BaseModel):
     @field_validator("no_role", mode="before")
     @classmethod
     def validate_no_role(cls, v: Any) -> Any:
-        """true, false, "direct" or null exactly: a string such as "yes" must not pass as true."""
-        if v is not None and not isinstance(v, bool) and v != "direct":
-            raise ValueError('no_role must be true, false, "direct" or null')
+        """true, false or null exactly: a string such as "yes" must not pass as true."""
+        if v is not None and not isinstance(v, bool):
+            raise ValueError("no_role must be true, false or null")
         return v
 
     @field_validator("org")
@@ -538,8 +538,6 @@ class ConfigResponse(BaseModel):
     profiles: list[str]
     role_name: str
     roles: dict[str, str]
-    # Profile globs on their own credentials (`no_role: direct`, or its direct entries; discouraged).
-    direct: list[str] = []
     region: Optional[str]
     ask_access: bool
     # The tools the agent may call (names or globs); None: every tool.

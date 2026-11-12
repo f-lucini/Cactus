@@ -832,37 +832,36 @@ function SpecEditor({ value, placeholderManaged, onChange }: { value: PolicySpec
   );
 }
 
-/** A `no_role` row: a profile glob on its own role (with the role and its source profile, optional) or on its own credentials. */
-interface NoRoleRow { profile: string; direct: boolean; role: string; source: string }
+/** A `no_role` row: a profile glob on its own access, with a role and its source profile (both optional). */
+interface NoRoleRow { profile: string; role: string; source: string }
 
-/** The file's `no_role` list as rows: a glob, {profile, role?, source?} or {profile, direct: true}. */
+/** The file's `no_role` list as rows: a glob or {profile, role?, source?}. */
 function noRoleRows(value: unknown): NoRoleRow[] {
-  const list = Array.isArray(value) ? value : typeof value === 'string' && value !== 'direct' ? [value] : [];
+  const list = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
   return list.flatMap((v): NoRoleRow[] => {
-    if (typeof v === 'string') return [{ profile: v, direct: false, role: '', source: '' }];
+    if (typeof v === 'string') return [{ profile: v, role: '', source: '' }];
     const rec = asRecord(v);
     if (typeof rec.profile !== 'string') return [];
-    return [{ profile: rec.profile, direct: rec.direct === true, role: typeof rec.role === 'string' ? rec.role : '',
+    return [{ profile: rec.profile, role: typeof rec.role === 'string' ? rec.role : '',
       source: typeof rec.source === 'string' ? rec.source : '' }];
   });
 }
 
 /** A row as the file writes it: the glob alone when it says nothing else. */
 function noRoleEntry(r: NoRoleRow): unknown {
-  if (r.direct) return { profile: r.profile, direct: true };
   return r.role || r.source ? { profile: r.profile, ...(r.role ? { role: r.role } : {}), ...(r.source ? { source: r.source } : {}) } : r.profile;
 }
 
-const NO_ROLE_EVERY = [{ value: 'cactus', label: 'Cactus role' }, { value: 'own', label: 'Own role' }, { value: 'direct', label: 'Own credentials' }];
+const NO_ROLE_EVERY = [{ value: 'cactus', label: 'Cactus role' }, { value: 'own', label: 'Own access, no Cactus role' }];
 
 /**
- * `no_role`: every profile (the Cactus role, each one's own role, or each
- * one's own credentials), or the profiles that differ, one row each.
+ * `no_role`: every profile (the Cactus role, or each one's own access), or
+ * the profiles that differ, one row each.
  */
 function NoRoleEditor({ id, value, onChange }: { id: string; value: unknown; onChange: (v: unknown) => void }) {
-  const every = value === true ? 'own' : value === 'direct' ? 'direct' : '';
+  const every = value === true ? 'own' : '';
   const rows = noRoleRows(value);
-  const empty: NoRoleRow = { profile: '', direct: false, role: '', source: '' };
+  const empty: NoRoleRow = { profile: '', role: '', source: '' };
   const [draft, setDraft] = useState(empty);
   const write = (next: NoRoleRow[]) => onChange(next.length ? next.map(noRoleEntry) : undefined);
   const change = (i: number, patch: Partial<NoRoleRow>) => write(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -871,32 +870,24 @@ function NoRoleEditor({ id, value, onChange }: { id: string; value: unknown; onC
     write([...rows, { ...draft, profile: draft.profile.trim(), role: draft.role.trim(), source: draft.source.trim() }]);
     setDraft(empty);
   };
-  const mode = (r: NoRoleRow, label: string, set: (direct: boolean) => void) => (
-    <select style={{ ...s.input, width: 'auto', flex: '0 0 auto' }} value={r.direct ? 'direct' : 'own'} aria-label={label}
-      onChange={(e) => set(e.target.value === 'direct')}>
-      <option value="own">Own role</option>
-      <option value="direct">Own credentials</option>
-    </select>
-  );
-  const roleInputs = (r: NoRoleRow, label: string, set: (patch: Partial<NoRoleRow>) => void, onEnter?: () => void) => (r.direct ? null : <>
-    <input style={s.input} value={r.role} placeholder="role" aria-label={`Role${label}`} onChange={(e) => set({ role: e.target.value })} />
+  const roleInputs = (r: NoRoleRow, label: string, set: (patch: Partial<NoRoleRow>) => void, onEnter?: () => void) => <>
+    <input style={s.input} value={r.role} placeholder="role (default: role_arn)" aria-label={`Role${label}`} onChange={(e) => set({ role: e.target.value })} />
     <input style={{ ...s.input, ...s.mono }} value={r.source} placeholder="source profile" aria-label={`Source profile${label}`}
       onChange={(e) => set({ source: e.target.value })}
       onKeyDown={onEnter ? (e) => { if (e.key === 'Enter') { e.preventDefault(); onEnter(); } } : undefined} />
-  </>);
-  const anyDirect = every === 'direct' || rows.some((r) => r.direct);
+  </>;
+  const anyOwn = every === 'own' || rows.length > 0;
   return (
     <div>
       <div style={{ ...s.row, marginBottom: 8 }}>
         <label htmlFor={id} style={{ fontSize: 13, whiteSpace: 'nowrap' }}>Every profile</label>
         <DefaultSelect id={id} style={{ ...s.input, maxWidth: 220 }} value={every} configValue="cactus" defaultTag="default" options={NO_ROLE_EVERY}
-          onChange={(v) => onChange(v === 'own' ? true : v === 'direct' ? 'direct' : rows.length ? rows.map(noRoleEntry) : undefined)} />
+          onChange={(v) => onChange(v === 'own' ? true : rows.length ? rows.map(noRoleEntry) : undefined)} />
       </div>
       {every === '' && <>
         {rows.map((r, i) => (
           <div key={`${r.profile}-${i}`} style={{ ...s.row, marginBottom: 6 }}>
             <input style={{ ...s.input, ...s.mono }} value={r.profile} readOnly aria-label="Profile glob" />
-            {mode(r, `Mode for ${r.profile}`, (direct) => change(i, { direct }))}
             {roleInputs(r, ` for ${r.profile}`, (patch) => change(i, patch))}
             <Button small kind="danger" aria-label={`Remove ${r.profile}`} onClick={() => write(rows.filter((_, j) => j !== i))}>✕</Button>
           </div>
@@ -905,12 +896,14 @@ function NoRoleEditor({ id, value, onChange }: { id: string; value: unknown; onC
           <input style={{ ...s.input, ...s.mono }} value={draft.profile} placeholder="acme-*" aria-label="New profile glob"
             onChange={(e) => setDraft({ ...draft, profile: e.target.value })}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
-          {mode(draft, 'New mode', (direct) => setDraft({ ...draft, direct }))}
           {roleInputs(draft, ' (new)', (patch) => setDraft({ ...draft, ...patch }), commit)}
           <Button small onClick={commit} disabled={!PROFILE_GLOB.test(draft.profile.trim())}>Add</Button>
         </div>
       </>}
-      {anyDirect && <div style={{ ...s.hint, color: colors.warning }}>Own credentials: no session policy, no requests, no revocation.</div>}
+      {anyOwn && <div style={{ ...s.hint, color: colors.warning }}>
+        A profile with a role_arn, or a role named here, assumes that role with the session policy. One with neither
+        (SSO) hands over its own credentials: no session policy, no requests, no revocation.
+      </div>}
     </div>
   );
 }

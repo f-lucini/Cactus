@@ -287,8 +287,8 @@ export interface StartSessionOptions {
   no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
   roles?: string[];         // ROLE, every profile's (one profile's: PROFILE:ROLE in permissions)
-  /** Without the cactus role: true, every profile assumes its own role (-n); 'direct', every profile's own credentials, no session policy (discouraged). */
-  no_role?: true | 'direct' | null;
+  /** -n, without the cactus role: every profile assumes the role it switches to (role_arn), or hands over its own credentials (SSO: no session policy, discouraged). */
+  no_role?: true | null;
   region?: string | null;
   ask_access?: boolean | null;
   escalation_guard?: SessionEscalationLevel | null;
@@ -566,8 +566,6 @@ export interface ConfigResponse {
   profiles: string[];
   role_name: string;
   roles: Record<string, string>;
-  /** `direct`: profile globs whose own credentials reach the container (absent from older servers). */
-  direct?: string[];
   region: string | null;
   ask_access: boolean;
   /** The tools the agent may call (names or globs); null or absent: every tool. */

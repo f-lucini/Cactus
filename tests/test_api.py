@@ -639,8 +639,8 @@ class TestOriginAndHost:
         r = client.post("/api/sessions", json={"workspace": "relative/path"})
         assert r.status_code == 422
 
-    def test_start_session_direct(self, client, monkeypatch, tmp_path):
-        """`no_role: "direct"` and -p PROFILE/d: the profiles' own credentials; a policy with them is refused."""
+    def test_start_session_without_the_cactus_role(self, client, monkeypatch, tmp_path):
+        """`no_role: true` is -n: every profile on its own access, which the session works out at start."""
         seen = {}
 
         def fake_start(workspace, config, launch_ide, config_path=None, options=None):
@@ -651,18 +651,11 @@ class TestOriginAndHost:
         monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
         ws = tmp_path / "project"
         ws.mkdir()
-        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev"], "no_role": "direct"})
-        assert r.status_code == 202, r.text
-        assert seen["config"].direct == ["*"] and seen["config"].no_role == [] and seen["options"]["no_role"] == "direct"
         r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev"], "no_role": True})
         assert r.status_code == 202, r.text
         assert seen["config"].direct == [] and seen["config"].uses_profile_role("acme-dev")
         assert seen["options"]["no_role"] is True
-        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev/d", "dev"]})
-        assert r.status_code == 202 and seen["config"].direct == ["acme-dev"] and "no_role" not in seen["options"]
-        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["dev=readonly"], "no_role": "direct"})
-        assert r.status_code == 400 and "every profile its own credentials" in r.json()["detail"]
-        for value in ("yes", "role", 1):
+        for value in ("yes", "role", "direct", 1):
             r = client.post("/api/sessions", json={"workspace": str(ws), "no_role": value})
             assert r.status_code == 422, value
 

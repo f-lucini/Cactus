@@ -40,8 +40,6 @@ from .config import (
     apply_cli_policies,
     parse_permission_args,
     read_active_org,
-    refuse_direct_policies,
-    session_direct,
     session_roles,
 )
 from .agents import AGENTS, NO_AGENT
@@ -59,9 +57,6 @@ START_VALUE_OPTIONS = (
     "--with", "-w", "--set", "-s", "--config", "-c", "--agent", "--ide", "--egress", "--git", "--scan",
     "--policy-file", "--region", "--org", "--at", "--task", "--template",
 )
-# -n takes a value only when it is `direct`: `cactus -n ~/proj` keeps ~/proj for the workspace.
-NO_ROLE_OPTIONS = ("-n", "--no-role")
-NO_ROLE_DIRECT = "direct"
 HELP_OPTIONS = ("--help", "-h")
 TOP_USAGE = "cactus <command> [options]\n       cactus [start options] <workspace>"
 # command -> (its argument, its line in the help), in the help's order
@@ -126,15 +121,15 @@ PERMISSIONS
   Without =POLICY, the configuration's (ReadOnlyAccess by default). Repeat -p
   for several profiles or policies; -p {NO_AWS_TOKENS[0]} starts without any AWS access.
   :ROLE assumes that role instead of {DEFAULT_ROLE_NAME} in this profile (-r: every
-  profile). /n at the end assumes the profile's own role (its role_arn, from
-  its source_profile) with the session policy and no cactus role: no ceiling
-  but that role's (-n: every profile). With :ROLE, that role of the profile's
-  account instead; /n@SOURCE, the host profile that assumes it (an SSO
-  profile then stands for its account):
+  profile). /n at the end uses the profile's own access, with no cactus role
+  (-n: every profile). A profile with a role_arn assumes that role from its
+  source_profile, with the session policy: no ceiling but that role's. With
+  :ROLE, that role of the profile's account instead; /n@SOURCE, the host
+  profile that assumes it (an SSO profile then stands for its account):
     -p 'acme-*:OrganizationAccountAccessRole=readonly/n@acme-management'
-  Prefer a deployed cactus role. Discouraged: /d alone (-p PROFILE/d, -n direct:
-  every profile) hands over the profile's own credentials, with no session
-  policy, permission requests or revocation.
+  A profile with no role_arn and no :ROLE (SSO, credential_process) hands
+  over its own credentials, with no session policy, permission requests or
+  revocation: discouraged, the plan says so. Prefer a deployed cactus role.
 
 CONTINUING A SESSION
   --continue resumes or continues the session <workspace> names, as it is:
@@ -258,9 +253,7 @@ def normalize_argv(argv: list[str]) -> list[str]:
     `cactus [options] ~/project [options]` is shorthand for `cactus start ...`:
     `start` is implied when the first positional is not a command (or when there are only
     start options, for a proper "workspace required" error). A token after a value option
-    (`-p x`, `-c cfg`) is that option's value, never the workspace. `start`'s -n is
-    spelled out: `--no-role=direct` when `direct` follows it, else `--no-role=role`, so
-    argparse never takes the workspace for its value.
+    (`-p x`, `-c cfg`) is that option's value, never the workspace.
     """
     index = first_positional(argv)
     if index is None:
@@ -268,27 +261,7 @@ def normalize_argv(argv: list[str]) -> list[str]:
         argv = ["start", *argv] if has_options else argv
     elif argv[index] not in COMMANDS:
         argv = ["start", *argv]
-    return _spell_no_role(argv) if argv[:1] == ["start"] else argv
-
-
-def _spell_no_role(argv: list[str]) -> list[str]:
-    spelled: list[str] = []
-    value_next = skip = False
-    for index, token in enumerate(argv):
-        if skip:
-            skip = False
-        elif value_next:
-            value_next = False
-            spelled.append(token)
-        elif token == "--":  # an argument separator  # nosec B105
-            return spelled + argv[index:]
-        elif token in NO_ROLE_OPTIONS:
-            skip = argv[index + 1:index + 2] == [NO_ROLE_DIRECT]
-            spelled.append(f"--no-role={NO_ROLE_DIRECT if skip else 'role'}")
-        else:
-            value_next = token in START_VALUE_OPTIONS
-            spelled.append(token)
-    return spelled
+    return argv
 
 
 def first_positional(argv: list[str]) -> Optional[int]:
@@ -301,8 +274,6 @@ def first_positional(argv: list[str]) -> Optional[int]:
             return index + 1 if index + 1 < len(argv) else None
         elif token in START_VALUE_OPTIONS:
             value_next = True
-        elif token in NO_ROLE_OPTIONS:
-            value_next = argv[index + 1:index + 2] == [NO_ROLE_DIRECT]
         elif not token.startswith("-"):
             return index
     return None
@@ -428,11 +399,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="host AWS profile (name or glob), its role and session policy; none: no AWS")
     start.add_argument("-r", "--role", action="append", metavar="ROLE",
                        help=f"IAM role to assume in every profile (default {DEFAULT_ROLE_NAME})")
-    start.add_argument("-n", "--no-role", nargs="?", const="role", choices=("role", NO_ROLE_DIRECT),
-                       metavar=NO_ROLE_DIRECT, default=None,
-                       help="each profile assumes its own role, not the cactus role (/n for one profile); "
-                            "-n direct, discouraged: each profile's own credentials, with no session policy, "
-                            "permission requests or revocation (/d for one profile)")
+    start.add_argument("-n", "--no-role", action="store_true",
+                       help="no cactus role: each profile assumes the role it switches to (role_arn), with the "
+                            "session policy; one with no role_arn (SSO) hands over its own credentials, with no "
+                            "session policy, permission requests or revocation (discouraged). /n: one profile")
     start.add_argument("-a", "--ask-access", type=parse_bool, metavar="true|false", default=None,
                        help="the agent may ask you for more AWS access (on by default)")
     start.add_argument("-g", "--escalation-guard", choices=SESSION_ESCALATION_LEVELS, metavar="LEVEL", default=None,
@@ -686,9 +656,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     agents = agent_args(args.agent)
     permission_values = [] if no_aws else (args.permission or [])
     profiles, permissions = parse_permission_args(permission_values)
-    own_role, all_direct = args.no_role == "role", args.no_role == NO_ROLE_DIRECT
-    role_name, roles, no_role = session_roles(args.role or [], permission_values, own_role)
-    direct = session_direct(args.role or [], permission_values, own_role, all_direct and not no_aws)
+    role_name, roles, no_role = session_roles(args.role or [], permission_values, args.no_role)
     launch_ide = grouped.get("launch_ide", True)
     attach = grouped.get("attach")  # with no editor, the session attaches the SSH way itself
     if org:
@@ -702,7 +670,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
-            "role_name": role_name, "roles": roles or None, "no_role": no_role, "direct": direct,
+            "role_name": role_name, "roles": roles or None, "no_role": no_role,
             "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
             "exfiltration_guard": grouped.get("exfiltration_guard"),
@@ -712,7 +680,6 @@ def cmd_start(args: argparse.Namespace) -> int:
             "agent": agents, "ide": grouped.get("ide"), "attach": attach,
         },
     )
-    refuse_direct_policies(config, permission_values, args.policy_file or [])
     if permissions or args.policy_file:
         config.policies = apply_cli_policies(config.policies, permissions, args.policy_file or [])
     if grouped.get("git_ssh_key") and config.git.ssh_key is None:
@@ -726,7 +693,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     options = start_options(
         str(workspace), permissions=args.permission, no_aws=no_aws or None,
         policy_files=args.policy_file, roles=args.role,
-        no_role=True if own_role else NO_ROLE_DIRECT if all_direct else None,
+        no_role=True if args.no_role else None,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
         exfiltration_guard=grouped.get("exfiltration_guard"),
         extensions=grouped.get("extensions"), tools=grouped.get("tools"), egress=grouped.get("egress"),

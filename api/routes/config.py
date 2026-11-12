@@ -311,7 +311,6 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         profiles=config.profiles,
         role_name=config.role_name,
         roles=config.roles,
-        direct=config.direct,
         region=config.region,
         ask_access=config.ask_access,
         allowed_tools=config.allowed_tools,
