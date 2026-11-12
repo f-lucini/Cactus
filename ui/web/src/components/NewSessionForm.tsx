@@ -419,8 +419,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     Boolean(confirmCreate)), [options, confirmCreate, orgs, remote, onNewFolder, workspace]);
   // A remote session without the Cactus role starts once its warnings are confirmed (confirm_no_role).
   const fileNoRole = config?.file_data?.no_role;
+  // The plan's warnings are the server's own word on it: `no_role: true`, an organization's file or another
+  // config file (-c) are not in what this page reads, and the start is refused without the confirmation.
   const withoutRole = remote && !noAws && (role === 'own' || entries.some((e) => e.ownRole)
-    || (Array.isArray(fileNoRole) && fileNoRole.length > 0));
+    || (Array.isArray(fileNoRole) ? fileNoRole.length > 0 : Boolean(fileNoRole)) || Boolean(plan?.warnings?.length));
   const [confirmNoRole, setConfirmNoRole] = useState(false);
   // A plan is about one start: any change to it asks for a new one, and a new confirmation.
   useEffect(() => { setPlan(null); setConfirmNoRole(false); }, [options]);

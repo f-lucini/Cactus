@@ -79,14 +79,14 @@ def start_session(request: StartSessionRequest) -> dict:
     return _start(request)
 
 
-def _start(request: StartSessionRequest) -> dict:
+def _start(request: StartSessionRequest, unconfirmed: str = "") -> dict:
     """The same steps as `cmd_start` in the CLI, with the same parsers."""
     manager = get_session_manager()
     try:
         workspace, config, options, config_path = session_config(request)
         if request.remote:
             from .remote import launch_job
-            refuse_unconfirmed_no_role(config, request)
+            refuse_unconfirmed_no_role(config, request, unconfirmed)
             return launch_job(config, workspace, options, request.task or "", request.continue_session,
                               template=request.template, new_folder=bool(request.new_folder))
         if request.task or request.continue_session or request.template or request.new_folder:
@@ -105,18 +105,20 @@ def _start(request: StartSessionRequest) -> dict:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
 
-def refuse_unconfirmed_no_role(config: Config, request: StartSessionRequest) -> None:
+def refuse_unconfirmed_no_role(config: Config, request: StartSessionRequest, instead: str = "") -> None:
     """
     A remote session without the cactus role starts only once the user
     confirmed the plan's warnings (`confirm_no_role`), as the terminal asks:
-    the instance runs alone, with no ceiling but each role's own.
+    the instance runs alone, with no ceiling but each role's own. `instead`:
+    where to confirm them, for a start (Start again, Carry on remotely) that
+    shows no plan.
 
     Raises:
         ValueError: not confirmed.
     """
     if config.no_role and config.profiles and not request.confirm_no_role:
-        raise ValueError("a remote session without the cactus role needs your confirmation: check what is sent, "
-                         "read its warnings, then confirm them (confirm_no_role)")
+        raise ValueError(instead or "a remote session without the cactus role needs your confirmation: check what "
+                         "is sent, read its warnings, then confirm them (confirm_no_role)")
 
 
 def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str, Any], Optional[Path]]:
@@ -244,7 +246,9 @@ def restart_session(session_id: str, request: Optional[RestartSessionRequest] = 
         start_request = StartSessionRequest(**options)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}") from e
-    return {**_start(start_request), "restarted_from": session_id}
+    return {**_start(start_request, "a remote session without the cactus role starts once you confirm what it "
+                                    "sends and its warnings: use Modify options and start, which shows them"),
+            "restarted_from": session_id}
 
 
 @router.post(
@@ -269,7 +273,10 @@ def continue_remote(session_id: str, request: ContinueRemoteRequest) -> dict:
         start_request = StartSessionRequest(**{k: v for k, v in options.items() if k in StartSessionRequest.model_fields})
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}") from e
-    return {**_start(start_request), "continued_from": session_id}
+    return {**_start(start_request, "a remote session without the cactus role starts once you confirm what it "
+                                    "sends and its warnings, which this page does not show: carry it on from "
+                                    "the terminal, with cactus start --remote --continue"),
+            "continued_from": session_id}
 
 
 class ResumeRequest(BaseModel):

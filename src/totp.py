@@ -53,7 +53,9 @@ def verify(seed: str, code: str, last_step: Optional[int] = None, now: Optional[
     not newer than `last_step` (the step of the last code accepted).
     """
     code = code.strip()
-    if len(code) != DIGITS or not code.isdigit():
+    # ASCII digits only: str.isdigit() is true of other scripts' digits too, which compare_digest refuses to
+    # compare (TypeError) and no authenticator shows.
+    if len(code) != DIGITS or not (code.isascii() and code.isdigit()):
         return None
     current = int((time.time() if now is None else now) // STEP_SECONDS)
     for step in range(current - WINDOW, current + WINDOW + 1):

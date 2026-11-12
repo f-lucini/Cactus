@@ -172,10 +172,24 @@ def ensure(session: Any, say: Any = print, record: Optional[Path] = None, make: 
                 KeyUsage="ENCRYPT_DECRYPT", KeySpec="SYMMETRIC_DEFAULT", Policy=json.dumps(policy),
                 Tags=[{"TagKey": "cactus:remote", "TagValue": "disk-key"},
                       {"TagKey": "cactus:owner", "TagValue": found["label"][:256]}])["KeyMetadata"]
-            kms.create_alias(AliasName=alias, TargetKeyId=described["KeyId"])
-            if record is not None:
-                record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                atomic_write(record, json.dumps({**known, where: described["Arn"]}, indent=2) + "\n", 0o600)
+            aliased = False
+            try:
+                kms.create_alias(AliasName=alias, TargetKeyId=described["KeyId"])
+                aliased = True
+                if record is not None:
+                    record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    atomic_write(record, json.dumps({**known, where: described["Arn"]}, indent=2) + "\n", 0o600)
+            except (ClientError, OSError):
+                # A key without its alias is never found again and billed all the same (the alias taken by
+                # another start a moment ago, say); an alias this computer has no record of is refused from
+                # then on. Neither is left behind: the key goes as a session's own does.
+                try:
+                    if aliased:
+                        kms.delete_alias(AliasName=alias)
+                    retire(session, described["Arn"])
+                except ClientError:
+                    say(f"  The key {described['Arn']} was made but is not used: schedule its deletion in KMS.")
+                raise
             return described["Arn"]
         if known.get(where) != described["Arn"]:
             raise DiskKeyError(f"{alias} points to a key this computer did not make: it is not used. If it is "

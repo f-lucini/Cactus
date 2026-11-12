@@ -91,6 +91,7 @@ class TestTotp:
         assert totp.verify(RFC_SEED, totp.code_at(RFC_SEED, int(now // 30) - 1), now=now) is not None  # a step late
         assert totp.verify(RFC_SEED, totp.code_at(RFC_SEED, int(now // 30) - 3), now=now) is None  # too old
         assert totp.verify(RFC_SEED, "abcdef", now=now) is None
+        assert totp.verify(RFC_SEED, "٣٣٣٣٣٣", now=now) is None  # digits of another script: wrong, not an error
         assert totp.verify(RFC_SEED, "12345", now=now) is None
 
     def test_new_seed_and_uri(self):
@@ -158,6 +159,16 @@ class TestTelegram:
         with pytest.raises(ChannelError) as error:
             TelegramAPI(TOKEN, failing).get_me()
         assert TOKEN not in str(error.value) and "AAAA" not in str(error.value)
+
+    def test_a_reply_cut_short_is_a_channel_error(self):
+        """urllib lets http.client's own errors through: they are a failed call, not a crash of its caller."""
+        import http.client
+
+        def failing(request, timeout):
+            raise http.client.IncompleteRead(b"{")
+
+        with pytest.raises(ChannelError, match="cannot reach Telegram"):
+            TelegramAPI(TOKEN, failing).get_me()
 
     def test_http_error_detail(self):
         def conflict(request, timeout):

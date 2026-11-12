@@ -19,6 +19,7 @@ the bot's link on the mobile device, which sends `/start <code>`, and that priva
 chat and account are the only ones listened to from then on.
 """
 
+import http.client
 import json
 import re
 import secrets
@@ -83,7 +84,8 @@ class TelegramAPI:
             except (ValueError, OSError):
                 detail = ""
             raise ChannelError(self._scrub(f"Telegram refused {method}: HTTP {e.code} {detail}".strip())) from None
-        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, ValueError) as e:
+        # HTTPException: a reply cut short or a malformed status line, which urllib does not wrap in URLError.
+        except (urllib.error.URLError, http.client.HTTPException, socket.timeout, TimeoutError, OSError, ValueError) as e:
             reason = getattr(e, "reason", None) or type(e).__name__
             raise ChannelError(self._scrub(f"cannot reach Telegram ({reason})")) from None
         if not isinstance(data, dict) or not data.get("ok"):
@@ -104,7 +106,7 @@ class TelegramAPI:
         try:
             with self._open(request, 60) as response:
                 data = response.read(MAX_AUDIO_BYTES + 1)
-        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, socket.timeout, TimeoutError, OSError) as e:
             raise ChannelError(self._scrub(f"cannot fetch the voice message ({getattr(e, 'reason', None) or e})")) from None
         if len(data) > MAX_AUDIO_BYTES:
             raise ChannelError("the voice message is too large")

@@ -86,6 +86,23 @@ def test_made_the_first_time_and_remembered(tmp_path):
     assert oct(record.stat().st_mode & 0o777) == "0o600"
 
 
+def test_a_key_whose_alias_was_taken_is_not_left_behind(tmp_path):
+    """Two starts at once: the second's alias is refused, and its key, found by nothing, would be billed for ever."""
+    kms = kms_client()
+    stub = Stubber(kms)
+    stub.add_client_error("describe_key", "NotFoundException")
+    arn = "arn:aws:kms:eu-west-1:123456789012:key/0123abcd-0000-4000-8000-000000000002"
+    stub.add_response("create_key", {"KeyMetadata": {"KeyId": "0123abcd-0000-4000-8000-000000000002", "Arn": arn}})
+    stub.add_client_error("create_alias", "AlreadyExistsException")
+    stub.add_response("schedule_key_deletion", {}, {"KeyId": arn, "PendingWindowInDays": 7})
+    record = tmp_path / "disk-keys.json"
+    with stub:
+        with pytest.raises(DiskKeyError, match="AlreadyExists"):
+            ensure(FakeSession(kms), say=lambda _: None, record=record)
+        stub.assert_no_pending_responses()
+    assert not record.exists()
+
+
 def test_a_session_key_on_demand_omits_the_spot_statement(tmp_path):
     kms = kms_client()
     arn = "arn:aws:kms:eu-west-1:123456789012:key/0123abcd-0000-4000-8000-00000000cafe"

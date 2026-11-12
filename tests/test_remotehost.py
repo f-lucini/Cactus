@@ -38,6 +38,7 @@ def incoming(request_id, *statements, kind=None):
 
 class FakeSession:
     session_id = "s-remote"
+    session_dir = Path("/nonexistent/cactus-test-session")  # a turn's record has nowhere to go: reported, not fatal
     credentials_revoked = False
     checks_enabled = True
 

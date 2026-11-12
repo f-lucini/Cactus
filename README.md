@@ -54,6 +54,8 @@ Cactus runs on your machine; in AWS it needs only the role. It works alongside y
 - 🔐 [Session policies](docs/session-policies.md): what a session may do in AWS, how you choose it and how it widens.
 - ⚙️ [Configuration](docs/configuration.md): every setting of the configuration file, with its default value.
 
+Also: [Agents and editors](docs/agents-and-editors.md), [Agent sign-in](docs/sign-in.md), [Platforms and container engines](docs/platforms.md) and [Troubleshooting](docs/troubleshooting.md).
+
 In the Web UI, the help assistant at the bottom of the sidebar answers questions from these pages. How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Development](docs/development.md) and [Contributing](docs/contributing.md). New releases: [Updating](docs/updating.md) (`./install.sh --update` checks the signature and asks first). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).
 
 ## Is it vibe coded?

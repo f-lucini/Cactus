@@ -96,8 +96,9 @@ PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 ACCOUNT_ID = re.compile(r"^\d{12}$")
 ROLE_NAME = re.compile(r"^[\w+=,.@-]{1,64}$")
 # A role a profile assumes without the cactus role (remote.own_access), as written into the instance's AWS config.
-ROLE_ARN = re.compile(r"^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}$")
-EXTERNAL_ID = re.compile(r"^[\w+=,.@:/-]{2,1224}$")
+# \Z, not $: a value ending in a newline would add a line to that config.
+ROLE_ARN = re.compile(r"^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}\Z")
+EXTERNAL_ID = re.compile(r"^[\w+=,.@:/-]{2,1224}\Z")
 
 # remote.agent_permissions: ask. The tools not asked about: they read, edit the folder's files (what `edits`
 # lets through anyway; EDIT_TOOLS below for the files that are asked about), plan or follow a subagent, whose
@@ -1445,8 +1446,11 @@ class RemoteHost:
 
         def work() -> None:
             turn = run_turn(self.agent, command, text, timeout, self._run, env)
-            self.record_turn(text, turn)
-            self.events.put(("turn", turn))
+            try:
+                self.record_turn(text, turn)
+            finally:
+                # Whatever the record does: without this event the session would stay "working" for good.
+                self.events.put(("turn", turn))
         threading.Thread(target=work, name="cactus-agent-turn", daemon=True).start()
 
     def record_turn(self, text: str, turn: Turn) -> None:

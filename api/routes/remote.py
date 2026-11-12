@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
@@ -107,9 +108,13 @@ def launch_job(config: Config, workspace: Path, options: dict[str, Any], task: s
     handoff = None
     if continue_session:
         try:
-            plan(config, layout, workspace)  # the start's own checks, before the local session is stopped
+            # The start's own checks, its options' included (a policy named for a profile that takes none),
+            # before the local session is stopped: refused after, there would be neither session.
+            plan(config, layout, workspace, options=options)
         except RemoteError as e:
             raise ValueError(str(e)) from e
+        except (ClientError, BotoCoreError) as e:  # a profile's login expired, say: as the terminal says it
+            raise ValueError(f"AWS error: {e}") from e
         handoff = _carry_on(config, layout, workspace, continue_session)
     remote_id = new_remote_id()
 
@@ -163,6 +168,8 @@ def remote_plan(request: StartSessionRequest) -> dict[str, Any]:
         found = plan(config, _layout(), workspace, chosen, bool(request.new_folder), _options)
     except (ValueError, RemoteError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    except (ClientError, BotoCoreError) as e:  # a profile's login expired, say: as the terminal says it
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"AWS error: {e}") from e
     return {"lines": found.lines, "folder": found.folder, "git": found.git, "profiles": found.profiles,
             "workspace": str(workspace), "warnings": found.warnings}
 

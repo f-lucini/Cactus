@@ -211,13 +211,17 @@ def test_continuing_remotely_checks_before_it_stops_anything(client, monkeypatch
     monkeypatch.setattr("cactus.session.stop_workspace", lambda *a, **kw: stopped.append(a) or True)
     monkeypatch.setattr(routes, "find_handoff", lambda *a: None)
 
-    def refused(config, layout, workspace):
+    checked = []
+
+    def refused(config, layout, workspace, options=None):
+        checked.append(options)
         raise RemoteError("remote sessions need remote.profile")
     monkeypatch.setattr(routes, "plan", refused)
     with pytest.raises(ValueError, match="remote.profile"):
-        routes.launch_job(Config(), workspace, {}, "go on", continue_session="cactus-old")
-    assert stopped == []
-    monkeypatch.setattr(routes, "plan", lambda config, layout, workspace, *a: None)
+        routes.launch_job(Config(), workspace, {"permissions": ["dev"]}, "go on", continue_session="cactus-old")
+    # With the start's options: what they name (a policy for a profile that takes none) is refused here too.
+    assert stopped == [] and checked == [{"permissions": ["dev"]}]
+    monkeypatch.setattr(routes, "plan", lambda config, layout, workspace, *a, **kw: None)
     for name, start in (("cactus-old", "2030-01-01T10:00:00+00:00"), ("cactus-new", "2030-01-02T10:00:00+00:00")):
         save_metadata(SessionMetadata(name, start, workspace_path=str(workspace)), layout.sessions / name)
     with pytest.raises(ValueError, match="not the latest session on this workspace"):
