@@ -6,7 +6,7 @@
 
 ## Why you need it
 
-A coding agent works through a shell, where the AWS CLI can use every credential on your machine: all your profiles and, after an SSO sign-in, every account and role assigned to you. Whatever the agent reads can carry a prompt injection that acts with that access, and the agent can make mistakes on its own. Asking it to stay within limits is not enough: never trust, always verify.
+A coding agent works through a shell, where the AWS CLI can use every credential on your machine: all your profiles and, after an SSO sign-in, every account and role assigned to you. Whatever the agent reads can carry a prompt injection that acts with that access. Even without one, an agent pursuing its goal can make a mistake or take a risky shortcut, such as deleting a resource that is in the way or widening a permission to get past an error, and when commands run without confirmation it happens before you see it. Asking it to stay within limits is not enough: never trust, always verify.
 
 > **Least privilege, enforced:** the agent is technically unable to use AWS permissions the task does not need.
 
