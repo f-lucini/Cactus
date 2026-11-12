@@ -1311,6 +1311,36 @@ def _analyse_on_bedrock(prompt_text: str, config: Config) -> tuple[dict[str, Any
 
 # A scan's engine that is no engine of the file's: the session's own agents choose (sandbox_engine_for).
 SCAN_ENGINE_AGENT = "agent"
+# The sections of a start's `-s` items a scan reads: what the session chose for its analysis (level,
+# model, notifications) and where its events are (the log archive). The rest shaped the container.
+SCAN_SETTING_SECTIONS = ("analysis.", "logging_account.")
+
+
+def scan_config(meta: Optional[SessionMetadata], config_path: Optional[Path] = None,
+                org: Optional[str] = None) -> Config:
+    """
+    The configuration a scan of `meta`'s session uses: the session's own, as
+    it started (its configuration file and organization, and its analysis
+    and log-archive choices: `--scan level=`, the Web UI's Level, Model and
+    Notify), read as those files are now. So a report after the session, from
+    `cactus scan`, the automatic scan or the Web UI, matches what the start
+    showed. `config_path` and `org` given (`-c`, `--org`; "" for none) win;
+    a session with no record falls back to the organization selected now.
+    The scan's own options (scan_options) are laid over it.
+
+    Raises:
+        ValueError: the configuration, or a recorded setting, no longer loads.
+    """
+    from .config import read_active_org
+
+    options = (meta.start_options if meta else None) or {}
+    recorded_path = options.get("config_path")
+    if org is None:
+        org = options.get("org") if "org" in options else read_active_org()
+    settings = [item for item in options.get("settings") or []
+                if isinstance(item, str) and item.startswith(SCAN_SETTING_SECTIONS)]
+    return Config.load(config_path=config_path or (Path(recorded_path) if recorded_path else None),
+                       org=org or None, settings=settings)
 
 
 def scan_options(config: Config, level: Optional[str] = None, athena: Optional[bool] = None,

@@ -907,3 +907,25 @@ class TestCodeOthersRun:
     def test_other_writes_keep_their_reason(self):
         assert high_impact_reason({"source": "ec2.amazonaws.com", "name": "TerminateInstances"}) == "destructive"
         assert high_impact_reason({"source": "s3.amazonaws.com", "name": "CreateBucket"}) is None
+
+
+def test_a_scan_uses_the_session_s_own_configuration(monkeypatch, tmp_path):
+    """The file, organization and analysis choices the session started with; -c and --org given win."""
+    from cactus.report import scan_config
+
+    monkeypatch.setattr("cactus.config.read_active_org", lambda *a: "acme")  # selected now, after the session
+    started = tmp_path / "started.yaml"
+    started.write_text("analysis: {level: critical}\n")
+    meta = SessionMetadata("cactus-0123456789abcdef", "2030-01-01T00:00:00+00:00", start_options={
+        "config_path": str(started), "org": "",
+        "settings": ["analysis.level=low", "analysis.notify=false", "egress.allow+=example.com"]})
+    config = scan_config(meta)
+    assert config.analysis.level == "low" and config.analysis.notify is False
+    assert config.org is None and "example.com" not in config.egress.allow  # what shaped the container stays out
+    other = tmp_path / "other.yaml"
+    other.write_text("analysis: {level: medium}\n")
+    assert scan_config(meta, config_path=other).analysis.level == "low"  # the session's choice over the file
+    assert scan_config(SessionMetadata("cactus-0123456789abcdef", "t", start_options={"org": ""}),
+                       config_path=other).analysis.level == "medium"
+    with pytest.raises(ValueError, match="acme"):  # no record: the organization selected now (none on disk here)
+        scan_config(None, config_path=other)

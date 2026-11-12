@@ -1128,8 +1128,15 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           </>}
 
           {tab === 'scans' && <>
+            <div style={{ ...styles.note, marginBottom: 12 }}>
+              Kept for the whole session once it starts: live checks, request checks and the budget run with these
+              until it stops, and the session records them. A report can still be made at any time, during the
+              session or long after it, from <b>Analysis</b> or <code style={s.mono}>cactus scan</code>: it uses
+              the level and model chosen here unless you pick others there.
+            </div>
             <div style={styles.gridSelects}>
-              <Opt label="Scan after, minutes" flag="--scan after=">
+              <Opt label="Scan after, minutes" flag="--scan after=" hint="Also turns on the checks of permission requests.">
+
                 {(id) => <input id={id} style={s.input} type="number" min={0} step={1} placeholder={`config: ${config?.analysis.auto_minutes || 'off'}`} value={reportAfter} onChange={(e) => setReportAfter(e.target.value)} />}
               </Opt>
               <Opt label="Live checks every, minutes" flag="--scan every=">

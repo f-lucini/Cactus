@@ -126,6 +126,12 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
       <PageHeader title="Analysis" subtitle="What each session did in AWS, next to what you asked for, and what the running ones spend." />
 
       {store.config && <ContextBar page="reports" label="Report and monitoring settings" items={reportsBar(store.config, store.original)} />}
+      {store.config && (
+        <div style={{ ...s.hint, margin: '-4px 0 12px' }}>
+          For the sessions you start next and the scans you run here. A running session keeps the settings it started
+          with; a scan of a session uses its level and model unless you pick others.
+        </div>
+      )}
       <PageTabs page="reports" label="Analysis views" current={tab}
         tabs={[{ id: 'reports', label: 'Reports' }, { id: 'monitoring', label: 'Monitoring', count: alerts },
           { id: 'configure', label: 'Configure' }]} />

@@ -224,16 +224,10 @@ def generate_report(
 
 
 def _scan_config(meta: Any) -> Config:
-    """
-    The configuration the session ran with (its organization's logging
-    account and Athena table), as `cactus scan` and the automatic scan use;
-    else the organization selected now.
-    """
-    from cactus.config import read_active_org
+    """The configuration the session ran with, as `cactus scan` and the automatic scan use (report.scan_config)."""
+    from cactus.report import scan_config
 
-    options = (meta.start_options if meta else None) or {}
-    config_path = options.get("config_path")
-    return Config.load(config_path=Path(config_path) if config_path else None, org=options.get("org") or read_active_org())
+    return scan_config(meta)
 
 
 def _generate_report_task(

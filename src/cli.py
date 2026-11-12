@@ -1923,7 +1923,8 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
-    from .report import run_report, scan_options  # boto3 CloudTrail + docker: imported only when needed
+    from .report import run_report, scan_config, scan_options  # boto3 CloudTrail + docker: imported only when needed
+    from .session import load_metadata
 
     layout = Layout()
     if not args.session_id:
@@ -1941,7 +1942,10 @@ def cmd_scan(args: argparse.Namespace) -> int:
         import time
         time.sleep(args.after)
 
-    config = Config.load(config_path=args.config, org=selected_org(args))
+    # The session's own configuration and analysis choices, as it started; -c, --org and the options here win.
+    # A malformed id reads no record (it names no path) and run_report refuses it.
+    meta = load_metadata(layout.session_dir(args.session_id)) if re.fullmatch(r"cactus-[0-9a-f]{16}", args.session_id) else None
+    config = scan_config(meta, config_path=args.config, org=args.org)
     scan_options(config, level=args.level, athena=args.athena, engine=args.engine,
                  notify=False if args.no_notify else None)
     return run_report(args.session_id, config, layout, analyze=not args.no_analysis, rebuild_image=args.build)

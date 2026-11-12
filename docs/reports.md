@@ -34,6 +34,16 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 - **No AWS credentials** (`-p none`): with `auto_minutes` set, scanned as soon as it ends; otherwise the stop prints the `cactus scan` command. The report covers the chat, commands, tool calls, requests and refused connections.
 - **A failed scan** says why, usually an expired sign-in (`aws sso login --profile <name>`, then scan again), in `cactus scan`, *Analysis*, the timeline and VS Code. If only the model analysis failed, the report is still written, with the reason on top.
 
+### When the settings apply
+
+| Setting | When it is decided |
+|---|---|
+| Live checks (`monitor_minutes`), the budget, the scan after the session (`auto_minutes`) and with it the checks on permission requests | At the start, for the whole session: change them for the next one |
+| Level, model, notifications, the CloudTrail source | At each scan. By default, the session's own: its configuration file and organization, and the choices made at its start (`--scan level=`, *Options › Scans and budget*), read as those files are now |
+| A scan's own options (`--level`, `--engine`, `--athena`, `-c`, `--org`; the *Analysis* bar's unsaved choices) | Laid over the session's, for that scan only |
+
+A scan does not depend on the start: run one on any session, finished or still running (its report then covers up to now), as often as you like; each replaces the last. A session's start options are kept in its `meta.json` (*Start again* reuses them); approvals, revocations and budget actions are kept in its records and shown on its timeline.
+
 ### What a report contains
 
 `~/.cactus/sessions/<id>/report.md`:
