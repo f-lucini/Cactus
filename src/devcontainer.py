@@ -678,10 +678,14 @@ def bind_mount(source: Path, target: str, readonly: bool = False) -> list[str]:
     return ["--mount", f"type=bind,source={Path(source).as_posix()},target={target}" + (",readonly" if readonly else "")]
 
 
-def _docker(*args: str, timeout: int = DOCKER_TIMEOUT) -> subprocess.CompletedProcess:
-    """Run a docker command; a missing or hung docker CLI looks like a failure."""
+def _docker(*args: str, timeout: int = DOCKER_TIMEOUT, env: Optional[dict[str, str]] = None) -> subprocess.CompletedProcess:
+    """
+    Run a docker command; a missing or hung docker CLI looks like a failure.
+    `env` adds to the CLI's environment: a secret that `-e NAME` passes on
+    stays off the command line, where any local process could read it.
+    """
     try:
         return subprocess.run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout)
+                              timeout=timeout, env={**os.environ, **env} if env else None)
     except (subprocess.TimeoutExpired, OSError) as e:
         return subprocess.CompletedProcess(["docker", *args], returncode=1, stdout="", stderr=str(e))

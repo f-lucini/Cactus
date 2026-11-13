@@ -423,6 +423,7 @@ def build_parser() -> argparse.ArgumentParser:
                             f"container); {NO_IDE}: no editor, a shell from another terminal")
     start.add_argument("--egress", action="append", metavar="MODE,KEY=VALUE,...",
                        help=f"{'|'.join(EGRESS_MODES)}, allow|deny|undeny=HOST, packages=BOOL, upstream=URL, "
+                            "upstream_credentials=FILE (USER:PASSWORD), "
                             f"exfiltration={'|'.join(EXFILTRATION_LEVELS)} (the exfiltration guard)")
     start.add_argument("--git", action="append", metavar="KEY=VALUE,...",
                        help="token=HOST|none, identity=host|none|NAME <EMAIL>, ssh_key=false, host_config=KEY, "

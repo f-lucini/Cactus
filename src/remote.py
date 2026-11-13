@@ -1356,6 +1356,8 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
         credential.token_file = ship(credential.token_file, secret=True)
     if remote.git.ssh_key:
         remote.git.ssh_key = ship(remote.git.ssh_key, secret=True)
+    if remote.egress.upstream_credentials:
+        remote.egress.upstream_credentials = ship(remote.egress.upstream_credentials, secret=True)
     return remote
 
 

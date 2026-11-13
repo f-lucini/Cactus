@@ -87,7 +87,7 @@ export const KEY_TITLES: Record<string, string> = {
   agent_cli: 'Agent CLI in the terminal', lock_installs: 'Lock installs',
   'egress.mode': 'Network', 'egress.packages': 'Package registries', 'egress.analysis': 'Confine the analysis sandbox',
   'egress.exfiltration_guard': 'Exfiltration guard',
-  'egress.allow': 'Allowed hosts', 'egress.deny': 'Denied hosts', 'egress.upstream': 'Upstream proxy',
+  'egress.allow': 'Allowed hosts', 'egress.deny': 'Denied hosts', 'egress.upstream': 'Upstream proxy', 'egress.upstream_credentials': 'Upstream proxy sign-in',
   'git.identity': 'Identity', 'git.identity.name': 'Name', 'git.identity.email': 'Email', 'git.credentials': 'HTTPS tokens',
   'git.clone': 'Clone mode', 'git.push_branches': 'Branches it may push back', 'git.host_config': 'Config carried over',
   'git.ssh_key': 'SSH key',
@@ -418,9 +418,14 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
               restorable={() => true} onRestore={(e) => setEgress('undeny', egressUndeny.filter((x) => x !== e))}
               placeholder="marketplace.visualstudio.com" pattern={EGRESS_HOST} hint="a host name or *.domain" />}
           </KeyField>
-          <KeyField label="egress.upstream" hint="http://HOST:PORT, no password.">
+          <KeyField label="egress.upstream" hint="http://HOST:PORT, no password in it.">
             {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={String(getPath(data, ['egress', 'upstream']) ?? '')}
               placeholder={config.egress.upstream || 'none: direct'} onChange={(e) => setEgress('upstream', e.target.value || undefined)} />}
+          </KeyField>
+          <KeyField label="egress.upstream_credentials" hint="A file with USER:PASSWORD, chmod 600 (Basic sign-in).">
+            {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={String(getPath(data, ['egress', 'upstream_credentials']) ?? '')}
+              placeholder={config.egress.upstream_credentials || 'none: no sign-in'}
+              onChange={(e) => setEgress('upstream_credentials', e.target.value || undefined)} />}
           </KeyField>
         </More>
       </Section>

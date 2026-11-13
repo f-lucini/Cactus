@@ -59,7 +59,7 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 | `-y`, `--yes` | Do not ask to confirm the policies or a new workspace |
 | `--agent claude-code\|codex\|none` | The [agent](agents-and-editors.md); both: `claude-code,codex`; `none`: the editor's own AI (default with Cursor and Kiro) |
 | `--ide NAME[,attach=WAY]\|none` | The editor, `vscode` (default), `cursor` or `kiro`, and how it attaches: `attach=ssh` (default) or `attach=dev-container`, which forwards your SSH agent and credentials ([how](agents-and-editors.md#how-the-editor-attaches)); `none`: no editor ([below](#without-an-editor)) |
-| `--egress MODE,KEY=VALUE,…` | [Network](egress.md): `open` or `allowlist`; `allow=`, `deny=`, `undeny=HOST`; `packages=false`; `upstream=http://HOST:PORT`; `exfiltration=off\|org\|account`: the [exfiltration guard](egress.md#exfiltration-guard) (default `account` with the allowlist, `off` without) |
+| `--egress MODE,KEY=VALUE,…` | [Network](egress.md): `open` or `allowlist`; `allow=`, `deny=`, `undeny=HOST`; `packages=false`; `upstream=http://HOST:PORT`, `upstream_credentials=FILE` (`USER:PASSWORD`); `exfiltration=off\|org\|account`: the [exfiltration guard](egress.md#exfiltration-guard) (default `account` with the allowlist, `off` without) |
 | `--git KEY=VALUE,…` | [Git](#the---git-option) in the container |
 | `--scan KEY=VALUE,…` | `after=MINUTES`: a [report](reports.md) after the session; `every=MINUTES` (5 to 240): reviews while it runs; `0`: off |
 | `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`) |

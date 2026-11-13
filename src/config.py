@@ -264,10 +264,12 @@ EGRESS_MODES = (EGRESS_OPEN, EGRESS_ALLOWLIST)
 EGRESS_HOST_PATTERN = re.compile(r"^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$")
 MAX_EGRESS_HOSTS = 100
 # `egress.upstream`: the network's own proxy (a company's), which the session's
-# proxy then goes through, as `http://host:port`. No credentials: the proxy's
-# allowlist file sits in the session directory, kept after the session for the
-# report, and a password there would outlive it. A proxy that wants a sign-in
-# is reached through a local helper that adds it (Px, Cntlm).
+# proxy then goes through, as `http://host:port`. No credentials in the URL: the
+# proxy's allowlist file sits in the session directory, kept after the session
+# for the report, and a password there would outlive it. A proxy that wants a
+# Basic sign-in gets it from `egress.upstream_credentials`, a file of the user's
+# that only the proxy container's environment receives; NTLM or Kerberos needs
+# a local helper that adds it (Px, Cntlm).
 EGRESS_UPSTREAM_PATTERN = re.compile(
     r"^http://(?P<host>[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\])"
     r":(?P<port>[0-9]{1,5})/?$")
@@ -761,7 +763,8 @@ class EgressConfig:
     built-in one included; `packages: false` drops that whole group. `undeny`
     lifts entries of the built-in deny list (AWS_DENY). `analysis` confines
     the analysis sandbox to the model's API the same way. `upstream` is the
-    proxy the network requires, which the session's proxies go through.
+    proxy the network requires, which the session's proxies go through;
+    `upstream_credentials` the file with its Basic sign-in, USER:PASSWORD.
     `exfiltration_guard` closes the way out inside AWS, which no proxy sees
     (exfiltration.py): `off`, `org` or `account`, or None for the mode's
     default (Config.exfiltration_guard).
@@ -778,6 +781,9 @@ class EgressConfig:
     analysis: bool = False
     # The network's own proxy, `http://host:port` (EGRESS_UPSTREAM_PATTERN), or None.
     upstream: Optional[str] = None
+    # A file on this machine holding USER:PASSWORD for `upstream` (Basic), read at
+    # each proxy start (egress.upstream_auth); never copied into the session.
+    upstream_credentials: Optional[Path] = None
     # As written (EXFILTRATION_LEVELS), or None: `account` with the allowlist, `off` without.
     exfiltration_guard: Optional[str] = None
 
@@ -2074,7 +2080,7 @@ def apply_settings(data: dict[str, Any], settings: Sequence[str]) -> None:
 def parse_egress(value: Any) -> EgressConfig:
     """
     `egress:` - a mode (`open` | `allowlist`), or {mode, allow, deny, undeny,
-    packages, analysis, upstream, exfiltration_guard}.
+    packages, analysis, upstream, upstream_credentials, exfiltration_guard}.
     """
     if value is None:
         return EgressConfig()
@@ -2083,7 +2089,7 @@ def parse_egress(value: Any) -> EgressConfig:
     if not isinstance(value, dict):
         raise ValueError(f"egress must be one of {', '.join(EGRESS_MODES)} or a mapping with 'mode'")
     unknown = sorted(set(value) - {"mode", "allow", "deny", "undeny", "packages", "analysis", "upstream",
-                                   "exfiltration_guard"})
+                                   "upstream_credentials", "exfiltration_guard"})
     if unknown:
         raise ValueError(f"egress: unknown keys {', '.join(unknown)}")
     egress = EgressConfig()
@@ -2119,8 +2125,15 @@ def parse_egress(value: Any) -> EgressConfig:
         match = EGRESS_UPSTREAM_PATTERN.match(upstream.lower()) if isinstance(upstream, str) else None
         if not match or not 0 < int(match["port"]) < 65536:
             raise ValueError("egress.upstream must be http://HOST:PORT, the proxy your network requires "
-                             "(no user name or password: see the docs, Network access)")
+                             "(no user name or password in it: put them in egress.upstream_credentials)")
         egress.upstream = upstream.lower().rstrip("/")
+    credentials = value.get("upstream_credentials")
+    if credentials is not None:
+        if not isinstance(credentials, str) or not credentials.strip():
+            raise ValueError("egress.upstream_credentials must be the path of a file holding USER:PASSWORD")
+        if egress.upstream is None:
+            raise ValueError("egress.upstream_credentials needs egress.upstream, the proxy they sign in to")
+        egress.upstream_credentials = Path(credentials).expanduser()
     guard = value.get("exfiltration_guard")
     if guard is not None:
         if guard is False:  # YAML reads a bare `off` as false

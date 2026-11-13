@@ -580,7 +580,8 @@ class ConfigResponse(BaseModel):
     auth: dict[str, Any] = {}
     # Git in the container: {identity: host|none|set, name, email, credentials: [{host, token_file, username, remotes}]}.
     git: dict[str, Any] = {}
-    # Outbound network access: {mode: open|allowlist, allow, deny, undeny, packages, analysis, upstream}.
+    # Outbound network access: {mode: open|allowlist, allow, deny, undeny, packages, analysis, upstream,
+    # upstream_credentials (the file's path, never its content), exfiltration_guard}.
     egress: dict[str, Any] = {}
     # budget: {agent_tokens, aws_usd, enforce}; assistant: the Web UI's help assistant.
     budget: dict[str, Any] = {}

@@ -537,6 +537,8 @@ export interface EgressConfig {
   analysis: boolean;
   /** The network's own proxy, http://HOST:PORT, that the session's proxy goes through. */
   upstream?: string | null;
+  /** A file on the host with USER:PASSWORD for the upstream proxy's Basic sign-in. */
+  upstream_credentials?: string | null;
   /** The file's exfiltration guard (null: account with the allowlist, else off). */
   exfiltration_guard?: ExfiltrationGuard | null;
 }

@@ -110,7 +110,16 @@ Unset, it is `account` when `egress.mode` is `allowlist` and `off` otherwise. Fo
 
 `egress.upstream: http://proxy.corp.example:8080` (`--egress upstream=…`, *Guardrails › Network*): the session's proxy checks the allowlist, then connects through yours. The analysis sandbox uses it too.
 
-- **Only `http://HOST:PORT`**, without credentials: the setting is kept in the session's directory for its report. A proxy that asks you to sign in (password, NTLM, Kerberos) needs a local helper ([Px](https://github.com/genotrance/px), [Cntlm](https://cntlm.sourceforge.net/)) listening on Docker's bridge address, not only `127.0.0.1`: `http://host.docker.internal:PORT`.
+- **Only `http://HOST:PORT`**, without credentials in it: the setting is kept in the session's directory for its report.
+- **A user name and password** (Basic sign-in) go in a file of yours, one line `USER:PASSWORD`, readable only by you (`chmod 600`), named by `egress.upstream_credentials: ~/.cactus/proxy-credentials`. It is read at each start and reaches only the session's proxy, which signs in to yours: never the session's directory or the work container.
+
+  ```yaml
+  egress:
+    mode: allowlist
+    upstream: http://proxy.corp.example:8080
+    upstream_credentials: ~/.cactus/proxy-credentials
+  ```
+- **NTLM or Kerberos** need a local helper ([Px](https://github.com/genotrance/px), [Cntlm](https://cntlm.sourceforge.net/)) listening on Docker's bridge address, not only `127.0.0.1`: `http://host.docker.internal:PORT`.
 - **Open sessions** use your Docker client's `proxies` (`~/.docker/config.json`); image pulls and builds, the engine's own proxy.
 
 ## Refused connections

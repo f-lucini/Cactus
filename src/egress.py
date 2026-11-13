@@ -41,7 +41,11 @@ proxy of their own (a company's): both proxies then open their tunnels
 through it, with the name, and that proxy resolves it. The allowlist is still
 checked here first; the check that a built-in name leads to a public address
 becomes the upstream's, since a network with such a proxy often resolves no
-outside name at all.
+outside name at all. A proxy that wants a Basic sign-in gets it from
+`egress.upstream_credentials`, a file of the user's read at each proxy start
+and handed to the proxy container's environment only: never written to the
+session directory (whose allowlist file outlives the session) and never seen
+by the work container, which reaches the proxy only as a client.
 
 The work container's own DNS leads nowhere (devcontainer.NO_DNS): a query is
 a way out too, and only names the proxy lets through are ever resolved.
@@ -93,6 +97,11 @@ PACKAGE_HOSTS = (
 
 # The name of the host machine for a container, as `egress.upstream` may use it.
 HOST_GATEWAY_NAME = "host.docker.internal"
+# The policy key that carries `egress.upstream_credentials` to start_proxy, which
+# takes it out before the policy is written; and the proxy's variable for them.
+CREDENTIALS_KEY = "upstream_credentials"
+UPSTREAM_AUTH_ENV = "CACTUS_EGRESS_UPSTREAM_AUTH"
+CREDENTIALS_MAX_BYTES = 4096
 
 MAX_LOG_ENTRIES = 5000
 MAX_FIELD = 253
@@ -167,6 +176,7 @@ def session_policy(config: Config, approved: Sequence[str] = ()) -> dict[str, An
         "allow_private": user,
         "ports": [443],
         "upstream": upstream_target(config),
+        **upstream_credentials(config),
     }
 
 
@@ -194,12 +204,50 @@ def analysis_policy(config: Config) -> Optional[dict[str, Any]]:
                                   else (f"bedrock-runtime.{region}.amazonaws.com", f"bedrock.{region}.amazonaws.com"))
     else:
         hosts = CODEX.login_hosts if config.analysis.codex else CLAUDE_HOSTS
-    return {"allow": list(hosts), "deny": [], "allow_private": [], "ports": [443], "upstream": upstream_target(config)}
+    return {"allow": list(hosts), "deny": [], "allow_private": [], "ports": [443], "upstream": upstream_target(config),
+            **upstream_credentials(config)}
 
 
 def upstream_target(config: Config) -> Optional[str]:
     """`egress.upstream` as the proxy's `host:port`, or None (config.py checked the URL)."""
     return config.egress.upstream.removeprefix("http://") if config.egress.upstream else None
+
+
+def upstream_credentials(config: Config) -> dict[str, str]:
+    """The policy entry naming `egress.upstream_credentials`, when set (start_proxy reads the file)."""
+    path = config.egress.upstream_credentials
+    return {CREDENTIALS_KEY: str(path)} if path and config.egress.upstream else {}
+
+
+def upstream_auth(path: Path) -> str:
+    """
+    USER:PASSWORD from the user's credentials file: one line, a regular file
+    (no symlink), not readable by others, like the git token files.
+
+    Raises:
+        EgressError: missing, not a regular file, too large, readable by
+            others, or not USER:PASSWORD.
+    """
+    import stat
+
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        raise EgressError(f"egress.upstream_credentials: {path} cannot be read ({e.strerror})") from e
+    if not stat.S_ISREG(st.st_mode):
+        raise EgressError(f"egress.upstream_credentials: {path} is not a regular file")
+    if st.st_size > CREDENTIALS_MAX_BYTES:
+        raise EgressError(f"egress.upstream_credentials: {path} is too large")
+    if os.name == "posix" and stat.S_IMODE(st.st_mode) & 0o077:
+        raise EgressError(f"egress.upstream_credentials: {path} is readable by others; run: chmod 600 {path}")
+    try:
+        text = path.read_text(encoding="utf-8").strip("\r\n")
+    except (OSError, UnicodeDecodeError) as e:
+        raise EgressError(f"egress.upstream_credentials: {path} cannot be read ({e})") from e
+    user, sep, password = text.partition(":")
+    if not sep or not user or not password or not text.isprintable():
+        raise EgressError(f"egress.upstream_credentials: {path} must hold one line, USER:PASSWORD")
+    return text
 
 
 def proxy_name(key: str) -> str:
@@ -240,11 +288,18 @@ def start_proxy(key: str, internal_network: str, policy: dict[str, Any], directo
     Run the proxy on `internal_network` and connect it to an outbound network.
 
     `directory` (host only) receives the allowlist (mounted read-only) and the
-    decision log (the only thing the proxy can write).
+    decision log (the only thing the proxy can write). The upstream proxy's
+    sign-in, when the policy names a credentials file, goes to the container's
+    environment through docker's own (`-e NAME`), never on a command line or
+    into `directory`.
 
     Raises:
-        EgressError: the image, the network or the container could not be set up.
+        EgressError: the image, the network or the container could not be set
+            up, or the credentials file is unusable.
     """
+    policy = dict(policy)
+    credentials = policy.pop(CREDENTIALS_KEY, None)
+    secret_env = {UPSTREAM_AUTH_ENV: upstream_auth(Path(credentials))} if credentials else None
     ensure_image()
     config_dir, log_dir = directory / "config", directory / "log"
     for d in (directory, config_dir, log_dir):
@@ -275,12 +330,14 @@ def start_proxy(key: str, internal_network: str, policy: dict[str, Any], directo
             # An upstream on this machine (a sign-in helper): Docker Desktop
             # knows the name, Docker Engine and podman need it mapped.
             args += ["--add-host", f"{HOST_GATEWAY_NAME}:host-gateway"]
+        if secret_env:
+            args += ["-e", UPSTREAM_AUTH_ENV]  # the value comes from docker's environment
         return [*args, PROXY_IMAGE]
 
-    result = devcontainer._docker(*command())
+    result = devcontainer._docker(*command(), env=secret_env)
     if result.returncode != 0 and limits_refused(result.stderr or result.stdout):
         devcontainer._docker("rm", "-f", name)  # created, not started
-        result = devcontainer._docker(*command())
+        result = devcontainer._docker(*command(), env=secret_env)
     if result.returncode != 0:
         raise EgressError(f"cannot start the egress proxy: {(result.stderr or result.stdout).strip()[-400:]}")
     if devcontainer._docker("network", "connect", outbound, name).returncode != 0:

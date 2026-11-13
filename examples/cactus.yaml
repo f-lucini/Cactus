@@ -193,7 +193,9 @@ egress:
   packages: true            # allowlist: also PyPI, npm and the Terraform registry
   analysis: false           # confine the analysis sandbox to the model's API too
   # upstream: http://proxy.corp.example:8080   # your network's own proxy, which allowlist
-  #   sessions go through; no password (a local helper signs in: docs/egress.md)
+  #   sessions go through; no password in the URL
+  # upstream_credentials: ~/.cactus/proxy-credentials   # USER:PASSWORD, chmod 600, for its
+  #   Basic sign-in (NTLM, Kerberos: a local helper signs in, docs/egress.md)
   # Exfiltration guard: denies, in every session policy, against moving data out
   # through AWS itself, which no proxy sees (writes to resources elsewhere;
   # bucket policies and ACLs, shared snapshots and images, RAM shares, Lambda

@@ -20,7 +20,8 @@ What it enforces, per connection:
 Behind a network's own proxy (`upstream`, a company's), the tunnel is opened
 through it, by name, once the allowlist allows it: that proxy resolves the
 name, often the only one on such a network that can, and so the address check
-above is its own.
+above is its own. A sign-in it wants (Basic) comes in the container's
+environment, USER:PASSWORD, and goes only to that proxy, in each CONNECT.
 
 Every decision is appended to a JSON-lines log in a host directory, which the
 host reads as untrusted input (the host names are chosen by the agent).
@@ -35,6 +36,7 @@ Standard library only, so the image is the official Python image plus this file.
 """
 
 import asyncio
+import base64
 import fnmatch
 import ipaddress
 import json
@@ -50,6 +52,7 @@ from typing import Optional, Union
 CONFIG_FILE = os.environ.get("CACTUS_EGRESS_CONFIG", "/etc/cactus-egress/egress.json")
 LOG_FILE = os.environ.get("CACTUS_EGRESS_LOG", "/var/log/cactus-egress/egress.jsonl")
 LISTEN_PORT = int(os.environ.get("CACTUS_EGRESS_PORT", "3128"))
+UPSTREAM_AUTH_ENV = "CACTUS_EGRESS_UPSTREAM_AUTH"
 
 HEADER_LIMIT = 16 * 1024
 HEADER_TIMEOUT = 15
@@ -176,11 +179,20 @@ class Log:
             pass  # a full disk must not take the proxy down
 
 
+def basic_auth(credentials: Optional[str]) -> Optional[str]:
+    """USER:PASSWORD -> the Proxy-Authorization value, or None without credentials."""
+    if not credentials:
+        return None
+    return "Basic " + base64.b64encode(credentials.encode("utf-8")).decode("ascii")
+
+
 class Proxy:
-    def __init__(self, policy: Union[Policy, PolicyFile], log: Log):
+    def __init__(self, policy: Union[Policy, PolicyFile], log: Log, upstream_auth: Optional[str] = None):
         self.source = policy
         self.log = log
         self.active = 0
+        # The Proxy-Authorization header for the upstream proxy, never sent anywhere else.
+        self.upstream_auth = basic_auth(upstream_auth)
 
     @property
     def policy(self) -> Policy:
@@ -258,8 +270,7 @@ class Proxy:
             self.log.write(decision="allowed", client=peer, host=host, port=port, address=address,
                            seconds=round(time.monotonic() - started, 1), **counts)
 
-    @staticmethod
-    async def _through(proxy: tuple[str, int], host: str, port: int) -> tuple[Optional[tuple], Optional[str]]:
+    async def _through(self, proxy: tuple[str, int], host: str, port: int) -> tuple[Optional[tuple], Optional[str]]:
         """A tunnel to host:port through the network's own proxy, or why there is none."""
         try:
             reader, writer = await asyncio.wait_for(asyncio.open_connection(*proxy, limit=HEADER_LIMIT),
@@ -267,8 +278,9 @@ class Proxy:
         except (asyncio.TimeoutError, OSError) as e:
             return None, f"upstream proxy: {e}"
         target = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        auth = f"Proxy-Authorization: {self.upstream_auth}\r\n" if self.upstream_auth else ""
         try:
-            writer.write(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode("ascii"))
+            writer.write(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{auth}\r\n".encode("ascii"))
             await writer.drain()
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), CONNECT_TIMEOUT)
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError):
@@ -341,13 +353,14 @@ def _close(writer: asyncio.StreamWriter) -> None:
         pass
 
 
-async def start(policy: Union[Policy, PolicyFile], log: Log, host: str = "0.0.0.0", port: int = LISTEN_PORT) -> asyncio.AbstractServer:  # inside its container, on the session's internal network  # nosec B104
-    proxy = Proxy(policy, log)
+async def start(policy: Union[Policy, PolicyFile], log: Log, host: str = "0.0.0.0", port: int = LISTEN_PORT,  # inside its container, on the session's internal network  # nosec B104
+                upstream_auth: Optional[str] = None) -> asyncio.AbstractServer:
+    proxy = Proxy(policy, log, upstream_auth)
     return await asyncio.start_server(proxy.handle, host=host, port=port, limit=HEADER_LIMIT)
 
 
 async def main() -> None:
-    server = await start(PolicyFile(CONFIG_FILE), Log(LOG_FILE))
+    server = await start(PolicyFile(CONFIG_FILE), Log(LOG_FILE), upstream_auth=os.environ.pop(UPSTREAM_AUTH_ENV, None))
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, server.close)

@@ -82,6 +82,7 @@ models:
 | `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry. CLI: `--egress packages=` |
 | `egress.analysis` | `false` | Limit the analysis sandbox to the model's API; always on with `auth: bedrock` |
 | `egress.upstream` | none | Your network's proxy, `http://HOST:PORT`, for allowlist sessions ([Behind a company proxy](egress.md#behind-a-company-proxy)). CLI: `--egress upstream=` |
+| `egress.upstream_credentials` | none | A file with `USER:PASSWORD` (`chmod 600`) for that proxy's Basic sign-in; needs `egress.upstream` |
 | `egress.exfiltration_guard` | `account` with `allowlist`, else `off` | Denies against moving data out through AWS: `off`, `org` (writes allowed in your AWS Organization) or `account` ([Exfiltration guard](egress.md#exfiltration-guard)). CLI: `--egress exfiltration=` |
 | `git.identity` | `host` | `host`, `none`, or `{name, email}`. CLI: `--git identity=` |
 | `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs). CLI: `--git token=` |

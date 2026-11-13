@@ -35,6 +35,8 @@ class TestConfig:
         ({"upstream": "http://jane:secret@proxy.corp.example:8080"}, "no user name or password"),
         ({"upstream": "http://proxy.corp.example"}, "egress.upstream"),
         ({"upstream": "http://proxy.corp.example:99999"}, "egress.upstream"),
+        ({"upstream_credentials": "~/.cactus/proxy"}, "needs egress.upstream"),
+        ({"upstream": "http://proxy.corp.example:8080", "upstream_credentials": ""}, "USER:PASSWORD"),
     ])
     def test_bad_values_are_refused(self, value, message):
         with pytest.raises(ValueError, match=message):
@@ -63,6 +65,42 @@ class TestAllowlist:
         config = Config(egress=EgressConfig(analysis=True, upstream="http://proxy.corp.example:8080"))
         assert egress.session_policy(config)["upstream"] == "proxy.corp.example:8080"
         assert egress.analysis_policy(config)["upstream"] == "proxy.corp.example:8080"
+        assert "upstream_credentials" not in egress.session_policy(config)
+
+    def test_both_proxies_get_the_upstream_sign_in(self, tmp_path):
+        config = Config._from_dict({"egress": {"analysis": True, "upstream": "http://proxy.corp.example:8080",
+                                               "upstream_credentials": str(tmp_path / "proxy")}})
+        assert config.egress.upstream_credentials == tmp_path / "proxy"
+        assert egress.session_policy(config)["upstream_credentials"] == str(tmp_path / "proxy")
+        assert egress.analysis_policy(config)["upstream_credentials"] == str(tmp_path / "proxy")
+
+    @pytest.mark.parametrize("text, mode, message", [
+        ("jane:s3cret pass\n", 0o600, None),
+        ("jane:s3cret", 0o644, "readable by others"),
+        ("jane", 0o600, "USER:PASSWORD"),
+        (":s3cret", 0o600, "USER:PASSWORD"),
+        ("jane:\ts3cret", 0o600, "USER:PASSWORD"),
+        ("jane:a\nb:c", 0o600, "USER:PASSWORD"),
+    ])
+    def test_the_credentials_file(self, tmp_path, text, mode, message):
+        path = tmp_path / "proxy"
+        path.write_text(text)
+        path.chmod(mode)
+        if message is None:
+            assert egress.upstream_auth(path) == "jane:s3cret pass"
+        else:
+            with pytest.raises(egress.EgressError, match=message):
+                egress.upstream_auth(path)
+
+    def test_a_symlinked_or_missing_credentials_file_is_refused(self, tmp_path):
+        real = tmp_path / "real"
+        real.write_text("jane:s3cret")
+        real.chmod(0o600)
+        (tmp_path / "link").symlink_to(real)
+        with pytest.raises(egress.EgressError, match="not a regular file"):
+            egress.upstream_auth(tmp_path / "link")
+        with pytest.raises(egress.EgressError, match="cannot be read"):
+            egress.upstream_auth(tmp_path / "missing")
 
     def test_bedrock_needs_no_anthropic_host_and_packages_can_go(self):
         config = Config._from_dict({"auth": {"mode": "bedrock", "agent_profile": "claude"}, "analysis": {"profile": "ai"},
@@ -270,7 +308,8 @@ class TestProxy:
         head, body = self.run(proxy.Policy(["localhost"]), b"GET http://localhost/ HTTP/1.1\r\n\r\n", tmp_path / "l")
         assert head.startswith(b"HTTP/1.1 403") and b"only HTTPS" in body
 
-    def through_upstream(self, allow, request: bytes, log_path, answer: bytes = b"HTTP/1.1 200 OK\r\n\r\n"):
+    def through_upstream(self, allow, request: bytes, log_path, answer: bytes = b"HTTP/1.1 200 OK\r\n\r\n",
+                         auth=None):
         """The proxy in front of a fake company proxy, which answers `answer` and then echoes; (head, body, its requests)."""
         seen = []
 
@@ -286,7 +325,7 @@ class TestProxy:
 
             upstream = await asyncio.start_server(company_proxy, "127.0.0.1", 0)
             policy = proxy.Policy(allow, upstream=f"127.0.0.1:{upstream.sockets[0].getsockname()[1]}")
-            server = await proxy.start(policy, proxy.Log(str(log_path)), "127.0.0.1", 0)
+            server = await proxy.start(policy, proxy.Log(str(log_path)), "127.0.0.1", 0, upstream_auth=auth)
             reader, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
             writer.write(request)
             await writer.drain()
@@ -310,6 +349,14 @@ class TestProxy:
         assert seen == [b"CONNECT registry.corp.invalid:443 HTTP/1.1\r\nHost: registry.corp.invalid:443\r\n\r\n"]
         [entry] = self.log(tmp_path / "l")
         assert entry["decision"] == "allowed" and entry["address"].startswith("via 127.0.0.1:")
+
+    def test_the_sign_in_goes_to_the_networks_proxy_only(self, tmp_path):
+        head, body, seen = self.through_upstream(["pypi.org"], b"CONNECT pypi.org:443 HTTP/1.1\r\n\r\n",
+                                                 tmp_path / "l", auth="jane:s3cret")
+        assert head == b"HTTP/1.1 200 Connection established\r\n\r\n" and body == b"echo:hi"
+        assert seen == [b"CONNECT pypi.org:443 HTTP/1.1\r\nHost: pypi.org:443\r\n"
+                        b"Proxy-Authorization: Basic amFuZTpzM2NyZXQ=\r\n\r\n"]
+        assert "s3cret" not in (tmp_path / "l").read_text() and "amFuZT" not in (tmp_path / "l").read_text()
 
     def test_the_allowlist_still_comes_first(self, tmp_path):
         head, body, seen = self.through_upstream(["pypi.org"], b"CONNECT example.com:443 HTTP/1.1\r\n\r\n", tmp_path / "l")
@@ -349,6 +396,35 @@ class TestDockerAndSession:
         egress.start_proxy("abc", "cactus-abc", egress.session_policy(config), tmp_path / "egress")
         run = next(c for c in fake_docker.calls if c[0] == "run")
         assert run[run.index("--add-host") + 1] == "host.docker.internal:host-gateway"
+
+    def test_the_upstream_sign_in_reaches_the_proxy_through_dockers_environment_only(self, fake_docker, tmp_path,
+                                                                                    monkeypatch):
+        fake_docker.networks.add("cactus-abc")
+        secret = tmp_path / "proxy-credentials"
+        secret.write_text("jane:s3cret\n")
+        secret.chmod(0o600)
+        config = Config._from_dict({"egress": {"upstream": "http://proxy.corp.example:8080",
+                                               "upstream_credentials": str(secret)}})
+        envs = []
+        real = egress.devcontainer._docker
+        monkeypatch.setattr(egress.devcontainer, "_docker", lambda *a, **k: envs.append(k.get("env")) or real(*a, **k))
+        setup = egress.start_proxy("abc", "cactus-abc", egress.session_policy(config), tmp_path / "egress")
+        run = next(c for c in fake_docker.calls if c[0] == "run")
+        assert run[run.index("-e") + 1] == egress.UPSTREAM_AUTH_ENV and "s3cret" not in " ".join(run)
+        assert {egress.UPSTREAM_AUTH_ENV: "jane:s3cret"} in envs
+        written = (tmp_path / "egress" / "config" / "egress.json").read_text()
+        assert "s3cret" not in written and "upstream_credentials" not in written
+        assert "upstream_credentials" not in setup.policy
+        egress.allow_hosts(setup, ["example.com"])
+        assert "upstream_credentials" not in (tmp_path / "egress" / "config" / "egress.json").read_text()
+
+    def test_an_unusable_credentials_file_stops_the_start(self, fake_docker, tmp_path):
+        fake_docker.networks.add("cactus-abc")
+        config = Config._from_dict({"egress": {"upstream": "http://proxy.corp.example:8080",
+                                               "upstream_credentials": str(tmp_path / "missing")}})
+        with pytest.raises(egress.EgressError, match="upstream_credentials"):
+            egress.start_proxy("abc", "cactus-abc", egress.session_policy(config), tmp_path / "egress")
+        assert not any(c[0] == "run" for c in fake_docker.calls)
 
     def test_an_engine_without_cgroup_limits_runs_the_proxy_without_them(self, fake_docker, tmp_path, monkeypatch,
                                                                           capsys):
