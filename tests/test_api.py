@@ -589,6 +589,16 @@ class TestOriginAndHost:
         assert "a" * 64 not in client.get("/api-token").text
         assert client.get("/").json()["web_ui"].startswith("not built")
 
+    def test_the_documentation_serves_tracked_files_only(self, client, monkeypatch):
+        """Without the token: a platform run's logs or keys under tests/ are the user's, never a link's target."""
+        from api.routes import docs
+        assert client.get("/api/documentation/file", params={"path": "tests/README.md"}).status_code == 200
+        monkeypatch.setattr(docs, "tracked_files", lambda: frozenset({"docs/cli.md"}))
+        assert client.get("/api/documentation/file", params={"path": "tests/README.md"}).status_code == 404
+        assert client.get("/api/documentation/file", params={"path": "docs/cli.md"}).status_code == 200
+        monkeypatch.setattr(docs, "tracked_files", lambda: None)  # no git: the roots and suffixes decide
+        assert client.get("/api/documentation/file", params={"path": "tests/README.md"}).status_code == 200
+
     def test_a_build_older_than_the_server_says_so(self, client, monkeypatch, tmp_path):
         """A page built before the server's API revision (or before the tag) asks to be rebuilt."""
         import re
@@ -1323,6 +1333,8 @@ class TestOriginAndHost:
         sid = "cactus-00000000000000ac"
         save_metadata(SessionMetadata(session_id=sid, start_time="2026-09-01T10:00:00+00:00",
                                       end_time="2026-09-01T11:00:00+00:00", profiles=["dev"]), layout.session_dir(sid))
+        config_file = layout.base / "cactus.yaml"  # not this machine's: the checks below read the file
+        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", config_file)
         seen = {}
 
         def scan(session_id, config, layout, analyze=True, rebuild_image=False):
@@ -1336,8 +1348,6 @@ class TestOriginAndHost:
         assert client.post(f"/api/reports/{sid}?level=low&engine=codex&notify=false&no_analysis=true").status_code == 202
         assert seen == {"engine": "codex", "notify": False, "level": "low", "analyze": False}
         # The bar's "The session's agent", over a file that names an engine: the session's agents choose.
-        config_file = layout.base / "cactus.yaml"
-        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", config_file)
         config_file.write_text("analysis:\n  engine: codex\n")
         assert client.post(f"/api/reports/{sid}?engine=agent").status_code == 202
         assert seen["engine"] == "claude"

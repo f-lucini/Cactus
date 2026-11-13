@@ -6,9 +6,11 @@ docs/design/*.md), read from the checkout the API runs from; nothing is
 copied or generated.
 """
 
+import functools
 import math
 import posixpath
 import re
+import subprocess  # nosec B404: git ls-files on the checkout, no user input
 from pathlib import Path
 from typing import Optional
 
@@ -85,6 +87,23 @@ FILE_SUFFIXES = (".py", ".md", ".yaml", ".yml", ".json", ".toml", ".ts", ".tsx",
 MAX_FILE_BYTES = 512 * 1024
 
 
+@functools.lru_cache(maxsize=1)
+def tracked_files() -> Optional[frozenset[str]]:
+    """
+    The files git tracks in the checkout, read once: what the roots above hold
+    besides them is the user's own (a platform run's logs and keys under
+    tests/, a local configuration), never a file the documentation links,
+    and these endpoints answer without the token. None when git cannot say
+    (no git, not a clone): the roots and suffixes alone decide then.
+    """
+    try:
+        listed = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", "-z"], capture_output=True,  # nosec B603 B607
+                                timeout=30, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return frozenset(name for name in listed.stdout.decode("utf-8", "replace").split("\0") if name)
+
+
 class DocSummary(BaseModel):
     name: str
     section: str
@@ -138,6 +157,7 @@ def get_file(path: str = Query(..., max_length=512, description="Path relative t
         and ".." not in parts
         and not any(p.startswith(".") for p in parts)
         and Path(relative).suffix in FILE_SUFFIXES
+        and (tracked_files() is None or relative in tracked_files())
     )
     target = (REPO_ROOT / relative) if allowed else None
     if target is None or not _inside_repo(target) or not target.is_file() or target.is_symlink():
