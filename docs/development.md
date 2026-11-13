@@ -19,6 +19,12 @@ pytest
 
 Seconds, with no Docker, AWS or model: AWS stubbed with `botocore.stub.Stubber`, Docker faked in memory (`tests/conftest.py`), fixed model answers. The egress proxy and git credential helper run for real.
 
+### Functional tests on an emulated AWS
+
+`tests/functional/` (part of `pytest`) runs Cactus's AWS side end to end on [Moto](https://github.com/getmoto/moto), which answers boto3 in the test's own process: no account, network, container or listener. `cactus setup` deploys its real CloudFormation templates (the cactus role, the remote instances' role) and finds them again; a session assumes the role it made, renews its keys, gets a granted permission and is revoked.
+
+Moto does not evaluate IAM: every call succeeds whatever a session policy, a boundary or a deny says, and some calls (`SimulatePrincipalPolicy`, Access Analyzer, EC2 Instance Connect Endpoints) are not implemented. These tests check what Cactus asks AWS for and what it does with the answers; what a policy actually allows or refuses stays with the `aws` end-to-end tests below. Skipped when Moto is not installed (the `dev` extra installs it).
+
 ## End-to-end tests
 
 Opt-in, with real Docker and the Dev Containers CLI (`npm install -g @devcontainers/cli`, or `npx`). A test missing what it needs is skipped, with the reason. On macOS, colima shares only your home, not pytest's `/var/folders`: add `--basetemp ~/e2e-tmp`.

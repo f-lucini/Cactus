@@ -36,6 +36,8 @@ dev = [
     "pytest-cov>=4.0",
     "httpx>=0.27",  # fastapi.testclient
     "cryptography>=42",  # the remote instance's side of the phone sign-in (companion.py), installed there
+    # tests/functional: AWS emulated in the test's own process (no account, network or listener).
+    "moto[cloudformation,ec2,iam,s3,sts]>=5.1",
 ]
 ui = [
     "fastapi>=0.109.1",
