@@ -338,9 +338,15 @@ budget:
 # orgs_dir: ~/.cactus/orgs
 
 # The Web UI's help assistant (docs/ui.md): questions about Cactus, answered
-# from the documentation on the analyses' engine and cheapest model. It sends
-# no session data.
+# from the documentation on the analyses' engine. It sends no session data.
 assistant: true
+# The Claude model it asks in the analysis sandbox (Codex answers at medium
+# effort, Bedrock with Amazon Nova Lite); haiku answers faster.
+assistant_model: sonnet
+# It also reads the excerpts of Cactus's own source (this checkout's tracked
+# files: the code on GitHub, at the version installed) that match the
+# question. Never your workspace's code.
+assistant_code: true
 
 # Ask GitHub once a day for a newer release (docs/updating.md): a banner in the
 # Web UI and a line at `cactus start`. An anonymous request that sends nothing

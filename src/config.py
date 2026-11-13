@@ -70,6 +70,12 @@ DEFAULT_BUDGET_ENFORCE = False
 # Cactus from its documentation (assistant.py). On by default: it sends a
 # model the question and the documentation, never session data.
 DEFAULT_ASSISTANT = True
+# `assistant_model`: the Claude model it asks in the analysis sandbox (a name or alias, as `models:` takes);
+# Sonnet by default, for answers that follow a question through several pages. Haiku answers faster.
+DEFAULT_ASSISTANT_MODEL = "sonnet"
+# `assistant_code`: it also reads the excerpts of Cactus's own source (this checkout's tracked files, the code
+# published on GitHub at the version installed) that best match the question. Never the user's code.
+DEFAULT_ASSISTANT_CODE = True
 
 # `remote:` - sessions on an EC2 instance of an account of their own (remote.py,
 # remotehost.py), for work that goes on while the user's computer is off. Off
@@ -336,7 +342,7 @@ KNOWN_KEYS = {
     "ask_access", "agent_cli", "escalation_guard", "editor", "extensions", "tools",
     "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
-    "assistant", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
+    "assistant", "assistant_model", "assistant_code", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
     "lock_installs", "mcp_servers", "mcp_only",
 }
 
@@ -895,8 +901,10 @@ class Config:
     resume: ResumeConfig = field(default_factory=ResumeConfig)
     # The model and effort each agent starts with (`models:`), by agent.
     models: dict[str, ModelChoice] = field(default_factory=dict)
-    # The Web UI's help assistant (assistant.py).
+    # The Web UI's help assistant (assistant.py): on, the Claude model it asks, and whether it reads the source too.
     assistant: bool = DEFAULT_ASSISTANT
+    assistant_model: str = DEFAULT_ASSISTANT_MODEL
+    assistant_code: bool = DEFAULT_ASSISTANT_CODE
     # Ask GitHub for the latest release once a day (updates.py).
     update_check: bool = DEFAULT_UPDATE_CHECK
     # The organization settings file this config came from (`--org NAME`), and
@@ -1290,6 +1298,15 @@ class Config:
             if not isinstance(data["assistant"], bool):
                 raise ValueError("assistant must be true or false")
             config.assistant = data["assistant"]
+        if data.get("assistant_model") is not None:
+            model = data["assistant_model"]
+            if not isinstance(model, str) or not MODEL_PATTERN.match(model):
+                raise ValueError("assistant_model must be a model name or alias, such as sonnet or haiku")
+            config.assistant_model = model
+        if data.get("assistant_code") is not None:
+            if not isinstance(data["assistant_code"], bool):
+                raise ValueError("assistant_code must be true or false")
+            config.assistant_code = data["assistant_code"]
         if "update_check" in data:
             if not isinstance(data["update_check"], bool):
                 raise ValueError("update_check must be true or false")

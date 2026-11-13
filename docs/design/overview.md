@@ -174,7 +174,7 @@ Each key lives on the page of its area (Remote's on Remote, the network's on Gua
 
 ## The help assistant
 
-The Web UI's assistant answers on the analyses' engine and cheapest model, with no tools. Its prompt holds the pages' index and the few sections a keyword search finds, not the whole guide, plus the question and the last turns, wrapped as data, never session data. The host keeps only sources and links that exist.
+The Web UI's assistant answers on the analyses' engine (Claude Sonnet unless `assistant_model` says otherwise), with no tools. Its prompt holds the pages' index and the few sections a keyword search finds, not the whole guide, plus the question and the last turns, wrapped as data, never session data. With `assistant_code` the same search adds a few excerpts of Cactus's own source, read from the checkout's tracked files rather than fetched from GitHub: the same code at the installed version, with no network call and nothing of the user's. The host keeps only sources and links that exist.
 
 ## What Cactus does not do
 

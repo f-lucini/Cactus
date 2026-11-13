@@ -595,6 +595,9 @@ class ConfigResponse(BaseModel):
     # models: {agent: {model, effort}}, the model and effort each agent starts with.
     models: dict[str, Any] = {}
     assistant: bool = True
+    # The Claude model the assistant asks, and whether it reads Cactus's own source too.
+    assistant_model: str = "sonnet"
+    assistant_code: bool = True
     # Ask GitHub for the latest release once a day (src/updates.py).
     update_check: bool = True
     # The organization whose file this is (None: the main config), the one

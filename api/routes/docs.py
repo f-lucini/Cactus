@@ -104,6 +104,23 @@ def tracked_files() -> Optional[frozenset[str]]:
     return frozenset(name for name in listed.stdout.decode("utf-8", "replace").split("\0") if name)
 
 
+# Cactus's own source the help assistant may read (`assistant_code`): the code, its templates and example
+# settings, never the tests (their fixtures look like real settings) nor anything git does not track.
+SOURCE_ROOTS = ("src", "api", "templates", "examples", "companion", "ui/web/src", "ui/vscode-extension/src")
+SOURCE_SUFFIXES = (".py", ".ts", ".tsx", ".yaml", ".yml", ".sh", "")
+
+
+def source_files() -> list[str]:
+    """The tracked source files under SOURCE_ROOTS; none when git cannot say which files are tracked."""
+    tracked = tracked_files()
+    if tracked is None:
+        return []
+    return sorted(name for name in tracked
+                  if any(name.startswith(root + "/") for root in SOURCE_ROOTS)
+                  and Path(name).suffix in SOURCE_SUFFIXES
+                  and not any(part.startswith(".") for part in name.split("/")))
+
+
 class DocSummary(BaseModel):
     name: str
     section: str

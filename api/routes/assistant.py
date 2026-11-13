@@ -1,6 +1,7 @@
 """
 The Web UI's help assistant (src/assistant.py): questions about Cactus,
-answered from the documentation this API serves (docs.PAGES).
+answered from the documentation this API serves (docs.PAGES) and, with
+`assistant_code`, from the checkout's tracked source (docs.source_files).
 
 The handlers are plain `def`, like the sessions': a question runs a container
 or a Bedrock call, in a worker thread, never on the event loop.
@@ -15,7 +16,7 @@ from cactus.assistant import AssistantBusy, AssistantError, Page, ask, engine_la
 from cactus.config import Config, read_active_org
 
 from ..models import ErrorResponse
-from .docs import PAGES
+from .docs import PAGES, REPO_ROOT, source_files
 
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
@@ -63,15 +64,17 @@ def get_status() -> AssistantStatus:
         config = _config()
     except ValueError as e:
         return AssistantStatus(enabled=False, error=str(e))
-    return AssistantStatus(enabled=config.assistant, model=engine_label(config) if config.assistant else "")
+    return AssistantStatus(enabled=config.assistant, model=engine_label(
+        config, config.assistant_code and bool(source_files())) if config.assistant else "")
 
 
 @router.post(
     "/ask",
     response_model=Answer,
     summary="Ask the help assistant a question about Cactus",
-    description="Answered from the documentation by the analyses' cheapest model (the analysis sandbox, or Amazon "
-                "Nova with analysis.engine bedrock). No session data is sent.",
+    description="Answered from the documentation, and with assistant_code from excerpts of Cactus's own source, "
+                "by the analysis sandbox (assistant_model) or Amazon Nova with analysis.engine bedrock. No session "
+                "data is sent.",
     responses={
         403: {"model": ErrorResponse, "description": "The assistant is off (assistant: false)"},
         429: {"model": ErrorResponse, "description": "Already answering"},
@@ -87,8 +90,9 @@ def post_question(request: Question) -> Answer:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="The help assistant is off (assistant: false in Settings)")
     pages = [Page(name, title, path) for name, (_section, title, path) in PAGES.items() if path.is_file()]
+    source = (REPO_ROOT, source_files()) if config.assistant_code else None
     try:
-        return Answer(**ask(config, pages, request.question, request.history))
+        return Answer(**ask(config, pages, request.question, request.history, source=source))
     except AssistantBusy as e:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e)) from e
     except AssistantError as e:

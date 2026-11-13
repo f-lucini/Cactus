@@ -178,6 +178,8 @@ The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts i
 |---|---|---|
 | `orgs_dir` | `~/.cactus/orgs` | Where organization files live (main file only) |
 | `assistant` | `true` | The Web UI's [help assistant](ui.md#the-help-assistant), on the analyses' engine. It sends no session data |
+| `assistant_model` | `sonnet` | The Claude model the help assistant asks in the analysis sandbox (a name or alias, as `models` takes) |
+| `assistant_code` | `true` | The help assistant also reads the excerpts of Cactus's own source (your checkout's tracked files) that match the question; never your workspaces |
 | `update_check` | `true` | Ask GitHub once a day for a newer release, shown as a banner; sends nothing about you ([Updating](updating.md)) |
 | `allowed_tools` | none (every tool) | The only tools the agent may call, by name or glob (`Read`, `Bash`, `mcp__github__*`); any other call is refused before it runs ([Limiting the agent's tools](container.md#limiting-the-agents-tools)) |
 | `debug_renewal_seconds` | none | Renew when fewer than N seconds remain. For testing only |

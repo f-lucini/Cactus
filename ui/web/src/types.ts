@@ -642,6 +642,10 @@ export interface ConfigResponse {
   channel: ChannelConfig;
   /** The Web UI's help assistant. */
   assistant: boolean;
+  /** The Claude model it asks in the analysis sandbox. */
+  assistant_model?: string;
+  /** It reads the excerpts of Cactus's own source that match the question, too. */
+  assistant_code?: boolean;
   /** Ask GitHub once a day for the latest release (src/updates.py). */
   update_check: boolean;
   /** The organization whose file this is (null: the main config). */

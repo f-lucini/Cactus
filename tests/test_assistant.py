@@ -88,7 +88,7 @@ class TestAnswer:
 
 
 class TestAsk:
-    def test_in_the_sandbox_on_the_cheapest_model(self, pages, monkeypatch, layout):
+    def test_in_the_sandbox_on_sonnet(self, pages, monkeypatch, layout):
         seen = {}
         monkeypatch.setattr(assistant, "ensure_image", lambda image, context=None, ca="": seen.update(image=image))
 
@@ -99,19 +99,49 @@ class TestAsk:
         monkeypatch.setattr(assistant, "run_analysis", run)
         result = ask(Config(), pages, "How do I set a token budget?", layout=layout)
         assert result["sources"][0]["heading"] == "Budget" and result["on_topic"]
-        assert result["model"] == "Claude Haiku in the analysis sandbox"
-        assert seen["kwargs"]["model"] == "haiku" and seen["kwargs"]["system_prompt_file"].name == "assistant-prompt.md"
+        assert result["model"] == "Claude Sonnet in the analysis sandbox"
+        assert seen["kwargs"]["model"] == "sonnet" and seen["kwargs"]["system_prompt_file"].name == "assistant-prompt.md"
         assert "budget.agent_tokens" in seen["prompt"]
         assert not any((layout.base / "assistant").iterdir())  # the work directory is gone
 
-    def test_codex_at_low_effort(self, pages, monkeypatch, layout):
+    def test_the_model_is_a_setting(self, pages, monkeypatch, layout):
+        seen = {}
+        monkeypatch.setattr(assistant, "ensure_image", lambda image, context=None, ca="": None)
+        monkeypatch.setattr(assistant, "run_analysis", lambda *a, **k: seen.update(k) or ANSWER)
+        result = ask(Config._from_dict({"assistant_model": "haiku"}), pages, "budget?", layout=layout)
+        assert seen["model"] == "haiku" and result["model"] == "Claude Haiku in the analysis sandbox"
+        with pytest.raises(ValueError, match="assistant_model"):
+            Config._from_dict({"assistant_model": "no spaces allowed"})
+
+    def test_codex_at_medium_effort(self, pages, monkeypatch, layout):
         seen = {}
         monkeypatch.setattr(assistant, "ensure_image", lambda image, context=None, ca="": None)
         monkeypatch.setattr(assistant, "run_analysis", lambda *a, **k: seen.update(k) or ANSWER)
         ask(Config._from_dict({"agent": "codex"}), pages, "budget?", layout=layout)
-        assert seen["effort"] == "low" and "model" not in seen
+        assert seen["effort"] == "medium" and "model" not in seen
 
-    def test_on_bedrock_nova_micro(self, pages):
+    def test_the_source_excerpts_that_match(self, pages, monkeypatch, layout, tmp_path):
+        source = tmp_path / "checkout"
+        (source / "src").mkdir(parents=True)
+        (source / "src" / "remote.py").write_text(
+            '"""Remote sessions."""\n\nimport os\n\n\n@decorated\ndef mobile_signin_on(config):\n'
+            '    raise RemoteError("remote.mobile_signin needs the companion")\n\n\nclass Other:\n    pass\n')
+        seen = {}
+        monkeypatch.setattr(assistant, "ensure_image", lambda image, context=None, ca="": None)
+        monkeypatch.setattr(assistant, "run_analysis", lambda prompt, *a, **k: seen.update(prompt=prompt) or ANSWER)
+        result = ask(Config(), pages, "what does 'mobile_signin needs the companion' mean?", layout=layout,
+                     source=(source, ["src/remote.py", "src/missing.py"]))
+        body = json.loads(seen["prompt"].split(">\n", 1)[1].rsplit("\n</evidence", 1)[0])
+        assert body["source"][0] == {"file": "src/remote.py", "line": 6, "heading": "def mobile_signin_on(config):",
+                                     "text": body["source"][0]["text"]}
+        assert "needs the companion" in body["source"][0]["text"]
+        assert result["model"].endswith(", with Cactus's source")
+        # Off: no source in the prompt.
+        ask(Config._from_dict({"assistant_code": False}), pages, "mobile_signin?", layout=layout,
+            source=(source, ["src/remote.py"]))
+        assert "source" not in json.loads(seen["prompt"].split(">\n", 1)[1].rsplit("\n</evidence", 1)[0])
+
+    def test_on_bedrock_nova_lite(self, pages):
         calls = []
 
         class Client:
@@ -121,7 +151,7 @@ class TestAsk:
 
         config = Config._from_dict({"analysis": {"engine": "bedrock", "profile": "ai", "region": "eu-west-1"}})
         result = ask(config, pages, "budget?", bedrock_client=Client())
-        assert calls[0]["modelId"] == "eu.amazon.nova-micro-v1:0" and result["model"].startswith("Amazon Nova Micro")
+        assert calls[0]["modelId"] == "eu.amazon.nova-2-lite-v1:0" and result["model"].startswith("Amazon Nova Lite")
         assert "Cactus help assistant" in calls[0]["system"][0]["text"]
 
     def test_a_bad_answer_is_an_error(self, pages, monkeypatch, layout):
@@ -172,14 +202,26 @@ class TestApi:
             yield client
 
     def test_on_by_default(self, client, monkeypatch):
-        assert client.get("/api/assistant").json() == {"enabled": True, "model": "Claude Haiku in the analysis sandbox",
-                                                       "error": ""}
+        assert client.get("/api/assistant").json() == {
+            "enabled": True, "model": "Claude Sonnet in the analysis sandbox, with Cactus's source", "error": ""}
         seen = {}
-        monkeypatch.setattr("api.routes.assistant.ask", lambda config, pages, q, h: seen.update(pages=pages, h=h) or {
-            **ANSWER, "sources": [], "model": "m"})
+        monkeypatch.setattr("api.routes.assistant.ask", lambda config, pages, q, h, source: seen.update(
+            pages=pages, h=h, source=source) or {**ANSWER, "sources": [], "model": "m"})
         r = client.post("/api/assistant/ask", json={"question": "budget?", "history": [{"role": "user", "text": "hi"}]})
         assert r.status_code == 200 and r.json()["answer"] == ANSWER["answer"]
         assert {p.name for p in seen["pages"]} >= {"readme", "reports"} and seen["h"][0].text == "hi"
+        root, files = seen["source"]  # the checkout's tracked source: no tests
+        assert "src/remote.py" in files and not any(f.startswith("tests/") for f in files)
+        assert all((root / f).is_file() for f in files)
+
+    def test_no_source_when_it_is_off(self, client, monkeypatch, tmp_path):
+        Path(tmp_path / "cactus.yaml").write_text("assistant_code: false\n")
+        assert client.get("/api/assistant").json()["model"] == "Claude Sonnet in the analysis sandbox"
+        seen = {}
+        monkeypatch.setattr("api.routes.assistant.ask", lambda config, pages, q, h, source: seen.update(
+            source=source) or {**ANSWER, "sources": [], "model": "m"})
+        assert client.post("/api/assistant/ask", json={"question": "budget?"}).status_code == 200
+        assert seen["source"] is None
 
     def test_off_in_settings(self, client, tmp_path):
         Path(tmp_path / "cactus.yaml").write_text("assistant: false\n")
@@ -188,7 +230,7 @@ class TestApi:
         assert r.status_code == 403 and "assistant: false" in r.json()["detail"]
 
     def test_errors(self, client, monkeypatch):
-        def busy(*a):
+        def busy(*a, **k):
             raise AssistantBusy("already answering")
 
         monkeypatch.setattr("api.routes.assistant.ask", busy)

@@ -70,7 +70,7 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
   'resume-remote': { title: 'Usage limits', doc: 'usage-limits', page: '#/remote/configure',
     paths: [['resume', 'remote']] },
   advanced: { title: 'Advanced', doc: 'configuration#9-advanced', page: '#/settings/advanced',
-    paths: [['orgs_dir'], ['assistant'], ['update_check'], ['debug_renewal_seconds']] },
+    paths: [['orgs_dir'], ['assistant'], ['assistant_model'], ['assistant_code'], ['update_check'], ['debug_renewal_seconds']] },
 };
 
 // What each key is, in plain English, before the key itself (which stays the field's label).
@@ -99,7 +99,8 @@ export const KEY_TITLES: Record<string, string> = {
   'athena.database': 'Database', 'athena.table': 'Table', 'athena.workgroup': 'Workgroup', 'athena.output_location': 'Results location',
   'athena.timeout_seconds': 'Timeout (seconds)', 'athena.organization_id': 'Organization id',
   'athena.cloudtrail_bucket': 'CloudTrail bucket', 'athena.cloudtrail_prefix': 'CloudTrail prefix',
-  orgs_dir: 'Organizations folder', assistant: 'Help assistant', update_check: 'Check for updates',
+  orgs_dir: 'Organizations folder', assistant: 'Help assistant', assistant_model: "Help assistant's model",
+  assistant_code: 'Help assistant reads the source', update_check: 'Check for updates',
   debug_renewal_seconds: 'Renewal threshold (testing)',
   allowed_tools: "Agent's allowed tools",
   'remote.profile': 'Account', 'remote.subnet': 'Subnet', 'remote.credentials': 'Credentials', 'remote.mobile_signin': 'Sign in on the phone',
@@ -703,6 +704,12 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
           )}
           <KeyField label="assistant" hint="Sends no session data.">
             {bool(['assistant'], config.assistant)}
+          </KeyField>
+          <KeyField label="assistant_model" hint="Claude, in the analysis sandbox; haiku is faster.">
+            {text(['assistant_model'], config.assistant_model || 'sonnet', { mono: true })}
+          </KeyField>
+          <KeyField label="assistant_code" hint="Reads Cactus's own source too, never yours.">
+            {bool(['assistant_code'], config.assistant_code ?? true)}
           </KeyField>
           <KeyField label="update_check" hint="Once a day, from GitHub.">
             {bool(['update_check'], config.update_check)}

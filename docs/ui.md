@@ -99,11 +99,12 @@ Click a point to find it in the list below; lane chips, **Denials only**, the se
 
 ## The help assistant
 
-**Ask the assistant** answers questions about Cactus, in any language, from this documentation, with links to its sources. It answers nothing else, and never how to get around Cactus's controls.
+**Ask the assistant** answers questions about Cactus, in any language, from this documentation and Cactus's own source, with links to its sources. It answers nothing else, and never how to get around Cactus's controls.
 
-- **Runs on** the analyses' cheapest model: Claude Haiku or Codex at low effort in the [analysis sandbox](reports.md#which-model-runs-the-analyses), or Nova Micro with `analysis.engine: bedrock`. The first question may build the sandbox image.
-- **Is sent** your question, the last turns and matching documentation sections; no session data, configuration or credentials. Do not paste secrets.
-- Only the page keeps the conversation, until you reload or *Clear*. `assistant: false` (*Settings › Advanced*) hides it.
+- **Runs on** the analyses' engine: Claude in the [analysis sandbox](reports.md#which-model-runs-the-analyses), Sonnet unless `assistant_model` names another (`haiku` answers faster), or Codex at medium effort; Amazon Nova Lite with `analysis.engine: bedrock`. The first question may build the sandbox image.
+- **Reads the source** too (`assistant_code: true`, the default): the excerpts of Cactus's code that best match the question, from the files git tracks in your Cactus checkout, which are the code published on GitHub at the version you installed. Nothing is fetched from the network and your own workspaces are never read. `assistant_code: false` sends the documentation only.
+- **Is sent** your question, the last turns, matching documentation sections and source excerpts; no session data, configuration or credentials. Do not paste secrets.
+- Only the page keeps the conversation, until you reload or *Clear*. `assistant: false` (*Settings › Advanced*) hides it; `assistant_model` and `assistant_code` are there too.
 
 ## The VS Code extension
 
