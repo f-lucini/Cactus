@@ -505,3 +505,23 @@ class TestRoleSelfDenies:
         assert deny["Effect"] == "Deny" and deny["Resource"] == ["arn:aws:iam::1:role/R", "arn:aws:iam::1:policy/R-*"]
         assert "iam:*PolicyVersion" in deny["Action"]  # its deny policy and ceiling, from the role template
         assert len(json.dumps(deny, separators=(",", ":"))) < 260
+
+    def test_a_grant_whose_role_protection_does_not_fit_is_refused(self):
+        """Session._protect_role: never the grant without the deny, or the session could drop its own denies."""
+        import pytest
+        from types import SimpleNamespace
+        from cactus.escalation import ROLE_PROTECTION_SID
+        from cactus.policies import PolicyError, ResolvedPolicy
+        from cactus.session import Session
+        grant = {"Effect": "Allow", "Action": ["iam:PutRolePolicy"],
+                 "Resource": [f"arn:aws:iam::123456789012:role/{'r' * 58}{i:02d}" for i in range(20)]}
+        state = SimpleNamespace(name="default", params=SimpleNamespace(role_arn="arn:aws:iam::123456789012:role/R"))
+        me = SimpleNamespace(_role_kept=set())
+        short = ResolvedPolicy(managed_arns=[], inline_document="", deny_statements=[],
+                               grants=[{**grant, "Resource": grant["Resource"][:2]}])
+        protected = Session._protect_role(me, state, short)
+        assert any(d.get("Sid") == ROLE_PROTECTION_SID for d in protected.deny_statements)
+        long = ResolvedPolicy(managed_arns=[], inline_document="", deny_statements=[], grants=[grant])
+        assert long.with_grants([grant]).inline_document  # fits on its own
+        with pytest.raises(PolicyError):
+            Session._protect_role(me, state, long)

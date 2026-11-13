@@ -2480,7 +2480,15 @@ class Session:
             channel.respond(request.id, STATUS_DENIED, message + ". Do not repeat the request.")
             return
 
-        candidate = self._protect_role(state, candidate)
+        try:
+            candidate = self._protect_role(state, candidate)
+        except PolicyError as e:
+            # Never the grant without its protection: the user saw a policy that keeps the session's role.
+            message = f"not granted: the deny on changing the session's own role must go with it and does not fit ({e})"
+            print(f"Request {request.id}: {message}.")
+            channel.log(request.id, STATUS_DENIED, message, original, original_warnings, answer, extra=edit_record)
+            channel.respond(request.id, STATUS_DENIED, message + ". Ask for less.")
+            return
         previous = state.policy
         failed: Optional[Exception] = None
         # The policy changes under the lock, rollback included: a renewal in
@@ -2827,19 +2835,19 @@ class Session:
         (escalation.role_protection_deny), as the start gives it to a role that
         allows IAM changes: the start only looked at what the role allowed then.
         Not when the role denies it on its own, or the guard already does.
+
+        Raises:
+            PolicyError: the deny does not fit beside the grant. The grant is
+                not made without it: the session could then drop its own
+                denies, the revocation's included.
         """
         deny = candidate.deny_statements
         if state.name in self._role_kept or guard_level(deny) in ("medium", "high") \
                 or any(d.get("Sid") == ROLE_PROTECTION_SID for d in deny) \
                 or not broad_iam_actions([{"Statement": candidate.grants}], tuple(ROLE_PROTECTION_CHECKED)):
             return candidate
-        try:
-            protected = replace(candidate, deny_statements=[*deny, role_protection_deny(state.params.role_arn)])
-            return protected.with_grants(candidate.grants)
-        except PolicyError as e:
-            print(f"  Warning: [{state.name}] the deny on changing the session's own role does not fit ({e}); "
-                  f"the grant lets the session change its role.")
-            return candidate
+        protected = replace(candidate, deny_statements=[*deny, role_protection_deny(state.params.role_arn)])
+        return protected.with_grants(candidate.grants)
 
     @staticmethod
     def _issued_at(state: ProfileState) -> datetime:
