@@ -326,12 +326,13 @@ export async function sendTestMessage(type?: string | null): Promise<{ sent: str
   return apiFetch('/channel/test', { method: 'POST', body: JSON.stringify({ type: type || null }) });
 }
 
-export async function startAuthenticator(): Promise<AuthenticatorStarted> {
-  return apiFetch('/channel/authenticator', { method: 'POST' });
+/** `starts`: the entry for starting instances from the chat, kept on this computer alone; else the sessions'. */
+export async function startAuthenticator(starts = false): Promise<AuthenticatorStarted> {
+  return apiFetch(`/channel/authenticator${starts ? '?starts=true' : ''}`, { method: 'POST' });
 }
 
-export async function verifyAuthenticator(code: string): Promise<{ saved: boolean }> {
-  return apiFetch('/channel/authenticator/verify', { method: 'POST', body: JSON.stringify({ code }) });
+export async function verifyAuthenticator(code: string, starts = false): Promise<{ saved: boolean }> {
+  return apiFetch('/channel/authenticator/verify', { method: 'POST', body: JSON.stringify({ code, starts }) });
 }
 
 export interface CompanionPairing { qr_svg: string; fingerprint: string; portals: string[]; bot: string; created: boolean }

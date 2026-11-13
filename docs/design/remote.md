@@ -182,7 +182,7 @@ Before every session the computer replaces the bot's token, resets what an old t
 
 - **Long polling only:** the cactus bot's token stays on the computer; no webhook, Lambda or listener. With the computer off or asleep, the chat waits.
 - **One reader at a time:** what one `getUpdates` reader acknowledges is gone for the others, so a lock shared with pairing and the making of session bots makes the commands skip a turn while another holds it.
-- **By risk, as in a session's chat:** resuming a local session at its limit starts nothing new, so a button does it. Starting an instance costs money and sends it your credentials, so it needs an authenticator code, in reply to the plan the chat showed and approving that plan only. Without an authenticator it is refused; five wrong codes end it for that process.
+- **By risk, as in a session's chat:** resuming a local session at its limit starts nothing new, so a button does it. Starting an instance costs money and sends it your credentials, so it needs an authenticator code, in reply to the plan the chat showed and approving that plan only. The code comes from an entry of its own, whose seed stays on the computer: every instance holds the sessions' seed and remembers only the codes it took itself, so a code typed in a session's chat would otherwise be good, for 30 seconds, to whoever holds the chat, in the cactus chat too. Without that entry it is refused; five wrong codes end it for that process.
 - **The settings decide what starts:** the chat picks a remote session, a template and a task, never profiles, policies or permissions. What it shows of a session (an error, a folder's name) is untrusted text.
 
 ## Signing in on the mobile device

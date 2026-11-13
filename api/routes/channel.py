@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel
 
 from cactus import totp
@@ -67,6 +67,8 @@ class AuthenticatorStarted(BaseModel):
 
 class CodeRequest(BaseModel):
     code: str
+    # The entry for starting instances from the cactus chat (its seed never reaches an instance), else the sessions'.
+    starts: bool = False
 
 
 class CompanionRequest(BaseModel):
@@ -162,33 +164,37 @@ def _qr_svg(text: str) -> Optional[str]:
 
 
 @router.post("/authenticator", response_model=AuthenticatorStarted, summary="A new authenticator seed, to add to the app")
-def start_authenticator() -> AuthenticatorStarted:
+def start_authenticator(starts: bool = Query(False, description="The entry for starting instances from the cactus "
+                                                                 "chat (channel.commands), kept on this computer "
+                                                                 "alone; else the sessions' entry")) -> AuthenticatorStarted:
     seed = totp.new_seed()
     with _lock:
-        _pending_seed["seed"] = (seed, time.monotonic() + SEED_TTL)
+        _pending_seed["starts" if starts else "seed"] = (seed, time.monotonic() + SEED_TTL)
     pairing = None
     try:
         pairing = _store().pairing(_service(None))
     except ChannelError:
         pass
-    uri = totp.provisioning_uri(seed, (pairing.bot if pairing and pairing.bot else "cactus"))
+    account = (pairing.bot if pairing and pairing.bot else "cactus") + (" starts" if starts else "")
+    uri = totp.provisioning_uri(seed, account)
     return AuthenticatorStarted(key=" ".join(seed[i:i + 4] for i in range(0, len(seed), 4)), uri=uri,
                                 qr_svg=_qr_svg(uri))
 
 
 @router.post("/authenticator/verify", summary="Keep the new seed once a code from the app matches it")
 def verify_authenticator(request: CodeRequest) -> dict[str, bool]:
+    key = "starts" if request.starts else "seed"
     with _lock:
-        pending = _pending_seed.get("seed")
+        pending = _pending_seed.get(key)
     if pending is None or time.monotonic() > pending[1]:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="no authenticator setup in progress: "
                                                                          "start it again")
     if totp.verify(pending[0], request.code.replace(" ", "")) is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="that code does not match: check the device's clock, and type the newest code")
-    _store().save_totp_seed(pending[0])
+    _store().save_totp_seed(pending[0], starts=request.starts)
     with _lock:
-        _pending_seed.pop("seed", None)
+        _pending_seed.pop(key, None)
     return {"saved": True}
 
 

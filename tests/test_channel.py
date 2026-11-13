@@ -242,6 +242,12 @@ class TestStore:
         assert store.paired(PROVIDER) and isinstance(connect("telegram", store), TelegramMessenger)
         store.save_totp_seed(totp.new_seed())
         assert store.totp_last_step() is None  # a new seed starts over
+        # The starts' entry is another seed with its own steps, in files of its own (never copied to an instance).
+        assert store.totp_seed(starts=True) is None
+        store.save_totp_seed(RFC_SEED, starts=True)
+        store.save_totp_step(7, starts=True)
+        assert store.totp_seed(starts=True) == RFC_SEED and store.totp_last_step(starts=True) == 7
+        assert store.totp_last_step() is None and store.totp_seed_file() == tmp_path / "channel" / "totp-seed"
 
     def test_invalid_pairing(self, tmp_path):
         store = ChannelStore(tmp_path)

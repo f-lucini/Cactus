@@ -18,9 +18,11 @@ import { Button, colors, s } from '../ui';
 /** How to install qrencode, on Linux or WSL and on macOS. */
 const QRENCODE_INSTALL = <><code>sudo apt install qrencode</code>, on macOS <code>brew install qrencode</code></>;
 
-export function ChannelSetup({ paired, authenticator, companionPaired, sessionBots, qrencode }: {
+export function ChannelSetup({ paired, authenticator, authenticatorStarts, companionPaired, sessionBots, qrencode }: {
   paired: boolean;
   authenticator: boolean;
+  /** The authenticator's entry for starting instances from the chat (channel.commands), never shared with the instances. */
+  authenticatorStarts: boolean;
   companionPaired: boolean;
   /** The session bots made so far (one per remote session running at once). */
   sessionBots: string[];
@@ -29,10 +31,13 @@ export function ChannelSetup({ paired, authenticator, companionPaired, sessionBo
 }) {
   const [isPaired, setPaired] = useState(paired);
   const [hasAuthenticator, setAuthenticator] = useState(authenticator);
+  const [hasStarts, setStarts] = useState(authenticatorStarts);
   const [hasCompanion, setCompanion] = useState(companionPaired);
   const [secret, setSecret] = useState('');
   const [pairing, setPairing] = useState<api.PairingStarted | null>(null);
   const [seed, setSeed] = useState<api.AuthenticatorStarted | null>(null);
+  // Which entry the seed shown is for: the sessions' (every instance gets its seed) or the starts'.
+  const [seedForStarts, setSeedForStarts] = useState(false);
   const [code, setCode] = useState('');
   const [companionCode, setCompanionCode] = useState<api.CompanionPairing | null>(null);
   const [bots, setBots] = useState<string[]>(sessionBots);
@@ -102,15 +107,28 @@ export function ChannelSetup({ paired, authenticator, companionPaired, sessionBo
         <span style={{ fontSize: 13 }}>{hasAuthenticator ? 'Authenticator app set up.' : 'No authenticator app yet.'}</span>
         {!seed && (
           <Button kind="outline" small disabled={busy}
-            onClick={() => run(async () => { setSeed(await api.startAuthenticator()); setCode(''); })}>
+            onClick={() => run(async () => { setSeed(await api.startAuthenticator()); setSeedForStarts(false); setCode(''); })}>
             {hasAuthenticator ? 'Replace it' : 'Set it up'}
+          </Button>
+        )}
+      </div>
+      <div style={{ ...s.row, flexWrap: 'wrap', marginTop: 8 }}>
+        <span style={{ fontSize: 13 }}>
+          {hasStarts ? 'Entry for starting instances from the chat set up.'
+            : 'No entry for starting instances from the chat yet (channel.commands): one of its own, never shared with the instances.'}
+        </span>
+        {!seed && (
+          <Button kind="outline" small disabled={busy}
+            onClick={() => run(async () => { setSeed(await api.startAuthenticator(true)); setSeedForStarts(true); setCode(''); })}>
+            {hasStarts ? 'Replace it' : 'Set it up'}
           </Button>
         )}
       </div>
       {seed && (
         <div style={{ marginTop: 8 }}>
           <div style={s.hint}>
-            In your authenticator app (Microsoft Authenticator, Google Authenticator, 1Password…), add an account
+            In your authenticator app (Microsoft Authenticator, Google Authenticator, 1Password…), add
+            {seedForStarts ? ' a second account, for starting instances from the chat,' : ' an account'}
             {seed.qr_svg ? ' by scanning this code, or' : ''} with this key, then type the code it shows.
           </div>
           {seed.qr_svg ? (
@@ -128,10 +146,15 @@ export function ChannelSetup({ paired, authenticator, companionPaired, sessionBo
               style={{ ...s.input, maxWidth: 120 }} placeholder="123456" value={code} onChange={(e) => setCode(e.target.value)} />
             <Button kind="primary" small disabled={busy || code.trim().length !== 6}
               onClick={() => run(async () => {
-                await api.verifyAuthenticator(code);
+                await api.verifyAuthenticator(code, seedForStarts);
                 setSeed(null);
-                setAuthenticator(true);
-                setNote('Authenticator saved: high-risk requests now need a code from it (channel.totp).');
+                if (seedForStarts) {
+                  setStarts(true);
+                  setNote('Entry saved: starting an instance from the chat now needs a code from it.');
+                } else {
+                  setAuthenticator(true);
+                  setNote('Authenticator saved: high-risk requests now need a code from it (channel.totp).');
+                }
               })}>Check and save</Button>
             <Button kind="link" small disabled={busy} onClick={() => setSeed(null)}>Cancel</Button>
           </div>

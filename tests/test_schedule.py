@@ -158,17 +158,18 @@ class FakeChat(Messenger):
 SEED = totp.new_seed()
 
 
-def code_now():
+def code_now(steps_ago=0):
     import time
-    return totp.code_at(SEED, int(time.time() // 30))
+    return totp.code_at(SEED, int(time.time() // 30) - steps_ago)
 
 
 @pytest.fixture
 def phone(layout):
     def make(totp_seed=True, config=None):
         chat = FakeChat()
-        if totp_seed:
-            ChannelStore(layout.channel).save_totp_seed(SEED)
+        if totp_seed:  # the starts' entry: the sessions' seed, which every instance holds, starts nothing
+            ChannelStore(layout.channel).save_totp_seed(totp.new_seed())
+            ChannelStore(layout.channel).save_totp_seed(SEED, starts=True)
         started = []
         cfg = Config._from_dict(config or {"remote": {"profile": "sandbox", "templates": {
             "api": {"repos": ["https://github.com/acme/api.git"], "task": "fix the build"}}},
@@ -201,9 +202,11 @@ def test_continue_needs_a_code_in_reply_to_its_plan(phone, layout):
     plan, buttons = chat.sent[-1]
     assert "continue proj" in plan and "authenticator" in plan
     plan_id = str(100 + len(chat.sent))
-    # A code sent loose approves nothing, and is deleted.
-    commands.on_event(text(code_now(), mid="8"))
+    # A code sent loose approves nothing, is deleted and spent (the step before: the current one still counts).
+    commands.on_event(text(code_now(steps_ago=1), mid="8"))
     assert started == [] and "8" in chat.deleted
+    commands.on_event(text(code_now(steps_ago=1), reply_to=plan_id, mid="8b"))
+    assert started == [] and "already used" in chat.sent[-1][0]
     commands.on_event(text("000000", reply_to=plan_id, mid="9"))
     assert started == [] and "wrong" in chat.sent[-1][0] and "9" in chat.deleted
     commands.on_event(text(code_now(), reply_to=plan_id, mid="10"))

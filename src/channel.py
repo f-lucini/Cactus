@@ -35,7 +35,11 @@ The service's secrets and the pairing are kept in ~/.cactus/channel/ (0600),
 never in the config file, and never sent to an instance: a remote session
 gets a conversation of its own (`Provider.lease`), whose secret is on its
 instance's memory-only file system for as long as it runs, and the
-authenticator's seed.
+authenticator's seed. Starting an instance from the cactus chat (phone.py)
+takes a code from a second entry, whose seed stays on this computer: every
+instance holds the sessions' seed and remembers only the codes it took
+itself, so a code typed in one chat would otherwise start an instance from
+another within its 30 seconds.
 """
 
 import fcntl
@@ -57,7 +61,9 @@ from typing import Any, Callable, Iterator, Optional
 
 from .credentials import atomic_write
 
-TOTP_SEED_FILE = "totp-seed"
+TOTP_SEED_FILE = "totp-seed"  # the sessions' entry; the starts' (phone.py), kept here only:
+TOTP_STARTS_SEED_FILE = "totp-seed-starts"
+TOTP_STARTS_STATE_FILE = "totp-state-starts.json"
 # One reader of the cactus bot's updates at a time on this computer: the phone's commands (phone.py), a pairing,
 # the making of a session bot. Telegram answers one getUpdates at a time, and what one reader acknowledges is
 # gone for the others.
@@ -385,23 +391,29 @@ class ChannelStore:
         return all((self.dir / name).is_file() and not (self.dir / name).is_symlink()
                    for name in (service.secret_file, service.pairing_file))
 
-    def totp_seed(self) -> Optional[str]:
-        return self.read(TOTP_SEED_FILE)
+    @staticmethod
+    def _totp_files(starts: bool) -> tuple[str, str]:
+        """The seed and state files of an entry: the sessions' (copied to every instance), or the starts' (never)."""
+        return (TOTP_STARTS_SEED_FILE, TOTP_STARTS_STATE_FILE) if starts else (TOTP_SEED_FILE, TOTP_STATE_FILE)
 
-    def save_totp_seed(self, seed: str) -> None:
-        self.write(TOTP_SEED_FILE, seed + "\n")
-        (self.dir / TOTP_STATE_FILE).unlink(missing_ok=True)
+    def totp_seed(self, starts: bool = False) -> Optional[str]:
+        return self.read(self._totp_files(starts)[0])
 
-    def totp_last_step(self) -> Optional[int]:
-        text = self.read(TOTP_STATE_FILE)
+    def save_totp_seed(self, seed: str, starts: bool = False) -> None:
+        seed_file, state_file = self._totp_files(starts)
+        self.write(seed_file, seed + "\n")
+        (self.dir / state_file).unlink(missing_ok=True)
+
+    def totp_last_step(self, starts: bool = False) -> Optional[int]:
+        text = self.read(self._totp_files(starts)[1])
         try:
             step = json.loads(text).get("last_step") if text else None
         except ValueError:
             return None
         return step if isinstance(step, int) else None
 
-    def save_totp_step(self, step: int) -> None:
-        self.write(TOTP_STATE_FILE, json.dumps({"last_step": step}) + "\n")
+    def save_totp_step(self, step: int, starts: bool = False) -> None:
+        self.write(self._totp_files(starts)[1], json.dumps({"last_step": step}) + "\n")
 
     def totp_seed_file(self) -> Optional[Path]:
         """The authenticator's seed, which a remote session's instance gets a copy of (its own bot's files apart)."""

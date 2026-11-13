@@ -229,6 +229,7 @@ def channel_status(kind: Optional[str]) -> dict[str, Any]:
     store = ChannelStore(Layout().channel)
     services = [providers()[kind]] if kind in providers() else list(providers().values())
     return {"paired": any(store.paired(s) for s in services), "authenticator": store.totp_seed() is not None,
+            "authenticator_starts": store.totp_seed(starts=True) is not None,
             "companion_paired": Pairing.load(store.dir) is not None,
             "session_bots": [b.username for b in bots(store)], "qrencode": shutil.which("qrencode") is not None}
 

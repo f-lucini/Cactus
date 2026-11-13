@@ -79,6 +79,17 @@ def test_authenticator_kept_only_after_a_matching_code(client, store, monkeypatc
     assert client.post("/api/channel/authenticator/verify", json={"code": code}).status_code == 409
 
 
+def test_the_starts_entry_is_a_seed_of_its_own(client, store, monkeypatch):
+    monkeypatch.setattr(routes, "_qr_svg", lambda uri: None)
+    started = client.post("/api/channel/authenticator?starts=true").json()
+    seed = started["key"].replace(" ", "")
+    assert "starts" in started["uri"]
+    code = totp.code_at(seed, int(time.time() // 30))
+    assert client.post("/api/channel/authenticator/verify", json={"code": code}).status_code == 409  # not the sessions'
+    assert client.post("/api/channel/authenticator/verify", json={"code": code, "starts": True}).json() == {"saved": True}
+    assert store.totp_seed(starts=True) == seed and store.totp_seed() is None
+
+
 def test_the_companions_code(client, store, fake_service, monkeypatch, layout):
     import botocore.session
 

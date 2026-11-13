@@ -161,6 +161,7 @@ class PhoneCommands:
             return
         if CODE.match(text):
             self.forget(event.message_id)
+            self.check_code(text)  # spent: a code left in the chat approves nothing later
             self.send("A code approves only the plan it answers: reply to that plan's message with it.")
             return
         if not text.startswith("/"):
@@ -313,9 +314,13 @@ class PhoneCommands:
     def _code_ready(self) -> bool:
         config = self.load_config()
         store = ChannelStore(self.layout.channel)
-        if not config.channel.totp_on(store.totp_seed() is not None) or store.totp_seed() is None:
-            self.send("Starting an instance from here needs your authenticator app: set it up on your computer "
-                      "(Settings › Mobile, or cactus setup channel --totp).")
+        # The starts' entry, never the sessions': an instance holds that seed, and a code typed in a session's
+        # chat is good for 30 seconds in any chat that has not seen it.
+        has_starts = store.totp_seed(starts=True) is not None
+        if not config.channel.totp_on(has_starts) or not has_starts:
+            self.send("Starting an instance from here needs your authenticator app's entry for starts, never shared "
+                      "with the instances: set it up on your computer (Settings › Mobile, or cactus setup channel "
+                      "--totp-starts).")
             return False
         if self.code_failures >= MAX_CODE_FAILURES:
             self.send(f"No more codes are taken here after {MAX_CODE_FAILURES} wrong ones: start it on your computer.")
@@ -430,13 +435,13 @@ class PhoneCommands:
         from . import totp
 
         store = ChannelStore(self.layout.channel)
-        seed = store.totp_seed()
+        seed = store.totp_seed(starts=True)
         if not seed:
             return "wrong"
-        last = store.totp_last_step()
+        last = store.totp_last_step(starts=True)
         step = totp.verify(seed, code, last)
         if step is not None:
-            store.save_totp_step(step)
+            store.save_totp_step(step, starts=True)
             return "ok"
         if last is not None and (earlier := totp.verify(seed, code)) is not None and earlier <= last:
             return "used"

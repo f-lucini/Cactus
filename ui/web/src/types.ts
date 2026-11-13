@@ -250,6 +250,8 @@ export interface ChannelConfig {
   paired?: boolean;
   /** An authenticator app was set up (`cactus setup channel --totp`). */
   authenticator?: boolean;
+  /** Its entry for starting instances from the chat (`--totp-starts`), kept on this computer alone. */
+  authenticator_starts?: boolean;
   /** The companion was paired with this computer (`cactus setup channel companion`). */
   companion_paired?: boolean;
   /** The session bots the cactus bot made (src/sessionbots.py), by username. */

@@ -1124,7 +1124,7 @@ class TestSetupChannel:
         assert main(["setup", "teams.yaml", "test"]) == 1
         assert "an action follows `setup channel` only" in capsys.readouterr().err
         assert main(["setup", "-p", "dev=readonly", "--totp"]) == 1
-        assert "--totp and --new are for `setup channel`" in capsys.readouterr().err
+        assert "--totp, --totp-starts and --new are for `setup channel`" in capsys.readouterr().err
 
 
 # --- settings --------------------------------------------------------------------------------------

@@ -168,7 +168,7 @@ models:
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests need an authenticator code. `false` does not relax that: they then cannot be approved from the phone |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
-| `channel.commands` | `false` | Your cactus chat takes [commands](telegram.md#commands-in-your-cactus-chat): resume, continue, start on a new folder (an authenticator code to start an instance). Read while `cactus-ui` or `cactus schedule run` runs |
+| `channel.commands` | `false` | Your cactus chat takes [commands](telegram.md#commands-in-your-cactus-chat): resume, continue, start on a new folder (a code from the authenticator's entry for starts, `cactus setup channel --totp-starts`, to start an instance). Read while `cactus-ui` or `cactus schedule run` runs |
 
 The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts it in the account of `remote.profile`.
 
@@ -216,7 +216,7 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `remote/<id>/` | A [remote session](remote.md): its state and SSH key (deleted with its instance) | Never |
 | `remote/shadow/` | Shadow repositories: remote sessions' snapshots and results | Never |
 | `schedule.json`, `schedule.lock`, `schedule-logs/` | Scheduled continuations, the lock of the process that runs them, each run's output | Never |
-| `channel/` | The cactus bot's token and pairing, its session bots (`session-bots.json`), the authenticator seed, the companion's key and page (`companion-page.json`) | Never (a remote instance gets its session bot's token and the seed, in memory) |
+| `channel/` | The cactus bot's token and pairing, its session bots (`session-bots.json`), the authenticator seeds (the sessions', and the starts' that never leaves), the companion's key and page (`companion-page.json`) | Never (a remote instance gets its session bot's token and the sessions' seed, in memory) |
 | `ca-certificates.pem` | Optional: CAs of a company proxy that inspects TLS, built into the images ([how](troubleshooting.md#starting-a-session)) | In the images' certificate store |
 | `api-token`, `analyzer-token`, `notifications.jsonl`, `update-check.json` | The Web UI's token; an optional analysis token; notifications; the last release check | Never |
 | `locks/` | Locks so this computer's sessions update a role's revocation policy one at a time | Never |

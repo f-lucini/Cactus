@@ -177,7 +177,7 @@ A job runs at its time, or when a runner starts up to 24 hours later (*ran late*
 
 ## Telegram
 
-`cactus setup channel` pairs your bot (`--totp`: and an authenticator; `--new`: a new bot token); `cactus setup channel test` sends a test message; `companion` hosts and pairs the sign-in companion (`--new`: a new key); `bots` lists the session bots (`--cleanup`: give up the unused ones). See [Telegram](telegram.md).
+`cactus setup channel` pairs your bot (`--totp`: and an authenticator; `--totp-starts`: its entry for starting instances from the chat; `--new`: a new bot token); `cactus setup channel test` sends a test message; `companion` hosts and pairs the sign-in companion (`--new`: a new key); `bots` lists the session bots (`--cleanup`: give up the unused ones). See [Telegram](telegram.md).
 
 ## Setting up AWS
 

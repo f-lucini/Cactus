@@ -22,7 +22,7 @@ export function MobilePage() {
       <PageTabs page="mobile" label="Mobile views" current={tab}
         tabs={[{ id: 'status', label: 'Status' }, { id: 'configure', label: 'Configure' }]} />
       {tab === 'configure' ? <ConfigureTab sections={['channel']} /> : !c ? <ConfigLoading /> : (
-        <ChannelSetup paired={!!c.paired} authenticator={!!c.authenticator}
+        <ChannelSetup paired={!!c.paired} authenticator={!!c.authenticator} authenticatorStarts={!!c.authenticator_starts}
           companionPaired={!!c.companion_paired} sessionBots={c.session_bots ?? []} qrencode={c.qrencode !== false} />
       )}
     </div>

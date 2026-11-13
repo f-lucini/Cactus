@@ -31,7 +31,7 @@ The token and pairing stay in `~/.cactus/channel/` (0600), never in the config f
 
 ![Mobile › Status: pairing Telegram, the authenticator and the companion; the bar above holds what reaches the phone](images/mobile-status.png)
 
-**The authenticator** (recommended): *Set it up* (`cactus setup channel --totp`) shows a QR code and key for your app, kept once a code matches. The QR needs `qrencode` (`./install.sh`, `apt` or `brew`); without it, type the key.
+**The authenticator** (recommended): *Set it up* (`cactus setup channel --totp`) shows a QR code and key for your app, kept once a code matches. The QR needs `qrencode` (`./install.sh`, `apt` or `brew`); without it, type the key. Every remote session's instance gets that seed, so [starting an instance from the chat](#commands-in-your-cactus-chat) takes a second entry (`--totp-starts`), whose seed never leaves your computer: a code typed in a session's chat is good for 30 seconds in any chat that has not seen it, and must not start an instance.
 
 A remote session's chat and commands: [Following it on Telegram](remote.md#following-it-on-telegram).
 
@@ -48,7 +48,7 @@ With `channel.commands` (*Mobile*, in the bar), your cactus chat is a remote con
 | `/schedule`, `/cancel <job>` | What is scheduled, and cancel it |
 | `/help` | The commands |
 
-- **Starting an instance** (`/continue`, `/new`) costs money and sends your AWS credentials, so the chat shows the plan and waits for your [authenticator](#setting-up-the-bot) code (reply within 10 minutes). Without an authenticator, refused. Five wrong codes and that cactus process takes no more.
+- **Starting an instance** (`/continue`, `/new`) costs money and sends your AWS credentials, so the chat shows the plan and waits for a code from your [authenticator](#setting-up-the-bot)'s entry for starts (reply within 10 minutes). Without that entry, refused. Five wrong codes and that cactus process takes no more.
 - **The plan is your settings'**: the chat picks a session, template and task, never profiles, policies or permissions.
 - **Read only while your computer runs** `cactus-ui` or `cactus schedule run`. Off or asleep, the chat waits.
 
@@ -95,13 +95,13 @@ Before every button that opens it, your computer checks the page is the one it s
 
 ### One rule against phishing
 
-**Cactus never asks you in the chat for a password, a sign-in code or an MFA code, and never sends a link to sign in to AWS.** The only code you type is from your authenticator's *cactus* entry, for a request Cactus just showed. AWS sign-ins happen only in your companion, which shows your phrase. A sign-in address or link pasted into a chat is deleted at once, with a warning.
+**Cactus never asks you in the chat for a password, a sign-in code or an MFA code, and never sends a link to sign in to AWS.** The only code you type is from your authenticator's *cactus* entry (*cactus starts* in your cactus chat), for a request or plan Cactus just showed. AWS sign-ins happen only in your companion, which shows your phrase. A sign-in address or link pasted into a chat is deleted at once, with a warning.
 
 ### What else to know
 
 - **Not end-to-end encrypted**: Telegram keeps bot chats; `channel.agent_replies: false` keeps the agent's words out.
 - **Only you are read**, in your private chat with each bot. Your cactus bot's token stays on your computer; an instance gets only its session bot's.
-- **Whoever holds your chat** can answer the agent and approve low-risk requests, and with `channel.commands` list your sessions and resume a local one. High-risk requests and starting an instance need your authenticator code; five wrong codes end that. Messages carrying a code are deleted.
+- **Whoever holds your chat** can answer the agent and approve low-risk requests, and with `channel.commands` list your sessions and resume a local one. High-risk requests and starting an instance need your authenticator code; five wrong codes end that. Messages carrying a code are deleted, and the code is spent wherever it lands. Each instance remembers only the codes it took, so within a code's 30 seconds whoever holds your chat can repeat it to another session's bot: that approves at most a high-risk request there, inside that session's policy, never a start, whose entry no instance holds.
 - **Still possible**: a phisher getting you to sign in from their link and send them the address it ends on. Your phrase and the rule make it harder.
 
 ## When something goes wrong

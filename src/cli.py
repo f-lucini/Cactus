@@ -187,7 +187,8 @@ REMOTE SESSIONS
 
 TELEGRAM (setup channel)
   (no action)  pair your bot with your chat; --totp: an authenticator app too,
-               --new: a new bot token
+               --totp-starts: its entry for starting instances from the chat
+               (channel.commands), --new: a new bot token
   test         send a test message
   companion    host and pair the companion that signs in to AWS from the
                phone (remote.mobile_signin); --new: a new key
@@ -532,7 +533,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub, "setup",
         usage="cactus setup [options] [<file>]\n"
               "       cactus setup remote [--prepare | --cleanup | --remote PROFILE[=ROLE]] [options]\n"
-              "       cactus setup channel [test | companion | bots] [--totp] [--new] [--cleanup]",
+              "       cactus setup channel [test | companion | bots] [--totp] [--totp-starts] [--new] [--cleanup]",
         description="Deploy the IAM role the agent assumes (templates/cactus-agent-role.yaml): a CloudFormation\n"
                     "stack in one account (-p), or StackSets on organizational units (-m and -o), and\n"
                     "optionally the Athena table over the organization trail (-a). A setup file says the\n"
@@ -598,6 +599,9 @@ def build_parser() -> argparse.ArgumentParser:
                             "setup channel bots: give up the session bots no session uses")
     setup.add_argument("--totp", action="store_true",
                        help="setup channel: an authenticator app too, for the high-risk answers (a new seed)")
+    setup.add_argument("--totp-starts", action="store_true",
+                       help="setup channel: the authenticator's entry for starting instances from the chat "
+                            "(channel.commands), never shared with the instances (a new seed)")
     setup.add_argument("--new", action="store_true",
                        help="setup channel: ask for the bot's token again; companion: a new key (pair it again)")
     _help_option(setup)
@@ -1182,10 +1186,11 @@ def setup_channel(args: argparse.Namespace) -> int:
         print(f"\n{service.title}: {start.instructions} Waiting up to 3 minutes...")
         pairing = service.finish(store, start)
         print(f"Paired with {pairing.username or pairing.user} on {service.title}.")
-        if args.totp:
+        for starts in [s for s, wanted in ((False, args.totp), (True, args.totp_starts)) if wanted]:
             seed = totp.new_seed()
-            uri = totp.provisioning_uri(seed, pairing.bot or service.type)
-            print("\nAdd this to your authenticator app (scan it, or type the key):")
+            uri = totp.provisioning_uri(seed, (pairing.bot or service.type) + (" starts" if starts else ""))
+            print("\nAdd this to your authenticator app" + (" as the entry for starting instances from the chat"
+                                                             if starts else "") + " (scan it, or type the key):")
             if shutil.which("qrencode"):  # on stdin: the seed stays out of the process list
                 subprocess.run(["qrencode", "-t", "ANSIUTF8"], input=uri.encode(), check=False)
             else:
@@ -1193,11 +1198,12 @@ def setup_channel(args: argparse.Namespace) -> int:
             print(f"  key: {seed}\n  link: {uri}")
             code = input("Then the code it shows, to check: ").strip()
             if totp.verify(seed, code) is None:
-                print("That code does not match: the authenticator was not saved. Run cactus setup channel --totp "
-                      "again.", file=sys.stderr)
+                print(f"That code does not match: the authenticator was not saved. Run cactus setup channel "
+                      f"{'--totp-starts' if starts else '--totp'} again.", file=sys.stderr)
                 return 1
-            store.save_totp_seed(seed)
-            print("Authenticator saved: high-risk requests from your mobile device now need a code from it "
+            store.save_totp_seed(seed, starts=starts)
+            print("Entry saved: starting an instance from the chat now needs a code from it." if starts else
+                  "Authenticator saved: high-risk requests from your mobile device now need a code from it "
                   "(channel.totp; false turns it off).")
         print(f"\nIn the config (cactus settings, or the Web UI's Settings): channel.type: {service.type}.")
         return 0
@@ -1412,8 +1418,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return setup_channel(args)
     if args.action is not None:
         raise ValueError(f"setup {args.file} {args.action}: an action follows `setup channel` only")
-    if args.totp or args.new:
-        raise ValueError("--totp and --new are for `setup channel`")
+    if args.totp or args.totp_starts or args.new:
+        raise ValueError("--totp, --totp-starts and --new are for `setup channel`")
     if args.file and str(args.file) == "remote" and not args.file.exists():
         return setup_remote(args)
     try:
