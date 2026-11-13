@@ -10,14 +10,18 @@ import { Button, Modal, s } from '../ui';
 import { PathInput } from './PathPicker';
 
 /** A --policy-file input: the path, Browse…, and a `{ }` button to paste a policy instead. */
-export function InlinePolicyInput({ id, value, onChange, title }: { id?: string; value: string; onChange: (v: string) => void; title: string }) {
+export function InlinePolicyInput({ id, value, onChange, title, disabled }: {
+  id?: string; value: string; onChange: (v: string) => void; title: string;
+  /** Shown, but nothing to choose: a profile that takes no session policy. */
+  disabled?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <div style={{ ...s.row }}>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <PathInput id={id} value={value} onChange={onChange} mode="file" placeholder="/path/to/policy.json" title={title} />
+        <PathInput id={id} value={value} onChange={onChange} mode="file" placeholder="/path/to/policy.json" title={title} disabled={disabled} />
       </div>
-      <Button small onClick={() => setOpen(true)} title="Paste a policy document instead of choosing a file" style={{ ...s.mono, fontWeight: 700 }}>
+      <Button small onClick={() => setOpen(true)} disabled={disabled} title="Paste a policy document instead of choosing a file" style={{ ...s.mono, fontWeight: 700 }}>
         {'{ }'}
       </Button>
       {open && (

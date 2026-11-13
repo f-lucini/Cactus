@@ -43,7 +43,7 @@ import { ChipRow, type Chip } from './ChipRow';
 import { WhenField } from './WhenPicker';
 import { ATTACH_LABELS, chipSettings, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
-import { CUSTOM, ProfilePicker, onOwnCredentials, parsePermission, roleAndSource, type ProfileEntry } from './ProfilePicker';
+import { CUSTOM, ProfilePicker, onOwnCredentials, parsePermission, type ProfileEntry } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
@@ -283,11 +283,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           if (policy && existing.policy === CUSTOM) {
             existing.custom = existing.custom ? `${existing.custom}, ${policy}` : policy;
           }
-          existing.role = existing.role || (source ? `${named}@${source}` : named);
+          existing.role = existing.role || named;
+          existing.source = existing.source || source;
           existing.ownRole = existing.ownRole || ownRole;
         } else {
-          // The inline file for this profile (its role is in -p PROFILE:ROLE; without the cactus role, ROLE@SOURCE)
-          const role = source ? `${named}@${source}` : named;
+          // The inline file for this profile (its role is in -p PROFILE:ROLE; without the cactus role, :ROLE/n@SOURCE)
           const fileEntry = policyFiles.find((f) => f.startsWith(`${profile}=`));
           const inlineFile = fileEntry ? fileEntry.split('=', 2)[1] : '';
 
@@ -297,7 +297,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             policy: policy ? CUSTOM : '',
             custom: policy || '',
             inlineFile,
-            role,
+            role: named,
+            source,
             ownRole,
           });
         }
@@ -343,10 +344,13 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       // start would refuse.
       const own = onOwnCredentials(e, hostProfiles, role === 'own');
       const policies = own || e.policy === '' ? [] : e.policy === CUSTOM ? e.custom.split(',').map((x) => x.trim()).filter(Boolean) : [e.policy];
-      const { role: named, source } = e.ownRole ? roleAndSource(e.role) : { role: e.role.trim(), source: '' };
+      const everyOwn = role === 'own';
+      const named = e.role.trim();
+      const source = e.ownRole || everyOwn ? e.source.trim() : '';
       const head = named ? `${e.name}:${named}` : e.name;
-      // -n already gives every profile its own access: /n only to name a role or a source.
-      const tail = e.ownRole && (role !== 'own' || named || source) ? `/n${source ? `@${source}` : ''}` : '';
+      // -n already gives every profile its own access: /n only to name a role or a source (a role named without
+      // it would be a cactus role, which -n refuses).
+      const tail = (e.ownRole && !everyOwn) || (everyOwn && (named || source)) ? `/n${source ? `@${source}` : ''}` : '';
       if (policies.length === 0) permissions.push(`${head}${tail}`);
       for (const p of policies) permissions.push(`${head}=${p}${tail}`);
       if (e.inlineFile.trim() && !own) policyFiles.push(`${e.name}=${e.inlineFile.trim()}`);

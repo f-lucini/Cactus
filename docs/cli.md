@@ -313,6 +313,6 @@ no_role:
   - "legacy-*-admin"   # the role the profile switches to (an SSO one: its own credentials)
 ```
 
-In the Web UI, **Role and inline policy per profile** shows, for each profile, **No Cactus role** (`/n`); its role field then takes `ROLE@SOURCE`: a role *name* of the profile's account (not an ARN: the account is the profile's), and after `@` the host profile that assumes it. Either part can be left out: `@acme-management` assumes the profile's `role_arn` from `acme-management`.
+In the Web UI, **Role and inline policy per profile** shows, for each profile, **No Cactus role** (`/n`); its role field then has two parts, `ROLE @ SOURCE`: a role *name* of the profile's account (not an ARN: the account is the profile's), and the host profile that assumes it. Either part can be left out: a source alone (`acme-management`) assumes the profile's `role_arn` from it; a role alone is assumed from the profile's `source_profile`, so a profile without one (SSO) needs the source, which can be the profile itself.
 
 Design: [Without the cactus role](design/overview.md#without-the-cactus-role).

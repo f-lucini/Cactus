@@ -93,6 +93,7 @@ export function PathInput({
   placeholder,
   title,
   list,
+  disabled,
 }: {
   /** The id its label points at. */
   id?: string;
@@ -102,6 +103,7 @@ export function PathInput({
   placeholder?: string;
   title: string;
   list?: string;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const startAt = value.trim() ? (mode === 'file' ? value.trim().replace(/[\\/][^\\/]*$/, '') : value.trim()) : undefined;
@@ -109,13 +111,14 @@ export function PathInput({
     <div style={s.row}>
       <input
         id={id}
-        style={{ ...s.input, ...s.mono }}
+        style={{ ...s.input, ...s.mono, ...(disabled ? { opacity: 0.55, cursor: 'not-allowed' } : {}) }}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         list={list}
+        disabled={disabled}
       />
-      <Button small onClick={() => setOpen(true)}>Browse…</Button>
+      <Button small onClick={() => setOpen(true)} disabled={disabled}>Browse…</Button>
       {open && (
         <PathPicker
           title={title}
