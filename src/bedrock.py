@@ -39,6 +39,7 @@ REPORT_MAX_TOKENS = 8000  # the reasoning counts as output: about 2000 tokens in
 # Nova's context is large but the evidence can be larger; the report already
 # caps events and chat, and this is the last line of defence.
 MAX_PROMPT_CHARS = 350_000
+TRUNCATION_TAIL_CHARS = 60_000  # kept from a prompt over the cap (analyse_with_schema)
 
 
 class BedrockError(Exception):
@@ -103,7 +104,11 @@ def analyse_with_schema(client: Any, model_id: str, system_prompt_file: Path, sc
     """
     system = with_schema(system_prompt_file.read_text(encoding="utf-8"), schema_file.read_text(encoding="utf-8"))
     if len(prompt) > MAX_PROMPT_CHARS:
-        prompt = prompt[:MAX_PROMPT_CHARS] + "\n... [evidence truncated for the Bedrock analysis]"
+        # The middle goes, never the end: the closing marker, the host's own
+        # findings and the instructions after the evidence must reach the
+        # model, and the last text it reads must not be the agent's.
+        head = MAX_PROMPT_CHARS - TRUNCATION_TAIL_CHARS
+        prompt = prompt[:head] + "\n... [evidence truncated for the Bedrock analysis] ...\n" + prompt[-TRUNCATION_TAIL_CHARS:]
     request: dict[str, Any] = {
         "modelId": model_id,
         "system": [{"text": system}],
