@@ -1444,12 +1444,20 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
               f"on profile {logging_account.profile} (workgroup {logging_account.athena.workgroup})...")
         events, warnings, window, assume_role_records = collect_athena(
             meta, logging_account, include_read=include_read)
-        if not events and any("failed" in w for w in warnings):
+        if not events:
             # Athena is the better source, but never the only one: fall back
-            # rather than hand back an empty report.
+            # rather than hand back an empty report. Nothing found without a
+            # failure is the same case: the session's accounts may belong to
+            # another organization than the trail's (a session started with
+            # another configuration file), where only LookupEvents sees them.
             for warning in warnings:
                 print(f"  Warning: {warning}")
-            print("Athena produced nothing; falling back to CloudTrail LookupEvents.")
+            if any("failed" in w for w in warnings):
+                print("Athena produced nothing; falling back to CloudTrail LookupEvents.")
+            else:
+                print("Athena found no event of this session (are its accounts in this organization trail?); "
+                      "falling back to CloudTrail LookupEvents.")
+                warnings.append("Athena found no event of this session: the events come from LookupEvents")
             events, fallback_warnings, window = collect_cloudtrail(
                 meta, client_factory=cloudtrail_client, include_read=include_read)
             warnings += fallback_warnings

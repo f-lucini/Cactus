@@ -29,7 +29,7 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 | `medium` | Also medium and high findings, minor discrepancies |
 | `low` | Also over-broad or unrelated reads |
 
-- **Automatically**: `analysis.auto_minutes: 5` scans that long after each session (default `0`: off; one session: `--scan after=5`, or *Options › Scans and budget*). It logs to `auto-report.log` and also turns on the [checks on permission requests](permission-requests.md#checks-before-you-answer). 0 events found: raise the delay.
+- **Automatically**: `analysis.auto_minutes: 5` scans that long after each session (default `0`: off; one session: `--scan after=5`, or *Options › Analysis and budget*). It logs to `auto-report.log` and also turns on the [checks on permission requests](permission-requests.md#checks-before-you-answer). 0 events found: raise the delay.
 - **Permissions**: your own profiles read CloudTrail (`cloudtrail:LookupEvents`). The first scan builds the analysis sandbox image.
 - **No AWS credentials** (`-p none`): with `auto_minutes` set, scanned as soon as it ends; otherwise the stop prints the `cactus scan` command. The report covers the chat, commands, tool calls, requests and refused connections.
 - **A failed scan** says why, usually an expired sign-in (`aws sso login --profile <name>`, then scan again), in `cactus scan`, *Analysis*, the timeline and VS Code. If only the model analysis failed, the report is still written, with the reason on top.
@@ -39,7 +39,7 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 | Setting | When it is decided |
 |---|---|
 | Live checks (`monitor_minutes`), the budget, the scan after the session (`auto_minutes`) and with it the checks on permission requests | At the start, for the whole session: change them for the next one |
-| Level, model, notifications, the CloudTrail source | At each scan. By default, the session's own: its configuration file and organization, and the choices made at its start (`--scan level=`, *Options › Scans and budget*), read as those files are now |
+| Level, model, notifications, the CloudTrail source | At each scan. By default, the session's own: its configuration file and organization, and the choices made at its start (`--scan level=`, *Options › Analysis and budget*), read as those files are now |
 | A scan's own options (`--level`, `--engine`, `--athena`, `-c`, `--org`; the *Analysis* bar's unsaved choices) | Laid over the session's, for that scan only |
 
 A scan does not depend on the start: run one on any session, finished or still running (its report then covers up to now), as often as you like; each replaces the last. A session's start options are kept in its `meta.json` (*Start again* reuses them); approvals, revocations and budget actions are kept in its records and shown on its timeline.
@@ -65,7 +65,10 @@ logging_account:
   athena: {enabled: true, database: cactus_cloudtrail_db, table: cloudtrail_logs, workgroup: cactus-audit}
 ```
 
-`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)). One report: `--athena true|false`. A failed query falls back to LookupEvents, which live monitoring always uses: data events reach only the report.
+`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)). One report: `--athena true|false`. A failed query, or one that finds nothing of the session, falls back to LookupEvents, which live monitoring always uses: data events reach only the report.
+
+- **Several organizations**: put each one's `logging_account` in [its configuration file](configuration.md) (`~/.cactus/orgs/<name>.yaml`), and none, or `athena: false`, in those whose sessions use LookupEvents. A session uses the log archive of the configuration it starts with (*Configuration* in the Web UI's start form, `--org`).
+- **One session**: *Options › Analysis and budget › CloudTrail events* (`-s logging_account.athena.enabled=false`), kept for its scans.
 
 ## Which model runs the analyses
 
@@ -96,7 +99,7 @@ analysis:
   monitor_minutes: 15    # every N minutes (5 to 240); 0 (default): off
 ```
 
-One session: `--scan every=15`, or *Options › Scans and budget*. A small model (Claude Haiku, Codex at low effort or Nova Micro) checks each window's events, requests and refused connections against your requests. Quiet windows send nothing; the final report reuses the verdicts.
+One session: `--scan every=15`, or *Options › Analysis and budget*. A small model (Claude Haiku, Codex at low effort or Nova Micro) checks each window's events, requests and refused connections against your requests. Quiet windows send nothing; the final report reuses the verdicts.
 
 - **Alerts** only on an anomaly: actions the task does not need, attempts to get around the limits, data sent to unrelated places, planted instructions. Without the model, deterministic checks decide. [Costly commitments](budget.md#costly-commitments) alert at once.
 - **Revoke**: an alert offers **Revoke AWS session** (a terminal asks); the container keeps running without AWS ([Taking permissions back](permission-requests.md#taking-permissions-back)).

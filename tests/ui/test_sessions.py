@@ -393,7 +393,7 @@ def test_launch_options_cover_clone_mode_and_config_keys(session_form, expect):
     expect(command).not_to_contain_text("clone=")
 
     # Keys of the config with a field of their own go in their option; any other is a -s item.
-    launch_tab(page, "Scans and budget")
+    launch_tab(page, "Analysis and budget")
     page.get_by_label("Over budget (-b enforce=)", exact=True).select_option("true")
     expect(command).to_contain_text("-b enforce=true")
     launch_tab(page, "More")
@@ -466,7 +466,7 @@ def test_form_sends_what_its_command_says(session_form, server, expect, watch, t
     page.get_by_label("Identity (--git identity=)", exact=True).select_option("set")
     page.get_by_label("Git user name", exact=True).fill("Jane Doe")
     page.get_by_label("Git user email", exact=True).fill("jane.doe@example.com")
-    launch_tab(page, "Scans and budget")
+    launch_tab(page, "Analysis and budget")
     page.get_by_label("Token budget (-b tokens=)", exact=True).fill("50000")
     page.get_by_label("Over budget (-b enforce=)", exact=True).select_option("true")
     launch_tab(page, "More")

@@ -37,6 +37,9 @@ function agentsOf(config: ConfigResponse, data: Data): { agents: string[]; defau
 
 /** The ways the file's editor can attach (Kiro: SSH only). */
 export const ATTACH_LABELS: Record<string, string> = { ssh: 'SSH', 'dev-container': 'Dev Containers' };
+// Where a report reads a session's CloudTrail events (logging_account.athena.enabled): the bar's and the start's.
+export const CLOUDTRAIL_SOURCES: BarOption[] = [
+  { value: 'false', label: 'LookupEvents in each account' }, { value: 'true', label: 'Athena on the organization trail' }];
 
 export function localBar(config: ConfigResponse, data: Data): BarItem[] {
   const d = config.defaults;
@@ -147,9 +150,8 @@ export function reportsBar(config: ConfigResponse, data: Data): BarItem[] {
       [{ value: '', label: "The session's agent" },
         ...config.defaults.analysis_engines.map((m) => ({ value: m, label: ENGINE_LABELS[m] }))], (v) => v || undefined),
     // The organization trail through Athena needs the log archive account's profile.
-    ...(config.logging_account.profile ? [pathItem('source', 'CloudTrail', ['logging_account', 'athena', 'enabled'],
-      config.logging_account.athena.enabled,
-      [{ value: 'false', label: "The account's" }, { value: 'true', label: 'Organization trail (Athena)' }], toBool)] : []),
+    ...(config.logging_account.profile ? [pathItem('source', 'CloudTrail events', ['logging_account', 'athena', 'enabled'],
+      config.logging_account.athena.enabled, CLOUDTRAIL_SOURCES, toBool)] : []),
     ...monitoringItems(config),
   ];
 }

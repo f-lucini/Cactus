@@ -41,7 +41,7 @@ import type { AnalysisEngine, AwsProfile, ConfigResponse, EgressMode, Escalation
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { ChipRow, type Chip } from './ChipRow';
 import { WhenField } from './WhenPicker';
-import { ATTACH_LABELS, chipSettings, type StartChips } from '../bars';
+import { ATTACH_LABELS, CLOUDTRAIL_SOURCES, chipSettings, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
 import { CUSTOM, ProfilePicker, onOwnCredentials, parsePermission, type ProfileEntry } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
@@ -130,7 +130,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'aws', label: 'AWS' },
   { id: 'network', label: 'Network' },
   { id: 'git', label: 'Git' },
-  { id: 'scans', label: 'Scans and budget' },
+  { id: 'scans', label: 'Analysis and budget' },
   { id: 'more', label: 'More' },
 ];
 
@@ -331,6 +331,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // the start refuses it then).
   const mcpOnlyAvailable = !noAws;
   const mcpOnlyOn = mcpOnlyAvailable && (fieldSettings.mcp_only ? fieldSettings.mcp_only === 'true' : Boolean(config?.mcp_only));
+  // The organization trail through Athena needs the chosen configuration's log archive profile: another
+  // configuration (organization) may have none, and its sessions then use LookupEvents.
+  const logArchive = config?.logging_account?.profile || null;
   const allowlistOn = (egress || config?.egress?.mode) === 'allowlist';
   // The config's exfiltration guard: its file's level, else account with the allowlist (this session's), else off.
   const configExfiltration: ExfiltrationGuard = config?.egress?.exfiltration_guard ?? (allowlistOn ? 'account' : 'off');
@@ -394,7 +397,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         // Of the usage-limit choices, only this kind of session's: the other one's is left from before a switch.
         ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined
           && (!k.startsWith('resume.') || k === (remote ? 'resume.remote' : 'resume.local'))
-          && (k !== 'mcp_only' || mcpOnlyAvailable))
+          && (k !== 'mcp_only' || mcpOnlyAvailable) && (k !== 'logging_account.athena.enabled' || logArchive))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
       egress_deny: allowlistOn ? egressDeny : [],
@@ -415,7 +418,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, onNewFolder, template,
       egressAllow, egressDeny, egressUndeny, egressPackages, allowlistOn, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials,
       gitTokens, gitSshKey, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
-      chips, picked, mcpOnlyAvailable, hostProfiles]);
+      chips, picked, mcpOnlyAvailable, logArchive, hostProfiles]);
 
   // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
   const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org,
@@ -612,7 +615,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, exfiltration, fieldSettings['egress.analysis']].filter(Boolean).length,
     git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
     scans: [reportAfter, monitorEvery, tokenBudget, awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'],
-      fieldSettings['analysis.notify'], fieldSettings['analysis.engine'], fieldSettings['logging_account.athena.enabled']].filter(Boolean).length,
+      fieldSettings['analysis.notify'], fieldSettings['analysis.engine'], logArchive && fieldSettings['logging_account.athena.enabled']].filter(Boolean).length,
     more: [configPath.trim(), otherSettings.length].filter(Boolean).length,
   };
   const changedTotal = Object.values(changed).reduce((a, b) => a + b, 0) + containerChanged;
@@ -1174,14 +1177,14 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 {(id) => <DefaultSelect id={id} value={fieldSettings['analysis.notify'] || ''} onChange={(v) => setField('analysis.notify', v)}
                   configValue={String(config?.analysis.notify ?? true)} options={ON_OFF} />}
               </Opt>
-              {config?.logging_account?.profile && (
-                <Opt label="CloudTrail" flag="-s logging_account.athena.enabled=">
-                  {(id) => <DefaultSelect id={id} value={fieldSettings['logging_account.athena.enabled'] || ''}
-                    onChange={(v) => setField('logging_account.athena.enabled', v)}
-                    configValue={String(Boolean(config.logging_account.athena.enabled))}
-                    options={[{ value: 'false', label: "The account's" }, { value: 'true', label: 'Organization trail (Athena)' }]} />}
-                </Opt>
-              )}
+              <Opt label="CloudTrail events" flag="-s logging_account.athena.enabled="
+                hint={logArchive ? `Athena reads the log archive with ${logArchive}.`
+                  : 'Athena needs a log archive in this configuration: Analysis › Configure.'}>
+                {(id) => <DefaultSelect id={id} value={logArchive ? fieldSettings['logging_account.athena.enabled'] || '' : ''}
+                  onChange={(v) => setField('logging_account.athena.enabled', v)} disabled={!logArchive}
+                  configValue={String(Boolean(logArchive && config?.logging_account.athena.enabled))}
+                  options={CLOUDTRAIL_SOURCES} />}
+              </Opt>
               <Opt label="Model" flag="-s analysis.engine=" wide>
                 {(id) => <DefaultSelect id={id} value={fieldSettings['analysis.engine'] || ''} onChange={(v) => setField('analysis.engine', v)}
                   configValue={config?.analysis.engine_set ? config.analysis.engine_preference ?? config.analysis.engine : null}

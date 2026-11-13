@@ -18,7 +18,7 @@ budget:
   pricing_profile: billing   # optional: a host profile allowed pricing:GetProducts
 ```
 
-One session: `-b tokens=500000,aws=5,enforce=true` (`0`: none), or *Options › Scans and budget* (**Over budget** for `enforce`). *Analysis › Monitoring* in the [Web UI](ui.md) shows the use.
+One session: `-b tokens=500000,aws=5,enforce=true` (`0`: none), or *Options › Analysis and budget* (**Over budget** for `enforce`). *Analysis › Monitoring* in the [Web UI](ui.md) shows the use.
 
 ## Tokens
 

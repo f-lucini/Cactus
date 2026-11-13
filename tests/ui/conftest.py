@@ -319,7 +319,7 @@ def open_advanced(page):
 
 
 def launch_tab(page, name: str) -> None:
-    """Show one tab of the form's options (AWS, Network, Git, Scans and budget, More), or unfold Container."""
+    """Show one tab of the form's options (AWS, Network, Git, Analysis and budget, More), or unfold Container."""
     if name == "Container":
         fold = page.get_by_role("button", name=re.compile(r"^Container"))
         if fold.get_attribute("aria-expanded") != "true":

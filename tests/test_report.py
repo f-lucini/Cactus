@@ -893,6 +893,22 @@ class TestJournal:
         out = capsys.readouterr().out
         assert "in the session's journal" in out and "after it was recorded" not in out
 
+    def test_athena_finding_nothing_falls_back_to_lookup_events(self, journaled, monkeypatch, capsys):
+        """A session in another organization than the trail's: Athena answers, with nothing; LookupEvents sees it."""
+        layout, m = journaled
+        save_metadata(m, layout.session_dir(m.session_id))
+        window = {"start": "s", "end": "e"}
+        monkeypatch.setattr(report_module, "collect_athena",
+                            lambda meta, la, **k: ([], ["Athena: 0 row(s), 0.0 MB scanned (query q)"], window, []))
+        looked_up = []
+        monkeypatch.setattr(report_module, "collect_cloudtrail",
+                            lambda meta, **k: looked_up.append(meta.session_id) or ([], [], window))
+        monkeypatch.setattr(report_module, "collect_assume_role_events", lambda *a, **k: ([], []))
+        config = Config._from_dict({"logging_account": {"profile": "org-logging", "athena": True}})
+        assert run_report(m.session_id, config, layout, analyze=False) == 0
+        assert looked_up == [m.session_id]
+        assert "are its accounts in this organization trail?" in capsys.readouterr().out
+
 
 class TestCodeOthersRun:
     """Writes that someone with more access runs later: marked whatever the model says."""
