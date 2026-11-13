@@ -951,7 +951,10 @@ class RemoteHost:
         if not self.native:
             from .limits import LimitScanner
             self.limit_scanner = LimitScanner(session.chat_sources(), zone=self.zone)
-        self.container = start_container(Path(session.folder))
+        # Attaching over SSH, the session started the container itself, from a devcontainer.json kept in its own
+        # directory: a second `devcontainer up` without that file would look in the folder, find none, and fail.
+        # With Dev Containers the file is in the folder, and `up` finds the container the session left to start.
+        self.container = session.container_id or start_container(Path(session.folder))
         if self.native:
             self.install_native_cli()
         self.run_setup()

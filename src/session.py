@@ -685,6 +685,8 @@ class Session:
         self._pushes: dict[str, tuple[PushRequest, Any]] = {}
         self.launch_ide = launch_ide
         self.assume_yes = assume_yes
+        # The container `start` brought up itself (an editor that attaches over SSH, or none): its id.
+        self.container_id: Optional[str] = None
         self.session_id = generate_session_id()
         self.ws_hash = workspace_hash(self.workspace_path)
         # The coding agents, the first being the primary one, and the editor (agents.py, launcher.py).
@@ -1220,6 +1222,7 @@ class Session:
                   f"{install_extension_command(editor)}")
         try:
             container = sshremote.start_container(Path(self.folder), self._devcontainer_file())
+            self.container_id = container
             if self.launch_ide:
                 print(sshremote.prepare_editor_server(container, editor,
                                                       session_extensions(self.agents, editor, self.config.extensions),

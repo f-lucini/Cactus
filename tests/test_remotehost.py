@@ -520,6 +520,51 @@ def test_the_instance_side_never_touches_the_home_directory(host, monkeypatch, t
     assert (home / ".aws" / "config").read_text() == "[profile mine]\n" and not h.secrets.exists()
 
 
+class TestContainer:
+    """The container the agent runs in: the session's own, never a second `devcontainer up` that cannot find it."""
+
+    class Reached(Exception):
+        """Raised from the step after the container, so start() stops there."""
+
+    def start(self, host, monkeypatch, container_id):
+        from cactus import limits, session as session_module, sshremote
+        ups = []
+
+        class StartedSession(FakeSession):
+            def __init__(self, *args, **kwargs):
+                super().__init__()
+                self.folder = "/work/proj"
+                self.container_id = None
+
+            def start(self):
+                self.container_id = container_id
+
+            def chat_sources(self):
+                return []
+
+        h = host()
+        for step in ("write_state", "write_aws_config", "checkout", "install_saved", "install_logins",
+                     "install_handoff", "connect_channel", "build_image"):
+            monkeypatch.setattr(h, step, lambda *a, **kw: None)
+        monkeypatch.setattr(h, "run_setup", lambda: (_ for _ in ()).throw(self.Reached()))
+        monkeypatch.setattr(session_module, "Session", StartedSession)
+        monkeypatch.setattr(limits, "LimitScanner", lambda *a, **kw: None)
+        monkeypatch.setattr(sshremote, "start_container", lambda ws, config=None: ups.append((ws, config)) or "upped")
+        with pytest.raises(self.Reached):
+            h.start()
+        return h, ups
+
+    def test_the_one_the_session_started(self, host, monkeypatch):
+        """Over SSH its devcontainer.json is in the session's directory, not the folder: no second `up`."""
+        h, ups = self.start(host, monkeypatch, "c1")
+        assert h.container == "c1" and ups == []
+
+    def test_brought_up_when_the_session_did_not(self, host, monkeypatch):
+        """With Dev Containers the session leaves the start to the editor: the folder's devcontainer.json."""
+        h, ups = self.start(host, monkeypatch, None)
+        assert h.container == "upped" and ups == [(Path("/work/proj"), None)]
+
+
 def test_a_profile_without_the_cactus_role_assumes_its_role_from_its_source(host):
     """own_roles: the profile as role_arn and source_profile over the source's copy; a malformed one is refused."""
     role = {"role_arn": "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole", "source": "dev",
