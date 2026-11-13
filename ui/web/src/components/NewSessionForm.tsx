@@ -50,6 +50,7 @@ import { GitCredentialsEditor } from './GitCredentialsEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
 import { ENGINE_LABELS } from './ConfigSections';
 import { agentList, cliCommand } from '../cli';
+import { discardDraft, saveDraft, setPanelOpen, type DraftKind } from '../drafts';
 import { AWS_MCP_TOOLS } from '../configData';
 import { addedOnly, analysisEngineFor, AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, defaultAgents, deniedBy, EXFILTRATION_LABELS, exfiltrationHint, leftOut, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
@@ -72,7 +73,16 @@ const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWri
 // `models` is the whole mapping: an agent's name (claude-code) cannot be a step of a KEY.
 const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine',
   'logging_account.athena.enabled', 'agent_cli',
-  'lock_installs', 'mcp_only', 'allowed_tools', 'resume.local', 'resume.remote', 'models'];
+  'lock_installs', 'mcp_only', 'allowed_tools', 'resume.local', 'resume.remote', 'models', 'remote.mobile_signin'];
+
+/**
+ * Start errors a setting of this session fixes: the setting, and what the button says. The error comes
+ * back from the check of a remote start, with the form still open, so the fix keeps everything else.
+ */
+const FIXES: { match: RegExp; key: string; value: string; label: string }[] = [
+  { match: /remote\.mobile_signin needs the companion/, key: 'remote.mobile_signin', value: 'false',
+    label: 'Start without the phone sign-in' },
+];
 const isFieldKey = (key: string) => SETTING_FIELDS.includes(key);
 type ModelChoices = Record<string, { model?: string; effort?: string }>;
 
@@ -159,9 +169,14 @@ interface NewSessionFormProps {
   chips?: StartChips;
   /** Offers "Schedule": the session starts at a time, and this gets the job once it is set. */
   onScheduled?: (job: ScheduleJob, local?: string) => void;
+  /**
+   * Keeps what the form holds as this kind's draft (drafts.ts) once it differs from how it opened, or at
+   * once when it opened from the draft (`fromDraft`); a start or a schedule discards it.
+   */
+  draft?: { kind: DraftKind; fromDraft?: boolean };
 }
 
-export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onCancel, submitLabel, where, chips, onScheduled }: NewSessionFormProps) {
+export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onCancel, submitLabel, where, chips, onScheduled, draft }: NewSessionFormProps) {
   const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [orgs, setOrgs] = useState<OrgList | null>(null);
   // The organization whose settings apply ('' = the main config alone); starts
@@ -397,7 +412,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         // Of the usage-limit choices, only this kind of session's: the other one's is left from before a switch.
         ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined
           && (!k.startsWith('resume.') || k === (remote ? 'resume.remote' : 'resume.local'))
-          && (k !== 'mcp_only' || mcpOnlyAvailable) && (k !== 'logging_account.athena.enabled' || logArchive))
+          && (k !== 'mcp_only' || mcpOnlyAvailable) && (k !== 'logging_account.athena.enabled' || logArchive)
+          && (k !== 'remote.mobile_signin' || remote))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
       egress_deny: allowlistOn ? egressDeny : [],
@@ -433,6 +449,22 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [confirmNoRole, setConfirmNoRole] = useState(false);
   // A plan is about one start: any change to it asks for a new one, and a new confirmation.
   useEffect(() => { setPlan(null); setConfirmNoRole(false); }, [options]);
+
+  // The draft (drafts.ts): kept from the first thing the user changes, or from the start when the form
+  // opened from it; while the panel is open, the dock leaves it out.
+  const [touched, setTouched] = useState(Boolean(draft?.fromDraft));
+  const draftKind = draft?.kind;
+  useEffect(() => {
+    if (!draftKind) return;
+    setPanelOpen(draftKind, true);
+    return () => setPanelOpen(draftKind, false);
+  }, [draftKind]);
+  useEffect(() => {
+    if (!draftKind || !touched) return;
+    const chipItems = chips ? chipSettings(chips, picked).length : 0;
+    saveDraft({ kind: draftKind, initial: { ...options, settings: (options.settings ?? []).slice(chipItems), task: task || null,
+      remote: remote || null }, chips: chips ? { ...chips, picked } : undefined });
+  }, [draftKind, touched, options, task, remote, chips, picked]);
 
   const chosenHosts = gitCredentials ?? tokenHosts;
   const toggleToken = (host: string) => {
@@ -484,10 +516,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       if (scheduled) {
         const job = await api.scheduleStart(when, { ...options, create_workspace: createWorkspace, task: task.trim() || null,
           confirm_no_role: withoutRole && confirmNoRole });
+        if (draftKind) discardDraft(draftKind);
         onScheduled?.(job.job, job.local);
         return;
       }
       const result = await api.startSession({ ...options, create_workspace: createWorkspace, confirm_no_role: withoutRole && confirmNoRole });
+      if (draftKind) discardDraft(draftKind);
       if (result.remote_id) {
         onRemoteStarted?.(result.remote_id);
       } else {
@@ -505,6 +539,15 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     e.preventDefault();
     if (!options.workspace) return;
     setError(null);
+    if (remote && !task.trim() && !chosenTemplate?.task) {
+      setError("Write the task: the agent's first instruction on the instance.");
+      return;
+    }
+    // A remote start shows what it sends first: the same button checks, then starts once the plan is on screen.
+    if (remote && !plan) {
+      await checkPlan(false);
+      return;
+    }
     if (options.new_folder) {  // nothing to look at here: the folder is made when the work comes back
       await start(false);
       return;
@@ -609,16 +652,17 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // What each part changes from the config: its count, and Reset all.
   const modelsChanged = Object.values(models).reduce((n, c) => n + Object.keys(c).length, 0);
   const containerChanged = [extensions.length, tools.length, !launchIde, fieldSettings.agent_cli, fieldSettings.lock_installs,
-    fieldSettings.allowed_tools !== undefined, modelsChanged].filter(Boolean).length;
+    fieldSettings.allowed_tools !== undefined].filter(Boolean).length;
   const changed: Record<Tab, number> = {
-    aws: [roleName.trim(), roleMode, region.trim(), askAccess, escalation, globalPolicyFile.trim(), fieldSettings.mcp_only].filter(Boolean).length,
+    aws: [roleName.trim(), roleMode, region.trim(), askAccess, escalation, globalPolicyFile.trim(), fieldSettings.mcp_only,
+      remote && fieldSettings['remote.mobile_signin']].filter(Boolean).length,
     network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, exfiltration, fieldSettings['egress.analysis']].filter(Boolean).length,
     git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
     scans: [reportAfter, monitorEvery, tokenBudget, awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'],
       fieldSettings['analysis.notify'], fieldSettings['analysis.engine'], logArchive && fieldSettings['logging_account.athena.enabled']].filter(Boolean).length,
     more: [configPath.trim(), otherSettings.length].filter(Boolean).length,
   };
-  const changedTotal = Object.values(changed).reduce((a, b) => a + b, 0) + containerChanged;
+  const changedTotal = Object.values(changed).reduce((a, b) => a + b, 0) + containerChanged + modelsChanged;
   const resetAll = () => {
     setRoleName(''); setRoleMode(''); setRegion(''); setAskAccess(''); setExfiltration(''); setEscalation(null); setGlobalPolicyFile('');
     setExtensions([]); setTools([]); setLaunchIde(true);
@@ -689,7 +733,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     : remote ? 'Start on the remote instance' : (submitLabel || 'Start session');
 
   return (
-    <form onSubmit={submit} style={where ? styles.panelForm : styles.form}>
+    <form onSubmit={submit} style={where ? styles.panelForm : styles.form}
+      onChangeCapture={() => setTouched(true)} onClickCapture={(e) => {
+        if ((e.target as HTMLElement).closest('button, input, select, label')) setTouched(true);
+      }}>
       {!where && (
         <div style={styles.header}>
           <h3 style={{ ...s.h3, margin: 0, fontSize: 17 }}>Start a session</h3>
@@ -844,26 +891,33 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                     placeholder="Read, Bash, mcp__github__*" emptyLabel="none: every tool call is refused" pattern={TOOL_NAME} hint="a tool name or glob" />}
                 </Field>
               )}
-              {modelAgents.length > 0 && (
-                <div style={styles.gridSelects}>
-                  {modelAgents.flatMap((agent) => [
-                    <Opt key={`${agent}-model`} label={`${agentLabel(agent)} model`} flag="-s models=">
-                      {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={models[agent]?.model || ''}
-                        placeholder={config?.models?.[agent]?.model || 'its default'}
-                        onChange={(e) => setModel(agent, 'model', e.target.value.trim())} />}
-                    </Opt>,
-                    <Opt key={`${agent}-effort`} label={`${agentLabel(agent)} effort`} flag="-s models=">
-                      {(id) => <DefaultSelect id={id} value={models[agent]?.effort || ''}
-                        onChange={(v) => setModel(agent, 'effort', v)}
-                        configValue={config?.models?.[agent]?.effort ?? null} configLabel="Its default"
-                        options={(config?.defaults.effort_levels || []).map((l) => ({ value: l, label: l }))} />}
-                    </Opt>,
-                  ])}
-                </div>
-              )}
             </div>
           )}
         </div>
+
+        {/* The agent's model and effort: what a start most often changes after the agent itself. */}
+        {modelAgents.length > 0 && (
+          <div role="group" aria-label="Model" style={{ ...styles.gridSelects, marginBottom: 2 }}>
+            {modelAgents.flatMap((agent) => [
+              <Opt key={`${agent}-model`} label={`${agentLabel(agent)} model`} flag="-s models=">
+                {(id) => <>
+                  <input id={id} style={{ ...s.input, ...s.mono }} value={models[agent]?.model || ''}
+                    list={`${id}-models`} placeholder={config?.models?.[agent]?.model ? `${config.models[agent].model} (config default)` : 'its default'}
+                    onChange={(e) => setModel(agent, 'model', e.target.value.trim())} />
+                  <datalist id={`${id}-models`}>
+                    {(config?.defaults.model_suggestions?.[agent] || []).map((m) => <option key={m} value={m} />)}
+                  </datalist>
+                </>}
+              </Opt>,
+              <Opt key={`${agent}-effort`} label={`${agentLabel(agent)} effort`} flag="-s models=">
+                {(id) => <DefaultSelect id={id} value={models[agent]?.effort || ''}
+                  onChange={(v) => setModel(agent, 'effort', v)}
+                  configValue={config?.models?.[agent]?.effort ?? null} configLabel="Its default"
+                  options={(config?.defaults.effort_levels || []).map((l) => ({ value: l, label: l }))} />}
+              </Opt>,
+            ])}
+          </div>
+        )}
 
         <Field label="AWS profiles"
           hint={noAws ? (config?.auth.mode === 'bedrock' ? "~/.aws holds only the agent's own Bedrock profile." : undefined)
@@ -895,11 +949,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             )}
           </Field>
         )}
-        {remote && (
-          <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end', gap: 10, marginBottom: 14 }}>
-            <Button kind="outline" small disabled={planning || !options.workspace} onClick={() => checkPlan(false)}>
-              {planning ? 'Checking…' : plan ? 'Check again' : 'Check what is sent'}
-            </Button>
+        {remote && !plan && (
+          <div style={{ ...styles.note, marginBottom: 14 }}>
+            Nothing leaves this computer before you see what is sent: the button below checks first, then starts.
           </div>
         )}
         {remote && plan && (
@@ -1010,6 +1062,14 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   onChange={(v) => setField('mcp_only', v)} disabled={!mcpOnlyAvailable}
                   configValue={String(config?.mcp_only ?? false)} options={ON_OFF} />}
               </Opt>
+              {remote && config?.remote?.credentials === 'user' && (
+                <Opt label="Renew from the phone" flag="-s remote.mobile_signin="
+                  hint="A sign-in on the phone renews the credentials; needs the companion paired (Mobile).">
+                  {(id) => <DefaultSelect id={id} value={fieldSettings['remote.mobile_signin'] || ''}
+                    onChange={(v) => setField('remote.mobile_signin', v)} disabled={noAws}
+                    configValue={String(config?.remote?.mobile_signin ?? false)} options={ON_OFF} />}
+                </Opt>
+              )}
               <Opt label="Inline policy, every profile" flag="--policy-file" wide>
                 {(id) => <InlinePolicyInput id={id} value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />}
               </Opt>
@@ -1230,7 +1290,17 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         </div>
       </section>
 
-      {error && <div style={{ ...s.error, margin: '12px 22px 0' }}>{error}</div>}
+      {error && (
+        <div role="alert" style={{ ...s.error, margin: '12px 22px 0' }}>
+          {error}
+          {FIXES.filter((f) => f.match.test(error)).map((f) => (
+            <div key={f.key} style={{ ...s.row, flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+              <Button small onClick={() => { setField(f.key, f.value); setError(null); }}>{f.label}</Button>
+              <span style={{ fontSize: 12 }}>for this session only (<code style={s.mono}>-s {f.key}={f.value}</code>); the rest stays as you set it.</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div style={styles.footer}>
         <details style={{ flex: '1 1 220px', minWidth: 0 }}>
@@ -1242,11 +1312,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         </details>
         <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {onCancel && <Button onClick={onCancel} disabled={submitting}>Cancel</Button>}
-          <Button kind="primary" type="submit" disabled={submitting || !options.workspace || (scheduled && !when)
-            || (remote && ((!task.trim() && !chosenTemplate?.task) || !plan)) || (withoutRole && !confirmNoRole)}
-            title={remote && !plan ? 'Check what is sent first' : withoutRole && !confirmNoRole ? 'Confirm the start without the Cactus role'
-              : undefined} style={{ minHeight: 40, padding: '6px 22px' }}>
-            {submitting ? (scheduled ? 'Scheduling…' : 'Starting…') : startLabel}
+          <Button kind="primary" type="submit" disabled={submitting || planning || !options.workspace || (scheduled && !when)
+            || (remote && plan !== null && withoutRole && !confirmNoRole)}
+            title={!options.workspace ? 'Choose the workspace first' : remote && !plan ? 'Shows what is sent; nothing leaves yet'
+              : withoutRole && !confirmNoRole ? 'Confirm the start without the Cactus role' : undefined}
+            style={{ minHeight: 40, padding: '6px 22px' }}>
+            {submitting ? (scheduled ? 'Scheduling…' : 'Starting…') : planning ? 'Checking…' : remote && !plan ? 'Check what is sent' : startLabel}
           </Button>
         </div>
       </div>

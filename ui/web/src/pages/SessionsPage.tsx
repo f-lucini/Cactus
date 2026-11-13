@@ -20,6 +20,7 @@ import { ContextBar } from '../components/ContextBar';
 import { ConfigureTab } from '../components/ConfigSections';
 import { useConfig } from '../configStore';
 import { localBar, startPanel, type StartChips } from '../bars';
+import { discardDraft, getDraft, useReopen } from '../drafts';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
 import { SessionTimeline } from '../components/SessionTimeline';
 import { agentsAndEditor, cliCommand } from '../cli';
@@ -39,11 +40,16 @@ export function SessionsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const store = useConfig();
-  // The start panel, opened with what the bars chose (bars.ts), computed once as it opens.
-  const [panel, setPanel] = useState<{ initial: Partial<StartSessionOptions>; chips?: StartChips } | null>(null);
+  // The start panel, opened with what the bars chose (bars.ts), computed once as it opens, or with the draft
+  // (drafts.ts) a panel closed without Cancel left.
+  const [panel, setPanel] = useState<{ initial: Partial<StartSessionOptions>; chips?: StartChips; fromDraft?: boolean } | null>(null);
   const showForm = panel !== null;
-  const setShowForm = (open: boolean) => setPanel(open && store.config
-    ? startPanel(store.config, store.original, store.choices, 'local') : open ? { initial: {} } : null);
+  const setShowForm = (open: boolean) => {
+    const draft = open ? getDraft('local') : undefined;
+    setPanel(draft ? { initial: draft.initial, chips: draft.chips, fromDraft: true } : open && store.config
+      ? startPanel(store.config, store.original, store.choices, 'local') : open ? { initial: {} } : null);
+  };
+  useReopen('local', (draft) => { setEditingOptions(null); setPanel({ initial: draft.initial, chips: draft.chips, fromDraft: true }); });
   const tab = useHashTab(['sessions', 'configure'] as const);
   const [restarting, setRestarting] = useState<string | null>(null);
   // A finished session whose workspace is gone: asked before it is recreated
@@ -176,18 +182,19 @@ export function SessionsPage() {
         tabs={[{ id: 'sessions', label: 'Sessions', count: active.length }, { id: 'configure', label: 'Configure' }]} />
 
       {showForm && (
-        <Modal title="New local session" side width={780} onClose={() => setShowForm(false)}>
+        <Modal title={panel?.fromDraft ? 'New local session (draft)' : 'New local session'} side width={780} onClose={() => setShowForm(false)}>
           <NewSessionForm
             where="local"
             initialOptions={panel?.initial}
             chips={panel?.chips}
+            draft={{ kind: 'local', fromDraft: panel?.fromDraft }}
             onStarted={(id) => {
               loadSessions();
               setSelectedId(id);
               setShowForm(false);
               window.location.hash = '#/sessions';
             }}
-            onCancel={() => setShowForm(false)}
+            onCancel={() => { discardDraft('local'); setShowForm(false); }}
             onScheduled={(job, local) => { setShowForm(false); scheduledNote(job, local); }}
           />
         </Modal>
@@ -319,12 +326,13 @@ export function SessionsPage() {
           <NewSessionForm
             where="local"
             initialOptions={editingOptions.options}
+            draft={{ kind: 'local' }}
             onStarted={(id) => {
               loadSessions();
               setSelectedId(id);
               setEditingOptions(null);
             }}
-            onCancel={() => setEditingOptions(null)}
+            onCancel={() => { discardDraft('local'); setEditingOptions(null); }}
             onScheduled={(job, local) => { setEditingOptions(null); scheduledNote(job, local); }}
             submitLabel="Start with these options"
           />

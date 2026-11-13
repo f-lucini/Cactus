@@ -62,6 +62,9 @@ class Job:
     running: bool = True
     error: Optional[str] = None
     result: Optional[dict[str, Any]] = None
+    # A start's options, as the form sent them: a start that failed before its state was written can still be
+    # edited and started again.
+    options: Optional[dict[str, Any]] = None
 
 
 _jobs: dict[str, Job] = {}
@@ -123,7 +126,8 @@ def launch_job(config: Config, workspace: Path, options: dict[str, Any], task: s
                        handoff=handoff, remote_id=remote_id, template=template, new_folder=new_folder)
         return {"instance_id": state.instance_id}
 
-    _run(remote_id, "start", work)
+    job = _run(remote_id, "start", work)
+    job.options = {**options, "remote": True, "task": task.strip() or None, "template": template}
     return {"remote_id": remote_id, "status": "launching", "options": options}
 
 

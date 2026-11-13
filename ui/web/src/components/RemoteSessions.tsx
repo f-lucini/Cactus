@@ -18,7 +18,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import * as api from '../api';
 import { WhenPicker } from './WhenPicker';
-import type { RemoteRow, ScheduleJob } from '../types';
+import type { RemoteRow, ScheduleJob, StartSessionOptions } from '../types';
 import { Button, Modal, Pill, baseName, colors, formatDate, s, shortTime, toneColor, type Tone } from '../ui';
 
 interface Fetched {
@@ -54,7 +54,22 @@ function stateOf(row: RemoteRow): { label: string; tone: Tone; live?: boolean; l
   return { label: row.status, tone: 'neutral', line: '' };
 }
 
-export function RemoteSessions({ refreshKey, empty = null }: { refreshKey: number; empty?: ReactNode }) {
+/**
+ * What a session's "Edit and start again" opens the start panel with: the options it started with, or, for one
+ * started before they were kept, what its card knows (its folder, task and template).
+ */
+function restartOptions(row: RemoteRow): Partial<StartSessionOptions> {
+  const recorded = row.start_options ?? row.job?.options;
+  if (recorded) return recorded;
+  return { workspace: row.workspace, task: row.task || null, template: row.template ?? null, remote: true };
+}
+
+export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
+  refreshKey: number;
+  empty?: ReactNode;
+  /** Opens the start panel with a session's options, to change them and start a new one. */
+  onEdit?: (initial: Partial<StartSessionOptions>) => void;
+}) {
   const [rows, setRows] = useState<RemoteRow[]>([]);
   const [jobs, setJobs] = useState<ScheduleJob[]>([]);
   const [runner, setRunner] = useState<{ running: boolean; here: boolean } | null>(null);
@@ -165,6 +180,11 @@ export function RemoteSessions({ refreshKey, empty = null }: { refreshKey: numbe
                   )}
                 </div>
                 <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end', marginLeft: 'auto' }}>
+                  {onEdit && (row.workspace || row.job?.options) && !job?.running && (
+                    <Button kind={row.status === 'failed' || job?.error ? 'primary' : 'link'} small
+                      title="A new remote session with this one's options, changed as you like first"
+                      onClick={() => onEdit(restartOptions(row))}>Edit and start again…</Button>
+                  )}
                   {open && row.instance_id && live === 'running' && (
                     <Button kind="primary" small disabled={job?.running} onClick={() => setAsking({ row, action: 'stop' })}>
                       Stop and bring back

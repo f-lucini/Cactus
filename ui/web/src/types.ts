@@ -708,6 +708,8 @@ export interface ConfigResponse {
     remote_credentials: string[];
     model_agents: string[];
     effort_levels: string[];
+    /** Models the forms suggest, by agent (any other name is accepted too). */
+    model_suggestions?: Record<string, string[]>;
     channel: ChannelConfig;
     resume: ResumeConfig;
     /** The messaging services, by `channel.type`, with their names. */
@@ -817,6 +819,8 @@ export interface RemoteJob {
   running: boolean;
   error: string | null;
   result: Record<string, unknown> | null;
+  /** A start's options, as the form sent them. */
+  options?: Partial<StartSessionOptions> | null;
 }
 
 /** A remote session of this computer (~/.cactus/remote/<id>/state.json), with its job if any. */
@@ -841,6 +845,8 @@ export interface RemoteRow {
   /** How many runs it had on its instance (Continue adds one). */
   runs?: number;
   continued_at?: string | null;
+  /** The options it started with (its whole task included); none for a session started before they were kept. */
+  start_options?: Partial<StartSessionOptions> | null;
 }
 
 /** A release newer than the one running (api/routes/updates.py). */

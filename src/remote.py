@@ -237,6 +237,9 @@ class RemoteState:
     planned_repos: list[dict[str, Any]] = field(default_factory=list)
     runs: int = 1  # how many times it ran on its instance (continue_session adds one)
     continued_at: Optional[str] = None
+    # The options it started with, its whole task included, as the start form sends them: the Web UI's "Edit and
+    # start again" opens them. Never sent to the instance.
+    start_options: Optional[dict[str, Any]] = None
 
     def save(self, layout: Layout) -> None:
         directory = layout.remote_dir(self.id)
@@ -2243,6 +2246,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     if remote_id:
         the_plan.remote_id = remote_id
     remote_id, ws_hash, profiles = the_plan.remote_id, the_plan.ws_hash, the_plan.profiles
+    recorded = {**options, "remote": True, "task": task.strip() or None, "template": template}
     if not task.strip() and chosen is not None and chosen.task:
         task = chosen.task
     if not task.strip():
@@ -2285,7 +2289,8 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     state = RemoteState(id=remote_id, workspace=str(workspace), ws_hash=ws_hash, profile=remote.profile,
                         region="", snapshot=snapshot.commit, task=task[:200], channel=config.channel.enabled,
                         template=chosen.name if chosen else None, new_folder=new_folder,
-                        planned_repos=[asdict(r) for r in chosen.repos] if chosen and new_folder else [])
+                        planned_repos=[asdict(r) for r in chosen.repos] if chosen and new_folder else [],
+                        start_options=recorded)
     launcher = hold_launch(layout, remote_id)  # before its state exists: no one takes the start for a dead one
     state.save(layout)
     staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))

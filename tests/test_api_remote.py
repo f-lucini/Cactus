@@ -63,6 +63,23 @@ def test_a_remote_start_runs_as_a_job(client, monkeypatch, tmp_path):
     assert row["job"]["lines"] == ["Starting the instance..."] and row["job"]["result"]["instance_id"]
 
 
+def test_a_failed_start_keeps_its_options_to_edit(client, monkeypatch, tmp_path):
+    def failing_launch(*args, **kwargs):
+        raise routes.RemoteError("remote.mobile_signin needs the companion: pair it")
+
+    monkeypatch.setattr(routes, "launch", failing_launch)
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    started = client.post("/api/sessions", json={"workspace": str(workspace), "remote": True, "task": "fix it",
+                                                 "permissions": ["dev"], "settings": ["models={claude-code: {model: opus}}"]
+                                                 }).json()
+    row = wait(client, started["remote_id"])
+    assert "needs the companion" in row["job"]["error"]
+    options = row["job"]["options"]  # what the start panel opens again, to fix and start
+    assert options["workspace"] == str(workspace) and options["task"] == "fix it" and options["remote"] is True
+    assert options["permissions"] == ["dev"] and options["settings"] == ["models={claude-code: {model: opus}}"]
+
+
 def test_a_remote_start_needs_a_task(client, tmp_path):
     workspace = tmp_path / "proj"
     workspace.mkdir()

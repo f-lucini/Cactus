@@ -1599,10 +1599,14 @@ class TestTheStart:
         workspace, events, the_plan = self.world(monkeypatch, layout, tmp_path, ways_in=["agent-running"])
         RemoteState(id="r20300101-000000-aaaaaa", workspace="/w", ws_hash="h", profile="sandbox", region="eu-west-1",
                     status="launched", endpoint="eice-0123456789abcdef0", endpoint_rule=list(self.RULE)).save(layout)
+        long_task = "fix it " * 100
         with pytest.raises(RemoteError, match="another way in"):
-            remote_module.launch(self.config(), layout, workspace, "task", {}, confirm_send=lambda plan: True,
-                                 say=lambda _: None)
+            remote_module.launch(self.config(), layout, workspace, long_task, {"permissions": ["dev"]},
+                                 confirm_send=lambda plan: True, say=lambda _: None)
         assert ("destroy", the_plan.remote_id) in events and "upload" not in events
+        # What "Edit and start again" opens: the options it was started with, the whole task included.
+        recorded = load_state(layout, the_plan.remote_id).start_options
+        assert recorded == {"permissions": ["dev"], "remote": True, "task": long_task.strip(), "template": None}
         # REMOTE-4: its start held its lock while it ran; REMOTE-1: it holds the other session's rule too.
         assert ("launching", False, self.RULE) in events
         assert remote_module.launcher_gone(layout, load_state(layout, the_plan.remote_id))

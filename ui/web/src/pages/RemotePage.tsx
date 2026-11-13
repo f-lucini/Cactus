@@ -4,6 +4,10 @@
  * panel (now or at a time, with what the schedule holds above the cards),
  * the templates new folders start from, and the account's settings (with Set
  * up and Clean up) in Configure.
+ *
+ * The panel closed without Cancel keeps what it held as a draft (drafts.ts):
+ * New opens it again, as does the dock. A card's "Edit and start again"
+ * opens it with the options that session started with.
  */
 
 import { useState } from 'react';
@@ -15,16 +19,30 @@ import { ContextBar } from '../components/ContextBar';
 import { ConfigureTab } from '../components/ConfigSections';
 import { useConfig } from '../configStore';
 import { remoteBar, startPanel, type StartChips } from '../bars';
+import { discardDraft, getDraft, useReopen } from '../drafts';
 import type { StartSessionOptions } from '../types';
+
+interface Panel {
+  initial: Partial<StartSessionOptions>;
+  chips?: StartChips;
+  fromDraft?: boolean;
+  title?: string;
+}
 
 export function RemotePage() {
   const tab = useHashTab(['sessions', 'templates', 'configure'] as const);
   const store = useConfig();
-  // The start panel, opened with what the bars chose (bars.ts), computed once as it opens.
-  const [panel, setPanel] = useState<{ initial: Partial<StartSessionOptions>; chips?: StartChips } | null>(null);
+  // The start panel, opened with what the bars chose (bars.ts), computed once as it opens, or with the draft.
+  const [panel, setPanel] = useState<Panel | null>(null);
   const showForm = panel !== null;
-  const setShowForm = (open: boolean) => setPanel(open && store.config
-    ? startPanel(store.config, store.original, store.choices, 'remote') : open ? { initial: {} } : null);
+  const openNew = () => {
+    const draft = getDraft('remote');
+    if (draft) setPanel({ initial: draft.initial, chips: draft.chips, fromDraft: true });
+    else setPanel(store.config ? startPanel(store.config, store.original, store.choices, 'remote') : { initial: {} });
+  };
+  useReopen('remote', (draft) => setPanel({ initial: draft.initial, chips: draft.chips, fromDraft: true }));
+  const close = () => setPanel(null);  // the draft stays
+  const cancel = () => { discardDraft('remote'); setPanel(null); };
   const [refresh, setRefresh] = useState(0);
   const [note, setNote] = useState<string | null>(null);
   const ready = !!store.config?.remote.profile;
@@ -34,7 +52,7 @@ export function RemotePage() {
     <div>
       <PageHeader title="Remote sessions" subtitle="On an EC2 instance: they go on while this computer is off.">
         <Button kind="primary" disabled={!ready} title={ready ? undefined : 'Set the account in Configure first'}
-          onClick={() => { setNote(null); setShowForm(true); }}><IconPlus />New remote session</Button>
+          onClick={() => { setNote(null); openNew(); }}><IconPlus />New remote session</Button>
       </PageHeader>
 
       {store.config && <ContextBar page="remote" label="Defaults of new remote sessions" items={remoteBar(store.config)} />}
@@ -46,22 +64,25 @@ export function RemotePage() {
           : <>
             {note && <div role="status" style={s.success}>{note}</div>}
             <ScheduledJobs where="remote" refreshKey={refresh} />
-            <RemoteSessions refreshKey={refresh} empty={ready || !store.config
-              ? <div style={s.empty}>No remote sessions.</div>
-              : <div style={{ ...s.card, ...s.empty }}>Off: set the account in <a href="#/remote/configure">Configure</a>.</div>} />
+            <RemoteSessions refreshKey={refresh}
+              onEdit={ready ? (initial) => { setNote(null); setPanel({ initial: { ...initial, remote: true }, title: 'Edit and start again', fromDraft: false }); } : undefined}
+              empty={ready || !store.config
+                ? <div style={s.empty}>No remote sessions.</div>
+                : <div style={{ ...s.card, ...s.empty }}>Off: set the account in <a href="#/remote/configure">Configure</a>.</div>} />
           </>}
 
       {showForm && (
-        <Modal title="New remote session" side width={780} onClose={() => setShowForm(false)}>
+        <Modal title={panel?.title ?? (panel?.fromDraft ? 'New remote session (draft)' : 'New remote session')} side width={780} onClose={close}>
           <NewSessionForm
             where="remote"
             initialOptions={panel?.initial}
             chips={panel?.chips}
-            onStarted={() => setShowForm(false)}
-            onRemoteStarted={() => { setShowForm(false); setRefresh((n) => n + 1); window.location.hash = '#/remote'; }}
-            onCancel={() => setShowForm(false)}
+            draft={{ kind: 'remote', fromDraft: panel?.fromDraft }}
+            onStarted={close}
+            onRemoteStarted={() => { close(); setRefresh((n) => n + 1); window.location.hash = '#/remote'; }}
+            onCancel={cancel}
             onScheduled={(job, local) => {
-              setShowForm(false);
+              close();
               setNote(`The remote session starts at ${local ?? shortTime(job.at)}.`);
               setRefresh((n) => n + 1);
             }}

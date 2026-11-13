@@ -348,9 +348,12 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
                 <Field key={agent} title={AI_TITLES[agent] ?? agent} label={`models.${agent}`}>
                   {(id) => (
                     <div style={{ ...s.row, gap: 6 }}>
-                      <input id={id} style={{ ...s.input, ...s.mono }} placeholder="default"
+                      <input id={id} style={{ ...s.input, ...s.mono }} placeholder="default" list={`${id}-models`}
                         value={String(getPath(data, ['models', agent, 'model']) ?? '')}
                         onChange={(e) => set(['models', agent, 'model'], e.target.value || undefined)} />
+                      <datalist id={`${id}-models`}>
+                        {(d.model_suggestions?.[agent] || []).map((m) => <option key={m} value={m} />)}
+                      </datalist>
                       <select aria-label={`models.${agent}.effort`} style={{ ...s.input, maxWidth: 110 }}
                         value={String(getPath(data, ['models', agent, 'effort']) ?? '')}
                         onChange={(e) => set(['models', agent, 'effort'], e.target.value || undefined)}>

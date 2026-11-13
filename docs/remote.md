@@ -65,7 +65,7 @@ The image holds the tools images of your agents and `tools`, nothing of yours; a
 | Setup | None | Once per account |
 
 - **Yours**: your SSO login stays home; an IAM user's keys go as a session token. When they end, the agent goes on without AWS, or the session ends (`remote.end_with_credentials`). Sign in just before the start for the longest run, with a longer permission set session (up to 12 hours, set in IAM Identity Center).
-- **Renewed from your phone** (`remote.mobile_signin`, off): about 20 minutes before they end, the session asks you to sign in with [the companion](telegram.md#the-companion-signing-in-on-your-mobile-device); it needs session profiles on one IAM Identity Center portal ([risk](#your-credentials-the-role-the-mobile-sign-in)).
+- **Renewed from your phone** (`remote.mobile_signin`, off): about 20 minutes before they end, the session asks you to sign in with [the companion](telegram.md#the-companion-signing-in-on-your-mobile-device); it needs session profiles on one IAM Identity Center portal ([risk](#your-credentials-the-role-the-mobile-sign-in)). For one session: **Renew from the phone** in the start panel's AWS tab, or `-s remote.mobile_signin=false`.
 - **The instances' role**: deployed with `--remote PROFILE=ROLE` (default `CactusRemoteHost`, or an existing role's ARN), then `remote.credentials: role`. Set up once by whoever deploys the cactus role (in a setup file, `remote: my-sandbox=CactusRemoteHost`). With `auth: bedrock`, the agent profile still goes as your temporary credentials and ends with them: the plan says so.
 
 ```bash

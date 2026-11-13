@@ -21,6 +21,7 @@ import { UpdatesPage } from './pages/UpdatesPage';
 import { NotificationBanner } from './components/NotificationBanner';
 import { isLimitNotice } from './components/LimitBanner';
 import { UpdateBanner } from './components/UpdateBanner';
+import { DraftDock } from './components/DraftDock';
 import { ConfigProvider, useConfig } from './configStore';
 import { AssistantButton } from './components/AssistantPanel';
 import { Logo } from './components/Logo';
@@ -292,6 +293,7 @@ export function App() {
           {page === 'docs' && <DocsPage />}
           {page === 'updates' && <UpdatesPage />}
         </ErrorBoundary>
+        <DraftDock />
       </main>
     </div>
     </ConfigProvider>

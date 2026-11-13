@@ -139,6 +139,9 @@ DEFAULT_REMOTE_FOLDERS = "~/cactus-remote"
 # one's own default.
 MODEL_AGENTS = ("claude-code", "codex", "kiro", "cursor")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+# What the forms offer to pick from (any name MODEL_PATTERN takes is still accepted): Claude Code's aliases,
+# which follow its latest models, on a Claude login and on Bedrock alike.
+MODEL_SUGGESTIONS = {"claude-code": ("opus", "sonnet", "haiku", "opusplan")}
 MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,127}$")
 
 # `channel:` - Telegram on the user's mobile device (channel.py): notifications of
