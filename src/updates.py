@@ -347,6 +347,8 @@ def update(config: Config, assume_yes: bool = False, ask: Callable[[str], str] =
     problem = verify(tag, root)
     if problem and "lists no release signers" not in problem:
         raise UpdateError(f"not installed: {problem}. Report it (SECURITY.md) rather than installing by hand.")
+    if problem and assume_yes:  # nobody is there to weigh the warning: a tag no key vouches for is not installed
+        raise UpdateError(f"not installed: {problem}, so {tag} cannot be verified; run without -y to decide.")
     if problem:
         out(f"\nWarning: {problem}, so {tag} cannot be verified.")
     if not assume_yes and ask(f"\nInstall {tag}? [y/N] ").strip().lower() not in ("y", "yes"):

@@ -43,7 +43,7 @@ venv/bin/pip install -e '.[ui]'
 ## Security
 
 - **Signers come from the version you have**: whoever could change the repository could change the new list too. Trust goes from release to release, starting with the clone you reviewed.
-- **A bad signature changes nothing**: report it ([SECURITY.md](../SECURITY.md)). A version from before signed releases lists no signers: you are warned and decide. `-y` skips the question, never the check.
+- **A bad signature changes nothing**: report it ([SECURITY.md](../SECURITY.md)). A version from before signed releases lists no signers: you are warned and decide. `-y` skips the question, never the check, and installs nothing it cannot verify.
 - **What the check sends**: one anonymous HTTPS request to `api.github.com` for the releases of the repository you cloned (a fork checks its own), or of [f-lucini/Cactus](https://github.com/f-lucini/Cactus) otherwise. No version, identifier or account data; your network sees you contacted GitHub. `HTTPS_PROXY` applies.
 - **The answer is untrusted**: shown as plain text; the *Updates* page builds its links from the repository and the tag, never from the answer.
 

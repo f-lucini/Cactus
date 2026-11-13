@@ -228,6 +228,10 @@ class TestUpdate:
         repos["release"]()
         done, installed, said = self.run(repos, answer="n")
         assert not done and "cannot be verified" in said
+        # With -y nobody weighs the warning: not installed.
+        with pytest.raises(updates.UpdateError, match="cannot be verified"):
+            self.run(repos, assume_yes=True)
+        assert not installed
 
     def test_nothing_to_do(self, repos):
         done, installed, said = self.run(repos)
