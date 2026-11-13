@@ -61,7 +61,7 @@ Not yet supported: Google Vertex AI, Microsoft Foundry, an Anthropic API key in 
 
 You can work on Cactus with an agent in a Cactus session: `cactus ~/cactus`. The agent edits, tests and commits as in any project.
 
-**The risk**: if that checkout, or its virtual environment, is the one your machine runs Cactus from, the agent can change the code your next `cactus` or Web UI start runs. Review its changes (`git status`, `git diff`, its commits, ignored or untracked files such as a virtual environment) before running Cactus again or `cactus-ui --stop && cactus-ui`, or use [clone mode](git.md#clone-mode) (`--git clone=true`): its branches reach your checkout only when you approve them.
+**The risk**: if that checkout, or its virtual environment, is the one your machine runs Cactus from, the agent can change the code your next `cactus` or Web UI start runs, and the Web UI's built page (`ui/web/dist`), which the running server reads at every load: a rewritten page runs the agent's script in your browser, with the API token. Review its changes (`git status`, `git diff`, its commits, ignored or untracked files such as a virtual environment) before running Cactus again or `cactus-ui --stop && cactus-ui`, or use [clone mode](git.md#clone-mode) (`--git clone=true`): its branches reach your checkout only when you approve them.
 
 Inside the session:
 

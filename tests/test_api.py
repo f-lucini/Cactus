@@ -519,6 +519,7 @@ class TestOriginAndHost:
         from api import main
         (tmp_path / "index.html").write_text("<html></html>")
         monkeypatch.setattr(main, "STATIC_DIR", tmp_path)
+        monkeypatch.setattr(main, "STATIC_ROOT", tmp_path.resolve())
         headers = client.get("/").headers
         assert "script-src 'self'" in headers["content-security-policy"]
         assert "frame-ancestors 'none'" in headers["content-security-policy"]
@@ -545,6 +546,7 @@ class TestOriginAndHost:
         from api import main
 
         monkeypatch.setattr(main, "STATIC_DIR", tmp_path / "dist")
+        monkeypatch.setattr(main, "STATIC_ROOT", (tmp_path / "dist").resolve())
         assert client.get("/").json()["web_ui"].startswith("not built")
         assert client.get("/reports").status_code == 404
 
@@ -560,11 +562,39 @@ class TestOriginAndHost:
         assert client.get("/%2e%2e/secret.txt").text == "<html>ui</html>"
         assert client.get("/api/nope").status_code == 404
 
+    def test_static_files_are_never_served_through_a_symbolic_link(self, client, monkeypatch, tmp_path):
+        """
+        The checkout can be a session's workspace: a link the agent puts in
+        dist's place (to ~/.cactus, say), or inside it, serves nothing, as the
+        token-less static route would otherwise hand out the API token.
+        """
+        from api import main
+        dist = tmp_path / "dist"
+        monkeypatch.setattr(main, "STATIC_DIR", dist)
+        monkeypatch.setattr(main, "STATIC_ROOT", dist.resolve())
+        (dist / "assets").mkdir(parents=True)
+        (dist / "index.html").write_text("<html>ui</html>")
+        secrets_dir = tmp_path / "cactus-home"
+        secrets_dir.mkdir()
+        (secrets_dir / "api-token").write_text("a" * 64)
+        assert client.get("/").text == "<html>ui</html>"
+        # A link inside dist
+        (dist / "assets" / "leak.js").symlink_to(secrets_dir / "api-token")
+        assert client.get("/assets/leak.js").text == "<html>ui</html>"
+        # dist itself replaced by a link
+        import shutil
+        shutil.rmtree(dist)
+        dist.symlink_to(secrets_dir)
+        assert client.get("/api-token").status_code == 404
+        assert "a" * 64 not in client.get("/api-token").text
+        assert client.get("/").json()["web_ui"].startswith("not built")
+
     def test_a_build_older_than_the_server_says_so(self, client, monkeypatch, tmp_path):
         """A page built before the server's API revision (or before the tag) asks to be rebuilt."""
         import re
         from api import main
         monkeypatch.setattr(main, "STATIC_DIR", tmp_path)
+        monkeypatch.setattr(main, "STATIC_ROOT", tmp_path.resolve())
         page = tmp_path / "index.html"
         page.write_text("<html><body><div id=root></div></body></html>")
         r = client.get("/")

@@ -53,8 +53,13 @@ STALE_BUILD_NOTICE = (
     "<code>ui/web</code>, then reload this page (no restart needed).</div>"
 )
 
-# Static files directory (built Web UI)
+# Static files directory (built Web UI). Its real location is fixed here, at
+# import: the checkout can be a session's workspace (Cactus in Cactus), and a
+# symbolic link the agent puts in the directory's place, or inside it, must not
+# move what this server serves without the token (a link to ~/.cactus would hand
+# out the API token as /api-token).
 STATIC_DIR = Path(__file__).parent.parent / "ui" / "web" / "dist"
+STATIC_ROOT = STATIC_DIR.resolve()
 
 
 @asynccontextmanager
@@ -215,17 +220,26 @@ NOT_BUILT = {
 
 
 def _static_file(path: str) -> Optional[Path]:
-    """The file under STATIC_DIR that `path` names, or None (missing or outside it)."""
+    """
+    The file under STATIC_DIR that `path` names, or None: missing, outside it,
+    or reached through a symbolic link (the directory itself moved, or a link
+    inside it), which the build never makes and a session's agent could.
+    """
     if not path or ".." in path or path.startswith("/"):
         return None
     try:
-        root = STATIC_DIR.resolve()
+        if STATIC_DIR.resolve() != STATIC_ROOT:
+            return None
         file_path = (STATIC_DIR / path).resolve()
+        if file_path != STATIC_ROOT / path or not file_path.is_file():
+            return None
     except (ValueError, OSError):
         return None
-    if root not in file_path.parents:
-        return None
-    return file_path if file_path.is_file() else None
+    return file_path
+
+
+def _index_file() -> Optional[Path]:
+    return _static_file("index.html")
 
 
 def _index_response() -> Response:
@@ -236,10 +250,13 @@ def _index_response() -> Response:
     rebuild, showing the old UI.
     """
     headers = {"Cache-Control": "no-cache", **PAGE_SECURITY_HEADERS}
+    index = _index_file()
+    if index is None:
+        return JSONResponse(NOT_BUILT, status_code=404)
     try:
-        page = (STATIC_DIR / "index.html").read_bytes()
+        page = index.read_bytes()
     except OSError:
-        return FileResponse(STATIC_DIR / "index.html", headers=headers)
+        return FileResponse(index, headers=headers)
     if ui_build_revision(page) < API_REVISION and b"<body>" in page:
         page = page.replace(b"<body>", b"<body>" + STALE_BUILD_NOTICE.encode(), 1)
     return Response(page, media_type="text/html; charset=utf-8", headers=headers)
@@ -266,7 +283,7 @@ PAGE_SECURITY_HEADERS = {
 @app.get("/", include_in_schema=False)
 async def serve_index():
     """The Web UI, or a pointer to the API when it is not built."""
-    if (STATIC_DIR / "index.html").is_file():
+    if _index_file() is not None:
         return _index_response()
     return JSONResponse(NOT_BUILT)
 
@@ -279,7 +296,7 @@ async def serve_spa(path: str):
         return FileResponse(file_path)
     if path.startswith("api/"):
         return JSONResponse({"detail": "Not found"}, status_code=404)
-    if (STATIC_DIR / "index.html").is_file():
+    if _index_file() is not None:
         return _index_response()
     return JSONResponse(NOT_BUILT, status_code=404)
 
