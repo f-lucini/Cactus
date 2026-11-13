@@ -1036,6 +1036,14 @@ class RemoteHost:
             return
         if event.reply_to and self.on_request_reply(event):
             return
+        if CODE.match(text.strip()):
+            # A code sent on its own, or in reply to nothing waiting: deleted
+            # and spent as every code is, never handed to the agent as its
+            # next instruction, where it would stay in the chat, still valid.
+            self.forget_code(event.message_id)
+            self.check_code(text.strip())
+            self.send("A code approves only the request it answers: reply to that request's message with it.")
+            return
         if not text.startswith("/"):
             self.heard = None  # a typed message replaces a voice one not confirmed
             self.give_input(text)

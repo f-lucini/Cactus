@@ -357,6 +357,18 @@ class TestRequests:
         h.on_event(Event(kind="text", text="/approve req-99"))
         assert "No request req-99" in h.client.sent[-1][0]
 
+    def test_a_code_sent_on_its_own_is_deleted_spent_and_kept_from_the_agent(self, host, monkeypatch):
+        """Not the agent's next instruction, not left in the chat, not valid afterwards."""
+        h = host()
+        h.session = FakeSession()
+        taken = []
+        monkeypatch.setattr(h, "check_code", lambda code: taken.append(code) or "ok")
+        h.on_event(Event(kind="text", text=" 123456 ", message_id="50"))
+        assert h.inputs == [] and taken == ["123456"] and "50" in h.client.deleted
+        assert "reply to that request's message" in h.client.sent[-1][0]
+        h.on_event(Event(kind="text", text="123456", message_id="51", reply_to="999"))  # a reply to nothing waiting
+        assert h.inputs == [] and "51" in h.client.deleted
+
 
 class TestTurnsAndLimits:
     def test_reply_shown_as_the_agents(self, host):
