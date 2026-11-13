@@ -447,6 +447,24 @@ class TestThread:
         assert world.copy() == '{"n": 1}\n'
 
 
+class TestWrittenFiles:
+    def test_a_patch_names_its_files_and_a_lookalike_line_cannot_be_told(self):
+        from cactus.journal import written_files
+        assert written_files("apply_patch", {"input": "*** Begin Patch\n*** Add File: a.py\n+x\n*** End Patch"}) == ["a.py"]
+        assert written_files("apply_patch", {"input": "*** Begin Patch\n***  add file: a.py\n*** End Patch"}) is None
+        assert written_files("apply_patch", {"input": "** * Move   to: b\n"}) is None
+
+    def test_a_record_of_stars_is_read_in_a_moment(self):
+        """
+        The record is read uncut here: a line of 250,000 stars, which the agent
+        can send, must not take the journal's thread for half an hour.
+        """
+        from cactus.journal import written_files
+        started = time.monotonic()
+        assert written_files("apply_patch", {"input": "*" * 250_000 + "\n" + "* " * 100_000}) is None
+        assert time.monotonic() - started < 3
+
+
 class TestAskedCalls:
     """remote.agent_permissions: ask: the gate holds a call, the user's answer (or the clock) decides it."""
 

@@ -115,7 +115,9 @@ EDIT_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path
 # Codex reads a patch's file lines trimmed: so are they here. A line that looks like one but does not
 # read as one (another spacing, another case) means the files cannot be told.
 PATCH_FILE = re.compile(r"\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)")
-PATCH_LIKE = re.compile(r"(?i)\*\s*\*\s*\*.*?(?:(?:add|update|delete)\s*file|move\s*to)")
+# Bounded between the stars and the words: with `.*?` a line of 250,000 stars (a record is read uncut
+# here) takes the host's journal thread for half an hour, searching from every star to the line's end.
+PATCH_LIKE = re.compile(r"(?i)\*\s*\*\s*\*.{0,16}?(?:(?:add|update|delete)\s*file|move\s*to)")
 MAX_TARGETS = 100
 MAX_TARGET_CHARS = 4096
 
