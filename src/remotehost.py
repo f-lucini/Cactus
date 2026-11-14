@@ -59,7 +59,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import totp
-from .agents import CLAUDE_EFFORTS
+from .agents import CLAUDE_EFFORTS, CODEX_EFFORTS, KIRO_EFFORTS
 from .channel import (CHAT_RULES, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
                       looks_like_signin_secret, message, shown_whole, untrusted)
 from .companion import REPLY_PREFIX
@@ -240,7 +240,7 @@ def agent_command(agent: str, container: str, workdir: str, thread_id: Optional[
     if agent == "kiro":
         command += ["-e", "KIRO_API_KEY", container, f"/home/{CONTAINER_USER}/.local/bin/kiro-cli", "chat",
                     "--no-interactive", "--trust-all-tools" if permissions == "all" else "--trust-tools=read,write"]
-        command += (["--model", model] if model else []) + (["--effort", effort] if effort else [])
+        command += (["--model", model] if model else []) + (["--effort", effort] if effort in KIRO_EFFORTS else [])
         return command + (["--resume"] if thread_id else [])
     if agent == "cursor":
         command += ["-e", "CURSOR_API_KEY", container, f"/home/{CONTAINER_USER}/.local/bin/agent", "-p",
@@ -260,7 +260,8 @@ def agent_command(agent: str, container: str, workdir: str, thread_id: Optional[
             command += ["--resume", thread_id]
         return command
     command += ["codex", "exec", "--json", "--skip-git-repo-check", "-c", 'approval_policy="never"']
-    command += (["-m", model] if model else []) + (["-c", f'model_reasoning_effort="{effort}"'] if effort else [])
+    command += (["-m", model] if model else []) + (["-c", f'model_reasoning_effort="{effort}"']
+                                                   if effort in CODEX_EFFORTS else [])
     if thread_id:
         command += ["resume", thread_id]
     return command + ["-"]

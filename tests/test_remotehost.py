@@ -176,6 +176,11 @@ class TestAgentCli:
         assert 'model_reasoning_effort="minimal"' in codex
         kiro = agent_command("kiro", "c1", "/w", None, "edits", ModelChoice("gpt-5.6-sol", "none"))
         assert kiro[kiro.index("--effort") + 1] == "none" and kiro[kiro.index("--model") + 1] == "gpt-5.6-sol"
+        # A level another agent takes is not passed to one that does not.
+        assert not any("reasoning" in part for part in agent_command("codex", "c1", "/w", None, "edits",
+                                                                    ModelChoice(None, "max")))
+        assert "--effort" not in agent_command("kiro", "c1", "/w", None, "edits", ModelChoice(None, "minimal"))
+        assert "--effort" not in agent_command("cursor", "c1", "/w", None, "edits", ModelChoice("auto", "high"))
 
     def test_parse_claude(self):
         out = "noise\n" + json.dumps({"type": "result", "subtype": "success", "is_error": False,

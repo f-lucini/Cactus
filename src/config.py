@@ -10,7 +10,8 @@ from typing import Any, Iterable, Optional, Sequence, Union
 import yaml
 
 from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, AWS_MCP_SERVER, AWS_MCP_TOOLS, CLAUDE_CODE, CLAUDE_EFFORTS, CODEX,
-                     DEFAULT_AGENT, MCP_SERVER_NAME, NO_AGENT, Agent, McpServer, agent_named, as_agents, parse_agent_names)
+                     CODEX_EFFORTS, DEFAULT_AGENT, KIRO_EFFORTS, MCP_SERVER_NAME, NO_AGENT, Agent, McpServer, agent_named,
+                     as_agents, parse_agent_names)
 from .exfiltration import EXFILTRATION_ACCOUNT, EXFILTRATION_LEVELS, EXFILTRATION_OFF
 from .launcher import ATTACH_MODES, DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, Editor, editor_named
 
@@ -149,8 +150,8 @@ EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 # - Cursor's CLI: none, the effort comes with the model's variant.
 AGENT_EFFORTS = {
     "claude-code": CLAUDE_EFFORTS,
-    "codex": ("minimal", "low", "medium", "high", "xhigh"),
-    "kiro": ("none", "low", "medium", "high", "xhigh", "max"),
+    "codex": CODEX_EFFORTS,
+    "kiro": KIRO_EFFORTS,
     "cursor": (),
 }
 # What the forms suggest (any name MODEL_PATTERN takes is still accepted, for a model they do not list): Claude

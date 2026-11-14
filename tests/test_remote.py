@@ -849,6 +849,15 @@ class TestModels:
         assert on_bedrock["env"]["CLAUDE_CODE_EFFORT_LEVEL"] == "max" and on_bedrock["env"]["CLAUDE_CODE_USE_BEDROCK"]
         assert "effortLevel" not in settings(ModelChoice(None, "minimal")) and "env" not in settings(ModelChoice(None, "minimal"))
 
+    def test_codex_gets_only_its_own_levels(self):
+        from cactus.agents import CODEX, managed_files
+        from cactus.config import ModelChoice
+
+        def text(effort):
+            return "\n".join(str(v) for v in managed_files(CODEX, record=False, choice=ModelChoice(None, effort)).values())
+        assert 'model_reasoning_effort = "minimal"' in text("minimal")
+        assert "model_reasoning_effort" not in text("max") and "model_reasoning_effort" not in text("none")
+
     def test_every_agent_s_levels_are_accepted(self):
         from cactus.config import AGENT_EFFORTS, parse_models
         for agent, levels in AGENT_EFFORTS.items():

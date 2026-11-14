@@ -88,8 +88,13 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional, Sequence, Union
 
-# The effort levels Claude Code takes (`--effort`, CLAUDE_CODE_EFFORT_LEVEL; its effortLevel setting all but max).
+# The effort levels each agent's CLI takes; a level it does not take is never passed to it (a config file may
+# name any known level, models: is one setting for every agent). Claude Code: `--effort`,
+# CLAUDE_CODE_EFFORT_LEVEL, its effortLevel setting all but max. Codex: model_reasoning_effort. Kiro's CLI:
+# --effort. Cursor's CLI takes none: the effort comes with the model's variant.
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+CODEX_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+KIRO_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 
 AUTH_LOGIN = "login"
 AUTH_BEDROCK = "bedrock"
@@ -512,7 +517,7 @@ def _codex_files(instructions: Optional[str], bedrock: Optional[BedrockAccess], 
         config.append(f"model = {toml_string(bedrock.model)}")
     elif choice is not None and choice.model:
         config.append(f"model = {toml_string(choice.model)}")
-    if choice is not None and choice.effort:
+    if choice is not None and choice.effort in CODEX_EFFORTS:
         config.append(f"model_reasoning_effort = {toml_string(choice.effort)}")
     for server in servers:  # the system layer: the user's config.toml adds its own, unless locked
         config += ["", f"[mcp_servers.{server.name}]"]
