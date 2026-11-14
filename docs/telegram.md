@@ -111,6 +111,7 @@ Before every button that opens it, your computer checks the page is the one it s
 | *turn on Bot Management Mode* | Turn it on ([above](#session-bots-made-for-you)), or wait up to 20 minutes |
 | *no session bot was made* | Start again, tap *New session bot*, confirm |
 | *was not started* | Open the session bot, tap *Start*, start the session again |
+| *Telegram will not give @… a new token before 18:30* | Telegram limits how often a bot's token is replaced, and each remote session replaces it twice (at its start and when its work is back): start at that time, or now without the chat (`-s channel.type=`, with `remote.agent_permissions` `edits` or `all`) |
 | *the companion's page is not hosted yet* | *Set up* with the sign-in ticked, or pair the companion |
 | *is not this release's companion* | *Set up* again |
 | *was changed outside cactus*, *was sent again since this computer last did*, *does not know which page it sent*, *is now at … not at …* | Pair again with a new key: *Mobile › Status › New key* (`cactus setup channel companion --new`) |
