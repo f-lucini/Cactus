@@ -641,8 +641,16 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const setToolList = (list: string[] | null) => setField('allowed_tools',
     JSON.stringify(list) === JSON.stringify(configTools) ? undefined : list === null ? 'null' : JSON.stringify(list));
   // Model and effort, for the agents of this session that have them (models:).
-  const modelAgents = chosenAgents.filter((a) => (config?.defaults.model_agents || ['claude-code', 'codex']).includes(a));
-  const agentLabel = (value: string) => config?.defaults.agents?.find((a) => a.value === value)?.label || value;
+  // What runs the model: the agents chosen; remotely with none, the editor's own AI as its CLI (Kiro, Cursor:
+  // remote.py remote_agent). Locally, the editor's own AI picks its model in the editor.
+  const nativeClis = ['kiro', 'cursor'];
+  const modelAgents = chosenAgents.length === 0
+    ? (remote && nativeClis.includes(chosenIdeKey) ? [chosenIdeKey] : [])
+    : chosenAgents.filter((a) => (config?.defaults.model_agents || ['claude-code', 'codex']).includes(a));
+  const agentLabel = (value: string) => config?.defaults.agents?.find((a) => a.value === value)?.label
+    || (nativeClis.includes(value) ? `${ideLabel(value)} CLI` : value);
+  // Claude Code on Bedrock runs auth.model locally; a remote session passes the model to its CLI.
+  const bedrockModel = (agent: string) => agent === 'claude-code' && !remote && config?.auth.mode === 'bedrock';
   const models = modelChoices(fieldSettings.models);
   const setModel = (agent: string, key: 'model' | 'effort', value: string) => {
     const next: ModelChoices = { ...models, [agent]: { ...models[agent], [key]: value || undefined } };
@@ -912,24 +920,34 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         {/* The agent's model and effort: what a start most often changes after the agent itself. */}
         {modelAgents.length > 0 && (
           <div role="group" aria-label="Model" style={{ ...styles.gridSelects, marginBottom: 2 }}>
-            {modelAgents.flatMap((agent) => [
-              <Opt key={`${agent}-model`} label={`${agentLabel(agent)} model`} flag="-s models=">
-                {(id) => <>
-                  <input id={id} style={{ ...s.input, ...s.mono }} value={models[agent]?.model || ''}
-                    list={`${id}-models`} placeholder={config?.models?.[agent]?.model ? `${config.models[agent].model} (config default)` : 'its default'}
-                    onChange={(e) => setModel(agent, 'model', e.target.value.trim())} />
-                  <datalist id={`${id}-models`}>
-                    {(config?.defaults.model_suggestions?.[agent] || []).map((m) => <option key={m} value={m} />)}
-                  </datalist>
-                </>}
-              </Opt>,
-              <Opt key={`${agent}-effort`} label={`${agentLabel(agent)} effort`} flag="-s models=">
-                {(id) => <DefaultSelect id={id} value={models[agent]?.effort || ''}
-                  onChange={(v) => setModel(agent, 'effort', v)}
-                  configValue={config?.models?.[agent]?.effort ?? null} configLabel="Its default"
-                  options={(config?.defaults.effort_levels || []).map((l) => ({ value: l, label: l }))} />}
-              </Opt>,
-            ])}
+            {modelAgents.flatMap((agent) => {
+              // This agent's own levels; one already chosen (or the config's) stays listed even if it is not one.
+              const levels = config?.defaults.agent_efforts?.[agent] ?? config?.defaults.effort_levels ?? [];
+              const shownLevels = [...new Set([...levels, ...[models[agent]?.effort].filter((l): l is string => !!l)])];
+              const configModel = config?.models?.[agent]?.model;
+              return [
+                <Opt key={`${agent}-model`} label={`${agentLabel(agent)} model`} flag="-s models=" wide={shownLevels.length === 0}
+                  hint={bedrockModel(agent) ? 'On Bedrock, auth.model names the model of a local session.'
+                    : config?.defaults.model_lists?.[agent]}>
+                  {(id) => <>
+                    <input id={id} style={{ ...s.input, ...s.mono }} value={models[agent]?.model || ''} disabled={bedrockModel(agent)}
+                      list={`${id}-models`} placeholder={configModel ? `${configModel} (config default)` : 'its default; type any model'}
+                      onChange={(e) => setModel(agent, 'model', e.target.value.trim())} />
+                    <datalist id={`${id}-models`}>
+                      {(config?.defaults.model_suggestions?.[agent] || []).map((m) => <option key={m} value={m} />)}
+                    </datalist>
+                  </>}
+                </Opt>,
+                ...(shownLevels.length > 0 ? [
+                  <Opt key={`${agent}-effort`} label={`${agentLabel(agent)} effort`} flag="-s models=">
+                    {(id) => <DefaultSelect id={id} value={models[agent]?.effort || ''}
+                      onChange={(v) => setModel(agent, 'effort', v)}
+                      configValue={config?.models?.[agent]?.effort ?? null} configLabel="Its default"
+                      options={shownLevels.map((l) => ({ value: l, label: l }))} />}
+                  </Opt>,
+                ] : []),
+              ];
+            })}
           </div>
         )}
 

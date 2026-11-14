@@ -9,7 +9,7 @@ from typing import Any, Iterable, Optional, Sequence, Union
 
 import yaml
 
-from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, AWS_MCP_SERVER, AWS_MCP_TOOLS, CLAUDE_CODE, CODEX,
+from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, AWS_MCP_SERVER, AWS_MCP_TOOLS, CLAUDE_CODE, CLAUDE_EFFORTS, CODEX,
                      DEFAULT_AGENT, MCP_SERVER_NAME, NO_AGENT, Agent, McpServer, agent_named, as_agents, parse_agent_names)
 from .exfiltration import EXFILTRATION_ACCOUNT, EXFILTRATION_LEVELS, EXFILTRATION_OFF
 from .launcher import ATTACH_MODES, DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, Editor, editor_named
@@ -138,10 +138,36 @@ DEFAULT_REMOTE_FOLDERS = "~/cactus-remote"
 # remote session), Kiro's and Cursor's CLI (remote sessions). Not set: each
 # one's own default.
 MODEL_AGENTS = ("claude-code", "codex", "kiro", "cursor")
-EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
-# What the forms offer to pick from (any name MODEL_PATTERN takes is still accepted): Claude Code's aliases,
-# which follow its latest models, on a Claude login and on Bedrock alike.
-MODEL_SUGGESTIONS = {"claude-code": ("opus", "sonnet", "haiku", "opusplan")}
+# Every level some agent takes: the file accepts any of them for any agent (an agent's CLI refuses one its
+# model lacks), and the forms offer each agent its own (AGENT_EFFORTS).
+EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+# By agent, what the forms offer (as their docs list them; the model in use may support fewer):
+# - Claude Code: `max` lasts the session only in its settings, so a local session gets it from
+#   CLAUDE_CODE_EFFORT_LEVEL (agents.py);
+# - Codex: model_reasoning_effort;
+# - Kiro's CLI: --effort (`none` on the GPT models);
+# - Cursor's CLI: none, the effort comes with the model's variant.
+AGENT_EFFORTS = {
+    "claude-code": CLAUDE_EFFORTS,
+    "codex": ("minimal", "low", "medium", "high", "xhigh"),
+    "kiro": ("none", "low", "medium", "high", "xhigh", "max"),
+    "cursor": (),
+}
+# What the forms suggest (any name MODEL_PATTERN takes is still accepted, for a model they do not list): Claude
+# Code's aliases, which follow its latest models on a Claude login and on Bedrock alike; the models the other
+# agents' docs name. What an account may use changes often: MODEL_LISTS says where each agent lists its own.
+MODEL_SUGGESTIONS = {
+    "claude-code": ("opus", "sonnet", "haiku", "opusplan", "fable", "opus[1m]", "sonnet[1m]"),
+    "codex": ("gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-luna"),
+    "kiro": ("claude-opus-4.8", "claude-sonnet-4.6", "gpt-5.6-sol", "gpt-5.6-terra"),
+    "cursor": (),
+}
+MODEL_LISTS = {
+    "claude-code": "an alias follows the latest model; a full model id works too",
+    "codex": "/model in Codex lists the models of your account",
+    "kiro": "kiro-cli chat --list-models lists the models of your account",
+    "cursor": "agent models lists the models of your account; the effort comes with the model's variant",
+}
 MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,127}$")
 
 # `channel:` - Telegram on the user's mobile device (channel.py): notifications of

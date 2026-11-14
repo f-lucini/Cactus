@@ -344,26 +344,32 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
         {modelAgents.length > 0 && (
           <Sub title="Model and effort">
             <div style={GRID}>
-              {modelAgents.map((agent) => (
-                <Field key={agent} title={AI_TITLES[agent] ?? agent} label={`models.${agent}`}>
-                  {(id) => (
-                    <div style={{ ...s.row, gap: 6 }}>
-                      <input id={id} style={{ ...s.input, ...s.mono }} placeholder="default" list={`${id}-models`}
-                        value={String(getPath(data, ['models', agent, 'model']) ?? '')}
-                        onChange={(e) => set(['models', agent, 'model'], e.target.value || undefined)} />
-                      <datalist id={`${id}-models`}>
-                        {(d.model_suggestions?.[agent] || []).map((m) => <option key={m} value={m} />)}
-                      </datalist>
-                      <select aria-label={`models.${agent}.effort`} style={{ ...s.input, maxWidth: 110 }}
-                        value={String(getPath(data, ['models', agent, 'effort']) ?? '')}
-                        onChange={(e) => set(['models', agent, 'effort'], e.target.value || undefined)}>
-                        <option value="">default</option>
-                        {d.effort_levels.map((level) => <option key={level} value={level}>{level}</option>)}
-                      </select>
-                    </div>
-                  )}
-                </Field>
-              ))}
+              {modelAgents.map((agent) => {
+                // The agent's own levels (none for Cursor: its model's variant), and the file's value whatever it is.
+                const current = String(getPath(data, ['models', agent, 'effort']) ?? '');
+                const levels = [...new Set([...(d.agent_efforts?.[agent] ?? d.effort_levels), ...(current ? [current] : [])])];
+                return (
+                  <Field key={agent} title={AI_TITLES[agent] ?? agent} label={`models.${agent}`} hint={d.model_lists?.[agent]}>
+                    {(id) => (
+                      <div style={{ ...s.row, gap: 6 }}>
+                        <input id={id} style={{ ...s.input, ...s.mono }} placeholder="default; any model" list={`${id}-models`}
+                          value={String(getPath(data, ['models', agent, 'model']) ?? '')}
+                          onChange={(e) => set(['models', agent, 'model'], e.target.value || undefined)} />
+                        <datalist id={`${id}-models`}>
+                          {(d.model_suggestions?.[agent] || []).map((m) => <option key={m} value={m} />)}
+                        </datalist>
+                        {levels.length > 0 && (
+                          <select aria-label={`models.${agent}.effort`} style={{ ...s.input, maxWidth: 110 }} value={current}
+                            onChange={(e) => set(['models', agent, 'effort'], e.target.value || undefined)}>
+                            <option value="">default</option>
+                            {levels.map((level) => <option key={level} value={level}>{level}</option>)}
+                          </select>
+                        )}
+                      </div>
+                    )}
+                  </Field>
+                );
+              })}
             </div>
           </Sub>
         )}

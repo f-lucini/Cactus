@@ -88,6 +88,9 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional, Sequence, Union
 
+# The effort levels Claude Code takes (`--effort`, CLAUDE_CODE_EFFORT_LEVEL; its effortLevel setting all but max).
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
 AUTH_LOGIN = "login"
 AUTH_BEDROCK = "bedrock"
 AUTH_MODES = (AUTH_LOGIN, AUTH_BEDROCK)
@@ -377,8 +380,11 @@ def managed_files(agent: Agent, instructions: Optional[str] = None,
         }
     if choice is not None and choice.model and not bedrock:  # on Bedrock, auth.model names the model
         settings["model"] = choice.model
-    if choice is not None and choice.effort:
-        settings["effortLevel"] = choice.effort
+    if choice is not None and choice.effort == "max":
+        # Claude Code keeps `max` for one session unless its environment variable sets it: effortLevel refuses it.
+        settings.setdefault("env", {})["CLAUDE_CODE_EFFORT_LEVEL"] = "max"
+    elif choice is not None and choice.effort in CLAUDE_EFFORTS:
+        settings["effortLevel"] = choice.effort  # a level it does not take (Codex's minimal) is left out
     allowed = mcp_servers_allowed(allowed_tools)
     if allowed is not None:
         settings["allowManagedMcpServersOnly"] = True

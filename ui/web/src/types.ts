@@ -712,6 +712,10 @@ export interface ConfigResponse {
     effort_levels: string[];
     /** Models the forms suggest, by agent (any other name is accepted too). */
     model_suggestions?: Record<string, string[]>;
+    /** The effort levels each agent takes (none: it takes no effort of its own, Cursor's comes with the model). */
+    agent_efforts?: Record<string, string[]>;
+    /** Where each agent lists the models of the user's account. */
+    model_lists?: Record<string, string>;
     channel: ChannelConfig;
     resume: ResumeConfig;
     /** The messaging services, by `channel.type`, with their names. */

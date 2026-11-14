@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import totp
+from .agents import CLAUDE_EFFORTS
 from .channel import (CHAT_RULES, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
                       looks_like_signin_secret, message, shown_whole, untrusted)
 from .companion import REPLY_PREFIX
@@ -253,7 +254,8 @@ def agent_command(agent: str, container: str, workdir: str, thread_id: Optional[
                     "--permission-mode", "bypassPermissions" if permissions == "all" else "acceptEdits"]
         if permissions != "all":
             command += ["--allowedTools", f"Bash({PERM_COMMAND}:*)"]  # asking for access needs no prompt
-        command += (["--model", model] if model else []) + (["--effort", effort] if effort else [])
+        # A level Claude Code does not take (Codex's minimal, Kiro's none) is left out rather than fail the run.
+        command += (["--model", model] if model else []) + (["--effort", effort] if effort in CLAUDE_EFFORTS else [])
         if thread_id:
             command += ["--resume", thread_id]
         return command

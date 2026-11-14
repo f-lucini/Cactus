@@ -798,6 +798,26 @@ class TestModels:
         codex = tomllib.loads(managed_files(CODEX, record=False, choice=ModelChoice("gpt-5-codex", "high"))["config.toml"])
         assert (codex["model"], codex["model_reasoning_effort"]) == ("gpt-5-codex", "high")
 
+    def test_claude_s_max_effort_goes_by_its_environment(self):
+        """effortLevel refuses max: CLAUDE_CODE_EFFORT_LEVEL keeps it, next to the Bedrock variables."""
+        from cactus.agents import CLAUDE_CODE, BedrockAccess, managed_files
+        from cactus.config import ModelChoice
+
+        def settings(choice, bedrock=None):
+            files = managed_files(CLAUDE_CODE, record=False, choice=choice, bedrock=bedrock)
+            return json.loads(files.get(CLAUDE_CODE.managed_settings_file, "{}"))  # none when it has nothing to set
+        top = settings(ModelChoice("opus", "max"))
+        assert top["env"] == {"CLAUDE_CODE_EFFORT_LEVEL": "max"} and "effortLevel" not in top
+        on_bedrock = settings(ModelChoice(None, "max"), BedrockAccess("ai", "eu-west-1", None))
+        assert on_bedrock["env"]["CLAUDE_CODE_EFFORT_LEVEL"] == "max" and on_bedrock["env"]["CLAUDE_CODE_USE_BEDROCK"]
+        assert "effortLevel" not in settings(ModelChoice(None, "minimal")) and "env" not in settings(ModelChoice(None, "minimal"))
+
+    def test_every_agent_s_levels_are_accepted(self):
+        from cactus.config import AGENT_EFFORTS, parse_models
+        for agent, levels in AGENT_EFFORTS.items():
+            for level in levels:
+                assert parse_models({agent: {"effort": level}})[agent].effort == level
+
 
 class TestRoleWay:
     """remote.credentials: role: nothing of the user's leaves; the instance's role is trusted instead."""

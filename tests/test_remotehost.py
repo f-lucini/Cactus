@@ -167,6 +167,16 @@ class TestAgentCli:
         assert "--force" in cursor and cursor[cursor.index("--resume") + 1] == "chat-1"
         assert cursor[-1] == " -rm everything" and "--effort" not in cursor
 
+    def test_each_cli_gets_the_levels_it_takes(self):
+        from cactus.config import ModelChoice
+        claude = agent_command("claude-code", "c1", "/w", None, "edits", ModelChoice("opus[1m]", "max"))
+        assert claude[claude.index("--effort") + 1] == "max" and claude[claude.index("--model") + 1] == "opus[1m]"
+        assert "--effort" not in agent_command("claude-code", "c1", "/w", None, "edits", ModelChoice(None, "minimal"))
+        codex = agent_command("codex", "c1", "/w", None, "edits", ModelChoice(None, "minimal"))
+        assert 'model_reasoning_effort="minimal"' in codex
+        kiro = agent_command("kiro", "c1", "/w", None, "edits", ModelChoice("gpt-5.6-sol", "none"))
+        assert kiro[kiro.index("--effort") + 1] == "none" and kiro[kiro.index("--model") + 1] == "gpt-5.6-sol"
+
     def test_parse_claude(self):
         out = "noise\n" + json.dumps({"type": "result", "subtype": "success", "is_error": False,
                                       "result": "Done.", "session_id": "abc"})
