@@ -225,6 +225,21 @@ class TestResolveIdentity:
         ]
         identity = resolve_identity([], records)
         assert identity.conflicts and "more than one caller" in identity.conflicts[0]
+
+    def test_one_identity_center_user_across_accounts_is_no_conflict(self):
+        """A session over three accounts: each account's own SSO role issued its part, all for the same user."""
+        def sso(account, suffix, user="jane.doe"):
+            return (f"arn:aws:sts::{account}:assumed-role/AWSReservedSSO_AdministratorAccess_{suffix}/{user}")
+        records = [AssumeRoleRecord(sso("111111111111", "aaa"), "AROA1:jane.doe", "jane.doe", "session-x", "ASIA1"),
+                   AssumeRoleRecord(sso("222222222222", "bbb"), "AROA2:jane.doe", "jane.doe", "session-x", "ASIA2"),
+                   AssumeRoleRecord(sso("333333333333", "ccc"), "AROA3:jane.doe", "jane.doe", "session-x", "ASIA3")]
+        assert resolve_identity([], records).conflicts == []
+        # Another user in one of the accounts is one, and so are two principals in the same account.
+        mallory = AssumeRoleRecord(sso("222222222222", "bbb", "mallory"), "AROA2:mallory", "mallory", "session-x", "ASIA4")
+        assert any("more than one caller" in c for c in resolve_identity([], records + [mallory]).conflicts)
+        same_account = AssumeRoleRecord("arn:aws:sts::111111111111:assumed-role/Other/jane.doe", "AROA9:jane.doe",
+                                        "jane.doe", "session-x", "ASIA5")
+        assert any("more than one caller" in c for c in resolve_identity([], records + [same_account]).conflicts)
         assert not identity.trusted
 
     def test_cloudtrail_disagreeing_with_the_host_record_is_reported_not_resolved(self):

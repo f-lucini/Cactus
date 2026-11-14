@@ -255,6 +255,33 @@ def read_assume_role(detail: dict[str, Any], session_keys: set[str], session_nam
     )
 
 
+def caller_person(arn: str) -> str:
+    """
+    Who a caller ARN stands for, the same in every account: a session spanning
+    several accounts is issued its credentials by each account's own principal,
+    so the callers' ARNs always differ there. An IAM Identity Center role
+    session (AWSReservedSSO_<set>_<suffix>/<user>) is its user, whatever the
+    account and permission set; any other caller is its ARN without the
+    account (a role's name and session, a user's name).
+    """
+    parts = arn.split(":", 5)
+    resource = parts[5] if len(parts) == 6 else arn
+    found = re.match(r"assumed-role/AWSReservedSSO_[^/]+/(.+)$", resource)
+    return f"identity-center:{found.group(1)}" if found else resource
+
+
+def _two_callers_in_one_account(callers: set[str]) -> bool:
+    """Whether one account issued the session's credentials to two different principals."""
+    seen: dict[str, str] = {}
+    for arn in callers:
+        parts = arn.split(":")
+        account = parts[4] if len(parts) > 5 else ""
+        if account in seen and seen[account] != arn:
+            return True
+        seen[account] = arn
+    return False
+
+
 def resolve_identity(
     events: list[dict[str, Any]],
     assume_role_records: list[AssumeRoleRecord],
@@ -287,7 +314,7 @@ def resolve_identity(
         identity.origin = ORIGIN_SOURCE_IDENTITY
 
     callers = {r.caller_arn for r in assume_role_records if r.caller_arn}
-    if len(callers) > 1:
+    if len({caller_person(arn) for arn in callers}) > 1 or _two_callers_in_one_account(callers):
         identity.conflicts.append(
             f"the session's credentials were issued to more than one caller: {', '.join(sorted(callers))}")
     if callers:
