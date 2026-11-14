@@ -1454,6 +1454,12 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
                 print(f"  Warning: {warning}")
             if any("failed" in w for w in warnings):
                 print("Athena produced nothing; falling back to CloudTrail LookupEvents.")
+            elif not include_read:
+                # The usual case: a session that only read. Said so, not as a trail that missed it.
+                print(f"Athena found no write event of this session (level {level} leaves read calls out: "
+                      f"--level low lists them); checking CloudTrail LookupEvents too.")
+                warnings.append(f"no write event in Athena (level {level} leaves read calls out: --level low "
+                                f"lists them); the events come from LookupEvents")
             else:
                 print("Athena found no event of this session (are its accounts in this organization trail?); "
                       "falling back to CloudTrail LookupEvents.")

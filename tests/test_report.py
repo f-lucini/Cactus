@@ -893,8 +893,14 @@ class TestJournal:
         out = capsys.readouterr().out
         assert "in the session's journal" in out and "after it was recorded" not in out
 
-    def test_athena_finding_nothing_falls_back_to_lookup_events(self, journaled, monkeypatch, capsys):
-        """A session in another organization than the trail's: Athena answers, with nothing; LookupEvents sees it."""
+    @pytest.mark.parametrize("level, said", [
+        # Reads left out: a session that only read is the usual reason, said as such.
+        ("critical", "level critical leaves read calls out: --level low lists them"),
+        # Reads included and still nothing: another organization than the trail's.
+        ("low", "are its accounts in this organization trail?"),
+    ])
+    def test_athena_finding_nothing_falls_back_to_lookup_events(self, journaled, monkeypatch, capsys, level, said):
+        """Athena answers, with nothing: LookupEvents is asked too, and the reason given fits the level."""
         layout, m = journaled
         save_metadata(m, layout.session_dir(m.session_id))
         window = {"start": "s", "end": "e"}
@@ -904,10 +910,11 @@ class TestJournal:
         monkeypatch.setattr(report_module, "collect_cloudtrail",
                             lambda meta, **k: looked_up.append(meta.session_id) or ([], [], window))
         monkeypatch.setattr(report_module, "collect_assume_role_events", lambda *a, **k: ([], []))
-        config = Config._from_dict({"logging_account": {"profile": "org-logging", "athena": True}})
+        config = Config._from_dict({"logging_account": {"profile": "org-logging", "athena": True},
+                                    "analysis": {"level": level}})
         assert run_report(m.session_id, config, layout, analyze=False) == 0
         assert looked_up == [m.session_id]
-        assert "are its accounts in this organization trail?" in capsys.readouterr().out
+        assert said in capsys.readouterr().out
 
 
 class TestCodeOthersRun:
