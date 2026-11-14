@@ -11,15 +11,20 @@
  * and the agent's conversation on it) is continued there, now or at a time
  * (src/schedule.py runs it on this computer), or brought back; one brought
  * back is applied, then terminated. Terminating work that was never brought
- * back asks first.
+ * back asks first. A terminated one keeps its card, as a finished local
+ * session does: its Analysis (when its records came back) and Edit and start
+ * again stay a click away.
  */
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import * as api from '../api';
 import { WhenPicker } from './WhenPicker';
 import type { RemoteRow, ScheduleJob, StartSessionOptions } from '../types';
 import { Button, Modal, Pill, baseName, colors, formatDate, s, shortTime, toneColor, type Tone } from '../ui';
+
+// Terminated sessions listed (the newest): their records stay in Analysis whatever this shows.
+const MAX_ENDED = 10;
 
 interface Fetched {
   status?: string;
@@ -50,6 +55,11 @@ function stateOf(row: RemoteRow): { label: string; tone: Tone; live?: boolean; l
   if (open && row.scheduled) return { label: `continues ${shortTime(row.scheduled.at)}`, tone: 'info', line: 'Its run ended; it is scheduled to carry on.' };
   if (open && (live === 'stopped' || live === 'stopping')) return { label: 'stopped', tone: 'warning', line: 'Its run ended: its work and the conversation wait on the stopped instance (only its disk is billed).' };
   if (open) return { label: 'on its instance', tone: 'warning', line: 'Its work is on its instance (its state is unknown: sign in to AWS to see it).' };
+  if (row.status === 'destroyed') {
+    return { label: 'terminated', tone: 'neutral', line: row.session_id
+      ? 'Its instance is gone; its records came back first: analyse them in Analysis.'
+      : 'Its instance is gone, and the records on it (it was not brought back first): Analysis has nothing of it.' };
+  }
   if (row.status === 'fetched') return { label: 'brought back', tone: 'neutral', line: live === 'stopped' ? 'Its instance is stopped; its disk is kept until you terminate it.' : 'Its work is on this computer.' };
   return { label: row.status, tone: 'neutral', line: '' };
 }
@@ -112,7 +122,10 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
   };
 
   const shown = rows.filter((r) => r.status !== 'destroyed' || r.job?.running);
-  if (shown.length === 0 && !error) return <>{empty}</>;
+  // Terminated ones stay, as finished local sessions do, so that they can still be analysed or started again:
+  // the latest ones, newest first, after the others.
+  const ended = rows.filter((r) => r.status === 'destroyed' && !r.job?.running).slice(0, MAX_ENDED);
+  if (shown.length === 0 && ended.length === 0 && !error) return <>{empty}</>;
   const counts = {
     running: shown.filter((r) => stateOf(r).label === 'running').length,
     waiting: shown.filter((r) => ['stopped', 'on its instance'].includes(stateOf(r).label) || r.scheduled).length,
@@ -141,7 +154,7 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
       </div>
       {error && <div style={s.error}>{error}</div>}
       <div className="remote-grid">
-        {shown.map((row) => {
+        {[...shown, ...ended].map((row) => {
           const job = row.job;
           const result = (job && !job.running && job.action === 'fetch' ? job.result : null) as Fetched | null;
           const open = row.status === 'launching' || row.status === 'launched';
@@ -149,7 +162,11 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
           const state = stateOf(row);
           const miss = open ? lastMiss(row.id) : undefined;
           return (
-            <article key={row.id} data-testid="remote-card" aria-label={`Remote session ${baseName(row.workspace) || row.id}`}
+            <Fragment key={row.id}>
+            {row === ended[0] && (
+              <h4 style={{ ...s.h4, gridColumn: '1 / -1', margin: '6px 0 0', color: colors.muted }}>Terminated</h4>
+            )}
+            <article data-testid="remote-card" aria-label={`Remote session ${baseName(row.workspace) || row.id}`}
               style={{ ...s.card, margin: 0, padding: '12px 14px', borderLeft: `3px solid ${toneColor(state.tone)}`, minWidth: 0 }}>
               <div style={{ ...s.row, flexWrap: 'wrap', gap: 6 }}>
                 <strong style={{ fontSize: 15 }}>{baseName(row.workspace) || row.id}</strong>
@@ -180,6 +197,11 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
                   )}
                 </div>
                 <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end', marginLeft: 'auto' }}>
+                  {row.session_id && !open && (
+                    <Button kind={row.status === 'destroyed' ? 'primary' : 'outline'} small
+                      title="Its report, its timeline, a scan of its CloudTrail events"
+                      onClick={() => { window.location.hash = `#/reports/${row.session_id}`; }}>Analysis</Button>
+                  )}
                   {onEdit && (row.workspace || row.job?.options) && !job?.running && (
                     <Button kind={row.status === 'failed' || job?.error ? 'primary' : 'link'} small
                       title="A new remote session with this one's options, changed as you like first"
@@ -247,10 +269,11 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
                       )}
                     </>
                   )}
-                  {result.session_id && <div style={s.hint}>Its records are in Reports (session {result.session_id}).</div>}
+                  {result.session_id && <div style={s.hint}>Its records are in Analysis (session {result.session_id}).</div>}
                 </div>
               )}
             </article>
+            </Fragment>
           );
         })}
       </div>
@@ -288,7 +311,8 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
         <Modal title="Its work has not been brought back" onClose={() => setAsking(null)} width={540}>
           <p style={{ fontSize: 14, marginBottom: 16 }}>
             Terminating <code style={s.mono}>{asking.row.instance_id}</code> deletes its disk, and with it what the
-            agent did since the start and the session's records. Bring them back first?
+            agent did since the start and the session's records: without them, Analysis has nothing of it. Bring them
+            back first? Your folder changes only when you choose <b>Apply</b>, and the card stays, for Analysis.
           </p>
           <div style={{ ...s.row, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
             <Button onClick={() => setAsking(null)}>Cancel</Button>
