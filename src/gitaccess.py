@@ -47,6 +47,7 @@ from typing import Any, Callable, Optional
 
 from .config import GIT_IDENTITY_HOST, GIT_IDENTITY_SET, GitConfig, restrict
 from .credentials import atomic_write
+from .host import WSL, detect_platform, windows_home
 
 GIT_MOUNT = "/run/cactus/git"
 GITCONFIG_FILE = "gitconfig"
@@ -55,6 +56,12 @@ SSH_KEY_FILE = "ssh-key"
 HELPER = "cactus-git-credential"
 HELPER_SOURCE = Path(__file__).resolve().parent / "container-bin" / HELPER
 TOKEN_MAX_BYTES = 4096
+# Git Credential Manager as Git for Windows installs it, seen from WSL (the machine-wide install; the
+# per-user one is under the Windows home): asked when WSL's own git has nothing for the host.
+WINDOWS_GCM = ("/mnt/c/Program Files/Git/mingw64/bin/git-credential-manager.exe",
+               "/mnt/c/Program Files/Git/mingw64/libexec/git-core/git-credential-manager.exe",
+               "/mnt/c/Program Files/Git/mingw64/libexec/git-core/git-credential-manager-core.exe")
+WINDOWS_GCM_IN_HOME = "AppData/Local/Programs/Git/mingw64/bin/git-credential-manager.exe"
 
 
 class GitAccessError(Exception):
@@ -166,33 +173,79 @@ def read_token(path: Path) -> str:
     return token
 
 
-def host_credential(host: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> tuple[str, str]:
+def windows_credential_commands() -> list[list[str]]:
+    """
+    On WSL, the Windows side's ways to answer for a host, tried in order
+    when WSL's own git has nothing: Git for Windows on the Windows PATH
+    (`git.exe credential fill`: its own helpers, Git Credential Manager as a
+    rule), then Git Credential Manager where Git for Windows installs it.
+    Empty elsewhere. WSL users often keep their git sign-ins on the Windows
+    side only (the WSL git with `store` and nothing stored), and the
+    documented fix, the WSL git's credential.helper pointing at the Windows
+    manager, is easy not to know.
+    """
+    if detect_platform() != WSL:
+        return []
+    commands: list[list[str]] = []
+    if shutil.which("git.exe"):
+        commands.append(["git.exe", "credential", "fill"])
+    home = windows_home()
+    places = [Path(p) for p in WINDOWS_GCM] + ([home / WINDOWS_GCM_IN_HOME] if home else [])
+    commands += [[str(p), "get"] for p in places if p.is_file()]
+    return commands
+
+
+def host_credential(host: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+                    windows: Optional[list[list[str]]] = None) -> tuple[str, str]:
     """
     (username, password) the host's own git has for https://<host>, from its
     credential helpers (`git credential fill`): whatever the user configured,
     the same on every platform (osxkeychain on macOS, libsecret, `store`, Git
-    Credential Manager, `gh auth git-credential`...). Never interactive: no
-    terminal prompt, no askpass program, Git Credential Manager told not to
-    open a window. A helper that cannot answer without asking fails instead.
+    Credential Manager, `gh auth git-credential`...); on WSL, when that git
+    has nothing, the Windows side's git or credential manager (`windows`:
+    the commands to try, found by `windows_credential_commands` when None).
+    Never interactive: no terminal prompt, no askpass program, Git Credential
+    Manager told not to open a window. A helper that cannot answer without
+    asking fails instead.
 
     Raises:
         GitAccessError: no credential for that host, or git could not be asked.
     """
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_ASKPASS", "SSH_ASKPASS")}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_ASKPASS": "", "SSH_ASKPASS": ""})
+    # A Windows program started from WSL gets only the variables WSLENV names: these, or it may open a window.
+    env["WSLENV"] = ":".join(v for v in (os.environ.get("WSLENV", ""), "GIT_TERMINAL_PROMPT", "GCM_INTERACTIVE",
+                                         "GIT_ASKPASS") if v)
+    asked = f"protocol=https\nhost={host}\n\n"
+
+    def answer(command: list[str], cwd: Optional[str] = None) -> dict[str, str]:
+        result = run(command, input=asked, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                     timeout=60, env=env, cwd=cwd)
+        values: dict[str, str] = {}
+        for line in (result.stdout or "").splitlines():
+            key, _, value = line.partition("=")
+            values.setdefault(key, value)
+        return values if result.returncode == 0 and values.get("password", "").strip() else {}
+
     try:
-        result = run(["git", "credential", "fill"], input=f"protocol=https\nhost={host}\n\n", capture_output=True,
-                     text=True, encoding="utf-8", errors="replace", timeout=60, env=env)
+        values = answer(["git", "credential", "fill"])
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GitAccessError(f"git.credentials: your git could not be asked for {host}'s credential ({e})") from e
-    values: dict[str, str] = {}
-    for line in (result.stdout or "").splitlines():
-        key, _, value = line.partition("=")
-        values.setdefault(key, value)
+    if not values:
+        for command in windows_credential_commands() if windows is None else windows:
+            try:  # a Windows program from a WSL directory warns about UNC paths: given a Windows one
+                values = answer(command, cwd="/mnt/c" if os.path.isdir("/mnt/c") else None)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if values:
+                break
     password = values.get("password", "").strip()
-    if result.returncode != 0 or not password:
+    if not password:
+        on_wsl = (" (nor Windows' git or Git Credential Manager; on WSL, sign in with git in WSL once, or point its "
+                  "credential.helper at Windows' git-credential-manager.exe)" if detect_platform() == WSL else "")
         raise GitAccessError(f"git.credentials: your git has no credential for {host} that it gives without asking "
-                             f"(git credential fill). Sign in to {host} with git once, or give a token_file instead")
+                             f"(git credential fill){on_wsl}. Sign in to {host} with git once, or give a token_file "
+                             f"instead")
     if len(password) > TOKEN_MAX_BYTES or any(ch.isspace() or not ch.isprintable() for ch in password):
         raise GitAccessError(f"git.credentials: the credential your git has for {host} is not a single token")
     username = _clean(values.get("username"), 128) or ""

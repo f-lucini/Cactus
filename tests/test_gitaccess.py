@@ -80,6 +80,7 @@ class TestFromHost:
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
         monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
         monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setattr(gitaccess, "windows_credential_commands", list)  # the Windows side, on WSL: not here
 
     def test_parsed(self):
         entry = Config._from_dict({"git": {"credentials": [{"host": "github.com", "from_host": True,
@@ -110,6 +111,38 @@ class TestFromHost:
         monkeypatch.setenv("GIT_ASKPASS", "/bin/false-askpass-that-must-not-run")
         with pytest.raises(GitAccessError, match="gives without asking"):
             gitaccess.host_credential("github.com")
+
+    def test_on_wsl_the_windows_side_is_asked_when_wsls_git_has_nothing(self, monkeypatch, tmp_path):
+        self.git_with(monkeypatch, tmp_path, None)
+        asked = []
+
+        def run(command, **kwargs):
+            asked.append((command, kwargs))
+            if command[0] == "git":
+                return subprocess.CompletedProcess(command, 128, stdout="", stderr="")
+            return subprocess.CompletedProcess(command, 0, stderr="",
+                                               stdout="protocol=https\nhost=github.com\nusername=jane\npassword=gho_win\n")
+
+        windows = [["git.exe", "credential", "fill"], [str(tmp_path / "git-credential-manager.exe"), "get"]]
+        assert gitaccess.host_credential("github.com", run, windows=windows) == ("jane", "gho_win")
+        assert [command for command, _ in asked] == [["git", "credential", "fill"], ["git.exe", "credential", "fill"]]
+        env = asked[1][1]["env"]  # a Windows program gets only what WSLENV names: told not to open a window
+        assert env["GCM_INTERACTIVE"] == "never"
+        assert set(env["WSLENV"].split(":")) >= {"GCM_INTERACTIVE", "GIT_TERMINAL_PROMPT", "GIT_ASKPASS"}
+        with pytest.raises(GitAccessError, match="gives without asking"):
+            gitaccess.host_credential("github.com", windows=[])
+
+    def test_the_windows_ways_exist_on_wsl_only(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(gitaccess, "detect_platform", lambda: "linux")
+        assert gitaccess.windows_credential_commands() == []
+        monkeypatch.setattr(gitaccess, "detect_platform", lambda: gitaccess.WSL)
+        monkeypatch.setattr(gitaccess.shutil, "which", lambda name: "/mnt/c/Git/cmd/git.exe" if name == "git.exe" else None)
+        gcm = tmp_path / gitaccess.WINDOWS_GCM_IN_HOME
+        gcm.parent.mkdir(parents=True)
+        gcm.write_text("")
+        monkeypatch.setattr(gitaccess, "windows_home", lambda: tmp_path)
+        commands = gitaccess.windows_credential_commands()
+        assert commands[0] == ["git.exe", "credential", "fill"] and [str(gcm), "get"] in commands
 
 
 class TestToken:

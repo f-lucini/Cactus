@@ -60,11 +60,11 @@ At start Cactus asks your git for it (`git credential fill`), never interactivel
 
 | Platform | Usual helper | Without asking? |
 |---|---|---|
-| WSL | Git Credential Manager of Git for Windows (`credential.helper` pointing at `git-credential-manager.exe`), or `store` | Yes once you signed in with git; Cactus tells it never to open a window |
+| WSL | `store` in WSL, or Git Credential Manager of Git for Windows: when your WSL git has nothing, Cactus asks `git.exe` on your Windows PATH, then the manager where Git for Windows installs it (or point your WSL git's `credential.helper` at `git-credential-manager.exe`) | Yes once you signed in with git, in WSL or on Windows; Cactus tells it never to open a window |
 | Linux | `store`, `cache`, `libsecret` (GNOME Keyring), Git Credential Manager, `gh auth git-credential` | `libsecret` needs an unlocked keyring (a desktop session); `cache` only while its daemon holds it |
 | macOS | `osxkeychain` (Apple's and Homebrew's git) | Needs the login keychain unlocked (a desktop session); over SSH it fails |
 
-When your git has nothing it can give without asking, the start stops and says so: sign in to the host with git once, or use a token file.
+When your git has nothing it can give without asking, the start stops and says so: sign in to the host with git once (on WSL, in WSL or with Git for Windows), or use a token file.
 
 > **Warning** This is usually your personal credential, with all your access: everything in the container can read it, and on a remote instance it sits in memory until the session ends. Keep `remotes` narrow, and prefer a [dedicated token](#pushing-and-private-repositories) where the host offers one.
 
