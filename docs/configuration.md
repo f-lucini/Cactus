@@ -69,7 +69,7 @@ models:
 - **Kiro's and Cursor's CLI** take them in [remote sessions](remote.md), where a session with Kiro or Cursor and no agent runs their CLI.
 - **Model**: any model name or alias the agent takes. The Web UI suggests common ones (Claude Code's aliases `opus`, `sonnet`, `haiku`, `opusplan`, `fable`, `opus[1m]`, `sonnet[1m]`, which follow the latest models; for the others, models their documentation names); what your account may use is listed by `/model` in Codex, `kiro-cli chat --list-models` and Cursor's `agent models`.
 - **Effort**, by agent, as the model supports: Claude Code `low` to `max` (`low`, `medium`, `high`, `xhigh`, `max`; `max` is set through `CLAUDE_CODE_EFFORT_LEVEL`, since its settings keep it for one session only), Codex `minimal` to `xhigh`, Kiro's CLI `none` to `max`; Cursor takes none (the model's variant carries it). A level an agent does not take is not passed to it.
-- **Web UI**: the start panel shows a model and an effort for each agent of the session (remotely with no agent, for Kiro's or Cursor's CLI); *Local › Configure* for each agent the configuration picks, and for the editor's own AI; the others are set in *Raw YAML*.
+- **Web UI**: the start panel shows a model and an effort for each agent of a remote session (with no agent, for Kiro's or Cursor's CLI) and of a scheduled local one, under its first instruction (a local session started now takes them in the editor); *Local › Configure* for each agent the configuration picks, and for the editor's own AI; the others are set in *Raw YAML*.
 
 ## 5. Network and git
 

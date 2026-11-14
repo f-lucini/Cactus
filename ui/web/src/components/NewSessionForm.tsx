@@ -269,6 +269,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
 
   const setField = (key: string, value: string | undefined) => setFieldSettings((f) => ({ ...f, [key]: value || undefined }));
   const scheduled = later && Boolean(onScheduled);
+  // The model and effort: a remote session always runs its agent's CLI; a local one is started in the editor,
+  // where the user picks them, so only a scheduled one (its first instruction run unattended) takes them here.
+  const modelsShown = remote || scheduled;
 
   useEffect(() => {
     api.getOrgs().then((list) => {
@@ -416,7 +419,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined
           && (!k.startsWith('resume.') || k === (remote ? 'resume.remote' : 'resume.local'))
           && (k !== 'mcp_only' || mcpOnlyAvailable) && (k !== 'logging_account.athena.enabled' || logArchive)
-          && (k !== 'remote.mobile_signin' || remote))
+          && (k !== 'remote.mobile_signin' || remote) && (k !== 'models' || modelsShown))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
       egress_deny: allowlistOn ? egressDeny : [],
@@ -644,7 +647,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // What runs the model: the agents chosen; remotely with none, the editor's own AI as its CLI (Kiro, Cursor:
   // remote.py remote_agent). Locally, the editor's own AI picks its model in the editor.
   const nativeClis = ['kiro', 'cursor'];
-  const modelAgents = chosenAgents.length === 0
+  const modelAgents = !modelsShown ? [] : chosenAgents.length === 0
     ? (remote && nativeClis.includes(chosenIdeKey) ? [chosenIdeKey] : [])
     : chosenAgents.filter((a) => (config?.defaults.model_agents || ['claude-code', 'codex']).includes(a));
   const agentLabel = (value: string) => config?.defaults.agents?.find((a) => a.value === value)?.label
@@ -662,7 +665,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const configFolders = config?.read_only_folders ?? [];
 
   // What each part changes from the config: its count, and Reset all.
-  const modelsChanged = Object.values(models).reduce((n, c) => n + Object.keys(c).length, 0);
+  const modelsChanged = !modelsShown ? 0 : Object.values(models).reduce((n, c) => n + Object.keys(c).length, 0);
   const containerChanged = [extensions.length, tools.length, !launchIde, fieldSettings.agent_cli, fieldSettings.lock_installs,
     fieldSettings.allowed_tools !== undefined, fieldSettings.read_only_folders].filter(Boolean).length;
   const changed: Record<Tab, number> = {
@@ -744,6 +747,39 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const startLabel = scheduled ? `Schedule ${remote ? 'the remote session' : 'the session'}`
     : remote ? 'Start on the remote instance' : (submitLabel || 'Start session');
 
+  // The agent's model and effort: remotely after the chips, locally under the scheduled session's first instruction.
+  const modelFields = modelAgents.length > 0 && (
+    <div role="group" aria-label="Model" style={{ ...styles.gridSelects, marginBottom: 2 }}>
+      {modelAgents.flatMap((agent) => {
+        // This agent's own levels; one already chosen (or the config's) stays listed even if it is not one.
+        const levels = config?.defaults.agent_efforts?.[agent] ?? config?.defaults.effort_levels ?? [];
+        const shownLevels = [...new Set([...levels, ...[models[agent]?.effort].filter((l): l is string => !!l)])];
+        const configModel = config?.models?.[agent]?.model;
+        return [
+          <Opt key={`${agent}-model`} label={`${agentLabel(agent)} model`} flag="-s models=" wide={shownLevels.length === 0}>
+            {(id) => <>
+              <input id={id} style={{ ...s.input, ...s.mono }} value={models[agent]?.model || ''} disabled={bedrockModel(agent)}
+                list={`${id}-models`} onChange={(e) => setModel(agent, 'model', e.target.value.trim())}
+                placeholder={bedrockModel(agent) ? 'auth.model (Bedrock)'
+                  : configModel ? `${configModel} (config default)` : 'its default; type any model'} />
+              <datalist id={`${id}-models`}>
+                {(config?.defaults.model_suggestions?.[agent] || []).map((m) => <option key={m} value={m} />)}
+              </datalist>
+            </>}
+          </Opt>,
+          ...(shownLevels.length > 0 ? [
+            <Opt key={`${agent}-effort`} label={`${agentLabel(agent)} effort`} flag="-s models=">
+              {(id) => <DefaultSelect id={id} value={models[agent]?.effort || ''}
+                onChange={(v) => setModel(agent, 'effort', v)}
+                configValue={config?.models?.[agent]?.effort ?? null} configLabel="Its default"
+                options={shownLevels.map((l) => ({ value: l, label: l }))} />}
+            </Opt>,
+          ] : []),
+        ];
+      })}
+    </div>
+  );
+
   return (
     <form onSubmit={submit} style={where ? styles.panelForm : styles.form}
       onChangeCapture={() => setTouched(true)} onClickCapture={(e) => {
@@ -821,6 +857,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   placeholder="Optional: given to the agent once the session runs" onChange={(e) => setTask(e.target.value)} />}
               </Field>
             )}
+            {!remote && modelFields}
           </>}
         </div>
 
@@ -917,39 +954,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           )}
         </div>
 
-        {/* The agent's model and effort: what a start most often changes after the agent itself. */}
-        {modelAgents.length > 0 && (
-          <div role="group" aria-label="Model" style={{ ...styles.gridSelects, marginBottom: 2 }}>
-            {modelAgents.flatMap((agent) => {
-              // This agent's own levels; one already chosen (or the config's) stays listed even if it is not one.
-              const levels = config?.defaults.agent_efforts?.[agent] ?? config?.defaults.effort_levels ?? [];
-              const shownLevels = [...new Set([...levels, ...[models[agent]?.effort].filter((l): l is string => !!l)])];
-              const configModel = config?.models?.[agent]?.model;
-              return [
-                <Opt key={`${agent}-model`} label={`${agentLabel(agent)} model`} flag="-s models=" wide={shownLevels.length === 0}
-                  hint={bedrockModel(agent) ? 'On Bedrock, auth.model names the model of a local session.'
-                    : config?.defaults.model_lists?.[agent]}>
-                  {(id) => <>
-                    <input id={id} style={{ ...s.input, ...s.mono }} value={models[agent]?.model || ''} disabled={bedrockModel(agent)}
-                      list={`${id}-models`} placeholder={configModel ? `${configModel} (config default)` : 'its default; type any model'}
-                      onChange={(e) => setModel(agent, 'model', e.target.value.trim())} />
-                    <datalist id={`${id}-models`}>
-                      {(config?.defaults.model_suggestions?.[agent] || []).map((m) => <option key={m} value={m} />)}
-                    </datalist>
-                  </>}
-                </Opt>,
-                ...(shownLevels.length > 0 ? [
-                  <Opt key={`${agent}-effort`} label={`${agentLabel(agent)} effort`} flag="-s models=">
-                    {(id) => <DefaultSelect id={id} value={models[agent]?.effort || ''}
-                      onChange={(v) => setModel(agent, 'effort', v)}
-                      configValue={config?.models?.[agent]?.effort ?? null} configLabel="Its default"
-                      options={shownLevels.map((l) => ({ value: l, label: l }))} />}
-                  </Opt>,
-                ] : []),
-              ];
-            })}
-          </div>
-        )}
+        {remote && modelFields}
 
         <Field label="AWS profiles"
           hint={noAws ? (config?.auth.mode === 'bedrock' ? "~/.aws holds only the agent's own Bedrock profile." : undefined)
