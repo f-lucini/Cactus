@@ -645,7 +645,7 @@ export interface ConfigResponse {
   models: Record<string, { model: string | null; effort: string | null }>;
   /** Telegram on the mobile device (none until channel.type is set). */
   channel: ChannelConfig;
-  /** Folders besides the workspace the agent may read, mounted read-only (local sessions). */
+  /** Folders besides the workspace the agent may read, mounted read-only (a remote session gets copies). */
   read_only_folders?: string[];
   /** The Web UI's help assistant. */
   assistant: boolean;

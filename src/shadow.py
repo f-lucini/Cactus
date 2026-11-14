@@ -260,13 +260,16 @@ class ShadowRepo:
 
     # --- snapshot and result -----------------------------------------------------
 
-    def snapshot(self, ref: str, message: str, parent: Optional[str] = None) -> Snapshot:
+    def snapshot(self, ref: str, message: str, parent: Optional[str] = None,
+                 worktree: Optional[Path] = None) -> Snapshot:
         """
         Commit the folder as it is now under `ref`: an orphan commit at the
         start (the folder's history is not ours), the result on top of it.
+        `worktree`: another folder, left out the same way (a remote session's
+        read_only_folders, which go along with the workspace).
         """
         self.ensure()
-        tree, outcome = self._tree_of_folder(self.worktree)
+        tree, outcome = self._tree_of_folder(worktree or self.worktree)
         commit = self.git("commit-tree", tree, *(("-p", parent) if parent else ()), "-m", message).decode().strip()
         self.git("update-ref", ref, commit)
         outcome.commit = commit

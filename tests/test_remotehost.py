@@ -1110,6 +1110,35 @@ def test_the_folder_on_the_instance_has_no_git_of_cactus(host, tmp_path):
     assert "## This folder is a copy, without git" in "\n".join(h.reply_context())
 
 
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_read_only_folders_are_copies_beside_the_folder(host, tmp_path, layout):
+    """read_only_folders: snapshots in read-only.git, checked out once beside the folder, kept for a continued run."""
+    from cactus.shadow import ShadowRepo
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "guide.md").write_text("how\n")
+    (docs / ".env").write_text("TOKEN=1\n")
+    shadow = ShadowRepo(layout.shadow_repo("h"), tmp_path)
+    shadow.snapshot("refs/cactus/read-only/r1/0", "docs, read-only", worktree=docs)
+    h = host(bundle_extra={"read_only": ["docs"]})
+    subprocess.run(["git", "init", "-q", "--bare", str(h.root / "read-only.git")], check=True)
+    shadow.git("push", "-q", str(h.root / "read-only.git"), "refs/cactus/read-only/r1/0:refs/heads/ro-0")
+    h.checkout_read_only()
+    copy = h.root / "read-only" / "docs"
+    assert (copy / "guide.md").read_text() == "how\n" and not (copy / ".env").exists()
+    (copy / "guide.md").write_text("kept\n")
+    h.checkout_read_only()  # a continued run: the copy is there already
+    assert (copy / "guide.md").read_text() == "kept\n"
+
+
+@pytest.mark.parametrize("names", [["../x"], [".."], ["a/b"], "docs", [1]])
+def test_read_only_names_from_the_bundle_are_folder_names(host, names):
+    h = host(bundle_extra={"read_only": names})
+    with pytest.raises(RuntimeError, match="read_only"):
+        h.checkout_read_only()
+
+
 class TestUsageLimit:
     """The agent's usage limit on the instance: told in the chat, and resumed with a turn of the host's own."""
 

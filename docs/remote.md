@@ -100,6 +100,7 @@ cactus start --remote --task "Fix the failing tests in api/" ~/proj -p dev=power
 
 - **The agent**: Claude Code or Codex run as their CLI, with `models:`. With Cursor or Kiro and no agent, their own CLI runs, with an API key in `~/.cactus/cursor-api-key` or `~/.cactus/kiro-api-key` (Kiro: Pro plans; experimental: `allowed_tools` cannot apply).
 - **Your folder** goes as files, uncommitted changes included; git's data stays on your computer, unless you send the [branch's history](#with-the-git-history). Left out, and listed first: what `.gitignore` excludes, caches, likely secrets (`.env`, keys, `*.tfstate`…), files over 50 MB.
+- **[Read-only folders](container.md#read-only-folders)** (`read_only_folders`) go the same way, each a copy the agent reads at `/read-only/<name>` and nothing comes back from.
 
 ### With the git history
 
@@ -248,7 +249,7 @@ On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there)
 |---|---|---|
 | Memory | Your temporary credentials or mobile sign-in, git tokens, an editor CLI's API key, the session bot's token (never your cactus bot's), the pairing, the authenticator seed | The session's end; the bot's token dies once the work is back |
 | Disk, encrypted with your key | The agent's login | The session's end |
-| Disk, encrypted with your key | Your folder (with `remote.git_history`, its branch's history), the session's records | Terminate |
+| Disk, encrypted with your key | Your folder (with `remote.git_history`, its branch's history), the copies of the read-only folders, the session's records | Terminate |
 | User data, readable by whoever may describe the instance | The session's public SSH key, the setup script | Terminate |
 
 ### Who can do what in the AWS account

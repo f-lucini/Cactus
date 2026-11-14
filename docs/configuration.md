@@ -54,7 +54,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md). `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |
 | `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image; always on without an editor (`--ide none`) |
 | `lock_installs` | `false` | No MCP server, hook, plugin or editor extension added inside the session: only this config's ([Locking installs](container.md#locking-installs)). CLI: `-s lock_installs=true` |
-| `read_only_folders` | `[]` | Other folders the agent may read, mounted read-only at `/read-only/<name>`: other repositories, documentation. Local sessions only; your home, its parents and `~/.aws`, `~/.ssh`, `~/.cactus`… are refused ([Read-only folders](container.md#read-only-folders)). CLI: `-s read_only_folders=[~/work/lib]` |
+| `read_only_folders` | `[]` | Other folders the agent may read, mounted read-only at `/read-only/<name>`: other repositories, documentation; a remote session gets a copy of each, never brought back. Your home, its parents and `~/.aws`, `~/.ssh`, `~/.cactus`… are refused ([Read-only folders](container.md#read-only-folders)). CLI: `-s read_only_folders=[~/work/lib]` |
 | `mcp_servers` | none | The MCP servers cactus gives the agents: `name: {command, args, env}` or `name: {url}`. Claude Code then runs only these. No secrets: the agent can read them ([Locking installs](container.md#locking-installs)) |
 
 **`models`**: the model and reasoning effort each agent starts with, by agent (`claude-code`, `codex`, `kiro`, `cursor`), each optional:

@@ -254,7 +254,7 @@ def agent_command(agent: str, container: str, workdir: str, thread_id: Optional[
                     "--permission-mode", "bypassPermissions" if permissions == "all" else "acceptEdits"]
         if permissions != "all":
             command += ["--allowedTools", f"Bash({PERM_COMMAND}:*)"]  # asking for access needs no prompt
-        # A level Claude Code does not take (Codex's minimal, Kiro's none) is left out rather than fail the run.
+        # A level an agent does not take (Codex's minimal, Kiro's none) is left out rather than fail the run.
         command += (["--model", model] if model else []) + (["--effort", effort] if effort in CLAUDE_EFFORTS else [])
         if thread_id:
             command += ["--resume", thread_id]
@@ -728,6 +728,7 @@ class RemoteHost:
         """
         from .shadow import ShadowRepo
 
+        self.checkout_read_only()
         if self.workspace.exists():
             return
         self.workspace.parent.mkdir(parents=True, exist_ok=True)
@@ -737,6 +738,28 @@ class RemoteHost:
             self.clone_repos(repos)
         if self.history_branch():
             self.make_repository()
+
+    def checkout_read_only(self) -> None:
+        """
+        read_only_folders: each copy from read-only.git (branch ro-N) into
+        read-only/<name>, where the session's config names it and the
+        container mounts it read-only. Nothing is ever taken from there: the
+        work comes back from repo.git. Kept for a continued run.
+        """
+        from .remote import READ_ONLY_NAME
+        from .shadow import ShadowRepo
+
+        names = self.data.get("read_only") or []
+        if not names:
+            return
+        if not isinstance(names, list) or not all(isinstance(n, str) and READ_ONLY_NAME.match(n) for n in names):
+            raise RuntimeError("the bundle's read_only names are not folder names")
+        root = self.root / "read-only"  # remote.read_only_root: where the session's config names them
+        repo = ShadowRepo(self.root / "read-only.git", root)
+        for index, name in enumerate(names):
+            target = root / name
+            if not target.exists():
+                repo.materialize(f"refs/heads/ro-{index}", target)
 
     def history_branch(self) -> Optional[str]:
         """The folder's branch that came with its history (remote.git_history), None for files only."""

@@ -989,7 +989,7 @@ class Config:
     # session policy, the server given to the agents). Off by default.
     mcp_only: bool = False
     # Folders besides the workspace the agent may read, mounted read-only (devcontainer.read_only_mounts):
-    # other repositories, documentation. Local sessions only.
+    # other repositories, documentation. A remote session sends copies (remote.read_only_plan).
     read_only_folders: list[str] = field(default_factory=list)
     # Preferred editor for the `e` (edit) answer to a permission request. None
     # falls back to $VISUAL / $EDITOR / nano / vi (see permissions.py).

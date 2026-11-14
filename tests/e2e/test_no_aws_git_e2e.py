@@ -31,8 +31,11 @@ def session(docker_env, tmp_path_factory):
     token = workspace.parent / "e2e-git-token"
     token.write_text(TOKEN + "\n")
     token.chmod(0o600)
+    docs = workspace.parent / "e2e-shared-docs"
+    docs.mkdir(exist_ok=True)
+    (docs / "guide.md").write_text("how to\n")
     config = (
-        "profiles: []\nanalysis:\n  auto_minutes: 0\n"
+        f"profiles: []\nread_only_folders: [{docs}]\nanalysis:\n  auto_minutes: 0\n"
         "git:\n  identity: {name: E2E Tester, email: e2e@example.com}\n"
         f"  credentials:\n    - host: github.com\n      token_file: {token}\n      remotes: [\"acme/*\"]\n"
     )
@@ -52,7 +55,9 @@ class TestWithoutAws:
         container = session["container"]
         assert container.sh("test ! -e ~/.aws/config && echo ok").stdout.strip() == "ok"
         assert container.sh("command -v cactus-perm", check=False).returncode != 0
-        assert container.sh("test ! -e /etc/claude-code/CLAUDE.md && echo ok").stdout.strip() == "ok"
+        # The instructions say where the read-only folder is, and nothing of AWS.
+        told = container.sh("cat /etc/claude-code/CLAUDE.md").stdout
+        assert "/read-only/e2e-shared-docs" in told and "cactus-perm" not in told and "## AWS" not in told
 
     def test_still_confined(self, session):
         container = session["container"]
@@ -60,6 +65,14 @@ class TestWithoutAws:
         assert container.confinement() == (ALLOWED_CAPABILITIES, True)
         workspace = f"/workspaces/{session['workspace'].name}"
         assert container.sh(f"touch {workspace}/.devcontainer/x", check=False).returncode != 0
+
+    def test_a_read_only_folder_stays_read_only(self, session):
+        """read_only_folders: at /read-only/<name>, readable, and no write reaches the folder on the host."""
+        container = session["container"]
+        assert container.sh("cat /read-only/e2e-shared-docs/guide.md").stdout.strip() == "how to"
+        assert container.sh("touch /read-only/e2e-shared-docs/x", check=False).returncode != 0
+        assert container.sh("rm /read-only/e2e-shared-docs/guide.md", check=False).returncode != 0
+        assert sorted(p.name for p in (session["workspace"].parent / "e2e-shared-docs").iterdir()) == ["guide.md"]
 
     def test_vscode_can_install_its_server(self, session):
         """VS Code puts its server in ~/.vscode-server: the container user must own it on every host."""

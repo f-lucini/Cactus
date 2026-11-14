@@ -120,6 +120,8 @@ What comes back is hostile input: records are unpacked into a new directory befo
 
 The folder moves by git, through a shadow repository outside it, so any folder works and your repository is never touched. On the instance, git's data stays beside the folder (`repo.git`, not mounted in the container): the agent gets files with no `.git` to rewrite, committed from outside at the end. The result is a commit on top of the snapshot; applying it goes to a new folder when it would put a directory where the folder has a file never sent or a link. Git runs with no system, global or folder configuration, and no hooks.
 
+`read_only_folders` go as snapshots too, through the same shadow repository and with the same filter, but into a repository of their own on the instance (`read-only.git`): their copies are mounted read-only and never committed, and only `repo.git` is read when the work comes back, so no path leads from them back to the computer.
+
 ### The branch's history
 
 Files alone lose what an agent's work often is: commits, a merge, a branch. `remote.git_history` sends the folder's current branch too, and stays off by default because a history carries every file ever committed, which the snapshot's secret filter cannot take out.

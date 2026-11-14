@@ -62,12 +62,53 @@ class TestMounts:
         assert read_only_mounts([str(home / "work" / "docs-link")], workspace, home, home / ".cactus")[0][0] == docs
 
 
-def test_not_for_remote_sessions(layout, workspace):
-    from cactus.remote import RemoteError, plan
+class TestRemote:
+    """A remote session gets a copy of each, as the workspace goes, mounted read-only and never brought back."""
 
-    config = Config._from_dict({"remote": {"profile": "sandbox"}, "read_only_folders": ["~/docs"]})
-    with pytest.raises(RemoteError, match="read_only_folders are for local sessions"):
-        plan(config, layout, workspace)
+    def test_the_plan_says_what_goes(self, layout, workspace, tmp_path):
+        from cactus.remote import read_only_plan
+        from cactus.shadow import ShadowRepo
+
+        docs = tmp_path / "docs"
+        (docs / "node_modules" / "x").mkdir(parents=True)
+        (docs / "guide.md").write_text("how")
+        (docs / ".env").write_text("TOKEN=1")
+        (docs / "node_modules" / "x" / "i.js").write_text("")
+        shadow = ShadowRepo(layout.shadow_repo("h"), workspace)
+        shadow.ensure()
+        found, lines = read_only_plan(Config(read_only_folders=[str(docs)]), layout, workspace, shadow)
+        assert found == [(docs, "docs")]
+        text = "\n".join(lines)
+        assert f"at {READ_ONLY_ROOT}/docs" in text and "never brought back" in text and str(docs) in text
+        assert "1 files" in text and "they look like secrets: .env" in text
+
+    def test_refused_where_a_local_session_refuses_them(self, layout, workspace):
+        from cactus.remote import RemoteError, read_only_plan
+        from cactus.shadow import ShadowRepo
+
+        shadow = ShadowRepo(layout.shadow_repo("h"), workspace)
+        with pytest.raises(RemoteError, match="read_only_folders"):
+            read_only_plan(Config(read_only_folders=[str(workspace)]), layout, workspace, shadow)
+
+    def test_the_instance_s_config_names_the_copies_only(self, tmp_path):
+        from cactus.remote import Bundle, remote_config
+
+        config = Config(read_only_folders=[str(tmp_path / "docs")])
+        bundle = Bundle(public=tmp_path / "p", secret=tmp_path / "s")
+        sent = remote_config(config, ["dev"], bundle, "r1", read_only=["docs"])
+        assert sent.read_only_folders == ["/home/admin/cactus-remote/r1/read-only/docs"]
+        # A continued run of a session that sent none: none of this computer's paths go.
+        assert remote_config(config, ["dev"], bundle, "r1").read_only_folders == []
+        assert config.read_only_folders == [str(tmp_path / "docs")]
+
+    def test_the_copies_pass_the_instance_s_own_checks(self, tmp_path):
+        """On the instance a session checks them again: where the copies are must be a place it accepts."""
+        home = tmp_path / "home" / "admin"
+        root = home / "cactus-remote" / "r1"
+        copy, work = root / "read-only" / "docs", root / "work" / "proj"
+        for d in (copy, work, home / ".cactus"):
+            d.mkdir(parents=True)
+        assert read_only_mounts([str(copy)], work, home, home / ".cactus") == [(copy, f"{READ_ONLY_ROOT}/docs")]
 
 
 def test_the_agent_is_told_where_they_are():

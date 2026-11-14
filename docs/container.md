@@ -93,7 +93,8 @@ read_only_folders: [~/work/shared-lib, ~/work/specs]
 - **Read-only**: a write there fails. Nothing the agent does there can run on your machine later (no git hook, no git config), so they need no review and no lock, and other sessions may use them too. To change them, start a session on them.
 - **Refused**, as a workspace would be: your home, its parents, a Windows user's home seen from WSL, anything under `~/.aws`, `~/.ssh`, `~/.cactus`, `~/.config` and the like, cactus's own folder, and the workspace itself or folders around it. A symbolic link is judged where it leads.
 - **The agent reads all of it**: leave out folders with secrets (`.env` files, keys). With the [network allowlist](egress.md) on, what it reads still cannot leave but to the hosts you allowed.
-- **Local sessions only**: a remote session sends only its workspace, so a start with `read_only_folders` set is refused there. On macOS with colima, the folders must be under your home, as the workspace.
+- **In a remote session** a copy of each goes with the folder, as the folder goes (its `.gitignore` applied, likely secrets and files over 50 MB left out, listed in *Check what is sent*), and is mounted read-only on the instance; it never comes back, and a [continued](remote.md#continuing-a-session-on-its-instance) run keeps it as it was sent.
+- On macOS with colima, the folders must be under your home, as the workspace.
 
 ## Rebuilding the image
 

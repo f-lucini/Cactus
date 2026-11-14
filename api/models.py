@@ -595,7 +595,7 @@ class ConfigResponse(BaseModel):
     resume: dict[str, Any] = {}
     # models: {agent: {model, effort}}, the model and effort each agent starts with.
     models: dict[str, Any] = {}
-    # Folders besides the workspace the agent may read, mounted read-only (local sessions).
+    # Folders besides the workspace the agent may read, mounted read-only (a remote session gets copies).
     read_only_folders: list[str] = []
     assistant: bool = True
     # The Claude model the assistant asks, and whether it reads Cactus's own source too.

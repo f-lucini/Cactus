@@ -88,7 +88,7 @@ import typing
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from .config import (
     GIT_IDENTITY_HOST,
@@ -247,6 +247,9 @@ class RemoteState:
     # commits come back onto.
     history_branch: Optional[str] = None
     history_base: Optional[str] = None
+    # read_only_folders: the names of their copies on the instance (none of this computer's paths), which a
+    # continued run keeps mounting.
+    read_only: list[str] = field(default_factory=list)
 
     def save(self, layout: Layout) -> None:
         directory = layout.remote_dir(self.id)
@@ -1350,15 +1353,25 @@ class Bundle:
     source_expiry: Optional[datetime] = None
 
 
+def read_only_root(remote_id: str) -> str:
+    """Where the instance keeps the copies of read_only_folders: beside the folder, never brought back."""
+    return f"{REMOTE_ROOT}/{remote_id}/read-only"
+
+
+# The name of a read-only folder's copy on the instance (devcontainer.read_only_mounts makes it): one path part.
+READ_ONLY_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,254}$")
+
+
 def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id: str,
-                  own: Optional["OwnAccess"] = None) -> Config:
+                  own: Optional["OwnAccess"] = None, read_only: Sequence[str] = ()) -> Config:
     """
     The session's config as the instance uses it: the profiles already
     expanded, the computer's file paths replaced by the copies sent, and what
     belongs to the computer (the editor, the automatic scan, the Athena
     reporting, the clone mode, the analysis on Bedrock) left out. `no_role`
     becomes the profiles own_access found, by name: their role and source are
-    in the instance's AWS config already.
+    in the instance's AWS config already. `read_only`: the names of the
+    read-only folders' copies sent (none of this computer's paths go).
     """
     from copy import deepcopy
 
@@ -1391,6 +1404,7 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
     remote.budget.pricing_profile = None
     remote.logging_account = type(remote.logging_account)()
     remote.orgs_dir = Path(REMOTE_HOME) / ".cactus" / "orgs"
+    remote.read_only_folders = [f"{read_only_root(remote_id)}/{name}" for name in read_only]
     if config.git.host_config:
         bundle.notes.append("git.host_config is not carried to the instance")
 
@@ -1443,7 +1457,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
                    identities: Optional[dict[str, tuple[str, str]]] = None,
                    handoff: Optional["Handoff"] = None, channel_lease: Any = None, aws: Any = None,
                    say: Callable[[str], None] = print, instance_role: Optional[str] = None,
-                   template: Any = None, new_folder: bool = False, own: Optional["OwnAccess"] = None) -> Bundle:
+                   template: Any = None, new_folder: bool = False, own: Optional["OwnAccess"] = None,
+                   read_only: Sequence[str] = ()) -> Bundle:
     """
     Everything the instance gets, in two staging directories. `channel_lease`:
     the session's own bot (sessionbots.Lease), whose files are all of the
@@ -1451,6 +1466,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     session of remote.profile, where the companion's page is hosted. `own`:
     the profiles on a role of their own account, which go as their source
     profile's credentials, and the instance assumes the role (own_access).
+    `read_only`: the names of the read-only folders' copies, pushed to the
+    instance's read-only.git as ro-0, ro-1... in this order.
     """
     from .agents import AUTH_LOGIN
     from .channel import TOTP_SEED_FILE, ChannelStore
@@ -1549,7 +1566,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         bundle.notes.append(f"{', '.join(guarded)}: in the account that runs the instance; the session policy "
                             f"denies every way into the instance (by its tag {REMOTE_TAG}), the companion's page "
                             f"and passing the instances' role")
-    session_config = remote_config(config, profiles, bundle, remote_id, own)
+    session_config = remote_config(config, profiles, bundle, remote_id, own, read_only)
     bundle.data = {
         "version": 1,
         "id": remote_id,
@@ -1593,6 +1610,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "template": ({"name": template.name, "repos": [asdict(r) for r in template.repos] if new_folder else [],
                       "instructions": template.instructions} if template else None),
         "setup": template.setup if template else None,
+        "read_only": list(read_only),
     }
     if handoff:
         for rel, content in handoff.files:
@@ -2023,6 +2041,8 @@ class Plan:
     # What the start needs confirmed beyond the plan: no cactus role on an instance that runs alone.
     warnings: list[str] = field(default_factory=list)
     history: Any = None  # shadow.FolderBranch: the branch that goes with its history (remote.git_history)
+    # read_only_folders: (the folder here, its copy's name on the instance), sent as files and never brought back.
+    read_only: list[tuple[Path, str]] = field(default_factory=list)
 
 
 def instance_address(remote: Any) -> str:
@@ -2233,11 +2253,6 @@ def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, 
     remote = config.remote
     if not remote.enabled:
         raise RemoteError("remote sessions need remote.profile: the profile of the account that runs the instances")
-    if config.read_only_folders:
-        # Only the workspace goes to the instance, through its shadow repository: other folders would be sent
-        # whole, with what they hold, to another account.
-        raise RemoteError("read_only_folders are for local sessions: a remote instance gets the workspace only "
-                          "(start it with -s read_only_folders=)")
     agent = remote_agent(config)
     native = NATIVE_CLIS.get(agent)
     if native and not (layout.base / native.key_file).is_file():
@@ -2260,15 +2275,17 @@ def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, 
     own = own_access(config, profiles, options)
     profiles = [p for p in profiles if p not in own.left_out]
     lines += profile_lines(config, profiles, own)
-    extra = dict(own=own, warnings=own.warnings())
+    shadow = ShadowRepo(layout.shadow_repo(ws_hash), workspace)
+    if not new_folder or config.read_only_folders:
+        shadow.ensure()
+    read_only, read_only_lines = read_only_plan(config, layout, workspace, shadow)
+    extra = dict(own=own, warnings=own.warnings(), read_only=read_only)
     if new_folder:
         repos = template.repos if template else []
-        folder = [f"A new folder: nothing of this computer's is sent. The work comes back to {workspace} when you "
-                  f"bring it back" + (", over fresh clones of the template's repositories" if repos else "") + "."]
+        folder = [f"A new folder: none of this computer's files go for it. The work comes back to {workspace} when "
+                  f"you bring it back" + (", over fresh clones of the template's repositories" if repos else "") + "."]
         return Plan(remote_id=new_remote_id(), workspace=workspace, ws_hash=ws_hash, profiles=profiles, lines=lines,
-                    folder=folder, git=False, snapshot=None, agent=agent, **extra)
-    shadow = ShadowRepo(layout.shadow_repo(ws_hash), workspace)
-    shadow.ensure()
+                    folder=folder + read_only_lines, git=False, snapshot=None, agent=agent, **extra)
     _tree, snapshot = shadow._tree_of_folder(workspace)
     folder = describe_folder(snapshot)
     if snapshot.total_bytes > WARN_TOTAL_BYTES:
@@ -2276,7 +2293,40 @@ def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, 
     git = is_git_repository(workspace)
     history = history_plan(remote, shadow, workspace, folder) if git else None
     return Plan(remote_id=new_remote_id(), workspace=workspace, ws_hash=ws_hash, profiles=profiles, lines=lines,
-                folder=folder, git=git, snapshot=snapshot, agent=agent, history=history, **extra)
+                folder=folder + read_only_lines, git=git, snapshot=snapshot, agent=agent, history=history, **extra)
+
+
+def read_only_plan(config: Config, layout: Layout, workspace: Path,
+                   shadow: Any) -> tuple[list[tuple[Path, str]], list[str]]:
+    """
+    read_only_folders in a remote session: each checked as a local session
+    checks it, then described as it would go. They go as the workspace does
+    (a snapshot, .gitignore applied, what looks like a secret left out), to a
+    repository of their own on the instance that nothing is ever brought back
+    from, and the container mounts their copies read-only.
+    """
+    from .devcontainer import WorkspaceSafetyError, read_only_mounts
+    from .shadow import WARN_TOTAL_BYTES
+
+    try:
+        mounts = read_only_mounts(config.read_only_folders, workspace, Path.home(), layout.base)
+    except WorkspaceSafetyError as e:
+        raise RemoteError(str(e)) from e
+    found: list[tuple[Path, str]] = []
+    lines: list[str] = []
+    for folder, target in mounts:
+        name = target.rsplit("/", 1)[-1]
+        if not READ_ONLY_NAME.match(name):
+            raise RemoteError(f"read_only_folders: {folder}: its name cannot be a folder's on the instance")
+        _tree, snapshot = shadow._tree_of_folder(folder)
+        described = describe_folder(snapshot)
+        lines.append(f"Read-only for the agent at {target}, as it is now, never brought back: {folder}, "
+                     f"{described[0]}")
+        lines += [f"  {line}" for line in described[1:]]
+        if snapshot.total_bytes > WARN_TOTAL_BYTES:
+            lines.append("  That is a lot to send; a .gitignore in it leaves out what the agent does not need.")
+        found.append((folder, name))
+    return found, lines
 
 
 def history_plan(remote: Any, shadow: Any, workspace: Path, folder: list[str]) -> Any:
@@ -2399,6 +2449,9 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
             # Taken again now, with the files: the branch the instance gets is the one the snapshot is on.
             shadow.take_history(workspace, history.branch, f"refs/cactus/history-sent/{remote_id}")
             history.head = shadow.git("rev-parse", f"refs/cactus/history-sent/{remote_id}").decode().strip()
+        for index, (folder, name) in enumerate(the_plan.read_only):
+            shadow.snapshot(f"refs/cactus/read-only/{remote_id}/{index}", f"cactus: {remote_id}, {name}, read-only",
+                            worktree=folder)
     except BaseException:
         if empty_dir:
             shutil.rmtree(empty_dir, ignore_errors=True)
@@ -2410,7 +2463,8 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
                         planned_repos=[asdict(r) for r in chosen.repos] if chosen and new_folder else [],
                         start_options=recorded,
                         history_branch=history.branch if history else None,
-                        history_base=history.head if history else None)
+                        history_base=history.head if history else None,
+                        read_only=[name for _folder, name in the_plan.read_only])
     launcher = hold_launch(layout, remote_id)  # before its state exists: no one takes the start for a dead one
     state.save(layout)
     staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))
@@ -2450,7 +2504,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,
                                 instance_account=instance_account, identities=identities, handoff=handoff,
                                 channel_lease=channel_lease, aws=session, say=say, instance_role=found.role,
-                                template=chosen, new_folder=new_folder, own=the_plan.own)
+                                template=chosen, new_folder=new_folder, own=the_plan.own, read_only=state.read_only)
         if history is not None:
             bundle.data["history"] = {"branch": history.branch, "head": history.head, "remotes": history.remotes}
             atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
@@ -2494,6 +2548,13 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         if history is not None:
             pushed.append(f"refs/cactus/history-sent/{remote_id}:refs/heads/{HISTORY_BRANCH}")
         shadow.git("push", "-q", connection.url(repo), *pushed, extra_env=connection.git_env())
+        if state.read_only:
+            # A repository of their own: what comes back is taken from repo.git only.
+            read_only_repo = f"{REMOTE_ROOT}/{remote_id}/read-only.git"
+            connection.ssh(f"git init -q --bare {shlex.quote(read_only_repo)}")
+            shadow.git("push", "-q", connection.url(read_only_repo),
+                       *[f"refs/cactus/read-only/{remote_id}/{i}:refs/heads/ro-{i}"
+                         for i in range(len(state.read_only))], extra_env=connection.git_env())
         root = f"{REMOTE_ROOT}/{remote_id}"
         log = f"{root}/host.log"
         connection.ssh(
@@ -2548,6 +2609,11 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         shutil.rmtree(staging, ignore_errors=True)
         if empty_dir:  # the new folder's stand-in: git ran in it until the snapshot was pushed
             shutil.rmtree(empty_dir, ignore_errors=True)
+        if state.read_only:  # the read-only folders' snapshots, pushed or not: nothing comes back onto them
+            try:
+                shadow.drop_refs(f"refs/cactus/read-only/{remote_id}/")
+            except Exception:  # ShadowError: refs of the user's own files, in their own ~/.cactus  # nosec B110
+                pass
         launcher.close()
 
 
@@ -2690,7 +2756,7 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
                                 {"remote": True, "remote_id": remote_id}, the_plan.profiles, staging,
                                 instance_account=instance_account, identities=identities,
                                 channel_lease=channel_lease, aws=session, say=say, instance_role=state.instance_role,
-                                template=template, own=the_plan.own)
+                                template=template, own=the_plan.own, read_only=state.read_only)
         bundle.data.update({"continued": True, "thread_id": thread_id, "runs": runs, "setup": None})
         atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
         for note in bundle.notes:
