@@ -85,7 +85,7 @@ models:
 | `egress.upstream_credentials` | none | A file with `USER:PASSWORD` (`chmod 600`) for that proxy's Basic sign-in; needs `egress.upstream` |
 | `egress.exfiltration_guard` | `account` with `allowlist`, else `off` | Denies against moving data out through AWS: `off`, `org` (writes allowed in your AWS Organization) or `account` ([Exfiltration guard](egress.md#exfiltration-guard)). CLI: `--egress exfiltration=` |
 | `git.identity` | `host` | `host`, `none`, or `{name, email}`. CLI: `--git identity=` |
-| `git.credentials[]` | `[]` | `host`, `token_file`, optional `username` and `remotes` (owner/repo globs). CLI: `--git token=` |
+| `git.credentials[]` | `[]` | `host`, `token_file` (or `from_host: true`: [your own git's credential](git.md#your-own-gits-credential-off-by-default)), optional `username` and `remotes` (owner/repo globs). CLI: `--git token=` |
 | `git.ssh_key` | none | A private key for SSH remotes, readable by anything in the container: use a deploy key. CLI: `--git ssh_key=false` |
 | `git.clone` | `false` | [Clone mode](git.md#clone-mode): the container works on a copy; branches come back only when you approve. CLI: `--git clone=true` |
 | `git.push_branches` | `["agent/*"]` | In clone mode, the branches (globs) the agent may push back. CLI: `--git push_branches=GLOB` |

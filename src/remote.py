@@ -1406,6 +1406,19 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
             rule.spec.inline_file = ship(rule.spec.inline_file, secret=False)
     policies.inline_overrides = {k: ship(v, secret=False) for k, v in policies.inline_overrides.items()}
     for credential in remote.git.credentials:
+        if credential.from_host:
+            # Asked of this computer's git now, and sent like a token file: the instance never asks anyone.
+            from .gitaccess import GitAccessError, resolve_token
+            try:
+                credential.username, token = resolve_token(credential)
+            except GitAccessError as e:
+                raise RemoteError(str(e)) from e
+            name = f"{next(counter):03d}-{credential.host}.token"
+            target_dir = bundle.secret / "files"
+            target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(target_dir / name, token + "\n", 0o600)
+            credential.token_file, credential.from_host = Path(f"{secrets_dir}/files/{name}"), False
+            continue
         credential.token_file = ship(credential.token_file, secret=True)
     if remote.git.ssh_key:
         remote.git.ssh_key = ship(remote.git.ssh_key, secret=True)
