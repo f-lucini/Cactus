@@ -34,6 +34,7 @@ interface Fetched {
   stat?: string;
   symlinks?: string[];
   left_out?: string[];
+  commits?: Record<string, string>;
   session_id?: string | null;
   log_tail?: string;
   still_running?: boolean;
@@ -249,10 +250,15 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
                   {result.log_tail && <pre style={{ ...s.pre, fontSize: 11.5 }}>{result.log_tail}</pre>}
                   {!result.ref && <div style={s.hint}>No result to bring back: the session did not get as far as its end.</div>}
                   {result.ref && (result.changes?.length ?? 0) === 0 && <div style={s.hint}>The agent changed no file.</div>}
-                  {result.ref && (result.changes?.length ?? 0) > 0 && (
+                  {result.ref && ((result.changes?.length ?? 0) > 0 || Object.keys(result.commits ?? {}).length > 0) && (
                     <>
-                      <div style={s.hint}>The agent's changes ({result.changes?.length} files):</div>
-                      <pre style={{ ...s.pre, maxHeight: 200, overflow: 'auto', fontSize: 11.5 }}>{result.stat}</pre>
+                      {(result.changes?.length ?? 0) > 0 && <>
+                        <div style={s.hint}>The agent's changes ({result.changes?.length} files):</div>
+                        <pre style={{ ...s.pre, maxHeight: 200, overflow: 'auto', fontSize: 11.5 }}>{result.stat}</pre>
+                      </>}
+                      {Object.keys(result.commits ?? {}).length > 0 && (
+                        <div style={s.hint}>The agent's commits: {Object.entries(result.commits ?? {}).map(([name, commit]) => `${name} at ${commit.slice(0, 7)}`).join(', ')}</div>
+                      )}
                       {(result.symlinks?.length ?? 0) > 0 && <div style={s.hint}>Symbolic links among them: {result.symlinks?.join(', ')}</div>}
                       {(result.left_out?.length ?? 0) > 0 && <div style={s.hint}>Not brought back (secrets, large files): {result.left_out?.join(', ')}</div>}
                       {applied[row.id] ? (
@@ -262,9 +268,10 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
                           const outcome = await api.applyRemote(row.id);
                           setApplied((a) => ({ ...a, [row.id]: row.new_folder
                             ? `Written to ${outcome.folder ?? row.workspace}.${outcome.notes?.length ? ` ${outcome.notes.join(' ')}` : ' Its repositories are cloned there: git status shows the agent\'s changes.'}`
-                            : outcome.elsewhere
+                            : (outcome.elsewhere
                             ? `You changed some of the same files since the start: the whole result is in ${outcome.elsewhere}, your folder is untouched.`
-                            : `Applied: ${outcome.written.length} written, ${outcome.deleted.length} deleted.` }));
+                            : `Applied: ${outcome.written.length} written, ${outcome.deleted.length} deleted.`)
+                              + (outcome.notes?.length ? ` ${outcome.notes.join(' ')}` : '') }));
                         })}>{row.new_folder ? `Make ${baseName(row.workspace)} here` : `Apply to ${baseName(row.workspace)}`}</Button>
                       )}
                     </>

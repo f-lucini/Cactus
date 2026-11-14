@@ -765,3 +765,26 @@ class TestCompanionHosting:
         assert deleted == [{"Key": "index.html", "VersionId": "v1"}, {"Key": "index.html", "VersionId": "d1"}]
         assert not deploy.remove_companion(session, sleep=lambda _: None)  # nothing left
         assert deploy.companion_url(session) is None
+
+class TestLakeFormation:
+    """The Athena stack under Lake Formation: its own database handed back to IAM, nothing else touched."""
+
+    @pytest.mark.parametrize("defaults, governs", [
+        ([], True),  # no default permission for new databases: Lake Formation decides
+        ([{"Principal": {"DataLakePrincipalIdentifier": "IAM_ALLOWED_PRINCIPALS"}, "Permissions": ["ALL"]}], False),
+    ])
+    def test_read_from_the_accounts_settings(self, defaults, governs):
+        client = SimpleNamespace(get_data_lake_settings=lambda: {"DataLakeSettings": {
+            "CreateDatabaseDefaultPermissions": defaults}})
+        assert deploy.lake_formation_governs(client) is governs
+
+    def test_unreadable_settings_change_nothing(self):
+        def refused():
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetDataLakeSettings")
+        assert deploy.lake_formation_governs(SimpleNamespace(get_data_lake_settings=refused)) is False
+
+    def test_the_stack_is_told(self):
+        spec = deploy.AthenaSpec(profile="log", cloudtrail_bucket="trail-bucket", organization_id="o-abcdefghij")
+        assert spec.parameters()["LakeFormationIamAccess"] == "false"
+        spec.lake_formation = True
+        assert spec.parameters()["LakeFormationIamAccess"] == "true"

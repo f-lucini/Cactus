@@ -309,6 +309,25 @@ def _started(bot_api: TelegramAPI, cactus: TelegramAPI, pairing: Pairing, bot: S
                        f"and start the session again")
 
 
+def rate_limited(error: str, username: str) -> Optional[str]:
+    """
+    Telegram's refusal to replace a bot's token too often (HTTP 429, "retry
+    after N" seconds), said as what to do: every session replaces its bot's
+    token twice (at its start and when its work is back), so a few starts in a
+    row reach the limit. None for any other error.
+    """
+    from datetime import datetime, timedelta
+
+    found = re.search(r"(?:HTTP 429\b|Too Many Requests).*?retry after (\d{1,7})", error)
+    if not found:
+        return None
+    when = datetime.now() + timedelta(seconds=int(found.group(1)))
+    return (f"Telegram will not give @{username} a new token before {when:%H:%M}"
+            f"{'' if when.date() == datetime.now().date() else f' on {when:%d %b}'} (it limits how often a bot's "
+            f"token is replaced, and each remote session replaces it twice). Start then, or now without the chat "
+            f"(-s channel.type=, with remote.agent_permissions edits or all, since nobody can answer)")
+
+
 def lease(store: ChannelStore, session_id: str, workspace: str, busy: Callable[[str], bool], say: Say,
           opener: Any = None, seconds: int = CREATE_SECONDS, clock: Optional[Callable[[], float]] = None) -> Lease:
     """
@@ -338,7 +357,10 @@ def lease(store: ChannelStore, session_id: str, workspace: str, busy: Callable[[
         bot.session = session_id  # taken now: a start running at the same time picks another
         pool.save()
     try:
-        token = str(cactus.call("replaceManagedBotToken", {"user_id": bot.id}))
+        try:
+            token = str(cactus.call("replaceManagedBotToken", {"user_id": bot.id}))
+        except ChannelError as e:
+            raise ChannelError(rate_limited(str(e), bot.username) or str(e)) from None
         bot_api = TelegramAPI(token, opener)
         notes = _reset(bot_api, pairing.chat, f"cactus · {workspace}")
         try:

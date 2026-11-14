@@ -68,7 +68,7 @@ from .journal import ASK_SECONDS, EDIT_TOOLS, written_files
 from .config import Config, Layout
 from .devcontainer import PERM_COMMAND
 from .credentials import atomic_write
-from .remote import END_MARGIN, PACKAGE_DIR, PYTHON, RESULT_BRANCH, SNAPSHOT_BRANCH, decode
+from .remote import END_MARGIN, HISTORY_BRANCH, PACKAGE_DIR, PYTHON, RESULT_BRANCH, SNAPSHOT_BRANCH, decode
 
 CONTAINER_USER = "vscode"
 WARN_BEFORE_END = timedelta(minutes=30)
@@ -721,7 +721,9 @@ class RemoteHost:
         repository beside it (repo.git, outside the container's reach), which
         commits the folder at the end (`commit_result`). A `.git` in the folder
         would be the agent's to change: the work must not come back through
-        anything it can rewrite.
+        anything it can rewrite. With remote.git_history the folder does get
+        one (`make_repository`), but the files still come back through
+        repo.git, and of that repository only commits are taken.
         """
         from .shadow import ShadowRepo
 
@@ -732,6 +734,70 @@ class RemoteHost:
         repos = (self.data.get("template") or {}).get("repos") or []
         if repos:
             self.clone_repos(repos)
+        if self.history_branch():
+            self.make_repository()
+
+    def history_branch(self) -> Optional[str]:
+        """The folder's branch that came with its history (remote.git_history), None for files only."""
+        from .shadow import BRANCH_NAME
+
+        branch = (self.data.get("history") or {}).get("branch")
+        return branch if isinstance(branch, str) and BRANCH_NAME.match(branch) else None
+
+    def make_repository(self) -> None:
+        """
+        remote.git_history: the folder becomes a repository at the commit the
+        computer's was on, its branch checked out with the index at that
+        commit, so the agent sees the user's uncommitted changes as they are
+        there and commits on top. The work still comes back as files through
+        repo.git (`commit_result`, which leaves `.git` out); of this repository
+        only the agent's commits are taken (`take_commits`).
+        """
+        from .shadow import REMOTE_NAME, REMOTE_URL
+
+        branch = self.history_branch()
+        git = ["git", "-c", "core.hooksPath=/dev/null", "-C", str(self.workspace)]
+        for command in (["init", "-q", "--initial-branch", branch],
+                        ["fetch", "-q", "--no-tags", "--update-head-ok", "--no-write-fetch-head",
+                         str(self.root / "repo.git"), f"refs/heads/{HISTORY_BRANCH}:refs/heads/{branch}"],
+                        ["reset", "-q"]):
+            result = self._run([*git, *command], capture_output=True, timeout=1800)
+            if result.returncode != 0:
+                detail = (result.stderr or b"").decode("utf-8", errors="replace").strip()[-500:]
+                raise RuntimeError(f"the folder's history could not be set up (git {command[0]}): {detail}")
+        remotes = (self.data.get("history") or {}).get("remotes") or {}
+        for name, url in list(remotes.items())[:10] if isinstance(remotes, dict) else []:
+            if isinstance(name, str) and isinstance(url, str) and REMOTE_NAME.match(name) and REMOTE_URL.match(url):
+                self._run([*git, "remote", "add", name, url], capture_output=True, timeout=60)
+
+    def take_commits(self, repo: Any) -> None:
+        """
+        The agent's branches, from the folder's repository into repo.git under
+        refs/agent/, for the computer to fetch: commits and branch names only.
+        That repository is the agent's writing, so git only reads objects from
+        it (no hook of its runs on a fetch from it, nor its fsmonitor) and
+        checks them; a `.git` that is not a plain directory is not read.
+        """
+        from .remote import AGENT_REFS
+        from .shadow import BRANCH_NAME, MAX_HISTORY_BRANCHES
+
+        source = self.workspace / ".git"
+        if source.is_symlink() or not source.is_dir():
+            print("history: the folder's .git is not a directory any more: no commits taken", flush=True)
+            return
+        repo.drop_refs(AGENT_REFS)
+        safe = ["-c", f"safe.directory={source}", "-c", "protocol.file.allow=always"]
+        listed = repo.git(*safe, "ls-remote", "--heads", "--", str(source)).decode("utf-8", errors="replace")
+        names = []
+        for line in listed.splitlines():
+            _commit, _, ref = line.partition("\t")
+            name = ref.removeprefix("refs/heads/")
+            if ref.startswith("refs/heads/") and BRANCH_NAME.match(name):
+                names.append(name)
+        names = names[:MAX_HISTORY_BRANCHES]
+        if names:
+            repo.git(*safe, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", str(source),
+                     *(f"+refs/heads/{name}:{AGENT_REFS}{name}" for name in names))
 
     def clone_repos(self, repos: list[dict[str, Any]]) -> None:
         """
@@ -877,12 +943,13 @@ class RemoteHost:
 
     def reply_context(self) -> list[str]:
         """
-        The agent's managed instructions: how its work goes back (as files, no
-        git here), and where its replies go when they go to the mobile device.
+        The agent's managed instructions: how its work goes back (as files, or
+        with its commits under remote.git_history), and where its replies go
+        when they go to the mobile device.
         """
         from .context import phone_reply_lines, remote_folder_lines, remote_turn_lines
 
-        lines = remote_folder_lines() + remote_turn_lines(self.messenger is not None)
+        lines = remote_folder_lines(self.history_branch()) + remote_turn_lines(self.messenger is not None)
         instructions = (self.data.get("template") or {}).get("instructions")
         if isinstance(instructions, str) and instructions.strip():
             lines += ["", "## From the session's template", "", instructions.strip()[:4000]]
@@ -953,7 +1020,10 @@ class RemoteHost:
         if not self.native:
             from .limits import LimitScanner
             self.limit_scanner = LimitScanner(session.chat_sources(), zone=self.zone)
-        self.container = start_container(Path(session.folder))
+        # Attaching over SSH, the session started the container itself, from a devcontainer.json kept in its own
+        # directory: a second `devcontainer up` without that file would look in the folder, find none, and fail.
+        # With Dev Containers the file is in the folder, and `up` finds the container the session left to start.
+        self.container = session.container_id or start_container(Path(session.folder))
         if self.native:
             self.install_native_cli()
         self.run_setup()
@@ -1942,6 +2012,11 @@ class RemoteHost:
         except ShadowError as e:
             print(f"result: {e}", flush=True)
             return None, []
+        if self.history_branch():
+            try:
+                self.take_commits(repo)
+            except ShadowError as e:  # the files come back all the same
+                print(f"history: {e}", flush=True)
         return result.commit, result.secrets + result.too_large
 
     def wipe_secrets(self) -> None:

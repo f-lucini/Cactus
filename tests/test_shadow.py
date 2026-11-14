@@ -177,3 +177,138 @@ def test_a_sent_file_the_result_turns_into_a_directory_is_applied(tmp_path, fold
     result = result_from(tmp_path, repo, base, change)
     outcome = repo.apply(base, result, tmp_path / "elsewhere")
     assert not outcome.conflicts and (folder / "README.md" / "index.md").read_text() == "readme\n"
+
+
+# --- remote.git_history: the branch goes, the agent's commits come back ------------------------------------
+
+IDENT = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+
+
+def git(folder, *args):
+    return subprocess.run(["git", *IDENT, "-C", str(folder), *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+@pytest.fixture
+def user_repo(tmp_path):
+    """The user's repository: two commits on main, a change not committed, an ignored secret, three remotes."""
+    work = tmp_path / "work"
+    (work / "src").mkdir(parents=True)
+    git(tmp_path, "init", "-q", "--initial-branch", "main", str(work))
+    (work / ".gitignore").write_text(".env\n")
+    (work / "src" / "app.py").write_text("print('v1')\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "first")
+    (work / "README.md").write_text("readme\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "second")
+    (work / "src" / "app.py").write_text("print('mine, not committed')\n")
+    (work / ".env").write_text("TOKEN=secret\n")
+    git(work, "remote", "add", "origin", "https://github.com/acme/app.git")
+    git(work, "remote", "add", "creds", "https://user:token@github.com/acme/app.git")
+    git(work, "remote", "add", "near", "/srv/git/app")
+    return work
+
+
+def instance_round(tmp_path, user, agent_work):
+    """
+    What a session with its history does, end to end: the computer's snapshot and branch pushed to the instance's
+    repo.git, the folder made a repository there (make_repository), the agent's work, the result and its
+    commits taken back (take_commits), fetched by the computer. (shadow, snapshot, base commit).
+    """
+    from types import SimpleNamespace
+
+    from cactus.remotehost import RemoteHost
+    from cactus.shadow import folder_branch
+
+    branch, why = folder_branch(user)
+    assert branch is not None, why
+    shadow = ShadowRepo(tmp_path / "shadow" / "ws.git", user)
+    snapshot = shadow.snapshot("refs/cactus/snapshot/r1", "start").commit
+    shadow.take_history(user, branch.branch, "refs/cactus/history-sent/r1")
+    instance = tmp_path / "instance"
+    subprocess.run(["git", "init", "-q", "--bare", str(instance / "repo.git")], check=True)
+    shadow.git("push", "-q", str(instance / "repo.git"), "refs/cactus/snapshot/r1:refs/heads/snapshot",
+               "refs/cactus/history-sent/r1:refs/heads/history")
+    folder = instance / "work"
+    on_instance = ShadowRepo(instance / "repo.git", folder)
+    on_instance.materialize("refs/heads/snapshot", folder)
+    host = SimpleNamespace(workspace=folder, root=instance, _run=subprocess.run, history_branch=lambda: branch.branch,
+                           data={"history": {"branch": branch.branch, "remotes": branch.remotes}})
+    RemoteHost.make_repository(host)
+    assert git(folder, "status", "--porcelain") == "M src/app.py"  # the user's change, not committed, as at home
+    assert git(folder, "remote") == "origin"  # neither one carrying credentials nor a local path
+    agent_work(folder)
+    base = on_instance.git("rev-parse", "refs/heads/snapshot").decode().strip()
+    on_instance.snapshot("refs/heads/result", "end", parent=base)
+    RemoteHost.take_commits(host, on_instance)
+    shadow.git("fetch", "-q", str(instance / "repo.git"), "+refs/heads/result:refs/cactus/result/r1",
+               "+refs/agent/*:refs/cactus/history/r1/*")
+    return shadow, snapshot, branch.head
+
+
+def test_the_agents_commits_come_back_onto_the_branch(tmp_path, user_repo):
+    def agent_work(folder):
+        git(folder, "commit", "-qam", "the user's change, committed")
+        (folder / "src" / "new.py").write_text("new\n")
+        git(folder, "add", "-A")
+        git(folder, "commit", "-qm", "a new file")
+        (folder / "notes.md").write_text("left uncommitted\n")
+        git(folder, "checkout", "-q", "-b", "agent/spike")
+        (folder / "spike.txt").write_text("x\n")
+        git(folder, "add", "spike.txt")
+        git(folder, "commit", "-qm", "spike")
+        git(folder, "checkout", "-q", "main")
+
+    shadow, snapshot, base = instance_round(tmp_path, user_repo, agent_work)
+    outcome = shadow.apply(snapshot, "refs/cactus/result/r1", tmp_path / "elsewhere")
+    notes = shadow.bring_history(user_repo, "r1", "main", base, snapshot, outcome.written, in_place=True)
+    assert git(user_repo, "log", "--format=%s", "-3") == "a new file\nthe user's change, committed\nsecond"
+    assert git(user_repo, "status", "--porcelain") == "?? notes.md"  # what the agent left uncommitted, and only that
+    assert git(user_repo, "log", "--format=%s", "-1", "agent/spike") == "spike"
+    assert any("2 commit(s) are on main" in n for n in notes) and any("agent/spike" in n for n in notes)
+    assert git(user_repo, "for-each-ref", "refs/cactus/") == ""  # nothing left over: everything found its place
+    assert (user_repo / ".env").read_text() == "TOKEN=secret\n"
+
+
+def test_a_branch_that_moved_meanwhile_is_left_alone(tmp_path, user_repo):
+    def agent_work(folder):
+        (folder / "README.md").write_text("agent's readme\n")
+        git(folder, "commit", "-qam", "agent")
+
+    shadow, snapshot, base = instance_round(tmp_path, user_repo, agent_work)
+    git(user_repo, "commit", "-q", "--allow-empty", "-m", "mine, meanwhile")
+    mine = git(user_repo, "rev-parse", "HEAD")
+    outcome = shadow.apply(snapshot, "refs/cactus/result/r1", tmp_path / "elsewhere")
+    notes = shadow.bring_history(user_repo, "r1", "main", base, snapshot, outcome.written, in_place=True)
+    assert git(user_repo, "rev-parse", "HEAD") == mine
+    assert git(user_repo, "log", "--format=%s", "-1", "refs/cactus/remote/r1/main") == "agent"
+    assert any("main moved since the start" in n for n in notes)
+
+
+def test_commits_that_change_a_file_never_sent_do_not_move_the_branch(tmp_path, user_repo):
+    def agent_work(folder):
+        (folder / ".env").write_text("TOKEN=the agent's\n")  # .env never went: a file the agent made up
+        git(folder, "add", "-f", ".env")
+        git(folder, "commit", "-qm", "agent adds .env")
+
+    shadow, snapshot, base = instance_round(tmp_path, user_repo, agent_work)
+    outcome = shadow.apply(snapshot, "refs/cactus/result/r1", tmp_path / "elsewhere")
+    notes = shadow.bring_history(user_repo, "r1", "main", base, snapshot, outcome.written, in_place=True)
+    assert git(user_repo, "rev-parse", "HEAD") == base and (user_repo / ".env").read_text() == "TOKEN=secret\n"
+    assert any("they change .env, which was never sent" in n for n in notes)
+
+
+def test_history_secrets_and_branch_checks(tmp_path, user_repo):
+    from cactus.shadow import folder_branch
+    git(user_repo, "add", "-f", ".env")
+    git(user_repo, "commit", "-qm", "oops")
+    git(user_repo, "rm", "-q", "--cached", ".env")
+    git(user_repo, "commit", "-qm", "removed")
+    shadow = ShadowRepo(tmp_path / "shadow" / "ws.git", user_repo)
+    shadow.take_history(user_repo, "main", "refs/cactus/plan/history")
+    assert shadow.history_secrets("refs/cactus/plan/history") == [".env"]
+    assert folder_branch(user_repo / "src") == (None, "the folder is inside a repository, not its top")
+    git(user_repo, "checkout", "-q", "--detach")
+    assert folder_branch(user_repo)[0] is None
+    assert folder_branch(tmp_path)[1] == "the folder is not a git repository"

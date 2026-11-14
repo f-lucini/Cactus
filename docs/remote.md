@@ -99,7 +99,21 @@ cactus start --remote --task "Fix the failing tests in api/" ~/proj -p dev=power
 *Continue on a remote instance…* in a running local session's details (`--continue`) moves it: the agent resumes the same conversation remotely. Only the workspace's latest session can move, and it stops only once the plan's checks pass and you confirm.
 
 - **The agent**: Claude Code or Codex run as their CLI, with `models:`. With Cursor or Kiro and no agent, their own CLI runs, with an API key in `~/.cactus/cursor-api-key` or `~/.cactus/kiro-api-key` (Kiro: Pro plans; experimental: `allowed_tools` cannot apply).
-- **Your folder** goes as files, uncommitted changes included; git's data stays on your computer. Left out, and listed first: what `.gitignore` excludes, caches, likely secrets (`.env`, keys, `*.tfstate`…), files over 50 MB.
+- **Your folder** goes as files, uncommitted changes included; git's data stays on your computer, unless you send the [branch's history](#with-the-git-history). Left out, and listed first: what `.gitignore` excludes, caches, likely secrets (`.env`, keys, `*.tfstate`…), files over 50 MB.
+
+### With the git history
+
+By default the agent works on files and its work comes back uncommitted. With `remote.git_history: true` (*Remote › Configure › Each session › Git history*, or `-s remote.git_history=true`) the folder's current branch goes with its history:
+
+```bash
+cactus start --remote -s remote.git_history=true --task "Merge upstream and fix the conflicts" ~/proj
+```
+
+- **On the instance** the folder is a repository on the same branch and commit, your uncommitted changes still uncommitted, with your remotes that carry no credentials (HTTPS or SSH URLs; not local paths or helpers such as `codecommit::`). The agent commits and branches as at home.
+- **At Apply** the agent's commits move your branch forward, and `git status` shows only what it left uncommitted. Its new branches are made under their names.
+- **Left aside** under `refs/cactus/remote/<id>/<branch>` (the apply says why; merge or cherry-pick them): commits on your branch when you moved it meanwhile, switched branch, staged something, or the result went to another folder; commits that change a file of yours that was never sent (a secret, an ignored file); a branch whose name you already have.
+- **The plan says** what goes, and names the files that look like secrets in the history: they go with it, whatever the snapshot leaves out. That is why it is off by default.
+- Only for a folder that is the top of a repository with a branch checked out; not for [new folders](#on-a-new-folder).
 
 ### What the agent may do
 
@@ -224,7 +238,7 @@ In *Sessions › Remote*:
 | Ended (*stopped*) | *Bring back* | The instance starts, the work comes back, it stops |
 | Brought back | *Apply* (*Make … here* for a new folder), *Terminate* | The changes go into your folder; instance and disk are deleted |
 
-On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there) does it all, asking first; `--discard` drops the work. If you changed the same files meanwhile, or the result would put a directory where a file was never sent (`.env`, a link), the changes go to `proj.cactus-<id>` instead. A [new folder](#on-a-new-folder) is made then, under `remote.folders` (`<name>.cactus-<id>` if the name was taken meanwhile). The records come back too, for `cactus scan`. Until the work is back, Cactus reminds you, and *Terminate* asks first and offers to bring it back.
+On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there) does it all, asking first; `--discard` drops the work. If you changed the same files meanwhile, or the result would put a directory where a file was never sent (`.env`, a link), the changes go to `proj.cactus-<id>` instead. A [new folder](#on-a-new-folder) is made then, under `remote.folders` (`<name>.cactus-<id>` if the name was taken meanwhile). The records come back too, listed in *Reports* under your folder, and with `analysis.auto_minutes` (`--scan after=`) the [report](reports.md) is made on your computer once they are back. Until the work is back, Cactus reminds you, and *Terminate* asks first and offers to bring it back.
 
 ## Security
 
@@ -234,7 +248,7 @@ On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there)
 |---|---|---|
 | Memory | Your temporary credentials or mobile sign-in, git tokens, an editor CLI's API key, the session bot's token (never your cactus bot's), the pairing, the authenticator seed | The session's end; the bot's token dies once the work is back |
 | Disk, encrypted with your key | The agent's login | The session's end |
-| Disk, encrypted with your key | Your folder, the session's records | Terminate |
+| Disk, encrypted with your key | Your folder (with `remote.git_history`, its branch's history), the session's records | Terminate |
 | User data, readable by whoever may describe the instance | The session's public SSH key, the setup script | Terminate |
 
 ### Who can do what in the AWS account

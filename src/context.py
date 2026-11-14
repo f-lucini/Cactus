@@ -267,13 +267,27 @@ def render_budget_context(session_id: str, budget: list[str]) -> str:
     ] + budget)
 
 
-def remote_folder_lines() -> list[str]:
+def remote_folder_lines(branch: Optional[str] = None) -> list[str]:
     """
     A remote session (remotehost.py): the folder is a copy of the user's
     files with no git repository, and cactus brings the changed files back.
     Said so the agent neither looks for a repository to commit to nor makes
-    one: its commits would not come back.
+    one: its commits would not come back. With remote.git_history (`branch`)
+    the folder is a repository on the user's branch, and the agent's commits
+    do come back: said so, so it commits as it would at the user's computer.
     """
+    if branch:
+        return [
+            "",
+            "## This folder is a copy, with the user's git history",
+            "",
+            f"This session runs on a remote instance, on a copy of the user's folder that is a git repository on "
+            f"their branch `{branch}`, at the same commit, with their uncommitted changes still uncommitted. When the "
+            f"session ends, cactus brings back your changes to the files and your commits: the commits on `{branch}` "
+            f"go onto the user's `{branch}`, and new branches you make become the user's branches. So commit as the "
+            f"task asks, with clear messages, and leave `{branch}` checked out at the end. `.git/config` is read-only: "
+            f"the remotes the user has are already there (`git remote -v`).",
+        ]
     return [
         "",
         "## This folder is a copy, without git",

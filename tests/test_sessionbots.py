@@ -182,6 +182,17 @@ def test_a_failed_lease_frees_the_bot_and_rotates_its_token(store):
     assert len(telegram.of("cactus", "replaceManagedBotToken")) == 2
 
 
+def test_a_token_telegram_will_not_replace_yet_says_when_and_what_to_do(store):
+    """Each session re-keys its bot twice: a few starts in a row reach Telegram's limit, said as a time and a way out."""
+    telegram = FakeTelegram(cactus_updates=[made(1, 50001, "acme_cactus_s1_bot")])
+    telegram.fail[("cactus", "replaceManagedBotToken")] = "Too Many Requests: retry after 3600"
+    with pytest.raises(ChannelError, match=r"will not give @acme_cactus_s1_bot a new token before \d\d:\d\d.*"
+                                           r"-s channel\.type="):
+        sessionbots.lease(store, "r1", "app", busy=lambda _: True, say=print, opener=telegram, clock=no_wait())
+    assert [b.session for b in sessionbots.bots(store)] == [None]
+    assert sessionbots.rate_limited("Telegram refused x: HTTP 500 oops", "b") is None
+
+
 def test_the_pool_reads_only_what_it_wrote(store):
     store.write(sessionbots.POOL_FILE, json.dumps([{"id": 5, "username": "ok_bot"}, {"id": True, "username": "x"},
                                                    {"id": 6, "username": "not a name"}, "junk"]))

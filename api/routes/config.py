@@ -388,8 +388,9 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
             "name": config.git.name,
             "email": config.git.email,
             # The token files' and the key's path, never their content.
-            "credentials": [{"host": c.host, "token_file": str(c.token_file), "username": c.username,
-                             "remotes": c.remotes} for c in config.git.credentials],
+            "credentials": [{"host": c.host, "token_file": str(c.token_file) if c.token_file else None,
+                             "username": c.username, "remotes": c.remotes, "from_host": c.from_host}
+                            for c in config.git.credentials],
             "ssh_key": str(config.git.ssh_key) if config.git.ssh_key else None,
             "host_config": config.git.host_config,
             "clone": config.git.clone,

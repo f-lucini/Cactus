@@ -2845,6 +2845,7 @@ class TestAgentEditorAndJournal:
             written = session.session_dir / "devcontainer" / "devcontainer.json"
             assert calls == [("up", workspace, written),
                              ("prepare", "c1", ["anthropic.claude-code", "hashicorp.terraform"]), ("ssh", key)]
+            assert session.container_id == "c1"  # what a remote instance runs the agent in (remotehost.py)
             assert not (workspace / ".devcontainer").exists()
             assert opened == [("kiro", session.ws_hash)]
             # What the Dev Containers extensions take from devcontainer.json, for the SSH remote.

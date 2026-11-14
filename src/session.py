@@ -686,6 +686,8 @@ class Session:
         self._pushes: dict[str, tuple[PushRequest, Any]] = {}
         self.launch_ide = launch_ide
         self.assume_yes = assume_yes
+        # The container `start` brought up itself (an editor that attaches over SSH, or none): its id.
+        self.container_id: Optional[str] = None
         self.session_id = generate_session_id()
         self.ws_hash = workspace_hash(self.workspace_path)
         # The coding agents, the first being the primary one, and the editor (agents.py, launcher.py).
@@ -1229,6 +1231,7 @@ class Session:
                   f"{install_extension_command(editor)}")
         try:
             container = sshremote.start_container(Path(self.folder), self._devcontainer_file())
+            self.container_id = container
             if self.launch_ide:
                 print(sshremote.prepare_editor_server(container, editor,
                                                       session_extensions(self.agents, editor, self.config.extensions),
@@ -3049,31 +3052,7 @@ class Session:
         manual command is printed instead.
         """
         delay = self.config.analysis.auto_minutes if delay is None else delay
-        log_path = self.session_dir / "auto-report.log"
-        cmd = [sys.executable, "-m", "cactus", "scan", self.session_id, "--after", str(delay * 60)]
-        if self.config_path is not None:
-            cmd += ["--config", str(self.config_path)]
-        if self.config.org:  # the detached run must see the same organization settings
-            cmd += ["--org", self.config.org]
-        try:
-            log = open(log_path, "w", encoding="utf-8")
-        except OSError:
-            log = subprocess.DEVNULL
-        try:
-            subprocess.Popen(
-                cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                **detached(),  # survive this process exiting
-            )
-        except OSError as e:
-            print(f"Could not start the automatic analysis ({e}); run it yourself: "
-                  f"cactus scan {self.session_id}")
-            return
-        finally:
-            if log not in (subprocess.DEVNULL, None) and hasattr(log, "close"):
-                log.close()
-        when = f"scheduled in ~{delay} min (analysis.auto_minutes)" if delay else "started"
-        print(f"Automatic analysis {when}. Result: "
-              f"{self.session_dir / 'report.md'}, log: {log_path}. Turn it off with analysis.auto_minutes: 0.")
+        print(schedule_report(self.session_dir, self.session_id, delay, self.config_path, self.config.org))
 
     def _report_git_findings(self) -> None:
         try:
@@ -3082,6 +3061,40 @@ class Session:
         except Exception as e:  # the workspace was written by the container: the stop must still remove it
             print(f"\nWarning: the git review failed ({e}); check this workspace's .git and the agent and editor "
                   f"files in it before running git, an agent or an editor here on your host.")
+
+
+def schedule_report(session_dir: Path, session_id: str, delay: int, config_path: Optional[Path] = None,
+                    org: Optional[str] = None) -> str:
+    """
+    `cactus scan` of a session in a detached process that waits `delay`
+    minutes first (time for CloudTrail), so the caller returns at once; its
+    output in auto-report.log. What to tell the user, the manual command if it
+    could not start. Used at a session's end, and when a remote session's
+    records come back (the instance scans nothing: remote.py).
+    """
+    log_path = session_dir / "auto-report.log"
+    cmd = [sys.executable, "-m", "cactus", "scan", session_id, "--after", str(max(0, int(delay)) * 60)]
+    if config_path is not None:
+        cmd += ["--config", str(config_path)]
+    if org:  # the detached run must see the same organization settings
+        cmd += ["--org", org]
+    try:
+        log = open(log_path, "w", encoding="utf-8")
+    except OSError:
+        log = subprocess.DEVNULL
+    try:
+        subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            **detached(),  # survive this process exiting
+        )
+    except OSError as e:
+        return f"Could not start the automatic analysis ({e}); run it yourself: cactus scan {session_id}"
+    finally:
+        if log not in (subprocess.DEVNULL, None) and hasattr(log, "close"):
+            log.close()
+    when = f"scheduled in ~{delay} min (analysis.auto_minutes)" if delay > 0 else "started"
+    return (f"Automatic analysis {when}. Result: {session_dir / 'report.md'}, log: {log_path}. "
+            f"Turn it off with analysis.auto_minutes: 0.")
 
 
 def review_git_state(workspace_path: str, state_at_start: set[str] | list[str],

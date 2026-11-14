@@ -88,6 +88,7 @@ Each is a pull request of its own; for a large one, open an issue first to agree
 - **The network allowlist** behind a real company proxy (`egress.upstream`), tested end to end.
 - **The VS Code extension**: the Web UI's update banner, and an update that rebuilds it.
 - **Usage limits**: resuming Cursor's and Kiro's own AI; waking a sleeping computer for a local resume; a remote resume past `remote.max_hours` (today the session ends, to be continued later).
+- **The git history in remote sessions** ([With the git history](remote.md#with-the-git-history)) for new folders and templates' repositories, and for a folder inside a repository; your own git's credential (`from_host`) checked on macOS and with Git Credential Manager on WSL, run for real.
 - **Continuing remote sessions** while the computer is off, without giving anything in AWS the disk key ([Carrying a session on](design/remote.md#carrying-a-session-on)).
 - **Remote sessions and Telegram** (experimental), run for real: the role way, Kiro's and Cursor's CLIs on the instance, the session bots and the companion on a real mobile device, Set up's network, NAT gateway and image; answers from the phone for local sessions; whether the Spot service's use of the disk key can be narrowed ([How remote sessions work](design/remote.md)).
 

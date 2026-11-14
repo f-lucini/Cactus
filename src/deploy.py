@@ -180,6 +180,8 @@ class AthenaSpec:
     database: str = DEFAULT_ATHENA_DATABASE
     table: str = DEFAULT_ATHENA_TABLE
     workgroup: str = DEFAULT_ATHENA_WORKGROUP
+    # Lake Formation governs the account's new databases: the stack hands its own back to IAM (lake_formation_governs).
+    lake_formation: bool = False
 
     def parameters(self) -> dict[str, str]:
         """The parameters of templates/cactus-athena-audit.yaml."""
@@ -191,7 +193,25 @@ class AthenaSpec:
             "TableName": self.table,
             "WorkgroupName": self.workgroup,
             "KmsKeyArn": self.kms_key_arn,
+            "LakeFormationIamAccess": str(self.lake_formation).lower(),
         }
+
+
+def lake_formation_governs(lakeformation: Any) -> bool:
+    """
+    Whether Lake Formation governs the account's new databases: its default
+    permissions for them no longer give IAM_ALLOWED_PRINCIPALS access, so a
+    database the stack makes would be readable by its creator only, whatever
+    IAM says. False when the settings cannot be read (no Lake Formation in use,
+    or no right to look): the stack then changes nothing in Lake Formation.
+    """
+    try:
+        settings = lakeformation.get_data_lake_settings().get("DataLakeSettings") or {}
+    except Exception:  # botocore's errors: not determinable, so not assumed
+        return False
+    defaults = settings.get("CreateDatabaseDefaultPermissions") or []
+    return not any((p.get("Principal") or {}).get("DataLakePrincipalIdentifier") == "IAM_ALLOWED_PRINCIPALS"
+                   for p in defaults)
 
 
 @dataclass
@@ -964,8 +984,12 @@ def deploy(plan: SetupPlan, session_factory: Callable[..., Any], sleep: Callable
 
     if plan.athena:
         a = plan.athena
-        athena_cfn = session_factory(profile_name=a.profile, region_name=a.region or plan.region).client("cloudformation")
-        deploy_stack(athena_cfn, a.stack_name, _read(ATHENA_TEMPLATE), a.parameters(), sleep)
+        log_session = session_factory(profile_name=a.profile, region_name=a.region or plan.region)
+        a.lake_formation = lake_formation_governs(log_session.client("lakeformation"))
+        if a.lake_formation:
+            print(f"  Lake Formation governs new databases in the log archive account: {a.database} is handed back "
+                  f"to IAM access control, so the -reader policy decides who reads it.")
+        deploy_stack(log_session.client("cloudformation"), a.stack_name, _read(ATHENA_TEMPLATE), a.parameters(), sleep)
 
 
 def _read(path: Path) -> str:

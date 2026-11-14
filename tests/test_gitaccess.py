@@ -67,6 +67,51 @@ class TestConfig:
             Config._from_dict({"git": {"credentials": [entry]}})
 
 
+class TestFromHost:
+    """git.credentials from_host: the host's own git asked, through whatever helper it has, never interactively."""
+
+    def git_with(self, monkeypatch, tmp_path, helper):
+        config = tmp_path / "gitconfig"
+        if helper:
+            script = tmp_path / "git-credential-test"
+            script.write_text(f"#!/bin/sh\n{helper} \"$@\"\n")
+            script.chmod(0o700)
+        config.write_text(f"[credential]\n\thelper = {script}\n" if helper else "")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        monkeypatch.setenv("HOME", str(tmp_path))
+
+    def test_parsed(self):
+        entry = Config._from_dict({"git": {"credentials": [{"host": "github.com", "from_host": True,
+                                                            "remotes": ["acme/*"]}]}}).git.credentials[0]
+        assert (entry.from_host, entry.token_file, entry.username, entry.remotes) == (True, None, "", ["acme/*"])
+        with pytest.raises(ValueError, match="not both"):
+            Config._from_dict({"git": {"credentials": [{"host": "github.com", "from_host": True, "token_file": "t"}]}})
+        with pytest.raises(ValueError, match="from_host: true"):
+            Config._from_dict({"git": {"credentials": [{"host": "github.com", "from_host": False}]}})
+
+    def test_the_hosts_helper_answers(self, monkeypatch, tmp_path):
+        # Asked for this host only: the helper sees which one.
+        self.git_with(monkeypatch, tmp_path, "f() { test \"$1\" = get || exit 0; while read -r l && [ -n \"$l\" ]; "
+                                             "do case $l in host=*) h=${l#host=};; esac; done; "
+                                             "test \"$h\" = github.com && echo username=jane && echo password=gho_abc; }; f")
+        assert gitaccess.host_credential("github.com") == ("jane", "gho_abc")
+        setup = prepare(GitConfig(identity="none", credentials=[GitCredential(host="github.com", from_host=True,
+                                                                               username="", remotes=["acme/*"])]),
+                        tmp_path / "git")
+        assert (tmp_path / "git" / CREDENTIALS_FILE).read_text() == "github.com\tjane\tgho_abc\tacme/*\n"
+        assert "your own git credential" in setup.describe() and setup.from_host == ["github.com"]
+        with pytest.raises(GitAccessError, match="no credential for gitlab.com"):
+            gitaccess.host_credential("gitlab.com")
+
+    def test_never_a_prompt(self, monkeypatch, tmp_path):
+        """No helper, no terminal: git would ask for a user name; it fails instead, at once."""
+        self.git_with(monkeypatch, tmp_path, None)
+        monkeypatch.setenv("GIT_ASKPASS", "/bin/false-askpass-that-must-not-run")
+        with pytest.raises(GitAccessError, match="gives without asking"):
+            gitaccess.host_credential("github.com")
+
+
 class TestToken:
     def test_reads_one_token(self, tmp_path):
         assert read_token(token_file(tmp_path)) == "ghp_example123"

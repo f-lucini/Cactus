@@ -521,6 +521,9 @@ class RemoteConfig:
     idle_minutes: int = DEFAULT_REMOTE_IDLE_MINUTES
     agent_permissions: Optional[str] = None
     end_with_credentials: bool = False
+    # The folder's current branch goes with its history, and the agent's commits come back onto it (off: the
+    # files only). Off by default: the history holds whatever was ever committed, secrets included.
+    git_history: bool = False
     credentials: str = "user"
     mobile_signin: bool = False
     disk_key: str = "cactus"
@@ -738,16 +741,22 @@ class GitCredential:
 
     The token is a dedicated one the user made for sessions (a fine-grained,
     repository-scoped, short-lived token), read from `token_file` on the host at
-    start; never the host's own git credentials. `remotes` are `owner/repo`
-    globs on that host: the helper in the container hands the token out only
-    for those. The token's own scope is the real limit, since whatever the
-    container can use, the agent can read.
+    start. `remotes` are `owner/repo` globs on that host: the helper in the
+    container hands the token out only for those. The token's own scope is the
+    real limit, since whatever the container can use, the agent can read.
+
+    `from_host` (instead of `token_file`, off unless an entry says it): the
+    credential the host's own git has for `host`, asked of its credential
+    helpers at start (`git credential fill`: the OS keychain, Git Credential
+    Manager, `gh`...), for this host only. Usually the user's personal token,
+    with all their access: the user chooses it, per host, knowing that.
     """
 
     host: str
-    token_file: Path
+    token_file: Optional[Path] = None
     username: str = DEFAULT_GIT_USERNAME
     remotes: list[str] = field(default_factory=lambda: ["*"])
+    from_host: bool = False
 
 
 @dataclass
@@ -2057,17 +2066,22 @@ def parse_git(value: Any) -> GitConfig:
         where = f"git.credentials[{i}]"
         if not isinstance(entry, dict):
             raise ValueError(f"{where} must be a mapping with host and token_file")
-        unknown = sorted(set(entry) - {"host", "token_file", "username", "remotes"})
+        unknown = sorted(set(entry) - {"host", "token_file", "username", "remotes", "from_host"})
         if unknown:
             raise ValueError(f"{where}: unknown keys {', '.join(unknown)}")
         host = entry.get("host")
         if not isinstance(host, str) or not GIT_HOST_PATTERN.match(host.lower()):
             raise ValueError(f"{where}.host must be a host name such as github.com (no scheme, no path)")
+        from_host = _bool_key(entry, "from_host", where, False)
         token_file = entry.get("token_file")
-        if not isinstance(token_file, str) or not token_file.strip():
-            raise ValueError(f"{where}.token_file must be the path of a file holding the token")
-        username = entry.get("username") or DEFAULT_GIT_USERNAME
-        if not isinstance(username, str) or not GIT_USERNAME_PATTERN.match(username):
+        if from_host and token_file is not None:
+            raise ValueError(f"{where}: token_file or from_host, not both")
+        if not from_host and (not isinstance(token_file, str) or not token_file.strip()):
+            raise ValueError(f"{where}.token_file must be the path of a file holding the token "
+                             f"(or from_host: true for the credential your own git has for {host})")
+        # From the host: the helper's own user name unless one is given.
+        username = entry.get("username") or ("" if from_host else DEFAULT_GIT_USERNAME)
+        if not isinstance(username, str) or (username and not GIT_USERNAME_PATTERN.match(username)):
             raise ValueError(f"{where}.username must be 1-128 letters, digits or . _ @ + -")
         remotes = entry.get("remotes", ["*"])
         if isinstance(remotes, str):
@@ -2076,8 +2090,8 @@ def parse_git(value: Any) -> GitConfig:
                 isinstance(r, str) and GIT_REMOTE_PATTERN.match(r) for r in remotes):
             raise ValueError(f"{where}.remotes must be a list of owner/repo globs such as acme/* (no spaces)")
         git.credentials.append(GitCredential(
-            host=host.lower(), token_file=Path(token_file).expanduser(), username=username,
-            remotes=[r.removesuffix(".git") for r in dict.fromkeys(remotes)],
+            host=host.lower(), token_file=None if from_host else Path(token_file).expanduser(), username=username,
+            remotes=[r.removesuffix(".git") for r in dict.fromkeys(remotes)], from_host=from_host,
         ))
     return git
 
@@ -2426,7 +2440,8 @@ def parse_remote(value: Any) -> RemoteConfig:
         raise ValueError("remote must be a mapping")
     known = {"profile", "region", "subnet", "instance_profile", "security_group", "instance_type", "spot",
              "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials",
-             "credentials", "mobile_signin", "disk_key", "public_subnet", "templates", "template", "folders"}
+             "credentials", "mobile_signin", "disk_key", "public_subnet", "templates", "template", "folders",
+             "git_history"}
     unknown = sorted(set(value) - known)
     if unknown:
         raise ValueError(f"remote: unknown keys {', '.join(unknown)}")
@@ -2457,6 +2472,7 @@ def parse_remote(value: Any) -> RemoteConfig:
             raise ValueError(f"remote.agent_permissions must be one of {', '.join(REMOTE_AGENT_PERMISSIONS)}")
         remote.agent_permissions = value["agent_permissions"]
     remote.end_with_credentials = _bool_key(value, "end_with_credentials", "remote", False)
+    remote.git_history = _bool_key(value, "git_history", "remote", False)
     if value.get("credentials") is not None:
         if value["credentials"] not in REMOTE_CREDENTIALS:
             raise ValueError(f"remote.credentials must be one of {', '.join(REMOTE_CREDENTIALS)}")

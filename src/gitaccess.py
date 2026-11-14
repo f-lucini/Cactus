@@ -73,10 +73,13 @@ class GitSetup:
     ssh_key: bool = False
     # The keys of the host's git config carried over (git.host_config).
     host_config: list[str] = field(default_factory=list)
+    # The hosts whose credential came from the host's own git (git.credentials from_host).
+    from_host: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {"identity": {"name": self.name, "email": self.email} if self.name or self.email else None,
-                "remotes": self.remotes, "ssh_key": self.ssh_key, "host_config": self.host_config}
+                "remotes": self.remotes, "ssh_key": self.ssh_key, "host_config": self.host_config,
+                "from_host": self.from_host}
 
     def describe(self) -> str:
         who = f"{self.name} <{self.email}>" if self.name and self.email else "no identity"
@@ -84,7 +87,8 @@ class GitSetup:
         key += f"; {len(self.host_config)} setting(s) from your git config" if self.host_config else ""
         if not self.remotes:
             return f"Git: {who}; no token (pushes and private clones need git.credentials){key}"
-        where = "; ".join(f"{host} ({', '.join(globs)})" for host, globs in self.remotes.items())
+        where = "; ".join(f"{host} ({', '.join(globs)}){', your own git credential' if host in self.from_host else ''}"
+                          for host, globs in self.remotes.items())
         return f"Git: {who}; HTTPS tokens for {where}{key}"
 
 
@@ -162,6 +166,47 @@ def read_token(path: Path) -> str:
     return token
 
 
+def host_credential(host: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> tuple[str, str]:
+    """
+    (username, password) the host's own git has for https://<host>, from its
+    credential helpers (`git credential fill`): whatever the user configured,
+    the same on every platform (osxkeychain on macOS, libsecret, `store`, Git
+    Credential Manager, `gh auth git-credential`...). Never interactive: no
+    terminal prompt, no askpass program, Git Credential Manager told not to
+    open a window. A helper that cannot answer without asking fails instead.
+
+    Raises:
+        GitAccessError: no credential for that host, or git could not be asked.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_ASKPASS", "SSH_ASKPASS")}
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_ASKPASS": "", "SSH_ASKPASS": ""})
+    try:
+        result = run(["git", "credential", "fill"], input=f"protocol=https\nhost={host}\n\n", capture_output=True,
+                     text=True, encoding="utf-8", errors="replace", timeout=60, env=env)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise GitAccessError(f"git.credentials: your git could not be asked for {host}'s credential ({e})") from e
+    values: dict[str, str] = {}
+    for line in (result.stdout or "").splitlines():
+        key, _, value = line.partition("=")
+        values.setdefault(key, value)
+    password = values.get("password", "").strip()
+    if result.returncode != 0 or not password:
+        raise GitAccessError(f"git.credentials: your git has no credential for {host} that it gives without asking "
+                             f"(git credential fill). Sign in to {host} with git once, or give a token_file instead")
+    if len(password) > TOKEN_MAX_BYTES or any(ch.isspace() or not ch.isprintable() for ch in password):
+        raise GitAccessError(f"git.credentials: the credential your git has for {host} is not a single token")
+    username = _clean(values.get("username"), 128) or ""
+    return username, password
+
+
+def resolve_token(credential: Any, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> tuple[str, str]:
+    """(username, token) of a git.credentials entry: from its file, or from the host's git (from_host)."""
+    if credential.from_host:
+        username, token = host_credential(credential.host, run)
+        return credential.username or username or "x-access-token", token
+    return credential.username, read_token(credential.token_file)
+
+
 def _quote(value: str) -> str:
     """A git config value in double quotes."""
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -234,9 +279,11 @@ def prepare(git: GitConfig, git_dir: Path,
     setup.host_config = [key for key, _ in carried]
     entries = []
     for credential in git.credentials:
-        token = read_token(credential.token_file)
-        entries.append(f"{credential.host}\t{credential.username}\t{token}\t{' '.join(credential.remotes)}")
+        username, token = resolve_token(credential, run)
+        entries.append(f"{credential.host}\t{username}\t{token}\t{' '.join(credential.remotes)}")
         setup.remotes.setdefault(credential.host, []).extend(credential.remotes)
+        if credential.from_host:
+            setup.from_host.append(credential.host)
 
     git_dir.mkdir(parents=True, exist_ok=True)
     restrict(git_dir)

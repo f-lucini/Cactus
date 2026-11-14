@@ -10,7 +10,7 @@ Git works in the container out of the box, and pushes with a token you give it. 
 
 **In short:** git works with no setup. To push, add a dedicated token to `git.credentials`. While a session runs, keep your machine's git out of its workspace, or use [clone mode](#clone-mode).
 
-Git reads only a read-only config Cactus writes for the session, plus the repository's `.git/config` (also read-only: [why](#protecting-your-machines-git)), so `git config --global` and `git config` in the workspace fail. Never your `~/.gitconfig`, credential helpers, SSH agent or editor account: a push uses the session's token or fails.
+Git reads only a read-only config Cactus writes for the session, plus the repository's `.git/config` (also read-only: [why](#protecting-your-machines-git)), so `git config --global` and `git config` in the workspace fail. Never your `~/.gitconfig`, credential helpers, SSH agent or editor account: a push uses the session's token or fails. A token can come from [your own git](#your-own-gits-credential-off-by-default), host by host, when you ask for it.
 
 ## Identity
 
@@ -43,6 +43,30 @@ git:
 Git uses it over HTTPS (SSH remotes on that host become HTTPS), for the listed repositories only; the agent is told where it can push. It is read at start (a missing file stops the start), delivered read-only, deleted at stop or revocation, and its host passes the allowlist.
 
 **One session**: *Options › Git*, ticking the tokens it gets or adding one under **Tokens for this session** (the form sends the file's path, never the token), or `--git token=HOST|none`, `-s 'git.credentials+={…}'`.
+
+### Your own git's credential (off by default)
+
+Instead of a token file, an entry can take the credential your computer's git already has for that host:
+
+```yaml
+git:
+  credentials:
+    - host: github.com
+      from_host: true                        # instead of token_file
+      remotes: ["acme/app"]
+```
+
+At start Cactus asks your git for it (`git credential fill`), never interactively, and delivers it like a token file: for that host only, for the listed `remotes`, deleted at stop. In the Web UI, tick *From your git* when adding a token. Where your git keeps it:
+
+| Platform | Usual helper | Without asking? |
+|---|---|---|
+| WSL | Git Credential Manager of Git for Windows (`credential.helper` pointing at `git-credential-manager.exe`), or `store` | Yes once you signed in with git; Cactus tells it never to open a window |
+| Linux | `store`, `cache`, `libsecret` (GNOME Keyring), Git Credential Manager, `gh auth git-credential` | `libsecret` needs an unlocked keyring (a desktop session); `cache` only while its daemon holds it |
+| macOS | `osxkeychain` (Apple's and Homebrew's git) | Needs the login keychain unlocked (a desktop session); over SSH it fails |
+
+When your git has nothing it can give without asking, the start stops and says so: sign in to the host with git once, or use a token file.
+
+> **Warning** This is usually your personal credential, with all your access: everything in the container can read it, and on a remote instance it sits in memory until the session ends. Keep `remotes` narrow, and prefer a [dedicated token](#pushing-and-private-repositories) where the host offers one.
 
 ## SSH keys
 

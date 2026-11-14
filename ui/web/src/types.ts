@@ -156,6 +156,8 @@ export interface RemoteConfig {
   /** edits, ask (on the mobile device) or all; null: ask with a channel, edits without. */
   agent_permissions: 'edits' | 'ask' | 'all' | null;
   end_with_credentials: boolean;
+  /** The folder's branch goes with its history, and the agent's commits come back onto it. */
+  git_history: boolean;
   /** user: the user's temporary credentials; role: the instances' role. */
   credentials: 'user' | 'role';
   /** The user's way: renewed by a sign-in on the mobile device (null: when the companion is set up). */
@@ -547,9 +549,12 @@ export interface EgressConfig {
 
 export interface GitCredential {
   host: string;
-  token_file: string;
+  /** The file holding the token; absent with from_host. */
+  token_file?: string | null;
   username?: string;
   remotes?: string[];
+  /** The credential this computer's git has for the host, instead of a token file. */
+  from_host?: boolean;
 }
 
 export interface GitConfig {

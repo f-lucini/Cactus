@@ -224,6 +224,9 @@ git:
   #   - host: github.com
   #     token_file: ~/.cactus/git/github.token
   #     remotes: ["acme/*"]
+  #   - host: gitlab.example.com
+  #     from_host: true                    # instead of token_file: the credential your own git has for it
+  #     remotes: ["acme/app"]              # (usually your personal one: keep this narrow)
   # ssh_key: ~/.cactus/git/deploy_key   # off by default; only for SSH-only remotes.
   #                                     # The container can read it: a deploy key, never yours.
   clone: false              # true: the container gets a copy of the repository, never the
@@ -298,6 +301,7 @@ budget:
 #   max_hours: 8
 #   agent_permissions: ask                  # ask (on Telegram; the default with it), edits or all
 #   end_with_credentials: false             # otherwise the agent goes on without AWS
+#   git_history: false                      # true: the branch's history goes, the agent's commits come back
 #   folders: ~/cactus-remote                # where sessions on a new folder come back (--new-folder NAME)
 #   template: null                          # the template a start uses when it names none (--template)
 #   templates:                              # named ways to start (docs/remote.md#templates)

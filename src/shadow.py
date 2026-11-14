@@ -30,6 +30,7 @@ config.
 
 import fnmatch
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -92,11 +93,87 @@ class ApplyOutcome:
     deleted: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     elsewhere: Optional[Path] = None
+    notes: list[str] = field(default_factory=list)  # what happened to the agent's commits (remote.git_history)
 
 
 def is_git_repository(folder: Path) -> bool:
     """True when the folder is inside a git work tree (the user's own repository: never used, only mentioned)."""
     return any((parent / ".git").exists() for parent in (folder, *folder.parents))
+
+
+# --- the folder's own history (remote.git_history) ------------------------------------------
+#
+# Off by default, a remote session sends files only. With remote.git_history the folder's current branch goes
+# too: the instance makes the folder a repository at the same commit, the agent commits there, and the
+# instance's host takes back only commits and branch names (never a configuration or a hook). Here they reach
+# the user's repository at Apply, onto the branch when that is a fast-forward nothing of the user's is in the
+# way of, else as refs to look at (`bring_history`).
+
+MAX_HISTORY_BRANCHES = 20
+BRANCH_NAME = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)(?!.*@\{)[A-Za-z0-9._/-]{1,200}(?<![./])$")
+# Remotes the agent may fetch from: an https URL with no credentials in it, or an SSH one (git.credentials
+# turns those into HTTPS for a host it has a token for). Local paths and helpers (codecommit::) mean nothing
+# on the instance.
+REMOTE_URL = re.compile(r"^(https://[A-Za-z0-9.-]+(:\d{1,5})?/[A-Za-z0-9._~/%+-]+"
+                        r"|ssh://([A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+(:\d{1,5})?/[A-Za-z0-9._~/%+-]+"
+                        r"|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._~][A-Za-z0-9._~/%+-]*)$")
+REMOTE_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+
+
+def user_git(folder: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    """The user's own git on their repository, with its hooks and fsmonitor off: cactus only reads and moves refs."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    command = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", "-C", str(folder), *args]
+    try:
+        result = subprocess.run(command, capture_output=True, env=env, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ShadowError(f"git {args[0]}: {e}") from e
+    if check and result.returncode != 0:
+        raise ShadowError(f"git {args[0]} failed: {result.stderr.decode('utf-8', errors='replace').strip()[-500:]}")
+    return result
+
+
+@dataclass
+class FolderBranch:
+    """The folder's current branch, as a remote session with its history takes it."""
+
+    branch: str
+    head: str
+    remotes: dict[str, str] = field(default_factory=dict)
+
+
+def folder_branch(folder: Path) -> tuple[Optional[FolderBranch], str]:
+    """
+    The branch checked out in `folder` and its commit, with the remotes worth
+    giving the agent; (None, why not) when the folder is not the top of a
+    repository on a branch with a commit.
+    """
+    try:
+        top = user_git(folder, "rev-parse", "--show-toplevel", check=False)
+        if top.returncode != 0:
+            return None, "the folder is not a git repository"
+        if os.path.realpath(top.stdout.decode("utf-8", errors="replace").strip()) != os.path.realpath(folder):
+            return None, "the folder is inside a repository, not its top"
+        branch = user_git(folder, "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.decode().strip()
+        head = user_git(folder, "rev-parse", "-q", "--verify", "HEAD^{commit}", check=False).stdout.decode().strip()
+    except ShadowError as e:
+        return None, str(e)
+    if not branch or not BRANCH_NAME.match(branch):
+        return None, "no branch is checked out (a detached HEAD)"
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        return None, "the branch has no commit yet"
+    remotes: dict[str, str] = {}
+    try:
+        listed = user_git(folder, "config", "--get-regexp", r"^remote\..*\.url$", check=False).stdout
+    except ShadowError:
+        listed = b""
+    for line in listed.decode("utf-8", errors="replace").splitlines():
+        key, _, url = line.partition(" ")
+        name = key[len("remote."):-len(".url")]
+        if REMOTE_NAME.match(name) and REMOTE_URL.match(url) and len(remotes) < 10:
+            remotes[name] = url
+    return FolderBranch(branch=branch, head=head, remotes=remotes), ""
 
 
 class ShadowRepo:
@@ -202,6 +279,116 @@ class ShadowRepo:
         commit = self.git("commit-tree", tree, "-m", message).decode().strip()
         self.git("update-ref", ref, commit)
         return Snapshot(commit=commit, files=0, total_bytes=0)
+
+    # --- the folder's history (remote.git_history) ----------------------------------
+
+    def take_history(self, folder: Path, branch: str, ref: str) -> None:
+        """The folder's `branch`, its history included, into this repository as `ref` (to be pushed to the instance)."""
+        self.ensure()
+        self.git("fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", str(folder), f"+refs/heads/{branch}:{ref}")
+
+    def history_secrets(self, ref: str, limit: int = 20) -> list[str]:
+        """Paths in the history of `ref` that look like secrets: they go with it, whatever the snapshot leaves out."""
+        out = self.git("log", "--format=", "--name-only", "--no-renames", "-z", ref)
+        found: list[str] = []
+        for path in dict.fromkeys(out.decode("utf-8", errors="surrogateescape").replace("\n", "\0").split("\0")):
+            if path and looks_secret(path):
+                found.append(path)
+                if len(found) >= limit:
+                    break
+        return found
+
+    def refs_under(self, prefix: str) -> dict[str, str]:
+        """{name after the prefix: commit} for the refs under `prefix` (ending in /)."""
+        out = self.git("for-each-ref", "--format=%(objectname) %(refname)", prefix).decode("utf-8", errors="replace")
+        refs = {}
+        for line in out.splitlines():
+            commit, _, name = line.partition(" ")
+            refs[name[len(prefix):]] = commit
+        return refs
+
+    def drop_refs(self, prefix: str) -> None:
+        for name in self.refs_under(prefix):
+            self.git("update-ref", "-d", prefix + name)
+
+    def bring_history(self, folder: Path, remote_id: str, branch: str, base: str, snapshot: str,
+                      written: list[str], in_place: bool) -> list[str]:
+        """
+        The agent's commits, fetched from the instance under
+        refs/cactus/history/<id>/, into the user's repository at `folder`, once
+        the result's files are in it. Notes for the user on what went where.
+
+        Its own branch moves (a fast-forward, the working tree untouched, the
+        index reset to it) only when that is safe: the result went into the
+        folder; the folder is still on `branch` at `base`, with nothing staged;
+        the agent's commits come after `base`; and they change no file of the
+        folder's that was never sent (a secret, an ignored file), whose content
+        would otherwise appear as the user's change against them. Another
+        branch is made only under a name the repository does not have. The
+        rest stays under refs/cactus/remote/<id>/, said so.
+        """
+        source = f"refs/cactus/history/{remote_id}/"
+        heads = {name: commit for name, commit in self.refs_under(source).items() if BRANCH_NAME.match(name)}
+        heads = dict(list(heads.items())[:MAX_HISTORY_BRANCHES])
+        if not heads:
+            return []
+        kept = f"refs/cactus/remote/{remote_id}/"
+        user_git(folder, "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--",
+                 str(self.git_dir), *(f"+{source}{name}:{kept}{name}" for name in heads))
+        notes: list[str] = []
+        left: list[str] = []
+        for name, tip in heads.items():
+            if name == branch:
+                if tip == base:
+                    user_git(folder, "update-ref", "-d", kept + name)
+                    continue
+                why = self._fast_forward_refused(folder, branch, base, tip, snapshot, set(written), in_place)
+                if why is None:
+                    user_git(folder, "update-ref", "-m", f"cactus: remote session {remote_id}", f"refs/heads/{branch}",
+                             tip, base)
+                    user_git(folder, "reset", "-q")  # the index to the new commit; the files are the result's
+                    user_git(folder, "update-ref", "-d", kept + name)
+                    count = user_git(folder, "rev-list", "--count", f"{base}..{tip}").stdout.decode().strip()
+                    notes.append(f"The agent's {count} commit(s) are on {branch} now ({base[:7]}..{tip[:7]}): "
+                                 f"git status shows only what it left uncommitted.")
+                else:
+                    left.append(name)
+                    notes.append(f"The agent's commits on {branch} were not put on it ({why}): they are in "
+                                 f"{kept}{name}, to merge or cherry-pick.")
+                continue
+            exists = user_git(folder, "rev-parse", "-q", "--verify", f"refs/heads/{name}", check=False).returncode == 0
+            if exists:
+                left.append(name)
+                notes.append(f"The agent's branch {name} is in {kept}{name}: your repository has a {name} already.")
+            else:
+                user_git(folder, "update-ref", "-m", f"cactus: remote session {remote_id}", f"refs/heads/{name}", tip,
+                         "0" * 40)
+                user_git(folder, "update-ref", "-d", kept + name)
+                notes.append(f"The agent's new branch {name} is in your repository ({tip[:7]}).")
+        return notes
+
+    def _fast_forward_refused(self, folder: Path, branch: str, base: str, tip: str, snapshot: str,
+                              written: set[str], in_place: bool) -> Optional[str]:
+        """Why the agent's commits cannot move `branch` from `base` to `tip`, or None when they can."""
+        if not in_place:
+            return "the result went to another folder"
+        head = user_git(folder, "symbolic-ref", "-q", "HEAD", check=False).stdout.decode().strip()
+        if head != f"refs/heads/{branch}":
+            return f"the folder is no longer on {branch}"
+        now = user_git(folder, "rev-parse", "-q", "--verify", "HEAD", check=False).stdout.decode().strip()
+        if now != base:
+            return f"{branch} moved since the start"
+        if user_git(folder, "merge-base", "--is-ancestor", base, tip, check=False).returncode != 0:
+            return "they do not follow the commit the session started from"
+        if user_git(folder, "diff", "--cached", "--quiet", check=False).returncode != 0:
+            return "something is staged in the folder"
+        sent = set(self.git("ls-tree", "-r", "--name-only", "-z", snapshot)
+                   .decode("utf-8", errors="surrogateescape").split("\0"))
+        changed = user_git(folder, "diff-tree", "-r", "--no-renames", "--name-only", "-z", base, tip).stdout
+        for path in changed.decode("utf-8", errors="surrogateescape").split("\0"):
+            if path and path not in sent and path not in written and os.path.lexists(folder / path):
+                return f"they change {path}, which was never sent"
+        return None
 
     def changed_since(self, commit: str) -> set[str]:
         """The folder's files that differ from `commit` now (added, changed or deleted)."""

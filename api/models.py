@@ -67,9 +67,10 @@ class CredentialStatus(str, Enum):
 class GitToken(BaseModel):
     """A git token for one session, as an entry of git.credentials (checked by the config's parser)."""
     host: str
-    token_file: str
+    token_file: Optional[str] = None
     username: Optional[str] = None
     remotes: Optional[list[str]] = None
+    from_host: Optional[bool] = None  # the credential the host's own git has for `host`, instead of token_file
 
 
 class StartSessionRequest(BaseModel):

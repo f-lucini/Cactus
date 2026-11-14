@@ -6,7 +6,7 @@ import re
 import tarfile
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -380,6 +380,43 @@ def test_extract_records_keeps_to_the_session(tmp_path):
     assert sorted(p.relative_to(tmp_path).as_posix() for p in (tmp_path / "sessions").rglob("*") if p.is_file()) == [
         "sessions/s1/journal/a.jsonl", "sessions/s1/meta.json"]
     assert not (tmp_path / "escape").exists() and not (tmp_path / "sessions" / "s1" / "evil").exists()
+
+
+def test_the_report_is_made_here_once_the_records_are_back(layout, monkeypatch):
+    """The instance scans nothing: --scan after= is honoured here, waiting what is left of it since the end."""
+    from cactus import remote, session as session_module
+    scheduled = []
+    monkeypatch.setattr(session_module, "schedule_report",
+                        lambda directory, session_id, delay, *a, **kw: scheduled.append((session_id, delay)) or "ok")
+    directory = layout.sessions / "cactus-abc"
+    directory.mkdir(parents=True)
+    ended = (datetime.now(timezone.utc) - timedelta(minutes=8)).isoformat()
+    meta = {"session_id": "cactus-abc", "start_time": ended, "end_time": ended, "profiles": [], "accounts": {},
+            "roles": {}, "workspace_path": "/w", "start_options": {"report_after": 20}}
+    (directory / "meta.json").write_text(json.dumps(meta))
+    assert remote.report_when_back(layout, "cactus-abc") == "ok" and scheduled == [("cactus-abc", 12)]
+    meta["start_options"] = {"report_after": 0}
+    (directory / "meta.json").write_text(json.dumps(meta))
+    assert remote.report_when_back(layout, "cactus-abc") is None
+    (directory / "report.md").write_text("done")
+    assert remote.report_when_back(layout, "cactus-abc") is None and len(scheduled) == 1
+
+
+def test_a_brought_back_record_names_this_computers_folder(tmp_path):
+    """The report and the Web UI show the folder the work came back to, not the instance's copy of it."""
+    from cactus.remote import localise_record
+    meta = tmp_path / "meta.json"
+    meta.write_text(json.dumps({"session_id": "s1", "workspace_path": "/home/admin/cactus-remote/r1/work/proj"}))
+    localise_record(meta, "/home/me/proj")
+    assert json.loads(meta.read_text()) == {"session_id": "s1", "workspace_path": "/home/me/proj"}
+    for unreadable in ("not json", "[1, 2]"):  # left as it is: the record is the instance's writing
+        meta.write_text(unreadable)
+        localise_record(meta, "/home/me/proj")
+        assert meta.read_text() == unreadable
+    link = tmp_path / "link.json"
+    link.symlink_to(meta)
+    localise_record(link, "/home/me/proj")
+    assert link.is_symlink() and meta.read_text() == "[1, 2]"
 
 
 class TestNotices:
