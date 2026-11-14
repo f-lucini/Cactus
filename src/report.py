@@ -776,7 +776,13 @@ def collect_athena(
         warnings.append(f"Athena: {len(result.rows)} row(s), {result.scanned_bytes / 1e6:.1f} MB scanned "
                         f"(query {result.query_execution_id})")
     except AthenaError as e:
-        return [], [f"Athena query failed: {e}"], window, []
+        hint = ""
+        if "not authorized to access requested resources" in str(e) or "Insufficient Lake Formation" in str(e):
+            # A catalog Lake Formation governs: IAM alone (the -reader policy) is not enough.
+            hint = (f" (Lake Formation governs this catalog: deploy the Athena stack again with cactus setup, which "
+                    f"hands {athena.database} back to IAM access control, or grant SELECT on "
+                    f"{athena.database}.{athena.table} to the role behind {logging_account.profile})")
+        return [], [f"Athena query failed: {e}{hint}"], window, []
 
     records: list[Any] = []
     if session_name:
@@ -1147,7 +1153,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
           if journal.get("refused_tool_calls") else []),
     ]
     for warning in f["cloudtrail_warnings"]:
-        out.append(f"- Warning: {escape_md(warning)}")
+        out.append(f"- {warning_label(warning)}{escape_md(warning)}")
     if f.get("monitor"):
         m = f["monitor"]
         out.append(f"- Live monitoring: {m['reviewed']} window(s) reviewed during the session, {m['alerts']} alert(s); "
@@ -1316,6 +1322,11 @@ SCAN_ENGINE_AGENT = "agent"
 SCAN_SETTING_SECTIONS = ("analysis.", "logging_account.")
 
 
+def warning_label(warning: str) -> str:
+    """How a CloudTrail note is shown: "Warning: " except for the Athena query's own statistics, which are none."""
+    return "" if re.match(r"Athena: \d+ row\(s\)", warning) else "Warning: "
+
+
 def scan_config(meta: Optional[SessionMetadata], config_path: Optional[Path] = None,
                 org: Optional[str] = None) -> Config:
     """
@@ -1451,7 +1462,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
             # another organization than the trail's (a session started with
             # another configuration file), where only LookupEvents sees them.
             for warning in warnings:
-                print(f"  Warning: {warning}")
+                print(f"  {warning_label(warning)}{warning}")
             if any("failed" in w for w in warnings):
                 print("Athena produced nothing; falling back to CloudTrail LookupEvents.")
             elif not include_read:
@@ -1476,7 +1487,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
             meta, client_factory=cloudtrail_client, include_read=include_read)
 
     for warning in warnings:
-        print(f"  Warning: {warning}")
+        print(f"  {warning_label(warning)}{warning}")
     print(f"Events: {len(events)}")
 
     # Who the session belonged to, from what AWS recorded - never from the

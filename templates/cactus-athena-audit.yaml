@@ -68,9 +68,22 @@ Parameters:
       How long Athena query results are kept. They contain excerpts of
       CloudTrail records, so the default is deliberately short.
 
+  LakeFormationIamAccess:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: |
+      'true' where Lake Formation governs new databases (its default
+      permissions no longer give IAM_ALLOWED_PRINCIPALS access): this stack's
+      database and table are then handed back to IAM access control, so the
+      -reader policy below is what decides, as everywhere else. Without it,
+      only the stack's creator could query the table. `cactus setup` sets it
+      by reading the account's Lake Formation settings.
+
 Conditions:
   HasCloudTrailPrefix: !Not [!Equals [!Ref CloudTrailPrefix, '']]
   HasKmsKey: !Not [!Equals [!Ref KmsKeyArn, '']]
+  IamAccessUnderLakeFormation: !Equals [!Ref LakeFormationIamAccess, 'true']
 
 Resources:
   # Query results. Separate from the trail's bucket so a reader never needs
@@ -226,6 +239,31 @@ Resources:
             - {Name: serviceeventdetails, Type: string}
             - {Name: sharedeventid, Type: string}
             - {Name: vpcendpointid, Type: string}
+
+  # Under Lake Formation, IAM_ALLOWED_PRINCIPALS on this database and table only:
+  # who may read them is decided by IAM (the -reader policy), as without Lake
+  # Formation; nothing else in the account's catalog changes.
+  LakeFormationDatabaseIamAccess:
+    Type: AWS::LakeFormation::PrincipalPermissions
+    Condition: IamAccessUnderLakeFormation
+    DependsOn: GlueDatabase
+    Properties:
+      Principal: {DataLakePrincipalIdentifier: IAM_ALLOWED_PRINCIPALS}
+      Resource:
+        Database: {CatalogId: !Ref 'AWS::AccountId', Name: !Ref DatabaseName}
+      Permissions: [ALL]
+      PermissionsWithGrantOption: []
+
+  LakeFormationTableIamAccess:
+    Type: AWS::LakeFormation::PrincipalPermissions
+    Condition: IamAccessUnderLakeFormation
+    DependsOn: GlueTable
+    Properties:
+      Principal: {DataLakePrincipalIdentifier: IAM_ALLOWED_PRINCIPALS}
+      Resource:
+        Table: {CatalogId: !Ref 'AWS::AccountId', DatabaseName: !Ref DatabaseName, Name: !Ref TableName}
+      Permissions: [ALL]
+      PermissionsWithGrantOption: []
 
   # Attach this to whoever runs `cactus scan` in this account. It is a managed
   # policy rather than a role, because the reader is an existing identity (an

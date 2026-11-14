@@ -155,6 +155,8 @@ The last column is the parameter of [templates/cactus-agent-role.yaml](../templa
 
 Reports then see every account, region and data event. [templates/cactus-athena-audit.yaml](../templates/cactus-athena-audit.yaml), in the log archive account: a Glue table over the existing organization trail, an Athena workgroup, a results bucket (a week's expiry) and the `-reader` policy ([Reports and monitoring](reports.md)).
 
+Where Lake Formation governs new databases (Control Tower and Security Lake set it up so), IAM alone cannot read a new table: only whoever created it could. `cactus setup` reads the account's Lake Formation settings and then hands this database and table back to IAM access control (`LakeFormationIamAccess`), so the `-reader` policy decides, as elsewhere; nothing else in the catalog changes. Deploying the stack by hand there, pass `LakeFormationIamAccess=true`. A scan that fails with *not authorized to access requested resources* says the same.
+
 ## Deploying from the AWS console
 
 **A StackSet**, in the management account (trusted access on): *CloudFormation › StackSets › Create StackSet* with [templates/cactus-agent-role.yaml](../templates/cactus-agent-role.yaml), service-managed permissions, `CAPABILITY_NAMED_IAM`, the parameters of the [Setup file reference](#setup-file-reference), the OUs with automatic deployment, and exactly one region (IAM is global: a second collides on the role name). One StackSet per policy; the same screen updates it.
