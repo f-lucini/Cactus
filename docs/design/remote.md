@@ -120,6 +120,14 @@ What comes back is hostile input: records are unpacked into a new directory befo
 
 The folder moves by git, through a shadow repository outside it, so any folder works and your repository is never touched. On the instance, git's data stays beside the folder (`repo.git`, not mounted in the container): the agent gets files with no `.git` to rewrite, committed from outside at the end. The result is a commit on top of the snapshot; applying it goes to a new folder when it would put a directory where the folder has a file never sent or a link. Git runs with no system, global or folder configuration, and no hooks.
 
+### The branch's history
+
+Files alone lose what an agent's work often is: commits, a merge, a branch. `remote.git_history` sends the folder's current branch too, and stays off by default because a history carries every file ever committed, which the snapshot's secret filter cannot take out.
+
+- **Going:** the computer fetches the branch from your repository into the shadow one and pushes it beside the snapshot. On the instance the host makes the folder a repository at that commit, index included, so your uncommitted changes stay uncommitted; it copies only remotes whose URL carries no credentials. Inside the container that `.git` is protected like a workspace's at home (its config and hooks read-only).
+- **Coming back:** the files still come back the usual way, from outside the container. Of the agent's repository the host takes only branch names and the commits they reach (a fetch, which runs none of its hooks, with objects checked), never its configuration. They travel to the computer's shadow repository like the result.
+- **Into your repository**, at Apply and after the files: your branch moves only if nothing of yours is in the way. It must still be on that branch at the starting commit with nothing staged, the result must have gone into the folder, the commits must follow the starting one, and they must not change a file of the folder's that was never sent. Otherwise the commits' content would show up as your change against them, or be committed by the next `commit -a`. The move is a fast-forward of the ref plus an index reset, and the working tree is not touched (it already holds the result). New branch names are created and existing ones never overwritten. Whatever does not fit stays under `refs/cactus/remote/<id>/`, and the apply says why.
+
 To carry a local session on, the computer runs the plan's checks, asks, and only then stops it and sends its newest transcript (only the workspace's latest session). The folder has the same path on both machines, so the first remote turn resumes that transcript.
 
 ## Templates and new folders

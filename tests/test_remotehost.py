@@ -502,6 +502,14 @@ class TestTurnsAndLimits:
         h.messenger = None
         assert "FakeChat" not in "\n".join(h.reply_context())
 
+    def test_with_the_history_the_agent_is_told_to_commit(self, host):
+        """remote.git_history: commits come back, so the files-only rule (no commit here) must not be said."""
+        lines = "\n".join(host(bundle_extra={"history": {"branch": "main"}}).reply_context())
+        assert "with the user's git history" in lines and "commit as the task asks" in lines
+        assert "do not run git init" not in lines
+        bad = "\n".join(host(bundle_extra={"history": {"branch": "-x --upload-pack=evil"}}).reply_context())
+        assert "without git" in bad  # a branch name cactus would not send: files only
+
 
 def test_the_instance_side_never_touches_the_home_directory(host, monkeypatch, tmp_path):
     """Its AWS config lives in the memory-only directory: the tests (and a computer) keep their own ~/.aws."""

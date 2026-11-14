@@ -119,6 +119,9 @@ REMOTE_ID_PATTERN = re.compile(r"^r\d{8}-\d{6}-[0-9a-f]{6}$")
 INSTANCE_ID_PATTERN = re.compile(r"^i-[0-9a-f]{8,17}$")
 SNAPSHOT_BRANCH = "snapshot"
 RESULT_BRANCH = "result"
+# remote.git_history: the folder's branch in the instance's repo.git, and the agent's branches taken back there.
+HISTORY_BRANCH = "history"
+AGENT_REFS = "refs/agent/"
 BOOT_TIMEOUT = 20 * 60
 START_TIMEOUT = 45 * 60  # the tools image is built on the instance the first time
 STOP_TIMEOUT = 10 * 60
@@ -237,6 +240,10 @@ class RemoteState:
     planned_repos: list[dict[str, Any]] = field(default_factory=list)
     runs: int = 1  # how many times it ran on its instance (continue_session adds one)
     continued_at: Optional[str] = None
+    # remote.git_history: the folder's branch and its commit when the session started, what the agent's
+    # commits come back onto.
+    history_branch: Optional[str] = None
+    history_base: Optional[str] = None
 
     def save(self, layout: Layout) -> None:
         directory = layout.remote_dir(self.id)
@@ -2012,6 +2019,7 @@ class Plan:
     own: OwnAccess = field(default_factory=OwnAccess)
     # What the start needs confirmed beyond the plan: no cactus role on an instance that runs alone.
     warnings: list[str] = field(default_factory=list)
+    history: Any = None  # shadow.FolderBranch: the branch that goes with its history (remote.git_history)
 
 
 def instance_address(remote: Any) -> str:
@@ -2257,8 +2265,42 @@ def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, 
     folder = describe_folder(snapshot)
     if snapshot.total_bytes > WARN_TOTAL_BYTES:
         folder.append("That is a lot to send; a .gitignore in the folder leaves out what the agent does not need.")
+    git = is_git_repository(workspace)
+    history = history_plan(remote, shadow, workspace, folder) if git else None
     return Plan(remote_id=new_remote_id(), workspace=workspace, ws_hash=ws_hash, profiles=profiles, lines=lines,
-                folder=folder, git=is_git_repository(workspace), snapshot=snapshot, agent=agent, **extra)
+                folder=folder, git=git, snapshot=snapshot, agent=agent, history=history, **extra)
+
+
+def history_plan(remote: Any, shadow: Any, workspace: Path, folder: list[str]) -> Any:
+    """
+    What the plan says of the folder's git history, and the branch that goes
+    with it (remote.git_history), or None. Its secret-looking files are named:
+    the snapshot leaves them out of the files, but a history carries every
+    file ever committed.
+    """
+    from .shadow import ShadowError, folder_branch
+
+    if not remote.git_history:
+        folder.append("Git history: stays here, and the agent works on the files; the work comes back uncommitted "
+                      "(remote.git_history: true sends this branch and brings the agent's commits back).")
+        return None
+    branch, why = folder_branch(workspace)
+    if branch is None:
+        folder.append(f"Git history: not sent ({why}): the files only, and the work comes back uncommitted.")
+        return None
+    try:
+        shadow.take_history(workspace, branch.branch, "refs/cactus/plan/history")
+        secrets = shadow.history_secrets("refs/cactus/plan/history")
+    except ShadowError as e:
+        folder.append(f"Git history: not sent (git could not read it: {e}): the files only.")
+        return None
+    remotes = f", with its remotes {', '.join(branch.remotes)}" if branch.remotes else ""
+    folder.append(f"Git history: {branch.branch} at {branch.head[:7]} goes with its history{remotes}; the agent "
+                  f"commits there, and its commits come back onto {branch.branch} when you apply the work.")
+    if secrets:
+        folder.append("  Its history holds files that look like secrets, which go with it whatever the snapshot "
+                      f"leaves out: {', '.join(secrets[:10])}{' ...' if len(secrets) > 10 else ''}")
+    return branch
 
 
 def say_warnings(the_plan: Plan, say: Say) -> None:
@@ -2343,6 +2385,11 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         else:
             snapshot = shadow.snapshot(f"refs/cactus/snapshot/{remote_id}",
                                        f"cactus: {remote_id}, the folder at the start")
+        history = the_plan.history
+        if history is not None:
+            # Taken again now, with the files: the branch the instance gets is the one the snapshot is on.
+            shadow.take_history(workspace, history.branch, f"refs/cactus/history-sent/{remote_id}")
+            history.head = shadow.git("rev-parse", f"refs/cactus/history-sent/{remote_id}").decode().strip()
     except BaseException:
         if empty_dir:
             shutil.rmtree(empty_dir, ignore_errors=True)
@@ -2351,7 +2398,9 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     state = RemoteState(id=remote_id, workspace=str(workspace), ws_hash=ws_hash, profile=remote.profile,
                         region="", snapshot=snapshot.commit, task=task[:200], channel=config.channel.enabled,
                         template=chosen.name if chosen else None, new_folder=new_folder,
-                        planned_repos=[asdict(r) for r in chosen.repos] if chosen and new_folder else [])
+                        planned_repos=[asdict(r) for r in chosen.repos] if chosen and new_folder else [],
+                        history_branch=history.branch if history else None,
+                        history_base=history.head if history else None)
     launcher = hold_launch(layout, remote_id)  # before its state exists: no one takes the start for a dead one
     state.save(layout)
     staging = Path(tempfile.mkdtemp(prefix="cactus-remote-"))
@@ -2392,6 +2441,9 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
                                 instance_account=instance_account, identities=identities, handoff=handoff,
                                 channel_lease=channel_lease, aws=session, say=say, instance_role=found.role,
                                 template=chosen, new_folder=new_folder, own=the_plan.own)
+        if history is not None:
+            bundle.data["history"] = {"branch": history.branch, "head": history.head, "remotes": history.remotes}
+            atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
         for note in bundle.notes:
             say(f"  Note: {note}")
         if bundle.source_expiry:
@@ -2428,8 +2480,10 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         upload(connection, tar_directory(bundle.secret), f"{SECRETS_ROOT}/{remote_id}")
         repo = f"{REMOTE_ROOT}/{remote_id}/repo.git"
         connection.ssh(f"git init -q --bare {shlex.quote(repo)}")
-        shadow.git("push", "-q", connection.url(repo), f"refs/cactus/snapshot/{remote_id}:refs/heads/{SNAPSHOT_BRANCH}",
-                   extra_env=connection.git_env())
+        pushed = [f"refs/cactus/snapshot/{remote_id}:refs/heads/{SNAPSHOT_BRANCH}"]
+        if history is not None:
+            pushed.append(f"refs/cactus/history-sent/{remote_id}:refs/heads/{HISTORY_BRANCH}")
+        shadow.git("push", "-q", connection.url(repo), *pushed, extra_env=connection.git_env())
         root = f"{REMOTE_ROOT}/{remote_id}"
         log = f"{root}/host.log"
         connection.ssh(
@@ -2829,6 +2883,8 @@ class Retrieved:
     left_out: list[str] = field(default_factory=list)
     session_id: Optional[str] = None
     log_tail: str = ""
+    # remote.git_history: the agent's branches that moved, {name: commit}, brought into the folder at Apply.
+    commits: dict[str, str] = field(default_factory=dict)
 
 
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -2968,12 +3024,22 @@ def _retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = pri
             found.ref = f"refs/cactus/result/{remote_id}"
             refs = [f"+refs/heads/{RESULT_BRANCH}:{found.ref}"]
             base = status.get("base")
-            if isinstance(base, str) and re.match(r"^[0-9a-f]{40}$", base):
+            templated = isinstance(base, str) and re.match(r"^[0-9a-f]{40}$", base) is not None
+            if templated:
                 # A template's repositories, cloned on the instance: the result is the agent's work on them.
                 refs.append(f"+refs/heads/{SNAPSHOT_BRANCH}:refs/cactus/base/{remote_id}")
+            if state.history_branch:
+                # The agent's branches, as the instance's host took them from its repository: commits only, checked
+                # as they arrive (transfer.fsckObjects), reaching the user's repository only at Apply.
+                shadow.drop_refs(f"refs/cactus/history/{remote_id}/")
+                refs.append(f"+{AGENT_REFS}*:refs/cactus/history/{remote_id}/*")
             shadow.git("fetch", "-q", connection.url(f"{REMOTE_ROOT}/{remote_id}/repo.git"), *refs,
                        extra_env=connection.git_env())
-            if len(refs) > 1:
+            if state.history_branch:
+                found.commits = {name: commit for name, commit in
+                                 shadow.refs_under(f"refs/cactus/history/{remote_id}/").items()
+                                 if commit != state.history_base}
+            if templated:
                 fetched = shadow.git("rev-parse", f"refs/cactus/base/{remote_id}").decode().strip()
                 if fetched != base:
                     raise RemoteError("the instance's base snapshot is not the one its state names: not brought back")
@@ -3021,8 +3087,12 @@ def sent_repos(state: RemoteState, reported: Any) -> list[dict[str, str]]:
 
 
 def apply_result(layout: Layout, remote_id: str) -> Any:
-    """The result fetched by `retrieve` into the folder, or to a new folder next to it (shadow.py)."""
-    from .shadow import ShadowRepo
+    """
+    The result fetched by `retrieve` into the folder, or to a new folder next
+    to it (shadow.py); with remote.git_history, the agent's commits into the
+    folder's repository after it.
+    """
+    from .shadow import ShadowError, ShadowRepo
 
     state = load_state(layout, remote_id)
     if state.new_folder:
@@ -3030,7 +3100,16 @@ def apply_result(layout: Layout, remote_id: str) -> Any:
     shadow = ShadowRepo(layout.shadow_repo(state.ws_hash), Path(state.workspace))
     ref = f"refs/cactus/result/{remote_id}"
     elsewhere = Path(state.workspace).parent / f"{Path(state.workspace).name}.cactus-{remote_id}"
-    return shadow.apply(state.snapshot, ref, elsewhere)
+    outcome = shadow.apply(state.snapshot, ref, elsewhere)
+    if state.history_branch and state.history_base:
+        try:
+            outcome.notes = shadow.bring_history(Path(state.workspace), remote_id, state.history_branch,
+                                                 state.history_base, state.snapshot, outcome.written,
+                                                 in_place=outcome.elsewhere is None)
+        except ShadowError as e:
+            outcome.notes = [f"The agent's commits could not be brought into your repository ({e}); they stay in "
+                             f"{shadow.git_dir} under refs/cactus/history/{remote_id}/."]
+    return outcome
 
 
 @dataclass
@@ -3138,9 +3217,11 @@ def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callab
     if found.log_tail:
         say("The end of its log:\n" + found.log_tail)
     state = load_state(layout, remote_id)
+    if found.commits:
+        say("The agent's commits: " + ", ".join(f"{name} at {commit[:7]}" for name, commit in found.commits.items()))
     if found.ref is None:
         say("The instance has no result to bring back (the session did not get as far as the end).")
-    elif not found.changes:
+    elif not found.changes and not found.commits:
         say("The agent changed no file.")
     else:
         say(f"\nThe agent's changes ({len(found.changes)} files):\n{found.stat}")
@@ -3161,6 +3242,8 @@ def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callab
                     f"the whole result is in {outcome.elsewhere}, and your folder is untouched.")
             else:
                 say(f"Applied: {len(outcome.written)} written, {len(outcome.deleted)} deleted.")
+            for note in getattr(outcome, "notes", []) if not isinstance(outcome, NewFolderOutcome) else []:
+                say(f"  {note}")
         else:
             say(f"Not applied. It stays in {layout.shadow_repo(state.ws_hash)} as {found.ref}.")
     if assume_yes or confirm(f"Terminate the instance {state.instance_id} now?", prompt_input, True):

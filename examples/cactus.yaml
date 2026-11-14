@@ -301,6 +301,7 @@ budget:
 #   max_hours: 8
 #   agent_permissions: ask                  # ask (on Telegram; the default with it), edits or all
 #   end_with_credentials: false             # otherwise the agent goes on without AWS
+#   git_history: false                      # true: the branch's history goes, the agent's commits come back
 #   folders: ~/cactus-remote                # where sessions on a new folder come back (--new-folder NAME)
 #   template: null                          # the template a start uses when it names none (--template)
 #   templates:                              # named ways to start (docs/remote.md#templates)

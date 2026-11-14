@@ -486,6 +486,9 @@ class RemoteConfig:
     idle_minutes: int = DEFAULT_REMOTE_IDLE_MINUTES
     agent_permissions: Optional[str] = None
     end_with_credentials: bool = False
+    # The folder's current branch goes with its history, and the agent's commits come back onto it (off: the
+    # files only). Off by default: the history holds whatever was ever committed, secrets included.
+    git_history: bool = False
     credentials: str = "user"
     mobile_signin: bool = False
     disk_key: str = "cactus"
@@ -2386,7 +2389,8 @@ def parse_remote(value: Any) -> RemoteConfig:
         raise ValueError("remote must be a mapping")
     known = {"profile", "region", "subnet", "instance_profile", "security_group", "instance_type", "spot",
              "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials",
-             "credentials", "mobile_signin", "disk_key", "public_subnet", "templates", "template", "folders"}
+             "credentials", "mobile_signin", "disk_key", "public_subnet", "templates", "template", "folders",
+             "git_history"}
     unknown = sorted(set(value) - known)
     if unknown:
         raise ValueError(f"remote: unknown keys {', '.join(unknown)}")
@@ -2417,6 +2421,7 @@ def parse_remote(value: Any) -> RemoteConfig:
             raise ValueError(f"remote.agent_permissions must be one of {', '.join(REMOTE_AGENT_PERMISSIONS)}")
         remote.agent_permissions = value["agent_permissions"]
     remote.end_with_credentials = _bool_key(value, "end_with_credentials", "remote", False)
+    remote.git_history = _bool_key(value, "git_history", "remote", False)
     if value.get("credentials") is not None:
         if value["credentials"] not in REMOTE_CREDENTIALS:
             raise ValueError(f"remote.credentials must be one of {', '.join(REMOTE_CREDENTIALS)}")

@@ -107,6 +107,7 @@ export const KEY_TITLES: Record<string, string> = {
   'remote.agent_permissions': 'The agent may', 'remote.region': 'Region', 'remote.instance_type': 'Instance type', 'remote.spot': 'Spot',
   'remote.security_group': 'Security group', 'remote.public_subnet': 'Public subnet', 'remote.volume_gb': 'Disk (GB)',
   'remote.end_with_credentials': 'End with the credentials', 'remote.disk_key': 'Disk key', 'remote.folders': 'Folders brought back',
+  'remote.git_history': 'Git history',
   'channel.type': 'Service', 'channel.notify': 'Notifications', 'channel.commands': 'Commands from the chat', 'channel.totp': 'Ask for a code',
   'channel.agent_replies': "Agent's replies", 'channel.voice': 'Voice messages',
   'resume.local': 'At the usage limit', 'resume.remote': 'At the usage limit', 'resume.permissions': 'Resumed alone, the agent may',
@@ -591,6 +592,9 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
                   configValue={config.remote.agent_permissions ?? ((getPath(data, ['channel', 'type']) ?? config.channel.type) && !nativeCli ? 'ask' : 'edits')}
                   defaultTag="default" options={REMOTE_PERMISSIONS} />
               )}
+            </KeyField>
+            <KeyField label="remote.git_history" hint="The branch's history goes, the agent's commits come back. Off: files only.">
+              {bool(['remote', 'git_history'], config.remote.git_history)}
             </KeyField>
           </div>
         </Sub>}
