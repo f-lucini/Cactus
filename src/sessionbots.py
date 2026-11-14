@@ -13,14 +13,19 @@ session's chat only:
   shows its own window, which the user confirms), the first time no free
   one is left, and kept in a pool (~/.cactus/channel/session-bots.json),
   since the Bot API makes and re-keys managed bots but deletes none;
-- before each session (`lease`): its token replaced (the copy any instance
-  had stops working), what an old token could have set reset (webhook,
-  menu button, name, description), access restricted to its owner, and the
-  user's private chat with it checked (a bot writes first only to someone
-  who started it);
-- when the session's work is back or its instance gone (`release`): its token
-  replaced again. A bot whose session is no longer open is free anyway, so a
-  release the computer missed costs nothing but a later rotation.
+- when a session's work is back or its instance gone (`release`): its token
+  replaced (the copy the instance had stops working) and the new one kept
+  in the pool, where only this computer reads it: a token no instance ever
+  had. A bot whose session is no longer open is free anyway, so a release
+  the computer missed costs nothing but a rotation at the next lease;
+- before each session (`lease`): the kept token, or a replacement when
+  there is none (a first lease, a missed release); what an old token could
+  have set reset (webhook, menu button, name, description), access
+  restricted to its owner, and the user's private chat with it checked (a
+  bot writes first only to someone who started it). Telegram limits how
+  often a bot's token is replaced (HTTP 429 for hours after a few in a
+  row), so each session costs one replacement, not two; `add` makes bots
+  ahead of time, for sessions run at once.
 
 Bot Management Mode lets anyone make a bot managed by the cactus bot, with a
 link: only bots the paired account made join the pool.
@@ -34,7 +39,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Optional
 
 from .channel import ChannelError, ChannelStore, Pairing
-from .channel_telegram import PROVIDER, TOKEN_FILE, TelegramAPI
+from .channel_telegram import PROVIDER, TOKEN_FILE, TOKEN_PATTERN, TelegramAPI
 
 POOL_FILE = "session-bots.json"
 LOCK_FILE = ".session-bots.lock"
@@ -59,6 +64,7 @@ class SessionBot:
     id: int
     username: str
     session: Optional[str] = None  # the remote session that has it
+    token: Optional[str] = None  # from its last release, given to no instance yet: the next lease's, unrotated
 
 
 @dataclass
@@ -82,8 +88,9 @@ def _load(store: ChannelStore) -> list[SessionBot]:
     for item in data if isinstance(data, list) else []:
         if (isinstance(item, dict) and isinstance(item.get("id"), int) and not isinstance(item.get("id"), bool)
                 and USERNAME.match(str(item.get("username", "")))):
-            session = item.get("session")
-            bots.append(SessionBot(item["id"], item["username"], session if isinstance(session, str) else None))
+            session, token = item.get("session"), item.get("token")
+            bots.append(SessionBot(item["id"], item["username"], session if isinstance(session, str) else None,
+                                   token if isinstance(token, str) and TOKEN_PATTERN.match(token) else None))
     return bots
 
 
@@ -324,17 +331,66 @@ def rate_limited(error: str, username: str) -> Optional[str]:
     when = datetime.now() + timedelta(seconds=int(found.group(1)))
     return (f"Telegram will not give @{username} a new token before {when:%H:%M}"
             f"{'' if when.date() == datetime.now().date() else f' on {when:%d %b}'} (it limits how often a bot's "
-            f"token is replaced, and each remote session replaces it twice). Start then, or now without the chat "
+            f"token is replaced, and each remote session replaces its bot's once, when its work is back). Start "
+            f"then, with another session bot (cactus setup channel bots --add), or now without the chat "
             f"(-s channel.type=, with remote.agent_permissions edits or all, since nobody can answer)")
+
+
+def _make(pool: _Locked, cactus: TelegramAPI, pairing: Pairing, say: Say, seconds: int,
+          clock: Callable[[], float]) -> SessionBot:
+    """One more bot in the pool, made by a tap in the cactus chat; the pool is held locked by the caller."""
+    if len(pool.bots) >= MAX_BOTS:
+        raise ChannelError(f"all {MAX_BOTS} session bots are in use: bring a remote session back first")
+    from .channel import cactus_bot_updates
+    with cactus_bot_updates(pool.store.dir):
+        bot = create(cactus, pairing, len(pool.bots) + 1, say, seconds, clock)
+    pool.bots.append(bot)
+    return bot
+
+
+def add(store: ChannelStore, say: Say, opener: Any = None, seconds: int = CREATE_SECONDS,
+        clock: Optional[Callable[[], float]] = None) -> SessionBot:
+    """
+    A session bot made now (`cactus setup channel bots --add`), not at a
+    start: a second one lets two remote sessions run at once without a tap
+    at the second start, and spreads the token replacements Telegram counts.
+    """
+    import time
+
+    cactus, pairing = cactus_bot(store, opener)
+    check_management(cactus)
+    with _Locked(store) as pool:
+        bot = _make(pool, cactus, pairing, say, seconds, clock or time.monotonic)
+        pool.save()
+    return bot
+
+
+def _token_for(cactus: TelegramAPI, bot: SessionBot, kept: Optional[str], opener: Any) -> str:
+    """
+    The bot's token for a session: the one its last release kept, while
+    Telegram still honours it (replaced in BotFather meanwhile: a new one),
+    else a replacement, which Telegram may refuse for a while.
+    """
+    if kept:
+        try:
+            TelegramAPI(kept, opener).get_me()
+            return kept
+        except ChannelError:  # refused (401): a replacement is asked for, as without one kept
+            pass
+    try:
+        return str(cactus.call("replaceManagedBotToken", {"user_id": bot.id}))
+    except ChannelError as e:
+        raise ChannelError(rate_limited(str(e), bot.username) or str(e)) from None
 
 
 def lease(store: ChannelStore, session_id: str, workspace: str, busy: Callable[[str], bool], say: Say,
           opener: Any = None, seconds: int = CREATE_SECONDS, clock: Optional[Callable[[], float]] = None) -> Lease:
     """
     A session bot for `session_id`: a free one of the pool (its session is
-    gone, or `busy` says it no longer runs), else a new one; its token
-    replaced and what it could have been given reset. Returns what the
-    instance gets: that bot's token and the pairing of the user's chat with it.
+    gone, or `busy` says it no longer runs), else a new one; its token the
+    one its last release kept (no instance had it) or a replacement, and
+    what it could have been given reset. Returns what the instance gets:
+    that bot's token and the pairing of the user's chat with it.
     """
     import time
 
@@ -345,22 +401,12 @@ def lease(store: ChannelStore, session_id: str, workspace: str, busy: Callable[[
         # The session's own bot first (a remote session continued on its instance keeps its chat), else a free one.
         free = [b for b in pool.bots if b.session == session_id] or \
             [b for b in pool.bots if b.session is None or not busy(b.session)]
-        if free:
-            bot = free[0]
-        else:
-            if len(pool.bots) >= MAX_BOTS:
-                raise ChannelError(f"all {MAX_BOTS} session bots are in use: bring a remote session back first")
-            from .channel import cactus_bot_updates
-            with cactus_bot_updates(store.dir):
-                bot = create(cactus, pairing, len(pool.bots) + 1, say, seconds, clock)
-            pool.bots.append(bot)
+        bot = free[0] if free else _make(pool, cactus, pairing, say, seconds, clock)
         bot.session = session_id  # taken now: a start running at the same time picks another
+        kept, bot.token = bot.token, None  # given to this session's instance: no longer a token nobody has
         pool.save()
     try:
-        try:
-            token = str(cactus.call("replaceManagedBotToken", {"user_id": bot.id}))
-        except ChannelError as e:
-            raise ChannelError(rate_limited(str(e), bot.username) or str(e)) from None
+        token = _token_for(cactus, bot, kept, opener)
         bot_api = TelegramAPI(token, opener)
         notes = _reset(bot_api, pairing.chat, f"cactus · {workspace}")
         try:
@@ -383,24 +429,25 @@ def lease(store: ChannelStore, session_id: str, workspace: str, busy: Callable[[
 def release(store: ChannelStore, bot_id: int, session_id: str, opener: Any = None) -> bool:
     """
     The session's bot back in the pool, its token replaced (its instance's copy
-    stops working). False when Telegram could not be reached: it is replaced
-    before the bot's next session anyway. Only while the pool still gives the
-    bot to this session, under the pool's lock: once another session leased
-    it, its token is that session's, and replacing it would cut that one off
-    (the lease replaced this session's token already).
+    stops working) and the new one kept for the bot's next lease. False when
+    Telegram could not be reached: the next lease replaces it instead. Only
+    while the pool still gives the bot to this session, under the pool's
+    lock: once another session leased it, its token is that session's, and
+    replacing it would cut that one off (the lease replaced this session's
+    token already).
     """
     with _Locked(store) as pool:
         mine = [b for b in pool.bots if b.id == bot_id and b.session == session_id]
         if not mine:
             return True
-        rotated = True
+        token: Optional[str] = None
         try:
             cactus, _pairing = cactus_bot(store, opener)
-            cactus.call("replaceManagedBotToken", {"user_id": bot_id})
-        except ChannelError:
-            rotated = False
+            token = str(cactus.call("replaceManagedBotToken", {"user_id": bot_id}))
+        except ChannelError:  # not rotated now (the return value says so): the next lease does it
+            pass
         for bot in mine:
-            bot.session = None
+            bot.session, bot.token = None, token if token and TOKEN_PATTERN.match(token) else None
         pool.save()
-    return rotated
+    return token is not None
 

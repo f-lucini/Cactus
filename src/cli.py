@@ -597,6 +597,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="setup remote: list what cactus keeps for remote sessions in the remote profile's account "
                             "(endpoint, security groups, disk key, leftovers) and remove what no session needs; "
                             "setup channel bots: give up the session bots no session uses")
+    setup.add_argument("--add", action="store_true",
+                       help="setup channel bots: make one more session bot now (one tap in your cactus chat), so "
+                            "remote sessions run at once each have one from the start")
     setup.add_argument("--totp", action="store_true",
                        help="setup channel: an authenticator app too, for the high-risk answers (a new seed)")
     setup.add_argument("--totp-starts", action="store_true",
@@ -1172,7 +1175,7 @@ def setup_channel(args: argparse.Namespace) -> int:
         if args.action == "companion":
             return companion_pairing(store, service, args.new, loaded)
         if args.action == "bots":
-            return session_bots(store, args.cleanup)
+            return session_bots(store, args.cleanup, add=args.add)
         if args.action == "test":
             messenger = connect(service.type, store)
             messenger.send("cactus: a test message from your computer.")
@@ -1272,11 +1275,18 @@ def companion_pairing(store: Any, service: Any, new_key: bool, config: Config) -
     return 0
 
 
-def session_bots(store: Any, remove: bool) -> int:
-    """`cactus setup channel bots`: the session bots the cactus bot made; --cleanup gives up those no session uses."""
+def session_bots(store: Any, remove: bool, add: bool = False) -> int:
+    """
+    `cactus setup channel bots`: the session bots the cactus bot made;
+    --add makes one more now (a tap); --cleanup gives up those no session uses.
+    """
     from . import sessionbots
     from .remote import open_ids
 
+    if add:
+        bot = sessionbots.add(store, say=print)
+        print(f"@{bot.username} is ready: a remote session takes it when the other bots are busy.")
+        return 0
     pool = sessionbots.bots(store)
     if not remove:
         if not pool:
@@ -1418,8 +1428,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return setup_channel(args)
     if args.action is not None:
         raise ValueError(f"setup {args.file} {args.action}: an action follows `setup channel` only")
-    if args.totp or args.totp_starts or args.new:
-        raise ValueError("--totp, --totp-starts and --new are for `setup channel`")
+    if args.totp or args.totp_starts or args.new or args.add:
+        raise ValueError("--totp, --totp-starts, --new and --add are for `setup channel`")
     if args.file and str(args.file) == "remote" and not args.file.exists():
         return setup_remote(args)
     try:

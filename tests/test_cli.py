@@ -1114,17 +1114,18 @@ class TestSetupChannel:
         cfg = tmp_path / "c.yaml"
         cfg.write_text("")
         seen = []
-        monkeypatch.setattr(cli, "session_bots", lambda store, remove: seen.append(("bots", remove)) or 0)
+        monkeypatch.setattr(cli, "session_bots", lambda store, remove, add=False: seen.append(("bots", remove, add)) or 0)
         monkeypatch.setattr(cli, "companion_pairing", lambda store, service, new, config: seen.append(("companion", new)) or 0)
         assert main(["setup", "channel", "bots", "--cleanup", "-c", str(cfg)]) == 0
+        assert main(["setup", "channel", "bots", "--add", "-c", str(cfg)]) == 0
         assert main(["setup", "channel", "companion", "--new", "-c", str(cfg)]) == 0
-        assert seen == [("bots", True), ("companion", True)]
+        assert seen == [("bots", True, False), ("bots", False, True), ("companion", True)]
         assert main(["setup", "channel", "nope", "-c", str(cfg)]) == 1
         assert "the actions are test, companion, bots" in capsys.readouterr().err
         assert main(["setup", "teams.yaml", "test"]) == 1
         assert "an action follows `setup channel` only" in capsys.readouterr().err
         assert main(["setup", "-p", "dev=readonly", "--totp"]) == 1
-        assert "--totp, --totp-starts and --new are for `setup channel`" in capsys.readouterr().err
+        assert "--totp, --totp-starts, --new and --add are for `setup channel`" in capsys.readouterr().err
 
 
 # --- settings --------------------------------------------------------------------------------------

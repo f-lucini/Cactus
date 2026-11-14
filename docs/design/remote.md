@@ -173,7 +173,7 @@ A bot's token is all it takes to act as the bot: read and write its chats, and o
 - **The cactus bot,** made by you, with Bot Management Mode on. Its token never leaves the computer. It sends local notifications, is the companion, and manages the session bots.
 - **Session bots** (Telegram's managed bots), one per remote session, whose token alone goes to the instance: worth only that session's chat while it runs, and no page that can read the companion's storage (a page it opens gets its own, empty storage). Made by a tap in the cactus chat, confirmed in Telegram's own window, and pooled, since the Bot API can re-key managed bots but not delete them. One per session, because a bot's updates have one reader at a time. Bots others make through the management link are ignored.
 
-Before every session the computer replaces the bot's token, resets what an old token could set (webhook, menu button, name, description) and restricts the bot to its owner; when the work is back, or the instance gone, it replaces the token again.
+When the work is back, or the instance gone, the computer replaces the bot's token and keeps the new one, which no instance ever had. Before every session it gives the bot that kept token (or a replacement when there is none: a first session, a release the computer missed), resets what an old token could set (webhook, menu button, name, description) and restricts the bot to its owner. One replacement per session: Telegram limits how often a bot's token is replaced, and refuses for hours after a few in a row; a second bot made ahead (`cactus setup channel bots --add`) spreads them and serves sessions run at once.
 
 ### A transport, not an authority
 

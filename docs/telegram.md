@@ -57,9 +57,9 @@ With `channel.commands` (*Mobile*, in the bar), your cactus chat is a remote con
 Each remote session has a bot of its own, made by your cactus bot, so sessions never mix.
 
 1. **Once**: turn on **Bot Management Mode** for your cactus bot in @BotFather's Mini App (*Open* › the bot › *Bot Settings* › *Bot Management Mode*). Telegram can take about 20 minutes to apply it.
-2. **When a session needs a bot**, tap *New session bot* in your cactus chat and confirm. Later sessions reuse it; sessions at the same time get one each, up to ten.
+2. **When a session needs a bot**, tap *New session bot* in your cactus chat and confirm. Later sessions reuse it; sessions at the same time get one each, up to ten. `cactus setup channel bots --add` makes one ahead of time, so a second session at once needs no tap at its start.
 
-Each bot gets a new token per session, dead once the work is back, and answers only you. `cactus setup channel bots` lists them; *Mobile › Status › Give them up* (`--cleanup`) re-keys the unused ones, takes Cactus's name and menu off, and forgets them. The Bot API cannot delete bots: use @BotFather's `/deletebot`, or keep them, free.
+Each bot's token is replaced once its session's work is back (the instance's copy dies; the next session gets the new one, which only your computer held), and it answers only you. `cactus setup channel bots` lists them; *Mobile › Status › Give them up* (`--cleanup`) re-keys the unused ones, takes Cactus's name and menu off, and forgets them. The Bot API cannot delete bots: use @BotFather's `/deletebot`, or keep them, free.
 
 ## The companion: signing in on your mobile device
 
@@ -111,7 +111,7 @@ Before every button that opens it, your computer checks the page is the one it s
 | *turn on Bot Management Mode* | Turn it on ([above](#session-bots-made-for-you)), or wait up to 20 minutes |
 | *no session bot was made* | Start again, tap *New session bot*, confirm |
 | *was not started* | Open the session bot, tap *Start*, start the session again |
-| *Telegram will not give @… a new token before 18:30* | Telegram limits how often a bot's token is replaced, and each remote session replaces it twice (at its start and when its work is back): start at that time, or now without the chat (`-s channel.type=`, with `remote.agent_permissions` `edits` or `all`) |
+| *Telegram will not give @… a new token before 18:30* | Telegram limits how often a bot's token is replaced, and each remote session replaces its bot's once (when its work is back), so a few sessions in a row reach it: start at that time, with another session bot (`cactus setup channel bots --add`), or now without the chat (`-s channel.type=`, with `remote.agent_permissions` `edits` or `all`) |
 | *the companion's page is not hosted yet* | *Set up* with the sign-in ticked, or pair the companion |
 | *is not this release's companion* | *Set up* again |
 | *was changed outside cactus*, *was sent again since this computer last did*, *does not know which page it sent*, *is now at … not at …* | Pair again with a new key: *Mobile › Status › New key* (`cactus setup channel companion --new`) |

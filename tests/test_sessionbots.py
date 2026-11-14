@@ -139,6 +139,40 @@ def test_a_bot_whose_session_no_longer_runs_is_free_and_a_running_ones_is_not(st
     assert {b.session for b in sessionbots.bots(store)} == {"r2", "r3"}
 
 
+def test_a_release_keeps_the_new_token_for_the_next_lease(store):
+    """One replacement per session, at its release: Telegram limits them (HTTP 429 for hours after a few in a row)."""
+    telegram = FakeTelegram(cactus_updates=[made(1, 50001, "acme_cactus_s1_bot")])
+    first = sessionbots.lease(store, "r1", "app", busy=lambda _: True, say=print, opener=telegram, clock=no_wait())
+    assert sessionbots.bots(store)[0].token is None  # the instance has this one: not a token nobody has
+    assert sessionbots.release(store, 50001, "r1", opener=telegram)
+    kept = sessionbots.bots(store)[0].token
+    assert kept and telegram.tokens[kept] == "b50001" and kept not in first.files["telegram-token"].decode()
+    second = sessionbots.lease(store, "r2", "app", busy=lambda _: True, say=print, opener=telegram, clock=no_wait())
+    assert second.files["telegram-token"].decode().strip() == kept and sessionbots.bots(store)[0].token is None
+    assert len(telegram.of("cactus", "replaceManagedBotToken")) == 2  # the first lease and the release; not the second
+
+
+def test_a_kept_token_telegram_no_longer_honours_is_replaced(store):
+    telegram = FakeTelegram()
+    store.write(sessionbots.POOL_FILE, json.dumps([{"id": 50001, "username": "acme_cactus_s1_bot",
+                                                     "token": "50001:" + "S" * 35}]))
+    lease = sessionbots.lease(store, "r1", "app", busy=lambda _: True, say=print, opener=telegram, clock=no_wait())
+    assert telegram.tokens[lease.files["telegram-token"].decode().strip()] == "b50001"
+    assert len(telegram.of("cactus", "replaceManagedBotToken")) == 1
+
+
+def test_a_bot_made_ahead_spares_the_tap_at_the_second_start(store):
+    telegram = FakeTelegram(cactus_updates=[made(1, 50001, "acme_cactus_s1_bot")])
+    assert sessionbots.add(store, say=print, opener=telegram, clock=no_wait()).username == "acme_cactus_s1_bot"
+    telegram.updates["cactus"] = [made(2, 50002, "acme_cactus_s2_bot")]
+    assert sessionbots.add(store, say=print, opener=telegram, clock=no_wait()).id == 50002
+    assert [b.session for b in sessionbots.bots(store)] == [None, None]
+    first = sessionbots.lease(store, "r1", "app", busy=lambda _: True, say=print, opener=telegram, clock=no_wait())
+    second = sessionbots.lease(store, "r2", "app", busy=lambda _: True, say=print, opener=telegram, clock=no_wait())
+    assert {first.bot.id, second.bot.id} == {50001, 50002}
+    assert len(telegram.of("cactus", "sendMessage")) == 4  # two buttons and two "ready": nothing asked at the starts
+
+
 def test_without_bot_management_nothing_is_made(store):
     telegram = FakeTelegram(management=False)
     with pytest.raises(ChannelError, match="Bot Management Mode"):
@@ -183,7 +217,7 @@ def test_a_failed_lease_frees_the_bot_and_rotates_its_token(store):
 
 
 def test_a_token_telegram_will_not_replace_yet_says_when_and_what_to_do(store):
-    """Each session re-keys its bot twice: a few starts in a row reach Telegram's limit, said as a time and a way out."""
+    """Each session re-keys its bot once: a few sessions in a row reach Telegram's limit, said as a time and a way out."""
     telegram = FakeTelegram(cactus_updates=[made(1, 50001, "acme_cactus_s1_bot")])
     telegram.fail[("cactus", "replaceManagedBotToken")] = "Too Many Requests: retry after 3600"
     with pytest.raises(ChannelError, match=r"will not give @acme_cactus_s1_bot a new token before \d\d:\d\d.*"
