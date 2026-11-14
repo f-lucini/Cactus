@@ -1127,6 +1127,38 @@ def extract_records(data: bytes, destination: Path, top: str) -> int:
         shutil.rmtree(fresh, ignore_errors=True)
 
 
+def report_when_back(layout: Layout, session_id: str) -> Optional[str]:
+    """
+    The automatic report of a remote session (analysis.auto_minutes), which
+    the instance never runs (remote_config turns it off there): once
+    its records are here, the scan is scheduled as at a local session's end,
+    waiting only what is left of those minutes since the session ended. What
+    to tell the user, or None when it is off (or a report exists already).
+    """
+    from .report import scan_config
+    from .session import load_metadata, schedule_report
+
+    session_dir = layout.sessions / session_id
+    if (session_dir / "report.md").exists():
+        return None
+    try:
+        meta = load_metadata(session_dir)
+        if meta is None:
+            return None
+        chosen = (meta.start_options or {}).get("report_after")  # --scan after=, the start form's choice
+        minutes = int(chosen) if isinstance(chosen, (int, float)) else scan_config(meta).analysis.auto_minutes
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if not minutes or minutes <= 0:
+        return None
+    try:
+        ended = datetime.fromisoformat(str(meta.end_time))
+        waited = (datetime.now(timezone.utc) - ended.astimezone(timezone.utc)).total_seconds() / 60
+    except (TypeError, ValueError):
+        waited = 0
+    return schedule_report(session_dir, session_id, max(0, int(minutes - waited + 0.999)))
+
+
 MAX_META_BYTES = 4 * 1024 * 1024
 
 
@@ -2906,8 +2938,14 @@ def _retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = pri
                 raise RemoteError(f"the session's records could not be read ({type(e).__name__})") from e
             if run_id == session_id:
                 state.session_id = found.session_id = session_id
+                # Saved now: a bring back that fails further on must find these records its own when retried.
+                state.save(layout)
             localise_record(layout.sessions / run_id / "meta.json", state.workspace)
             say(f"Session records: {count} files in {layout.sessions / run_id} (cactus scan {run_id})")
+            if run_id == session_id:
+                note = report_when_back(layout, run_id)
+                if note:
+                    say(f"  {note}")
 
     result = status.get("result")
     if isinstance(result, str) and re.match(r"^[0-9a-f]{40}$", result):
