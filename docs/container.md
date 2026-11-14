@@ -7,6 +7,7 @@ Every session runs in a hardened container from a **tools image**, built once on
 - 🚫 [Lock installs](#locking-installs): MCP servers, hooks, plugins and extensions only through cactus.
 - 📦 [The tools image](#what-is-in-the-container): AWS CLI, Terraform, git, Python, the agent; built once, reused.
 - 📦 [Extensions](#extensions-and-ubuntu-packages): add yours, or leave a built-in one out.
+- 📁 [Read-only folders](#read-only-folders): other repositories or docs the agent may read, never change.
 - 🛡️ [Hardened](#security): no `sudo`, no Docker socket, read-only configuration.
 
 **In short:** `allowed_tools:` limits the agent's tools; `lock_installs: true` keeps the session from adding MCP servers, hooks, plugins and extensions, `mcp_servers:` gives it yours; `extensions:` and `tools:` add editor extensions and Ubuntu packages. For one session: `-w ext=…,tool=…` ([syntax](cli.md#options)).
@@ -79,6 +80,20 @@ tools: [jq, ripgrep, postgresql-client]
 - **Where**: *Local › Configure*, the start panel's **Container**, or a per-project `--config`.
 - **Leave out a built-in one** with `-`: `-ms-vscode.live-server`, `-aws-cli`, `-terraform` (Web UI: ✕ on its chip, ↺ to restore). The agents' extensions go with the [agents](agents-and-editors.md). git and Python always stay: git access and IAM Policy Autopilot need them.
 - **Other tools**: add them as root into `/usr/local/bin`, pinned and verifiable, to [src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile); the next session rebuilds the image.
+
+## Read-only folders
+
+A session works on one workspace; the agent can also read other folders you name, for instance a shared library or a design document next to the project:
+
+```yaml
+read_only_folders: [~/work/shared-lib, ~/work/specs]
+```
+
+- **Where**: in the container at `/read-only/<name>` (`shared-lib`, `specs`; a second folder of the same name gets `-2`), and the agent is told so. For one session: `-s read_only_folders=[~/work/shared-lib]`, or the start panel's **Container › Read-only folders**.
+- **Read-only**: a write there fails. Nothing the agent does there can run on your machine later (no git hook, no git config), so they need no review and no lock, and other sessions may use them too. To change them, start a session on them.
+- **Refused**, as a workspace would be: your home, its parents, a Windows user's home seen from WSL, anything under `~/.aws`, `~/.ssh`, `~/.cactus`, `~/.config` and the like, cactus's own folder, and the workspace itself or folders around it. A symbolic link is judged where it leads.
+- **The agent reads all of it**: leave out folders with secrets (`.env` files, keys). With the [network allowlist](egress.md) on, what it reads still cannot leave but to the hosts you allowed.
+- **Local sessions only**: a remote session sends only its workspace, so a start with `read_only_folders` set is refused there. On macOS with colima, the folders must be under your home, as the workspace.
 
 ## Rebuilding the image
 

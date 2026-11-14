@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Optional, Sequence, Union
@@ -190,11 +191,13 @@ class WorkspaceSafetyError(Exception):
 PROTECTED_HOME_DIRS = (".aws", ".cactus", ".ssh", ".claude", ".gnupg", ".config")
 
 
-def check_workspace_location(workspace: Path, home: Path) -> None:
+def check_workspace_location(workspace: Path, home: Path, what: str = "the workspace is mounted read-write") -> None:
     """
     Refuse a workspace that is the home directory or one of its parents (`/`,
     `/home`), a Windows user's home seen from WSL (`/mnt/c/Users/me`) or one
-    of its parents, or a directory under one of the protected ones.
+    of its parents, or a directory under one of the protected ones. `what`:
+    how it would be mounted, as the refusal says it (a read-only folder is
+    refused the same way: reading is enough to take the credentials).
 
     Raises:
         WorkspaceSafetyError: with the reason, for the terminal or the UI.
@@ -207,12 +210,57 @@ def check_workspace_location(workspace: Path, home: Path) -> None:
     someones_home = len(parts) <= 3 and len(parts) >= 2 and lowered[1] in ("home", "users")
     if len(parts) <= 1 or workspace == home or workspace in home.parents or windows_home or someones_home:
         raise WorkspaceSafetyError(
-            f"{workspace} is or contains a home directory, and the workspace is mounted read-write into the "
+            f"{workspace} is or contains a home directory, and {what} into the "
             f"container: your AWS, SSH and cactus files would be exposed to the agent. Pick a project directory.")
     if set(lowered) & set(PROTECTED_HOME_DIRS):
         raise WorkspaceSafetyError(
             f"{workspace} is inside one of {', '.join(PROTECTED_HOME_DIRS)}, which must not be mounted into the "
             f"container. Pick a project directory.")
+
+
+READ_ONLY_ROOT = "/read-only"
+
+
+def read_only_mounts(folders: Sequence[str], workspace: Path, home: Path, cactus_home: Path) -> list[tuple[Path, str]]:
+    """
+    `read_only_folders`, checked where each resolves to: (the folder on the
+    host, where the container sees it, /read-only/<its name>). Read-only, so
+    nothing the agent does there runs on the host later (no git hook, no
+    config), and nothing needs bringing back or reviewing; but the agent
+    reads all of it, so the places a workspace may not be are refused here
+    too, and so are the workspace (mounted already) and folders around it.
+
+    Raises:
+        WorkspaceSafetyError: a folder missing, not a directory, or refused, with the reason.
+    """
+    found: list[tuple[Path, str]] = []
+    names: set[str] = set()
+    workspace, cactus = workspace.resolve(), cactus_home.resolve()
+    for given in folders:
+        try:
+            folder = Path(given).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError) as e:
+            raise WorkspaceSafetyError(f"read_only_folders: {given} does not exist ({e})") from e
+        if not folder.is_dir():
+            raise WorkspaceSafetyError(f"read_only_folders: {folder} is not a directory")
+        if "," in str(folder) or '"' in str(folder):
+            raise WorkspaceSafetyError(f"read_only_folders: {folder} has a character a mount cannot take")
+        try:
+            check_workspace_location(folder, home, what="read_only_folders are mounted")
+        except WorkspaceSafetyError as e:
+            raise WorkspaceSafetyError(f"read_only_folders: {e}") from e
+        if folder == workspace or workspace in folder.parents or folder in workspace.parents:
+            raise WorkspaceSafetyError(f"read_only_folders: {folder} is the workspace, inside it or around it: "
+                                       f"the workspace is mounted already")
+        if folder == cactus or cactus in folder.parents or folder in cactus.parents:
+            raise WorkspaceSafetyError(f"read_only_folders: {folder} holds cactus's own files ({cactus})")
+        name = re.sub(r"[^A-Za-z0-9._-]", "-", folder.name).strip(".-") or "folder"
+        unique, n = name, 2
+        while unique in names:
+            unique, n = f"{name}-{n}", n + 1
+        names.add(unique)
+        found.append((folder, f"{READ_ONLY_ROOT}/{unique}"))
+    return found
 
 
 def workspace_hash(workspace_path: str) -> str:
@@ -241,6 +289,7 @@ def generate_devcontainer_json(
     record: bool = True,
     lock_installs: bool = False,
     image: Optional[str] = None,
+    read_only: Sequence[tuple[Path, str]] = (),
 ) -> dict:
     """
     Build the devcontainer configuration for one session on a workspace.
@@ -275,6 +324,8 @@ def generate_devcontainer_json(
         image: the image to start from instead of the tools image: the
             editor's, the tools image with its server and the session's
             extensions installed (sshremote.ensure_editor_image).
+        read_only: `read_only_folders`, checked (read_only_mounts): each
+            mounted read-only where the container sees it.
 
     VS Code's gpg-agent and X11 forwarding is always blocked (see
     FORWARDED_SOCKETS): both are container-to-host bridges a session never
@@ -338,6 +389,8 @@ def generate_devcontainer_json(
     for socket_path in FORWARDED_SOCKETS:
         mounts.append(f"source={session}/{SOCKET_BLOCK_FILE},target={socket_path},type=bind,readonly")
     mounts.append(f"source={session}/{CONTROL_DIR},target={CONTROL_MOUNT},type=bind,readonly")
+    for host, target in read_only:
+        mounts.append(f"source={host.as_posix()},target={target},type=bind,readonly")
     # The only git config git reads in the container (gitaccess.py): identity,
     # and the session's HTTPS tokens with their helper when there are any.
     mounts.append(f"source={session}/git,target={GIT_MOUNT},type=bind,readonly")
@@ -511,6 +564,7 @@ def write_devcontainer_json(
     record: bool = True,
     lock_installs: bool = False,
     image: Optional[str] = None,
+    read_only: Sequence[tuple[Path, str]] = (),
 ) -> list[str]:
     """
     Write the session's devcontainer.json where devcontainer_file says.
@@ -530,7 +584,7 @@ def write_devcontainer_json(
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     config = generate_devcontainer_json(
         workspace_path, ws_hash, session_id, network, ask_access, agent_cli, extensions, tools,
-        aws_credentials, bedrock, proxy_env, cactus_home, agents, editor, record, lock_installs, image,
+        aws_credentials, bedrock, proxy_env, cactus_home, agents, editor, record, lock_installs, image, read_only,
     )
     target.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 

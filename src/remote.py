@@ -2159,6 +2159,11 @@ def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, 
     remote = config.remote
     if not remote.enabled:
         raise RemoteError("remote sessions need remote.profile: the profile of the account that runs the instances")
+    if config.read_only_folders:
+        # Only the workspace goes to the instance, through its shadow repository: other folders would be sent
+        # whole, with what they hold, to another account.
+        raise RemoteError("read_only_folders are for local sessions: a remote instance gets the workspace only "
+                          "(start it with -s read_only_folders=)")
     agent = remote_agent(config)
     native = NATIVE_CLIS.get(agent)
     if native and not (layout.base / native.key_file).is_file():

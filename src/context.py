@@ -337,6 +337,14 @@ def phone_reply_lines(service: str) -> list[str]:
     ]
 
 
+def read_only_lines(targets: list[str]) -> list[str]:
+    """`read_only_folders`: where the agent finds them, and that it cannot change them."""
+    return ["", "## Read-only folders", "",
+            "- The user mounted these folders for reference, read-only: "
+            f"{', '.join(f'`{t}`' for t in targets)}. Read them as you need; you cannot change them (a write fails). "
+            "Work in the workspace; if the task needs a change in one of them, tell the user.", ""]
+
+
 def container_lines(git_remotes: dict[str, list[str]], egress_hosts: Optional[list[str]]) -> list[str]:
     """What git and the network can reach from this container."""
     lines = ["## Git and network", ""]

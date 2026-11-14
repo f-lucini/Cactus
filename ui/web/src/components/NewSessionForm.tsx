@@ -73,7 +73,10 @@ const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWri
 // `models` is the whole mapping: an agent's name (claude-code) cannot be a step of a KEY.
 const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine',
   'logging_account.athena.enabled', 'agent_cli',
-  'lock_installs', 'mcp_only', 'allowed_tools', 'resume.local', 'resume.remote', 'models', 'remote.mobile_signin'];
+  'lock_installs', 'mcp_only', 'allowed_tools', 'resume.local', 'resume.remote', 'models', 'remote.mobile_signin',
+  'read_only_folders'];
+// A folder path a mount can carry (config.py parse_read_only_folders: no comma, no quote).
+const FOLDER_PATH = /^[^,"\n\r]{1,1024}$/;
 
 /**
  * Start errors a setting of this session fixes: the setting, and what the button says. The error comes
@@ -413,7 +416,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined
           && (!k.startsWith('resume.') || k === (remote ? 'resume.remote' : 'resume.local'))
           && (k !== 'mcp_only' || mcpOnlyAvailable) && (k !== 'logging_account.athena.enabled' || logArchive)
-          && (k !== 'remote.mobile_signin' || remote))
+          && (k !== 'remote.mobile_signin' || remote) && (k !== 'read_only_folders' || !remote))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
       egress_deny: allowlistOn ? egressDeny : [],
@@ -648,11 +651,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     setField('models', Object.keys(kept).length ? JSON.stringify(kept) : undefined);
   };
   const resumeKey = remote ? 'resume.remote' : 'resume.local';
+  const configFolders = config?.read_only_folders ?? [];
 
   // What each part changes from the config: its count, and Reset all.
   const modelsChanged = Object.values(models).reduce((n, c) => n + Object.keys(c).length, 0);
   const containerChanged = [extensions.length, tools.length, !launchIde, fieldSettings.agent_cli, fieldSettings.lock_installs,
-    fieldSettings.allowed_tools !== undefined].filter(Boolean).length;
+    fieldSettings.allowed_tools !== undefined, !remote && fieldSettings.read_only_folders].filter(Boolean).length;
   const changed: Record<Tab, number> = {
     aws: [roleName.trim(), roleMode, region.trim(), askAccess, escalation, globalPolicyFile.trim(), fieldSettings.mcp_only,
       remote && fieldSettings['remote.mobile_signin']].filter(Boolean).length,
@@ -884,6 +888,16 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   </Field>
                 )}
               </div>
+              {!remote && (
+                <Field label="Read-only folders (-s read_only_folders=)"
+                  hint="Other repositories or docs the agent may read, at /read-only/<name>; never your home or its ~/.aws, ~/.ssh.">
+                  {(id) => <ListEditor id={id} fixed={configFolders} fixedTitle="From the config"
+                    value={(toolList(fieldSettings.read_only_folders) ?? []).filter((f) => !configFolders.includes(f))}
+                    // `-s` replaces the config's list: the config's go first, then this session's.
+                    onChange={(v) => setField('read_only_folders', v.length ? JSON.stringify([...configFolders, ...v]) : undefined)}
+                    placeholder="/home/me/work/shared-lib" pattern={FOLDER_PATH} hint="a folder path" split={false} />}
+                </Field>
+              )}
               {toolsShown !== null && (
                 <Field label="Allowed tools">
                   {(id) => <ListEditor id={id} fixed={mcpOnlyOn ? [AWS_MCP_TOOLS] : []} fixedTitle="Always included with mcp_only"

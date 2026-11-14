@@ -23,7 +23,7 @@ import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
 from .config import Config, Layout, OwnRole, added, builtin_extensions, chosen_policies, session_extensions
-from .context import aws_mcp_lines, render_budget_context, render_context
+from .context import aws_mcp_lines, read_only_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
     AssumeRoleParams,
@@ -50,6 +50,7 @@ from .devcontainer import (
     ensure_devcontainer_image,
     ensure_network,
     check_workspace_location,
+    read_only_mounts,
     ensure_mount_sources,
     extra_ca,
     find_container_by_workspace,
@@ -703,6 +704,8 @@ class Session:
         # The image devcontainer.json names: the editor's (its server and extensions
         # installed, sshremote.ensure_editor_image) when there is one, else the tools image.
         self._image: Optional[str] = None
+        # read_only_folders, checked at the start: (on the host, in the container).
+        self._read_only: list[tuple[Path, str]] = []
         self.layout = (layout or Layout()).ensure(self.ws_hash, self.session_id, self.agents)
         self.session_dir = self.layout.session_dir(self.session_id)
         self.aws_dir = self.layout.aws_dir(self.session_id)
@@ -811,6 +814,9 @@ class Session:
                 the workspace is (or holds) the home directory or its ~/.aws.
         """
         check_workspace_location(Path(self.workspace_path).resolve(), Path.home().resolve())
+        # Checked before anything starts: a refused folder stops the start with nothing to undo.
+        self._read_only = read_only_mounts(self.config.read_only_folders, Path(self.workspace_path),
+                                           Path.home().resolve(), self.layout.base)
         active = read_active(self.layout.active_file(self.ws_hash))
         if active and process_alive(int(active["pid"])):
             raise SessionError(
@@ -822,6 +828,8 @@ class Session:
 
         print(f"Starting session {self.session_id}")
         print(f"Workspace: {self.workspace_path} ({self.ws_hash})")
+        for host, target in self._read_only:
+            print(f"Read-only: {host} (at {target})")
         self._note_inherited_agent_settings()
         if self.config.git.clone:
             self._prepare_clone()
@@ -1072,6 +1080,7 @@ class Session:
             editor=self.editor,
             lock_installs=self.config.lock_installs,
             image=self._image,
+            read_only=self._read_only,
         )
         written = self._devcontainer_file()
         where = written if self.editor.attach == ATTACH_SSH else ".devcontainer/devcontainer.json"
@@ -1930,6 +1939,9 @@ class Session:
             # budget is tokens only, which the editor's own AI does not
             # record, and its files are mounted only with requests on.
             instructions = render_budget_context(self.session_id, budget)
+        if self._read_only:
+            instructions = "\n".join([instructions or f"# Session {self.session_id}",
+                                      *read_only_lines([target for _host, target in self._read_only])])
         if self.extra_context:
             instructions = "\n".join([instructions or f"# Session {self.session_id}", *self.extra_context])
         self.instructions_text = instructions

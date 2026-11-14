@@ -403,6 +403,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         # Whether `cactus setup channel` was run here: never the token or the seed.
         channel={**asdict(config.channel), **channel_status(config.channel.type)},
         resume=asdict(config.resume),
+        read_only_folders=list(config.read_only_folders),
         assistant=config.assistant,
         assistant_model=config.assistant_model,
         assistant_code=config.assistant_code,

@@ -345,7 +345,7 @@ KNOWN_KEYS = {
     "ask_access", "agent_cli", "escalation_guard", "editor", "extensions", "tools",
     "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
-    "assistant", "assistant_model", "assistant_code", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
+    "assistant", "assistant_model", "assistant_code", "read_only_folders", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
     "lock_installs", "mcp_servers", "mcp_only",
 }
 
@@ -952,6 +952,9 @@ class Config:
     # AWS only through the AWS MCP Server (policies.MCP_ONLY_DENY in every
     # session policy, the server given to the agents). Off by default.
     mcp_only: bool = False
+    # Folders besides the workspace the agent may read, mounted read-only (devcontainer.read_only_mounts):
+    # other repositories, documentation. Local sessions only.
+    read_only_folders: list[str] = field(default_factory=list)
     # Preferred editor for the `e` (edit) answer to a permission request. None
     # falls back to $VISUAL / $EDITOR / nano / vi (see permissions.py).
     editor: Optional[str] = None
@@ -1306,6 +1309,8 @@ class Config:
             if not isinstance(model, str) or not MODEL_PATTERN.match(model):
                 raise ValueError("assistant_model must be a model name or alias, such as sonnet or haiku")
             config.assistant_model = model
+        if data.get("read_only_folders") is not None:
+            config.read_only_folders = parse_read_only_folders(data["read_only_folders"])
         if data.get("assistant_code") is not None:
             if not isinstance(data["assistant_code"], bool):
                 raise ValueError("assistant_code must be true or false")
@@ -2555,6 +2560,27 @@ def parse_resume(value: Any) -> ResumeConfig:
             raise ValueError(f"resume.permissions must be one of {', '.join(RESUME_PERMISSIONS)}")
         resume.permissions = value["permissions"]
     return resume
+
+
+MAX_READ_ONLY_FOLDERS = 10
+
+
+def parse_read_only_folders(value: Any) -> list[str]:
+    """
+    `read_only_folders:` - paths (`~` allowed). Where each may be is checked
+    at the start, on the path it resolves to (devcontainer.read_only_mounts);
+    here, only what a Docker mount option cannot carry: a comma would end
+    the `source=` field and start another option.
+    """
+    folders = [value] if isinstance(value, str) else value
+    if not isinstance(folders, list) or not all(isinstance(f, str) and f.strip() for f in folders):
+        raise ValueError("read_only_folders must be a list of folder paths")
+    if len(folders) > MAX_READ_ONLY_FOLDERS:
+        raise ValueError(f"read_only_folders: at most {MAX_READ_ONLY_FOLDERS} folders")
+    for folder in folders:
+        if any(c in folder for c in ',"\n\r\0'):
+            raise ValueError(f"read_only_folders: {folder!r} has a character a mount cannot take (a comma, a quote)")
+    return [f.strip() for f in folders]
 
 
 def parse_models(value: Any) -> dict[str, ModelChoice]:
