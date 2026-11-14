@@ -225,6 +225,7 @@ class TestResolveIdentity:
         ]
         identity = resolve_identity([], records)
         assert identity.conflicts and "more than one caller" in identity.conflicts[0]
+        assert not identity.trusted
 
     def test_one_identity_center_user_across_accounts_is_no_conflict(self):
         """A session over three accounts: each account's own SSO role issued its part, all for the same user."""
@@ -240,7 +241,6 @@ class TestResolveIdentity:
         same_account = AssumeRoleRecord("arn:aws:sts::111111111111:assumed-role/Other/jane.doe", "AROA9:jane.doe",
                                         "jane.doe", "session-x", "ASIA5")
         assert any("more than one caller" in c for c in resolve_identity([], records + [same_account]).conflicts)
-        assert not identity.trusted
 
     def test_cloudtrail_disagreeing_with_the_host_record_is_reported_not_resolved(self):
         """The host record is this tool's own word; CloudTrail is AWS's. A mismatch is a finding."""
