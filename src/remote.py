@@ -1127,6 +1127,27 @@ def extract_records(data: bytes, destination: Path, top: str) -> int:
         shutil.rmtree(fresh, ignore_errors=True)
 
 
+MAX_META_BYTES = 4 * 1024 * 1024
+
+
+def localise_record(meta_path: Path, workspace: str) -> None:
+    """
+    A brought-back record names the folder as the instance had it
+    (/home/admin/cactus-remote/<id>/work/<name>): it is this computer's folder
+    that the work came back to, and where the user looks for the session's
+    report, so the record says that one. Anything unreadable is left as it is.
+    """
+    try:
+        if meta_path.is_symlink() or not meta_path.is_file() or meta_path.stat().st_size > MAX_META_BYTES:
+            return
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(data, dict) and workspace and data.get("workspace_path") != workspace:
+        data["workspace_path"] = workspace
+        atomic_write(meta_path, json.dumps(data, indent=2) + "\n", 0o600)
+
+
 def _write_bytes(path: Path, data: bytes) -> None:
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".cactus-")
     try:
@@ -2885,6 +2906,7 @@ def _retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = pri
                 raise RemoteError(f"the session's records could not be read ({type(e).__name__})") from e
             if run_id == session_id:
                 state.session_id = found.session_id = session_id
+            localise_record(layout.sessions / run_id / "meta.json", state.workspace)
             say(f"Session records: {count} files in {layout.sessions / run_id} (cactus scan {run_id})")
 
     result = status.get("result")

@@ -382,6 +382,23 @@ def test_extract_records_keeps_to_the_session(tmp_path):
     assert not (tmp_path / "escape").exists() and not (tmp_path / "sessions" / "s1" / "evil").exists()
 
 
+def test_a_brought_back_record_names_this_computers_folder(tmp_path):
+    """The report and the Web UI show the folder the work came back to, not the instance's copy of it."""
+    from cactus.remote import localise_record
+    meta = tmp_path / "meta.json"
+    meta.write_text(json.dumps({"session_id": "s1", "workspace_path": "/home/admin/cactus-remote/r1/work/proj"}))
+    localise_record(meta, "/home/me/proj")
+    assert json.loads(meta.read_text()) == {"session_id": "s1", "workspace_path": "/home/me/proj"}
+    for unreadable in ("not json", "[1, 2]"):  # left as it is: the record is the instance's writing
+        meta.write_text(unreadable)
+        localise_record(meta, "/home/me/proj")
+        assert meta.read_text() == unreadable
+    link = tmp_path / "link.json"
+    link.symlink_to(meta)
+    localise_record(link, "/home/me/proj")
+    assert link.is_symlink() and meta.read_text() == "[1, 2]"
+
+
 class TestNotices:
     def test_until_fetched(self, layout):
         state = RemoteState(id="r20300101-000000-abcdef", workspace="/w/proj", ws_hash="h", profile="sandbox",
