@@ -134,7 +134,7 @@ from .permissions import (
 from .channel import ChannelError, ChannelStore, NotificationForwarder
 from .channel import connect as connect_channel
 from .policycheck import CheckOutcome, client_for_profile, run_checks
-from .ssologin import LoginWatch
+from .ssologin import LoginWatch, profile_session
 from .revoke import (
     REVOKE_POLICY_NAME,
     RevokeError,
@@ -472,7 +472,7 @@ def profile_account(profile: str, config: dict[str, Any]) -> str:
         account = str(config["sso_account_id"])
     else:
         try:
-            account = boto3.Session(profile_name=profile).client("sts").get_caller_identity()["Account"]
+            account = profile_session(profile).client("sts").get_caller_identity()["Account"]
         except (ClientError, BotoCoreError) as e:
             raise SessionError(f"profile {profile!r}: cannot tell its account (no role_arn or sso_account_id, "
                                f"and its credentials do not answer: {e})") from e
@@ -490,7 +490,7 @@ def role_session(role: ProfileRole, session_id: str, region: Optional[str]) -> A
     delivered; a fresh AssumeRole each time, as those calls are few
     (start, revocation) and hours apart.
     """
-    sts = boto3.Session(profile_name=role.source, region_name=region).client("sts")
+    sts = profile_session(role.source, region).client("sts")
     extra = {"ExternalId": role.external_id} if role.external_id else {}
     name = f"cactus-host-{session_id.removeprefix('cactus-')}"
     credentials = sts.assume_role(RoleArn=role.role_arn, RoleSessionName=name, **extra)["Credentials"]
@@ -1418,7 +1418,7 @@ class Session:
         if not rule or rule.source != profile or not rule.role or self.config.is_direct(profile):
             return False
         try:
-            boto3.Session(profile_name=profile, region_name=self.config.region).client("iam").get_role(
+            profile_session(profile, self.config.region).client("iam").get_role(
                 RoleName=rule.role)
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") != "NoSuchEntity":
@@ -1438,11 +1438,11 @@ class Session:
             return []
 
     def _prepare_profile(self, profile: str, spec: Any, grants: Optional[list[dict[str, Any]]] = None) -> ProfileState:
-        boto_session = boto3.Session(profile_name=profile, region_name=self.config.region)
+        boto_session = profile_session(profile, self.config.region)
         rule = self.config.own_role(profile)
         own_role = profile_role(profile, rule) if rule else None
         if own_role:  # AssumeRole is made where the profile makes it, or from the source its entry names
-            sts = boto3.Session(profile_name=own_role.source, region_name=self.config.region).client("sts")
+            sts = profile_session(own_role.source, self.config.region).client("sts")
             external_id = own_role.external_id
         else:
             sts, external_id = boto_session.client("sts"), None
@@ -1510,8 +1510,8 @@ class Session:
 
     @staticmethod
     def _direct_session(profile: str, region: Optional[str]) -> Any:
-        """A new boto3 session on a direct profile: its credentials resolved afresh, as any AWS tool would."""
-        return boto3.Session(profile_name=profile, region_name=region)
+        """A new boto3 session on a direct profile: its credentials resolved afresh, as the AWS CLI would."""
+        return profile_session(profile, region)
 
     def _prepare_direct(self, profile: str) -> ProfileState:
         """
@@ -1808,7 +1808,7 @@ class Session:
         if not self.config.auth.bedrock or not self.agents:  # the editor's own AI has its own sign-in
             return
         auth = self.config.auth
-        boto_session = boto3.Session(profile_name=auth.agent_profile, region_name=auth.region)
+        boto_session = profile_session(auth.agent_profile, auth.region)
         region = auth.region or boto_session.region_name or self.config.region or "us-east-1"
         try:
             credentials = profile_credentials(boto_session)
@@ -2917,7 +2917,7 @@ class Session:
         """
         if state.host_role:
             return role_session(state.host_role, self.session_id, self.config.region).client("iam")
-        return boto3.Session(profile_name=state.name, region_name=self.config.region).client("iam")
+        return profile_session(state.name, self.config.region).client("iam")
 
     def _unsave_grants(self, profile: str, statements: list[dict[str, Any]]) -> Optional[str]:
         """Remove statements from the workspace's saved grants; a warning when the file cannot be updated."""

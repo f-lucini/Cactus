@@ -13,7 +13,7 @@ First, `docker version` must show a client and a server ([Checking the engine](p
 
 ## Starting a session
 
-- **"your AWS SSO session has expired"** or **"AWS SSO login for ... ends in N min"**: run the `aws sso login --profile <name>` it names. A running session renews within 30 seconds.
+- **"your AWS SSO session has expired"** or **"AWS SSO login for ... ends in N min"**: run the `aws sso login --profile <name>` it names. A running session renews within 30 seconds. Cactus resolves a profile as the `aws` CLI does, the role credentials it cached in `~/.aws/cli/cache` included: while `aws` still works, so does Cactus.
 - **"cannot assume arn:aws:iam::…:role/X (AccessDenied)"**: role `X` is missing in that account or does not trust your permission set (or role). Check its OUs and `trust` ([Setting up AWS](aws-setup.md)), or map the role in `roles`. `-r` names a role, not a permission level (`-p <profile>=poweruser`).
 - **"managed policy 'X' is neither an AWS managed policy nor a customer managed policy…"**: check the spelling, or use the ARN. *"is ambiguous: A, B"*: give one name. `AccessDenied` on the lookup: your profile lacks `iam:GetPolicy` or `iam:ListPolicies`; use ARNs.
 - **"profile pattern … matches no host profile"**: compare with `aws configure list-profiles`.

@@ -320,8 +320,8 @@ def publish_notices(layout: Layout) -> int:
 
 
 def aws_session(profile: str, region: Optional[str]) -> Any:
-    import boto3
-    session = boto3.Session(profile_name=profile, region_name=region)
+    from .ssologin import profile_session
+    session = profile_session(profile, region)
     if not session.region_name:
         raise RemoteError(f"profile {profile!r} has no region: set remote.region")
     return session
@@ -1306,9 +1306,10 @@ def export_credentials(profile: str, hours: int, session_factory: Optional[Calla
     session token of those keys goes instead, for the session's hours.
     """
     if session_factory is None:
-        import boto3
-        session_factory = boto3.Session
-    session = session_factory(profile_name=profile)
+        from .ssologin import profile_session
+        session = profile_session(profile)
+    else:
+        session = session_factory(profile_name=profile)
     credentials = session.get_credentials()
     if credentials is None:
         raise RemoteError(f"profile {profile!r} has no credentials (aws sso login?)")
@@ -1333,8 +1334,10 @@ def profile_identities(profiles: list[str],
     session works in and the user it is for.
     """
     if session_factory is None:
-        import boto3
-        session_factory = boto3.Session
+        from .ssologin import profile_session
+
+        def session_factory(profile_name: str) -> Any:
+            return profile_session(profile_name)
     found = {}
     for profile in profiles:
         identity = session_factory(profile_name=profile).client("sts").get_caller_identity()

@@ -318,6 +318,7 @@ Prices: AWS pricing pages. **If you lose access to the account**, someone else t
 | *needs the AWS CLI v2, 2.12 or later* | Update the AWS CLI |
 | *… lets in more than SSH from …*, *… needs one inbound rule: TCP 22 from …* | `remote.security_group` must let in only SSH from the endpoint's group. Leave it empty and Cactus makes one |
 | Bring back: `Client.InvalidKMSKey` | The disk key is disabled, being deleted, or not yours |
+| Bring back, Continue or a start: *has no credentials (aws sso login?)*, *SSO session has expired* | Sign in again: `aws sso login --profile <remote.profile>`. Cactus uses the credentials the `aws` CLI cached while they last, so this comes only once `aws` itself would ask |
 | Bring back or Continue: *stopped by EC2 (a spot interruption)* | Only EC2 starts it again, when capacity returns: bring it back or continue it then, or *Terminate* and lose the work |
 | Continue: *the session is still running on its instance* | Answer it in its chat, or *Stop and bring back* |
 | Continue: *… was terminated: its work is gone* | Nothing to continue |

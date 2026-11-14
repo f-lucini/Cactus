@@ -20,7 +20,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
-import boto3
 from botocore.exceptions import (BotoCoreError, ClientError, CredentialRetrievalError, NoCredentialsError,
                                  PartialCredentialsError, ProfileNotFound, TokenRetrievalError)
 
@@ -632,7 +631,8 @@ def keys_by_profile(meta: SessionMetadata) -> dict[str, list[str]]:
 
 
 def cloudtrail_client(profile: str, region: str) -> Any:
-    return boto3.Session(profile_name=profile, region_name=region).client("cloudtrail")
+    from .ssologin import profile_session
+    return profile_session(profile, region).client("cloudtrail")
 
 
 # Errors that mean "not signed in to AWS", not "this lookup failed": the scan

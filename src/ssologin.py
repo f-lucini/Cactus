@@ -181,3 +181,38 @@ class LoginWatch:
 
 def _left(login: SsoLogin, now: datetime) -> float:
     return (login.expires_at - now).total_seconds()
+
+
+# --- the CLI's credential cache ------------------------------------------------------
+
+CLI_CACHE_DIR = Path.home() / ".aws" / "cli" / "cache"
+
+
+def profile_session(profile: str, region: Optional[str] = None) -> Any:
+    """
+    A boto3 session on a host profile whose credentials resolve as the AWS
+    CLI's do: the role credentials the CLI keeps in ~/.aws/cli/cache (an SSO
+    profile's from GetRoleCredentials, a role_arn profile's from AssumeRole)
+    are used while they last, and what botocore fetches is kept there for
+    the CLI. boto3 alone keeps no such cache on disk, so an SSO profile
+    stopped working here the moment its sign-in token ended, while `aws`
+    went on for hours with the role credentials it had cached: "SSO session
+    expired" with a CLI that still worked. The cache is the host's, read and
+    written on the host only, never delivered.
+    """
+    import boto3
+    from botocore.exceptions import BotoCoreError, UnknownCredentialError
+    from botocore.utils import JSONFileCache
+
+    session = boto3.Session(profile_name=profile, region_name=region)
+    try:
+        chain = session._session.get_component("credential_provider")  # the botocore session behind boto3's
+    except (AttributeError, BotoCoreError):  # a stand-in session (tests), or a config botocore cannot read
+        return session
+    cache = JSONFileCache(str(CLI_CACHE_DIR))
+    for name in ("sso", "assume-role"):
+        try:
+            chain.get_provider(name).cache = cache
+        except (UnknownCredentialError, AttributeError):
+            continue
+    return session
