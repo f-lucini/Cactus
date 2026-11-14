@@ -26,12 +26,12 @@ Seconds, with no Docker, AWS or model: AWS stubbed with `botocore.stub.Stubber`,
 Each test starts an emulator of its own on a free port of 127.0.0.1, with its keys and certificate under the test's tmp directory and telemetry off, and stops it at the end; your `~/.aws` and environment are never used. Where the emulator comes from:
 
 ```bash
-# Debian, Ubuntu, WSL: a pinned version, its signature checked, extracted without root
+# Debian, Ubuntu, WSL: the latest release, its signature checked, extracted without root
 export CACTUS_AWS_EMULATOR=$(tests/functional/get-aws-emulator.sh)
 pytest tests/functional
 ```
 
-Its Linux package installed (`aws-emulator` on `PATH`) works as well. On macOS and Windows, build the image named `aws-emulator` from the [user guide's Dockerfile](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html): the tests run it with `docker run` (on macOS with colima, add `--basetemp ~/emulator-tmp`, as for the end-to-end tests). Without any of them the tests are skipped. GitHub's Linux runner gets the emulator with the script above.
+The latest release is what AWS recommends: security fixes go only there. If a new one changes the results, hold on to the one before while you look (`get-aws-emulator.sh ~/.local/aws-emulator 1.0.365`, versions in [versions.json](https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/versions.json)): a release can fix a response the tests relied on, so the test may be the one to change. Its Linux package installed (`aws-emulator` on `PATH`) works as well. On macOS and Windows, build the image named `aws-emulator` from the [user guide's Dockerfile](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html): the tests run it with `docker run` (on macOS with colima, add `--basetemp ~/emulator-tmp`, as for the end-to-end tests). Without any of them the tests are skipped. GitHub's Linux runner gets the emulator with the script above.
 
 What the emulator does not promise: it does not evaluate IAM as AWS does (its guide says not to use it to test security; today, for instance, it refuses an S3 or IAM write outside the session policy but not an EC2 one), its CloudTrail records IAM, STS and CloudFormation calls but not S3's, and it holds one account (`000000000000`) and one region. A passing test here says Cactus asks AWS for the right things and handles the answers; what a policy really allows or refuses stays with the `aws` end-to-end tests below.
 

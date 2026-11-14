@@ -47,7 +47,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: pip install -e '.[dev,ui]'
-      # AWS Emulator for tests/functional: a pinned version, its signature checked, telemetry off in the tests.
+      # AWS Emulator for tests/functional: the latest release, signed by AWS's publishing key, telemetry off in the tests.
       - run: echo "CACTUS_AWS_EMULATOR=$(tests/functional/get-aws-emulator.sh "$RUNNER_TEMP/aws-emulator")" >> "$GITHUB_ENV"
       - run: python -m pytest -q -p no:cacheprovider
       - run: npm ci --ignore-scripts --no-audit --no-fund && npx tsc --noEmit -p . && npm run build
