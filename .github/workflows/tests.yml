@@ -47,6 +47,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: pip install -e '.[dev,ui]'
+      # AWS Emulator for tests/functional: a pinned version, its signature checked, telemetry off in the tests.
+      - run: echo "CACTUS_AWS_EMULATOR=$(tests/functional/get-aws-emulator.sh "$RUNNER_TEMP/aws-emulator")" >> "$GITHUB_ENV"
       - run: python -m pytest -q -p no:cacheprovider
       - run: npm ci --ignore-scripts --no-audit --no-fund && npx tsc --noEmit -p . && npm run build
         working-directory: ui/web
@@ -92,7 +94,7 @@ jobs:
           ruff check .
           bandit -q -c pyproject.toml -r src api
           cfn-lint templates/*.yaml
-          shellcheck install.sh src/container-bin/* src/devcontainer-image/ssh/sshd
+          shellcheck install.sh src/container-bin/* src/devcontainer-image/ssh/sshd tests/functional/get-aws-emulator.sh
           shellcheck -s bash -S warning tests/infra/scripts/*.sh
           git ls-files '*Dockerfile' | xargs hadolint
           zizmor --offline .github

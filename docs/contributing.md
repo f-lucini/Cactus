@@ -29,7 +29,7 @@ From the repository's root, each should report nothing. GitHub's runner runs the
 | Python dependencies | `pip-audit .` |
 | Security patterns, Python and TypeScript | `semgrep scan --config p/default --metrics off --exclude-rule python.lang.compatibility.python36.python36-compatibility-Popen1 --exclude-rule python.lang.compatibility.python36.python36-compatibility-Popen2 .` |
 | CloudFormation | `cfn-lint templates/*.yaml` |
-| Shell scripts | `shellcheck install.sh src/container-bin/* src/devcontainer-image/ssh/sshd` and `shellcheck -s bash -S warning tests/infra/scripts/*.sh` |
+| Shell scripts | `shellcheck install.sh src/container-bin/* src/devcontainer-image/ssh/sshd tests/functional/get-aws-emulator.sh` and `shellcheck -s bash -S warning tests/infra/scripts/*.sh` |
 | Dockerfiles | `hadolint` on each `Dockerfile` (`git ls-files '*Dockerfile'`) |
 | npm dependencies | `npm audit` in `ui/web` and `ui/vscode-extension` |
 | GitHub workflows | `zizmor --offline .github` |

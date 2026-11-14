@@ -19,11 +19,21 @@ pytest
 
 Seconds, with no Docker, AWS or model: AWS stubbed with `botocore.stub.Stubber`, Docker faked in memory (`tests/conftest.py`), fixed model answers. The egress proxy and git credential helper run for real.
 
-### Functional tests on an emulated AWS
+### Functional tests on AWS Emulator
 
-`tests/functional/` (part of `pytest`) runs Cactus's AWS side end to end on [Moto](https://github.com/getmoto/moto), which answers boto3 in the test's own process: no account, network, container or listener. `cactus setup` deploys its real CloudFormation templates (the cactus role, the remote instances' role) and finds them again; a session assumes the role it made, renews its keys, gets a granted permission and is revoked.
+`tests/functional/` (part of `pytest`) runs Cactus's AWS side end to end on [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html), AWS's own local emulator of its APIs: no account, nothing sent to AWS. `cactus setup` deploys its real CloudFormation templates (the cactus role, the remote instances' role) and finds them again; a session assumes the role it made, is held to its session policy, renews its keys, gets a granted permission (the call it was refused then works, and only that one) and is revoked; `cactus scan` finds the session's refused call in CloudTrail and nobody else's.
 
-Moto does not evaluate IAM: every call succeeds whatever a session policy, a boundary or a deny says, and some calls (`SimulatePrincipalPolicy`, Access Analyzer, EC2 Instance Connect Endpoints) are not implemented. These tests check what Cactus asks AWS for and what it does with the answers; what a policy actually allows or refuses stays with the `aws` end-to-end tests below. Skipped when Moto is not installed (the `dev` extra installs it).
+Each test starts an emulator of its own on a free port of 127.0.0.1, with its keys and certificate under the test's tmp directory and telemetry off, and stops it at the end; your `~/.aws` and environment are never used. Where the emulator comes from:
+
+```bash
+# Debian, Ubuntu, WSL: a pinned version, its signature checked, extracted without root
+export CACTUS_AWS_EMULATOR=$(tests/functional/get-aws-emulator.sh)
+pytest tests/functional
+```
+
+Its Linux package installed (`aws-emulator` on `PATH`) works as well. On macOS and Windows, build the image named `aws-emulator` from the [user guide's Dockerfile](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html): the tests run it with `docker run` (on macOS with colima, add `--basetemp ~/emulator-tmp`, as for the end-to-end tests). Without any of them the tests are skipped. GitHub's Linux runner gets the emulator with the script above.
+
+What the emulator does not promise: it does not evaluate IAM as AWS does (its guide says not to use it to test security; today, for instance, it refuses an S3 or IAM write outside the session policy but not an EC2 one), its CloudTrail records IAM, STS and CloudFormation calls but not S3's, and it holds one account (`000000000000`) and one region. A passing test here says Cactus asks AWS for the right things and handles the answers; what a policy really allows or refuses stays with the `aws` end-to-end tests below.
 
 ## End-to-end tests
 
