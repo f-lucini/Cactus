@@ -1284,7 +1284,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               </Opt>
               <Opt label="Model" flag="-s analysis.engine=" wide>
                 {(id) => <DefaultSelect id={id} value={fieldSettings['analysis.engine'] || ''} onChange={(v) => setField('analysis.engine', v)}
-                  configValue={config?.analysis.engine_set ? config.analysis.engine_preference ?? config.analysis.engine : null}
+                  // Unset in the config, the engine the agents imply is still one of the options: listed once, as the default.
+                  configValue={config?.analysis.engine_set ? config.analysis.engine_preference ?? config.analysis.engine
+                    : config ? analysisEngineFor(config, chosenAgents) : null}
                   configLabel={ENGINE_LABELS[analysisEngineFor(config, chosenAgents)]}
                   options={(config?.defaults.analysis_engines || ['claude', 'codex', 'bedrock']).map((m) => ({ value: m, label: ENGINE_LABELS[m] }))} />}
               </Opt>
