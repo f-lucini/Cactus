@@ -19,6 +19,7 @@
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import * as api from '../api';
+import { agentList, agentsAndEditor } from '../cli';
 import { SessionTimeline } from './SessionTimeline';
 import { WhenPicker } from './WhenPicker';
 import type { RemoteRow, ScheduleJob, StartSessionOptions } from '../types';
@@ -165,6 +166,8 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
           const live = row.instance_state;
           const state = stateOf(row);
           const miss = open ? lastMiss(row.id) : undefined;
+          // The agents it started with, as a local session's card names them (none recorded: the config's).
+          const agents = agentsAndEditor(agentList(row.start_options?.agent));
           return (
             <Fragment key={row.id}>
             {row === ended[0] && (
@@ -181,8 +184,8 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
               </div>
               <div style={{ ...s.hint, marginTop: 4 }}>{state.line}</div>
               {row.task && <div style={{ fontSize: 12.5, marginTop: 6, color: colors.text, overflowWrap: 'anywhere' }}>{row.task}</div>}
-              <div style={{ fontSize: 12, color: colors.faint, marginTop: 4 }}>
-                {row.instance_id ?? row.id}{row.launched_at ? ` · started ${formatDate(row.launched_at)}` : ''}
+              <div style={{ fontSize: 12, color: colors.faint, marginTop: 6 }}>
+                {agents && `${agents} · `}{row.instance_id ?? row.id}{row.launched_at ? ` · started ${formatDate(row.launched_at)}` : ''}
                 {open && row.ends_by && live === 'running' ? ` · ends by ${shortTime(row.ends_by)}` : ''}
               </div>
               {miss && !row.scheduled && (

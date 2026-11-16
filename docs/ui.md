@@ -72,7 +72,7 @@ The address names the page and tab (`#/remote/configure`), for bookmarks and lin
 
 A start the server refuses keeps the panel as you set it, with the reason; when a setting of this session fixes it, a button under the reason sets it (a remote start refused because `remote.mobile_signin` needs the companion: **Start without the phone sign-in**, `-s remote.mobile_signin=false`). Closing the panel any way but **Cancel** (✕, Escape, a click outside it, another page) keeps what it holds as a draft: **New session** opens it again, as does **Reopen** in the box at the bottom of the window, on every page; **Discard** forgets it. A draft lives in the page until you reload it.
 
-Local lists running sessions, then each workspace's latest run. Details show access, credential expiry, [budget](budget.md) use, the agent's usage limit, the git review, and *Stop*, *Start again*, **Continue on a remote instance…**.
+Local lists running sessions, then each workspace's latest run, as cards shaped like Remote's: the state, the access, and **Timeline**, **Analysis** (its [report](reports.md)), **Stop** or **Start again**. Details show access, credential expiry, [budget](budget.md) use, the agent's usage limit, the git review, and *Stop*, *Start again*, **Continue on a remote instance…**.
 
 Remote has a card per session with its state (*starting*, *running*, *stopped*, *continues 07:30*, *brought back*, *failed*) and its actions: **Stop and bring back**, **Continue…**, **Bring back**, **Apply**, **Terminate**, and **Edit and start again…**, which opens the start panel with the options that session started with (its task included), to change and start a new remote session. Once its records are back on your computer, **Timeline** shows the [session timeline](#session-timeline) and **Analysis** opens its report. A terminated session keeps its card (the latest ten, under *Terminated*), as finished local sessions do, with both when its records were brought back before it was terminated. **Templates** edits `remote.templates`; **Configure** has the account, **Set up…** and **Clean up…**.
 
@@ -80,7 +80,7 @@ Remote has a card per session with its state (*starting*, *running*, *stopped*, 
 
 ### Session timeline
 
-**Timeline**, in a session's details (or on a remote session's card, once its records are back), puts the session on one time axis:
+**Timeline**, on a session's card and in its details (a remote session's once its records are back), puts the session on one time axis:
 
 | Lane | Shows |
 |---|---|

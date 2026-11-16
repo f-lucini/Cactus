@@ -11,7 +11,7 @@ import React, { useCallback, useEffect, useState, type ReactNode } from 'react';
 import * as api from '../api';
 import { useWebSocket } from '../hooks';
 import type { BudgetUsage, PermissionAction, PermissionStatement, ResumeState, ScheduleJob, SessionDetail, SessionSummary, StartSessionOptions, WSEvent } from '../types';
-import { Button, GroupLabel, IconGear, IconPlay, IconPlus, Modal, PageHeader, PageTabs, Pill, baseName, colors, formatDate, s, shortTime, useHashTab, type Tone } from '../ui';
+import { Button, GroupLabel, IconGear, IconPlay, IconPlus, Modal, PageHeader, PageTabs, Pill, baseName, colors, formatDate, s, shortTime, toneColor, useHashTab, type Tone } from '../ui';
 import { WhenPicker } from '../components/WhenPicker';
 import { LimitBanner } from '../components/LimitBanner';
 import { ScheduledJobs } from '../components/ScheduledJobs';
@@ -58,6 +58,8 @@ export function SessionsPage() {
   const [editingOptions, setEditingOptions] = useState<{ sessionId: string; options: Partial<StartSessionOptions> } | null>(null);
   // A session carried on remotely, and its next instruction.
   const [continuing, setContinuing] = useState<{ sessionId: string; task: string; busy: boolean; error: string | null } | null>(null);
+  // The session whose timeline a card opened.
+  const [timelineOf, setTimelineOf] = useState<SessionSummary | null>(null);
   // What the schedule holds: reloaded when the panel sets something there.
   const [scheduleKey, setScheduleKey] = useState(0);
   const [note, setNote] = useState<string | null>(null);
@@ -216,7 +218,9 @@ export function SessionsPage() {
             <>
               {active.length > 0 && <GroupLabel>Active</GroupLabel>}
               {active.map((session) => (
-                <SessionCard key={session.session_id} session={session} selected={session.session_id === selectedId} onSelect={() => setSelectedId(session.session_id)} onStop={() => handleStop(session.session_id)} />
+                <SessionCard key={session.session_id} session={session} selected={session.session_id === selectedId}
+                  onSelect={() => setSelectedId(session.session_id)} onStop={() => handleStop(session.session_id)}
+                  onTimeline={() => setTimelineOf(session)} />
               ))}
               {past.length > 0 && (
                 <div title="The latest run of each workspace + permissions combination, up to 10">
@@ -230,6 +234,7 @@ export function SessionsPage() {
                   selected={session.session_id === selectedId}
                   onSelect={() => setSelectedId(session.session_id)}
                   onStop={() => handleStop(session.session_id)}
+                  onTimeline={() => setTimelineOf(session)}
                   onRestart={session.workspace ? () => handleRestart(session.session_id) : undefined}
                   onEditRestart={session.workspace ? () => handleEditAndRestart(session.session_id) : undefined}
                   restarting={restarting === session.session_id}
@@ -276,6 +281,12 @@ export function SessionsPage() {
       </div>
 
       </>}
+
+      {timelineOf && (
+        <Modal title={`Timeline · ${baseName(timelineOf.workspace)}`} onClose={() => setTimelineOf(null)} width={1100}>
+          <SessionTimeline sessionId={timelineOf.session_id} />
+        </Modal>
+      )}
 
       {confirmRestart && (
         <Modal title="Create the workspace directory?" onClose={() => setConfirmRestart(null)} width={520}>
@@ -342,11 +353,28 @@ export function SessionsPage() {
   );
 }
 
+/** Where a local session is, as a pill, its tone and a line: the same shape as a remote session's card. */
+function stateOf(session: SessionSummary): { tone: Tone; live?: boolean; line: string } {
+  switch (session.status) {
+    case 'running': return { tone: 'success', live: true, line: 'The agent works in its container.' };
+    case 'starting': return { tone: 'info', live: true, line: 'The container is starting.' };
+    case 'stopping': return { tone: 'info', live: true, line: 'The session is stopping.' };
+    case 'error': return { tone: 'danger', line: session.error || 'The session failed.' };
+    default: return { tone: 'neutral', line: 'Ended: its records stay on this computer, for its timeline and Analysis.' };
+  }
+}
+
+/** The report of a session, its scan and its alerts: Analysis, as a remote session's card opens it. */
+function openAnalysis(sessionId: string) {
+  window.location.hash = `#/reports/${sessionId}`;
+}
+
 function SessionCard({
   session,
   selected,
   onSelect,
   onStop,
+  onTimeline,
   onRestart,
   onEditRestart,
   restarting,
@@ -355,53 +383,58 @@ function SessionCard({
   selected: boolean;
   onSelect: () => void;
   onStop: () => void;
+  onTimeline: () => void;
   onRestart?: () => void;
   onEditRestart?: () => void;
   restarting?: boolean;
 }) {
   const isActive = session.status === 'running' || session.status === 'starting';
+  const state = stateOf(session);
+  // The card selects the session; its buttons act without selecting it.
+  const act = (what: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); what(); };
   return (
     <div
       data-testid="session-card"
       className="lift"
       onClick={onSelect}
-      style={{ ...s.card, cursor: 'pointer', borderColor: selected ? colors.primary : colors.border, boxShadow: selected ? `0 0 0 3px ${colors.primaryRing}` : colors.shadow, marginBottom: 10 }}
+      style={{ ...s.card, cursor: 'pointer', padding: '12px 14px', marginBottom: 10, borderColor: selected ? colors.primary : colors.border,
+        borderLeft: `3px solid ${toneColor(state.tone)}`, boxShadow: selected ? `0 0 0 3px ${colors.primaryRing}` : colors.shadow }}
     >
-      <div style={{ ...s.row, justifyContent: 'space-between' }}>
-        <div style={{ ...s.row, flexWrap: 'wrap', minWidth: 0 }}>
-          <span style={{ width: 9, height: 9, borderRadius: '50%', flexShrink: 0, backgroundColor: STATUS_COLORS[session.status] || colors.muted, boxShadow: isActive ? `0 0 0 3px ${colors.primaryRing}` : undefined }} />
-          <span style={{ fontSize: 15, fontWeight: 650 }}>{baseName(session.workspace)}</span>
-          <span style={{ ...styles.statusChip, ...(isActive ? styles.statusChipActive : {}) }}>{session.status}</span>
-          {session.has_pending_permissions && <span style={s.badge}>⚠️ permission request</span>}
-          <GuardRaisedBadge guardRaised={session.guard_raised} />
-          {(session.direct || []).length > 0 && (
-            <span style={s.badge} title={`Own credentials on ${session.direct!.join(', ')}: no session policy, not revocable`}>⚠️ direct</span>
-          )}
-        </div>
-        {isActive && (
-          <Button small kind="danger" onClick={(e) => { e.stopPropagation(); onStop(); }}>
-            Stop
-          </Button>
+      <div style={{ ...s.row, flexWrap: 'wrap', gap: 6 }}>
+        <strong style={{ fontSize: 15 }}>{baseName(session.workspace)}</strong>
+        <Pill tone={state.tone} live={state.live}>{session.status}</Pill>
+        {session.has_pending_permissions && <Pill tone="warning">permission request</Pill>}
+        <GuardRaisedBadge guardRaised={session.guard_raised} />
+        {(session.direct || []).length > 0 && (
+          <Pill tone="warning" title={`Own credentials on ${session.direct!.join(', ')}: no session policy, not revocable`}>direct</Pill>
         )}
+      </div>
+      <div style={{ ...s.hint, marginTop: 4, ...(session.status === 'error' ? { color: colors.danger } : {}) }}>{state.line}</div>
+      <PermissionChips permissions={session.permissions} />
+      <div style={{ fontSize: 12, color: colors.faint, marginTop: 6 }}>
+        {agentsAndEditor(session.agents, session.ide) && <>{agentsAndEditor(session.agents, session.ide)} · </>}
+        {session.session_id}{session.start_time ? ` · started ${formatDate(session.start_time)}` : ''}
+      </div>
+      <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, marginTop: 10, paddingTop: 10,
+        borderTop: `1px solid ${colors.border}` }}>
+        <Button kind="outline" small onClick={act(onTimeline)}
+          title="The chat, the AWS calls, the requests and the refusals on one time axis">Timeline</Button>
+        <Button kind="outline" small onClick={act(() => openAnalysis(session.session_id))}
+          title="Its report, a scan of its CloudTrail events, its alerts">Analysis</Button>
+        {isActive && <Button small kind="danger" onClick={act(onStop)}>Stop</Button>}
         {!isActive && session.status !== 'stopping' && onRestart && (
-          <div style={s.row}>
-            <Button small kind="outline" disabled={restarting} title="Start a new session on this workspace with the same options" onClick={(e) => { e.stopPropagation(); onRestart(); }}>
+          <>
+            <Button small kind="primary" disabled={restarting} title="Start a new session on this workspace with the same options" onClick={act(onRestart)}>
               {restarting ? 'Starting…' : <><IconPlay />Start again</>}
             </Button>
             {onEditRestart && (
-              <Button small title="Modify options and start" aria-label="Modify options and start" onClick={(e) => { e.stopPropagation(); onEditRestart(); }} style={styles.iconButton}>
+              <Button small title="Modify options and start" aria-label="Modify options and start" onClick={act(onEditRestart)} style={styles.iconButton}>
                 <IconGear />
               </Button>
             )}
-          </div>
+          </>
         )}
       </div>
-      <PermissionChips permissions={session.permissions} />
-      <div style={{ ...s.muted, fontSize: 12.5, marginTop: 8 }}>
-        {formatDate(session.start_time)} · {agentsAndEditor(session.agents, session.ide) && <>{agentsAndEditor(session.agents, session.ide)} · </>}
-        {session.session_id}
-      </div>
-      {session.error && <div style={{ color: colors.danger, fontSize: 12, marginTop: 4 }}>{session.error}</div>}
     </div>
   );
 }
@@ -455,6 +488,9 @@ function SessionDetailView({
           )}
           <Button small kind="outline" onClick={() => setTimeline(true)} title="The chat, the AWS calls, the requests and the refusals on one time axis">
             Timeline
+          </Button>
+          <Button small kind="outline" onClick={() => openAnalysis(detail.session_id)} title="Its report, a scan of its CloudTrail events, its alerts">
+            Analysis
           </Button>
           {finished && detail.workspace && (
             <>
@@ -692,7 +728,7 @@ function GuardRaisedBadge({ guardRaised }: { guardRaised?: Record<string, string
   const title = `Escalation guard raised to medium on ${profiles.join(', ')}: their effective permissions allow `
     + `${Array.from(new Set(Object.values(guardRaised || {}).flat())).join(', ')}. `
     + 'iam:PassRole, role creation and IAM policy rewrites are denied in this session.';
-  return <span style={s.badge} title={title}>⚠️ guard: medium</span>;
+  return <Pill tone="warning" title={title}>guard: medium</Pill>;
 }
 
 /** profile=Policy per profile, as the session was started; nothing means no AWS access. */
@@ -727,8 +763,6 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 const styles: Record<string, React.CSSProperties> = {
-  statusChip: { fontSize: 11.5, fontWeight: 600, padding: '2px 8px', borderRadius: 10, backgroundColor: colors.surfaceRaised, color: colors.muted },
-  statusChipActive: { backgroundColor: colors.primaryBg, color: colors.primary },
   iconButton: { width: 30, padding: 0 },
   // No session selected: a quiet, dashed panel that says what will show there.
   emptyDetail: { borderStyle: 'dashed', backgroundColor: 'transparent', boxShadow: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' },
