@@ -74,13 +74,13 @@ A start the server refuses keeps the panel as you set it, with the reason; when 
 
 Local lists running sessions, then each workspace's latest run. Details show access, credential expiry, [budget](budget.md) use, the agent's usage limit, the git review, and *Stop*, *Start again*, **Continue on a remote instance…**.
 
-Remote has a card per session with its state (*starting*, *running*, *stopped*, *continues 07:30*, *brought back*, *failed*) and its actions: **Stop and bring back**, **Continue…**, **Bring back**, **Apply**, **Terminate**, and **Edit and start again…**, which opens the start panel with the options that session started with (its task included), to change and start a new remote session. A terminated session keeps its card (the latest ten, under *Terminated*), as finished local sessions do: **Analysis** opens its report and timeline when its records were brought back before it was terminated. **Templates** edits `remote.templates`; **Configure** has the account, **Set up…** and **Clean up…**.
+Remote has a card per session with its state (*starting*, *running*, *stopped*, *continues 07:30*, *brought back*, *failed*) and its actions: **Stop and bring back**, **Continue…**, **Bring back**, **Apply**, **Terminate**, and **Edit and start again…**, which opens the start panel with the options that session started with (its task included), to change and start a new remote session. Once its records are back on your computer, **Timeline** shows the [session timeline](#session-timeline) and **Analysis** opens its report. A terminated session keeps its card (the latest ten, under *Terminated*), as finished local sessions do, with both when its records were brought back before it was terminated. **Templates** edits `remote.templates`; **Configure** has the account, **Set up…** and **Clean up…**.
 
 **Scheduled**, on Local and Remote, lists what is set for later (**Cancel**) and, folded, what the last ones did; it says when no cactus process runs the schedule. An agent at its usage limit shows a banner on Local: **Resume at …**, **Other time…**, **Not now**. A running local session's **Instruction…**, a remote session's **Continue…** and a resume each take a time when **Schedule** is ticked.
 
 ### Session timeline
 
-**Timeline**, in a session's details, puts the session on one time axis:
+**Timeline**, in a session's details (or on a remote session's card, once its records are back), puts the session on one time axis:
 
 | Lane | Shows |
 |---|---|

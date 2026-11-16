@@ -12,13 +12,14 @@
  * (src/schedule.py runs it on this computer), or brought back; one brought
  * back is applied, then terminated. Terminating work that was never brought
  * back asks first. A terminated one keeps its card, as a finished local
- * session does: its Analysis (when its records came back) and Edit and start
- * again stay a click away.
+ * session does: its Timeline and Analysis (when its records came back) and
+ * Edit and start again stay a click away.
  */
 
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import * as api from '../api';
+import { SessionTimeline } from './SessionTimeline';
 import { WhenPicker } from './WhenPicker';
 import type { RemoteRow, ScheduleJob, StartSessionOptions } from '../types';
 import { Button, Modal, Pill, baseName, colors, formatDate, s, shortTime, toneColor, type Tone } from '../ui';
@@ -89,6 +90,8 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
   // Asked before an action that cannot be undone or stops the agent: the row, and which action.
   const [asking, setAsking] = useState<{ row: RemoteRow; action: 'stop' | 'terminate' } | null>(null);
   const [continuing, setContinuing] = useState<RemoteRow | null>(null);
+  // The card whose timeline is open: its records came back to this computer, so the host reads them as a local session's.
+  const [timeline, setTimeline] = useState<RemoteRow | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -199,9 +202,13 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
                 </div>
                 <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end', marginLeft: 'auto' }}>
                   {row.session_id && !open && (
-                    <Button kind={row.status === 'destroyed' ? 'primary' : 'outline'} small
-                      title="Its report, its timeline, a scan of its CloudTrail events"
-                      onClick={() => { window.location.hash = `#/reports/${row.session_id}`; }}>Analysis</Button>
+                    <>
+                      <Button kind="outline" small onClick={() => setTimeline(row)}
+                        title="The chat, the AWS calls, the requests and the refusals on one time axis">Timeline</Button>
+                      <Button kind={row.status === 'destroyed' ? 'primary' : 'outline'} small
+                        title="Its report, its timeline, a scan of its CloudTrail events"
+                        onClick={() => { window.location.hash = `#/reports/${row.session_id}`; }}>Analysis</Button>
+                    </>
                   )}
                   {onEdit && (row.workspace || row.job?.options) && !job?.running && (
                     <Button kind={row.status === 'failed' || job?.error ? 'primary' : 'link'} small
@@ -299,6 +306,11 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
           }}
           onClose={() => setContinuing(null)}
         />
+      )}
+      {timeline?.session_id && (
+        <Modal title={`Timeline · ${baseName(timeline.workspace) || timeline.id}`} onClose={() => setTimeline(null)} width={1100}>
+          <SessionTimeline sessionId={timeline.session_id} />
+        </Modal>
       )}
       {asking?.action === 'stop' && (
         <Modal title="Stop the session and bring its work back?" onClose={() => setAsking(null)} width={520}>
