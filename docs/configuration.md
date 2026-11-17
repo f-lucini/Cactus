@@ -17,7 +17,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `default_profile` | none | Also written as the container's `[default]`; without it, commands name their profile |
 | `role_name` | `CactusAgentRole` | The IAM role assumed in every account. CLI: `-r` |
 | `roles` | `{}` | Profile glob → role name, first match wins. CLI: `-p PROFILE:ROLE` |
-| `no_role` | `false` | [Without the cactus role](cli.md#without-the-cactus-role). `true`: each profile uses its own access: the role it switches to (`role_arn`, from its `source_profile`) with the session policy, not recommended (no ceiling but that role); with no `role_arn` (SSO), its own credentials, [always discouraged](cli.md#the-profiles-own-credentials): no session policy, permission requests or revocation. Or a list, per profile glob: `GLOB` or `{profile: GLOB, role: ROLE, source: PROFILE}` ([from a management profile](cli.md#from-a-management-profile)); the first match applies. CLI: `-n`, `-p PROFILE/n`, `-p PROFILE:ROLE/n@SOURCE` |
+| `no_role` | `false` | [Without the cactus role](cli.md#without-the-cactus-role). `true`: each profile uses its own access: the role it switches to (`role_arn`, from its `source_profile`) with the session policy, not recommended (no boundary but that role); with no `role_arn` (SSO), its own credentials, [always discouraged](cli.md#the-profiles-own-credentials): no session policy, permission requests or revocation. Or a list, per profile glob: `GLOB` or `{profile: GLOB, role: ROLE, source: PROFILE}` ([from a management profile](cli.md#from-a-management-profile)); the first match applies. CLI: `-n`, `-p PROFILE/n`, `-p PROFILE:ROLE/n@SOURCE` |
 | `region` | each profile's | STS region, and the container profiles' region. CLI: `--region` |
 
 ## 2. Session policies
@@ -50,7 +50,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `ide` | `vscode` | `vscode`, `cursor` or `kiro`. CLI: `--ide` |
 | `attach` | `ssh` | `ssh`, or `dev-container` (VS Code and Cursor; forwards your SSH agent and credentials). Kiro always attaches over SSH ([how](agents-and-editors.md#how-the-editor-attaches)). CLI: `--ide NAME,attach=WAY` |
 | `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` is the host profile copied in for the agent ([Agent sign-in](sign-in.md)) |
-| `extensions` | `[]` | Extra editor extensions, besides the agents' own and Live Preview (VS Code). `-ms-vscode.live-server` leaves Live Preview out ([Agent tools and container](container.md)). CLI: `-w ext=` |
+| `extensions` | `[]` | Extra editor extensions, besides the agents' own and Live Preview (VS Code). `-ms-vscode.live-server` leaves Live Preview out ([Agent tools](container.md)). CLI: `-w ext=` |
 | `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md). `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |
 | `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image; always on without an editor (`--ide none`) |
 | `lock_installs` | `false` | No MCP server, hook, plugin or editor extension added inside the session: only this config's ([Locking installs](container.md#locking-installs)). CLI: `-s lock_installs=true` |
@@ -189,7 +189,7 @@ The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts i
 
 ## 10. Usage limits
 
-When Claude Code or Codex reaches its plan's usage limit, you are told and asked whether to resume it when the limit resets ([Usage limits and the schedule](usage-limits.md)).
+When Claude Code or Codex reaches its plan's usage limit, you are told and asked whether to resume it when the limit resets ([Limits and scheduling](usage-limits.md)).
 
 | Key | Default | What it does |
 |---|---|---|

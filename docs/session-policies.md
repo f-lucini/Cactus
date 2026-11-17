@@ -1,25 +1,26 @@
 # Session policies
 
-A session reaches only the AWS accounts you choose, with less access than you have, inside a ceiling no request can pass.
+A session reaches only the AWS accounts you choose, with less access than you have, inside a boundary no request can pass.
 
 <!-- cards -->
 - 🧱 [Account isolation](#only-the-accounts-you-choose): never the other accounts and roles your SSO sign-in reaches.
-- 🪪 [Dedicated role](#the-cactus-role-is-the-ceiling): the most Cactus can ever assume, deployable across the organization.
+- 🪪 [Dedicated role](#the-cactus-role-is-the-boundary): the most Cactus can ever assume, deployable across the organization.
 - 🔐 [Session policy](#choosing-a-session-policy): read-only by default, per session and profile.
 - 🚫 [Escalation guard](#escalation-guard): no hopping to another role, ever; denies against privilege escalation, proposed at start for admin-capable sessions.
 - 🔌 [AWS through MCP only](#aws-through-mcp-only): the agent reaches AWS only through the AWS MCP Server, never the CLI or an SDK.
+- 🏦 [Data in your accounts](#keeping-data-in-your-accounts): a data perimeter against copies to other accounts inside AWS.
 
 **In short:** sessions get `ReadOnlyAccess` by default. Pass `-p PROFILE=POLICY` for one session, or add `policies:` rules to your configuration.
 
-![Your SSO access, narrowed to the chosen accounts: the Cactus role is the ceiling, the session policy narrows it, grants add to it, denies always win](images/cactus-permissions.png)
+![Your SSO access, narrowed to the chosen accounts: the Cactus role is the boundary, the session policy narrows it, grants add to it, denies always win](images/cactus-permissions.png)
 
 ## Only the accounts you choose
 
 A session gets only the profiles you name (`-p`, or `profiles:`), each as a container profile of the same name with its own short-lived credentials. Your `~/.aws` and SSO login stay on your machine: the agent cannot reach your other accounts, nor assume another role ([several accounts](cli.md#working-with-several-accounts)).
 
-## The Cactus role is the ceiling
+## The Cactus role is the boundary
 
-In each account the session assumes a dedicated role (`CactusAgentRole` by default). Its policy is the **ceiling**: no session policy or grant goes beyond it. Deploy it yourself with `cactus setup`, or an administrator deploys it across the organization, a ceiling per OU or team ([Setting up AWS](aws-setup.md)). IAM Identity Center cannot narrow a permission set's credentials; a role can.
+In each account the session assumes a dedicated role (`CactusAgentRole` by default). Its policy is the **boundary**: no session policy or grant goes beyond it. Deploy it yourself with `cactus setup`, or an administrator deploys it across the organization, a boundary per OU or team ([Setting up AWS](aws-setup.md)). IAM Identity Center cannot narrow a permission set's credentials; a role can.
 
 ## Choosing a session policy
 
@@ -115,7 +116,7 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 | Layer | Set by | Example |
 |---|---|---|
-| Role policy (the ceiling) | [`cactus setup`](aws-setup.md), once per account | `PowerUserAccess` |
+| Role policy (the boundary) | [`cactus setup`](aws-setup.md), once per account | `PowerUserAccess` |
 | Session policies | You: up to 10 managed, one inline | `ReadOnlyAccess` (default) |
 | Grants | [Requests](permission-requests.md) you approve, in the inline policy | `s3:PutObject` on a prefix |
 | Denies | The role and Cactus: role assumption, changes to the own role, the guards, `mcp_only` | `sts:AssumeRole*` |

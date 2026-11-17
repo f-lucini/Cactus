@@ -42,7 +42,7 @@ First, `docker version` must show a client and a server ([Checking the engine](p
 
 - **No AWS credentials**: is Cactus running? `~/.cactus/sessions/<id>/aws/` must hold a `.json` per profile and `config`. Container older than the session: stop and start again (with Dev Containers, **Dev Containers: Rebuild Container**).
 - **`Unable to locate credentials`**: name the profile (`--profile <name>`, `AWS_PROFILE`), or set `default_profile`.
-- **`sudo` does not work**: by design. `pip install <package>` installs into `~/.local`; or add the tool to the image ([Agent tools and container](container.md)).
+- **`sudo` does not work**: by design. `pip install <package>` installs into `~/.local`; or add the tool to the image ([Agent tools](container.md)).
 - **Claude Code or Codex asks to sign in again, or "Failed to refresh OAuth token"**: sign in again in any session (or `codex login --device-auth` with `agent_cli`); workspaces share the login. Keep Cactus's terminal running: it syncs the copies.
 - **The Claude Code or Codex extension is missing or does not start**: check the attach extension (`./install.sh --check --ide <editor>`), then start again (with Dev Containers, rebuild the container). Cursor's marketplace can lag behind; Kiro needs **Trust and Connect**.
 - **Codex: "sandbox error" or "bwrap: No permissions to create a new namespace"**: choose *Agent (full access)*; *Agent* (workspace-write) falls back to read-only ([Codex](agents-and-editors.md#codex)).

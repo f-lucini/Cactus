@@ -915,7 +915,7 @@ class Config:
     roles: dict[str, str] = field(default_factory=dict)
     # Profiles whose session uses their own access instead of the cactus role
     # (`no_role`, `-n`, `/n`): the role the profile switches to (or the one the
-    # entry names), with the session policy and no ceiling but that role's
+    # entry names), with the session policy and no boundary but that role's
     # own; else the profile's own credentials. First match wins.
     no_role: list[OwnRole] = field(default_factory=list)
     # The `no_role` profiles that turned out to have no role to assume, so
@@ -1626,7 +1626,7 @@ def apply_cli_policies(
     file; a profile without one falls through to the file's rules and default.
     Inline files are laid over the policy a profile ends up with (the bare form
     over every profile), replacing the file's `inline` for it if there was one.
-    The role stays the ceiling either way.
+    The role stays the boundary either way.
     """
     rules = [
         PolicyRule(match=[profile], spec=parse_policy_spec({"managed": refs}, f"-p {profile}="))

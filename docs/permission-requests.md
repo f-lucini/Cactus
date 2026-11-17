@@ -43,7 +43,7 @@ Reason:
   Task: upload the build report. Needs s3:PutObject on the reports prefix.
 Expected calls:
   - aws s3 cp ./report.json s3://example-bucket/reports/report.json
-Statements to add to the inline session policy (within the role's ceiling):
+Statements to add to the inline session policy (within the role's boundary):
   [{"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::example-bucket/reports/*"]}]
 Inline session policy after approval: 412/2048 characters.
 Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the statements first  [N] no:

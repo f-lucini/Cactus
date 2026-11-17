@@ -1,4 +1,4 @@
-# How remote sessions work
+# Remote design
 
 How a session runs on an EC2 instance and reaches your mobile device, and why. User guide: [Remote sessions](../remote.md).
 
@@ -68,7 +68,7 @@ Set up (`remotesetup.py`) makes once what a first start would make. Free things 
 
 **Renewed from the mobile device:** the session gets an Identity Center token of its own ([Signing in on the mobile device](#signing-in-on-the-mobile-device)); `credential_process` then gives that token's role credentials, and the computer's until there is one.
 
-**The instances' role:** the cactus role of each account trusts it in statements of its own, allowing AssumeRole only for `session-*` sessions with a source identity, and SetSourceIdentity apart. The instance's host assumes the cactus role with the instances' role's credentials, renewed by the metadata service; the session policy still applies, within the ceiling. Only this way gives the instance a role. Bedrock's `agent_profile` is the exception: it still goes as your temporary credentials and ends with them, and the plan says so.
+**The instances' role:** the cactus role of each account trusts it in statements of its own, allowing AssumeRole only for `session-*` sessions with a source identity, and SetSourceIdentity apart. The instance's host assumes the cactus role with the instances' role's credentials, renewed by the metadata service; the session policy still applies, within the boundary. Only this way gives the instance a role. Bedrock's `agent_profile` is the exception: it still goes as your temporary credentials and ends with them, and the plan says so.
 
 - **The source identity is stated, not proven:** anything on the instance's host could state another, so the role must be cactus's alone. The report marks it as stated until the instances' account's CloudTrail shows the same user launched the instance (RunInstances); a different launcher is a conflict. It fails closed: any trace of an instance among the callers makes the name a claim.
 - **Deploying the trust:** the instances' role first (IAM refuses a trust in a missing role); or later, only that parameter of the stacks and StackSets found, each confirmed, never a StackSet's stack in a member account, which the StackSet would undo. The role's name is yours (`PROFILE=ROLE`); it keeps the list of cactus role names it may assume, so separate setups add to it.

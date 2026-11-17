@@ -1,4 +1,4 @@
-# Usage limits and the schedule
+# Limits and scheduling
 
 When the agent stops at its plan's usage limit, Cactus tells you and can carry the same conversation on when the limit resets.
 
@@ -8,6 +8,7 @@ When the agent stops at its plan's usage limit, Cactus tells you and can carry t
 - ☁️ [Remote waits](#remote-sessions): on their instance, then resume by themselves.
 - 📱 [From your phone](#answering): resume or continue sessions from your cactus chat.
 - 🗓️ [Scheduled sessions](#scheduling-a-session): a new session at a time, or an instruction for later.
+- ✅ [What is supported](#what-is-supported): Claude Code and Codex in any editor; Cursor's and Kiro's AI in part.
 
 **In short:** answer the banner or notification (*Resume at 16:52*), or `cactus ~/proj --continue`. Set `resume.local: true` to resume without being asked.
 

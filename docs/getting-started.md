@@ -4,14 +4,26 @@ A first session in one AWS account in about 5 minutes, plus the first image buil
 
 ## Step 1: Install Cactus
 
+On Windows, run every command in WSL (Ubuntu), not PowerShell.
+
 ```bash
 git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus
-./install.sh                     # --ide cursor or --ide kiro; --check only lists what is missing; --yes asks nothing
+./install.sh --check      # optional: lists what is missing, installs nothing
+./install.sh              # installs what is missing, asking before each step (--yes: asks nothing)
 ```
 
-It installs what is missing once you agree (on WSL, the editor on Windows with `winget`), then Cactus, with `cactus` and `cactus-ui` on your `PATH`; what it cannot do is printed at the end. Safe to run again. On Windows, run it in WSL, not PowerShell. On Fedora, RHEL, Arch and openSUSE (not tested) it installs the command-line tools, the AWS CLI and Cactus, and prints the commands for Docker and VS Code for you to run ([Linux](platforms.md#linux)); on other distributions it only checks: install [by hand](#installing-by-hand).
+The script checks each prerequisite and installs only what is missing; it is safe to run again.
 
-Then add `"window.restoreWindows": "none"` to your editor's **user** settings, so it does not reopen finished sessions ([Platforms](platforms.md)).
+| | |
+|---|---|
+| **Installs** (apt on Debian and Ubuntu, Homebrew on macOS) | git, curl, `qrencode`, Python 3.10+ with `venv`, the AWS CLI v2, a container engine (Docker Engine; on macOS colima and the Docker CLI), Node.js and the OpenSSH client, the editor (on WSL, on Windows with `winget`) and its extension to attach to the container. Then Cactus itself, in the folder's `venv/`, with `cactus` and `cactus-ui` linked into `~/.local/bin`, added to your `PATH` |
+| **Prints for you to run**, under *Run these yourself* | What needs a permission it lacks (no `sudo`), starting an engine that is installed but does not answer, opening a new terminal once you are in the `docker` group (on WSL, `wsl --shutdown` first), Cursor and Kiro on Linux (from their sites) |
+
+The editor is VS Code unless you pass `--ide cursor` or `--ide kiro`. It attaches to the container [over SSH](agents-and-editors.md#over-ssh) (the default, nothing forwarded), so the script installs its Remote - SSH extension (Kiro: Open Remote - SSH); `--attach dev-container` installs VS Code's or Cursor's [Dev Containers](agents-and-editors.md#with-dev-containers) instead, which forwards your SSH agent and credentials into the container.
+
+On Fedora, RHEL, Arch and openSUSE (not tested) it installs all but Docker and VS Code, whose commands it prints ([Linux](platforms.md#linux)); on other distributions it only checks: install [by hand](#installing-by-hand).
+
+Then add `"window.restoreWindows": "none"` to your editor's **user** settings, so it does not reopen finished sessions ([Platforms](platforms.md#keep-the-editor-from-reopening-a-finished-session)): the script does not change your settings.
 
 ## Step 2: Sign in to AWS
 
@@ -23,18 +35,19 @@ aws sts get-caller-identity --profile <name>      # the permission set or ARN th
 ## Step 3: Deploy the Cactus role
 
 ```bash
-cactus setup -p <name>=poweruser      # =readonly for a read-only ceiling; -t <permission set> to trust another one
+cactus setup -p <name>=poweruser      # =readonly for a read-only boundary; -t <permission set> to trust another one
 ```
 
-Answer `y`. This creates `CactusAgentRole`, all Cactus needs in AWS; its policy is the **ceiling**, the most any session can do there. Organizations and other ways: [Setting up AWS](aws-setup.md). In some setups you can [do without the role](cli.md#without-the-cactus-role), with less protection: discouraged.
+Answer `y`. This creates `CactusAgentRole`, all Cactus needs in AWS; its policy is the **boundary**, the most any session can do there. Organizations and other ways: [Setting up AWS](aws-setup.md). In some setups you can [do without the role](cli.md#without-the-cactus-role), with less protection: discouraged.
 
 ## Step 4: Start a session
 
 ```bash
 cactus ~/my-project -p <name>                 # read-only (ReadOnlyAccess); -p <name>=poweruser for more
+cactus ~/my-project -p 'acme-*'               # every profile of ~/.aws/config whose name matches, each read-only
 ```
 
-Cactus asks before creating a missing folder, shows the accounts, role and policies, and waits for `y`:
+A pattern needs the role deployed in each matching account; quote it, so the shell does not expand it. Cactus asks before creating a missing folder, shows the accounts, role and policies, and waits for `y`:
 
 ```
 Profile  Account       Role             Session policies (managed)  Inline
@@ -50,7 +63,7 @@ Click the Claude icon in the sidebar and sign in once, with a claude.ai plan or 
 ```bash
 aws sts get-caller-identity          # assumed-role/CactusAgentRole/session-<session id>
 aws s3 ls                            # works: reads are allowed
-aws s3 mb s3://cactus-test-$RANDOM   # AccessDenied: the session is read-only
+echo hello | aws s3 cp - s3://<a bucket listed above>/hello.txt   # AccessDenied: the session is read-only
 ```
 
 When the agent needs more, a request appears in the terminal ([Permission requests](permission-requests.md)).
@@ -67,7 +80,7 @@ cactus scan <session id>       # what the agent asked and did, and anything risk
 ## What you have now
 
 <!-- cards -->
-- 🔐 **AWS**: read-only in the accounts you named, within the ceiling, rotated hourly; more only if you approve.
+- 🔐 **AWS**: read-only in the accounts you named, within the boundary, rotated hourly; more only if you approve.
 - 🧱 **Your machine**: the agent sees the workspace and its own home, never your `~/.aws`, SSO login or other folders.
 - 🌿 **Git**: commits with your name and email; no push until you give it a [token](git.md) for the repository.
 - 🌐 **Network**: open, until you turn on the [allowlist](egress.md#turning-on-the-allowlist) of the domains the container may reach.
@@ -79,13 +92,38 @@ What Cactus promises, whatever the agent does: [Security invariants](design/over
 ## Next steps
 
 <!-- cards -->
+- ⌨️ [The terminal](cli.md): every command and option, several accounts, scheduling from the shell.
 - 🔐 [Oversight](session-policies.md): what a session may do, how it asks for more, and the reports and alerts on what it did.
 - 🛡️ [Governance](budget.md): the budget, the network allowlist, git access and the agent's tools, for every session.
-- ☁️ [Sessions](remote.md): remote sessions on EC2, usage limits and the schedule, Telegram and the terminal.
+- ☁️ [Sessions](remote.md): remote sessions on EC2, usage limits and scheduling, Telegram.
 
 ## Installing by hand
 
-You need the AWS CLI v2 (`aws --version`); a container engine the `docker` CLI reaches (`docker run --rm hello-world`; [Platforms](platforms.md)); VS Code with [Remote - SSH](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh), or Cursor or Kiro with theirs ([which](agents-and-editors.md#how-the-editor-attaches)), its command on the `PATH` of the shell you will use (`code --version`); Node.js for the Dev Containers CLI (`npm install -g @devcontainers/cli`); the OpenSSH client; Python 3.10+ with `venv` (`sudo apt install python3-venv` on Debian and Ubuntu); for the [mobile channel](telegram.md)'s QR codes, `qrencode` (`sudo apt install qrencode`, `brew install qrencode`). On Windows, all but the editor go inside WSL.
+For a distribution the script does not support, or to install each part yourself. On Windows, all but the editor go inside WSL.
+
+**1. The prerequisites**, each with a command that checks it:
+
+| What | Check | Notes |
+|---|---|---|
+| AWS CLI v2 | `aws --version` | [AWS's installer](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) |
+| A container engine the `docker` CLI reaches | `docker run --rm hello-world` | Docker Engine, Docker Desktop, colima… ([Platforms](platforms.md#container-engines)) |
+| Python 3.10+ with `venv` | `python3 -m venv --help` | `sudo apt install python3-venv` on Debian and Ubuntu |
+| git, the OpenSSH client | `git --version`, `ssh -V` | |
+| Node.js 20+ (over SSH only) | `npx --version` | Runs the Dev Containers CLI; `npm install -g @devcontainers/cli` installs it once |
+| `qrencode` (optional) | `qrencode --version` | The QR codes of the [mobile channel](telegram.md) |
+
+**2. The editor and its extension**, with the editor's command on the `PATH` of the shell you will use (`code --version`, `cursor --version`, `kiro --version`):
+
+| How it attaches | VS Code | Cursor | Kiro |
+|---|---|---|---|
+| [Over SSH](agents-and-editors.md#over-ssh) (default) | `ms-vscode-remote.remote-ssh` | `anysphere.remote-ssh` | `jeanp413.open-remote-ssh` (0.4.0 or later) |
+| [Dev Containers](agents-and-editors.md#with-dev-containers) (`--attach dev-container`) | `ms-vscode-remote.remote-containers` | `anysphere.remote-containers` | not supported |
+
+```bash
+code --install-extension ms-vscode-remote.remote-ssh      # cursor or kiro --install-extension … for the others
+```
+
+**3. Cactus**, in a virtual environment, its commands linked into `~/.local/bin`:
 
 ```bash
 git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus
@@ -93,5 +131,7 @@ python3 -m venv venv && venv/bin/pip install -e '.[ui]'      # [ui]: the Web UI'
 mkdir -p ~/.local/bin && ln -sf "$PWD/venv/bin/cactus" "$PWD/venv/bin/cactus-ui" ~/.local/bin/
 cactus --help                  # not found? open a new terminal; on macOS, add ~/.local/bin to PATH in ~/.zshrc
 ```
+
+**4.** Add `"window.restoreWindows": "none"` to the editor's user settings, then go on from [Step 2](#step-2-sign-in-to-aws).
 
 To update: `./install.sh --update` ([Updating](updating.md)).

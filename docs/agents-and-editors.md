@@ -6,6 +6,7 @@ A session runs a coding agent (or two, or none) in the container and opens an ed
 - 🤖 [Agents](#claude-code): Claude Code (default), Codex, both, or none: the editor's own AI.
 - 🖥️ [Editors](#how-the-editor-attaches): VS Code (default), Cursor or Kiro.
 - 🧱 [How it attaches](#how-the-editor-attaches): over SSH (default, forwards nothing), or Dev Containers.
+- 📋 [What each agent is told](#what-each-agent-is-told): the session's rules and hooks, in files no AI can change.
 
 **In short:** Claude Code in VS Code, attached over SSH, is the default. Choose per user or organization (`agent:`, `ide:`, `attach:`) or per session (`--agent`, `--ide NAME,attach=WAY`, the Web UI's start form, *Customize* in the VS Code extension):
 
@@ -79,7 +80,7 @@ The editor builds and starts the container from `.devcontainer/devcontainer.json
 - **your SSH agent**: anything in the container can sign in with your keys while the session runs;
 - **VS Code only, your git and Docker credentials**: the container can ask your credential helpers (Git Credential Manager, the macOS keychain, `docker-credential-*`, ECR's included) for any host's token, which outlives the session.
 
-Git in the container never uses them, but any other program can, and a prompt injection can make the agent do it. VS Code cannot turn this off; Cursor turns agent forwarding off with `"dev.containers.enableSSHAgentForwarding": false`.
+Cactus keeps git itself away from them: in the container, git signs in only with the [tokens you give it](git.md), never with the forwarded SSH agent or credential helpers. Any other program in the container can still use them, and a prompt injection can make the agent do it. VS Code cannot turn this off; Cursor turns agent forwarding off with `"dev.containers.enableSSHAgentForwarding": false`.
 
 **Before the editor opens, Cactus lists what they reach**: the agent's keys (on WSL, Windows' agent too), the git credentials your helpers hold for github.com, gitlab.com, bitbucket.org, dev.azure.com, your remotes and `git.credentials` hosts, and the Docker registries. It says so in the terminal and as a notification (hosts only), then goes on. To avoid it, attach over SSH, or empty the agent (`ssh-add -D`) and sign out of those helpers during the session.
 
@@ -121,7 +122,7 @@ With `ask_access` (the default), every AI in the session, an agent or the editor
 - **Cursor reads the rules when a chat starts**: a chat opened before a grant does not see it in its rules, only in the answer to its request. Start a new chat to give it the current rules.
 - **Without AWS** (`-p none`) there are no rules to give: the agents are told the budget, the editor's AI gets the hooks only.
 
-Limiting the agent's tools and MCP servers (`allowed_tools`): [Agent tools and container](container.md#limiting-the-agents-tools). When the agent reaches its plan's usage limit: [Usage limits and the schedule](usage-limits.md).
+Limiting the agent's tools and MCP servers (`allowed_tools`): [Agent tools](container.md#limiting-the-agents-tools). When the agent reaches its plan's usage limit: [Limits and scheduling](usage-limits.md).
 
 ## How it works
 

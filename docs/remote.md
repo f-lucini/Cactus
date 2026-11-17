@@ -349,4 +349,4 @@ In the account of `remote.profile`:
 
 ## How it works
 
-The whole Cactus host moves to the instance, reached only by SSH through the endpoint. Details, and why no Systems Manager: [How remote sessions work](design/remote.md).
+The whole Cactus host moves to the instance, reached only by SSH through the endpoint. Details, and why no Systems Manager: [Remote design](design/remote.md).

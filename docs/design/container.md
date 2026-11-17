@@ -1,6 +1,6 @@
-# The container and the platforms
+# Container design
 
-Part of [Architecture and design](overview.md). User guide: [Agent tools and container](../container.md), [Network access](../egress.md), [Git security](../git.md), [Agents and editors](../agents-and-editors.md), [Platforms](../platforms.md).
+Part of [Architecture and design](overview.md). User guide: [Agent tools](../container.md), [Network access](../egress.md), [Git security](../git.md), [Agents and editors](../agents-and-editors.md), [Platforms](../platforms.md).
 
 ## The container
 

@@ -22,7 +22,7 @@ profiles: [default]
 default_profile: null
 
 # The IAM role assumed in every account (the RoleName of the deployed stack).
-# It is the ceiling; what a session may do is set by `policies`. CLI: -r ROLE
+# It is the boundary; what a session may do is set by `policies`. CLI: -r ROLE
 role_name: CactusAgentRole
 
 # Accounts whose role has another name: profile glob -> role, first match wins.
@@ -33,7 +33,7 @@ roles: {}
 # Profiles without the cactus role (docs/cli.md, "Without the cactus role"):
 #   true    every profile uses its own access: the role it switches to
 #           (role_arn, from its source_profile) with the session policy, not
-#           recommended (no ceiling but that role's own policy); a profile
+#           recommended (no boundary but that role's own policy); a profile
 #           with no role_arn (an SSO permission set's) hands over its own
 #           credentials, always discouraged: no session policy, no permission
 #           requests, no revocation

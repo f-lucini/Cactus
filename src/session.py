@@ -912,7 +912,7 @@ class Session:
 
         self._guard_broad_profiles()
 
-        print("\nSession policies (the role's own policy in each account remains the ceiling):")
+        print("\nSession policies (the role's own policy in each account remains the boundary):")
         for line in format_policy_table(self._states):
             print("  " + line)
         for state in self._states:

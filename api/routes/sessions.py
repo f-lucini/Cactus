@@ -109,7 +109,7 @@ def refuse_unconfirmed_no_role(config: Config, request: StartSessionRequest, ins
     """
     A remote session without the cactus role starts only once the user
     confirmed the plan's warnings (`confirm_no_role`), as the terminal asks:
-    the instance runs alone, with no ceiling but each role's own. `instead`:
+    the instance runs alone, with no boundary but each role's own. `instead`:
     where to confirm them, for a start (Start again, Carry on remotely) that
     shows no plan.
 

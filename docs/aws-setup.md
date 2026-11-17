@@ -1,35 +1,35 @@
 # Setting up AWS
 
-Cactus needs one IAM role in each account the agent works in; its policy is the **ceiling**, the most any session can do there. Without it, [not recommended](cli.md#without-the-cactus-role): an administrator role, or the profile's own credentials, with no session policy. `cactus setup` shows its plan and deploys on `y`; run it again to apply changes (a failed first deployment is deleted and retried).
+Cactus needs one IAM role in each account the agent works in; its policy is the **boundary**, the most any session can do there. Without it, [not recommended](cli.md#without-the-cactus-role): an administrator role, or the profile's own credentials, with no session policy. `cactus setup` shows its plan and deploys on `y`; run it again to apply changes (a failed first deployment is deleted and retried).
 
 <!-- cards -->
 - 🪪 [One account](#one-account): one stack, for you or your sandbox.
-- 🛡️ [An organization](#an-organization): StackSets from the management account, a ceiling per OU or team.
+- 🛡️ [An organization](#an-organization): StackSets from the management account, a boundary per OU or team.
 - 🔍 [The Athena table](#the-athena-table): reports over the organization trail, every account and region.
 - ☁️ [AWS console](#deploying-from-the-aws-console): for an administrator without Cactus: a StackSet, a stack or the role by hand.
 
 ## One account
 
 ```bash
-cactus setup -p my-sandbox=poweruser                          # CactusAgentRole, PowerUserAccess ceiling
-cactus setup -p my-sandbox=./ceiling.json                     # your own JSON policy as the ceiling
+cactus setup -p my-sandbox=poweruser                          # CactusAgentRole, PowerUserAccess boundary
+cactus setup -p my-sandbox=./boundary.json                    # your own JSON policy as the boundary
 cactus setup -p my-sandbox:CactusReadOnly=readonly            # a role with another name (or -r CactusReadOnly)
 cactus setup -p my-sandbox=poweruser -t Developers            # trusted by another permission set
 ```
 
-- **The ceiling**: a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), an AWS managed policy name (`job-function/NetworkAdministrator`), an ARN, or a JSON file of at most 4,096 characters (created as `<role>-Ceiling`). It is also the permissions boundary; sessions pick their [own policy](session-policies.md) inside it.
+- **The boundary**: a short form (`readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`), an AWS managed policy name (`job-function/NetworkAdministrator`), an ARN, or a JSON file of at most 4,096 characters (created as `<role>-Ceiling`). It is also set as the role's IAM permissions boundary; sessions pick their [own policy](session-policies.md) inside it.
 - **Who may use it**: the deploying profile's **permission set**, or its IAM role or user. `-t 'arn:aws:iam::*:role/Dev*'` trusts IAM roles of the role's own account instead.
 
 ## An organization
 
-From the management account, one StackSet per ceiling deploys the role to every account of the OUs you name, and to accounts that join later:
+From the management account, one StackSet per boundary deploys the role to every account of the OUs you name, and to accounts that join later:
 
 ```bash
 cactus setup -m org-management -o ou-abcd-dev00000=poweruser -o ou-abcd-prod0000=readonly
 cactus setup -m org-management -o r-abcd=readonly -a org-logging=my-org-cloudtrail-logs --org acme
 ```
 
-- **Role names**: one ceiling, `CactusAgentRole` (no client setting). Several: named after the policy (`CactusReadOnlyAccess`); OUs with the same policy share it.
+- **Role names**: one boundary, `CactusAgentRole` (no client setting). Several: named after the policy (`CactusReadOnlyAccess`); OUs with the same policy share it.
 - **The management account** never gets a StackSet's role: use `-p` (or `target: account`) there.
 - **`-a`** adds [the Athena table](#the-athena-table); **`--org`** writes the [client settings](#client-settings). Team roles, single accounts, source identity and `profiles:` need a setup file.
 
@@ -50,9 +50,9 @@ Edit the file and run it again; OUs removed from it are reported and left alone.
 
 ### Examples
 
-[developer.yaml](../examples/setup/developer.yaml) (one account), [teams.yaml](../examples/setup/teams.yaml) (a role per team, only in its `accounts`), and [environments.yaml](../examples/setup/environments.yaml), where everyone uses `Developers` and the OU decides the ceiling:
+[developer.yaml](../examples/setup/developer.yaml) (one account), [teams.yaml](../examples/setup/teams.yaml) (a role per team, only in its `accounts`), and [environments.yaml](../examples/setup/environments.yaml), where everyone uses `Developers` and the OU decides the boundary:
 
-| OU | Role | Ceiling | Profiles (client side) |
+| OU | Role | Boundary | Profiles (client side) |
 |---|---|---|---|
 | dev | `CactusDevPowerUser` | `PowerUserAccess` | `dev-*` |
 | preprod | `CactusPreprodReadOnly` | `ReadOnlyAccess` | `preprod-*` |
@@ -113,7 +113,7 @@ Keep the `Cactus` name prefix, or edit the policy. Name profiles so one glob cov
 |---|---|
 | `-p`, `--permission PROFILE[:ROLE]=POLICY` | One stack in that account; `:ROLE` as `-r` |
 | `-m`, `--management PROFILE` | StackSets, from the management or delegated administrator account |
-| `-o`, `--ou OU=POLICY` | An OU (`ou-…`, or the root `r-…`) and its ceiling. Repeatable |
+| `-o`, `--ou OU=POLICY` | An OU (`ou-…`, or the root `r-…`) and its boundary. Repeatable |
 | `-a`, `--athena [PROFILE=]BUCKET` | The Athena table, in the log archive account |
 | `-t`, `--trust PERMISSION_SET\|ARN` | Who may assume the role (default: the deploying profile's permission set, role or user) |
 | `-r`, `--role NAME` | The role's name (default `CactusAgentRole`, or the config's `role_name`) |
@@ -138,8 +138,8 @@ The last column is the parameter of [templates/cactus-agent-role.yaml](../templa
 | `call_as` | no | `SELF` (default) or `DELEGATED_ADMIN` | |
 | `stack_prefix` | no | Names are `<prefix>-<role name>` (default `cactus`) | |
 | `roles[].name` | yes | Starts with `Cactus`; the client's `role_name` or `roles` must match it | `RoleName` (`CactusAgentRole`) |
-| `roles[].policy` | this or `policy_file` | The ceiling: a managed policy name or ARN | `RolePolicyArn` (`PowerUserAccess`) |
-| `roles[].policy_file` | this or `policy` | The ceiling as JSON (≤ 4,096 characters), relative to the file; created as `<name>-Ceiling` | `CeilingPolicyDocument` |
+| `roles[].policy` | this or `policy_file` | The boundary: a managed policy name or ARN | `RolePolicyArn` (`PowerUserAccess`) |
+| `roles[].policy_file` | this or `policy` | The boundary as JSON (≤ 4,096 characters), relative to the file; created as `<name>-Ceiling` | `CeilingPolicyDocument` |
 | `roles[].trust` | yes | A permission set name, or an IAM role or user ARN (`*` allowed) | `PermissionSetName` (`AdministratorAccess`), or `TrustedPrincipalArn` |
 | `roles[].ous` | organization | OU ids (`ou-…`) or the root (`r-…`) | |
 | `roles[].accounts` | no | Only these accounts of the OUs (12-digit ids, quoted) | |
@@ -172,11 +172,11 @@ aws cloudformation deploy --template-file templates/cactus-agent-role.yaml --sta
 **Without CloudFormation**, from [examples/manual-role](../examples/manual-role/): replace `<ACCOUNT_ID>` and `<PERMISSION_SET>` in `trust-policy.json` (for an IAM role or user, its ARN in both `aws:PrincipalArn` lines) and `<ACCOUNT_ID>` in `deny-privilege-escalation.json`, then:
 
 ```bash
-CEILING=arn:aws:iam::aws:policy/PowerUserAccess     # the most a session can do
+BOUNDARY=arn:aws:iam::aws:policy/PowerUserAccess    # the most a session can do
 aws iam create-role --role-name CactusAgentRole --max-session-duration 3600 \
   --assume-role-policy-document file://examples/manual-role/trust-policy.json \
-  --permissions-boundary "$CEILING"
-aws iam attach-role-policy --role-name CactusAgentRole --policy-arn "$CEILING"
+  --permissions-boundary "$BOUNDARY"
+aws iam attach-role-policy --role-name CactusAgentRole --policy-arn "$BOUNDARY"
 aws iam create-policy --policy-name CactusAgentRole-DenyPrivilegeEscalation \
   --policy-document file://examples/manual-role/deny-privilege-escalation.json
 aws iam attach-role-policy --role-name CactusAgentRole \

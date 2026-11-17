@@ -31,7 +31,7 @@ region: eu-west-1             # where the stack instances live (IAM itself is gl
 
 roles:
   - name: CactusDevPowerUser
-    policy: PowerUserAccess                 # the ceiling (the role's policy and permissions boundary)
+    policy: PowerUserAccess                 # the boundary (the role's policy, also its IAM permissions boundary)
     trust: Developers              # who may assume it: AWSReservedSSO_Developers_*
     ous: [ou-abcd-dev00000]
     # Optional, client side: the host profiles (names or globs) that reach

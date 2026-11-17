@@ -1,4 +1,4 @@
-# Agent tools and container
+# Agent tools
 
 Every session runs in a hardened container from a **tools image**, built once on your machine. Choose what the agent may call and what the container holds.
 

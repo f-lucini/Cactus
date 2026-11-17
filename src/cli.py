@@ -123,7 +123,7 @@ PERMISSIONS
   :ROLE assumes that role instead of {DEFAULT_ROLE_NAME} in this profile (-r: every
   profile). /n at the end uses the profile's own access, with no cactus role
   (-n: every profile). A profile with a role_arn assumes that role from its
-  source_profile, with the session policy: no ceiling but that role's. With
+  source_profile, with the session policy: no boundary but that role's. With
   :ROLE, that role of the profile's account instead; /n@SOURCE, the host
   profile that assumes it (an SSO profile then stands for its account):
     -p 'acme-*:OrganizationAccountAccessRole=readonly/n@acme-management'
@@ -170,7 +170,7 @@ SEE ALSO
   cactus <workspace> is short for cactus start <workspace>. docs/cli.md"""
 
 SETUP_EPILOG = """\
-CEILINGS
+BOUNDARIES
   The POLICY after = becomes the role's own managed policy, the most any
   session in that account can ever do: readonly, poweruser, viewonly, admin,
   a managed policy name, an ARN, or a JSON file. It is never optional.
@@ -550,11 +550,11 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("action", nargs="?", metavar="action",
                        help="setup channel: test, companion or bots (none: pair your bot)")
     setup.add_argument("-p", "--permission", metavar="PROFILE[:ROLE]=POLICY",
-                       help="deploy in this profile's account; POLICY is the role's ceiling")
+                       help="deploy in this profile's account; POLICY is the role's boundary")
     setup.add_argument("-m", "--management", metavar="PROFILE",
                        help="StackSets from the management or delegated admin account")
     setup.add_argument("-o", "--ou", action="append", metavar="OU=POLICY",
-                       help="organizational unit (ou-..., or the root r-...) and its ceiling")
+                       help="organizational unit (ou-..., or the root r-...) and its boundary")
     setup.add_argument("-a", "--athena", metavar="[PROFILE=]BUCKET",
                        help="the Athena table over the trail's bucket (log archive account)")
     setup.add_argument("-t", "--trust", dest="trust", metavar="PERMISSION_SET|ARN",
@@ -790,7 +790,7 @@ def schedule_start(args: argparse.Namespace, workspace: Path, options: dict[str,
 
     if args.remote and without_role:
         print("WITHOUT THE CACTUS ROLE, on an instance that runs alone (discouraged): each profile's own role, with "
-              "no ceiling but that role's, its source's credentials on the instance; an SSO profile's own credentials, "
+              "no boundary but that role's, its source's credentials on the instance; an SSO profile's own credentials, "
               "with no session policy, requests or revocation.")
         if not confirm_plan(["no cactus role"], "Schedule it?", args.yes):
             print("Not scheduled.")

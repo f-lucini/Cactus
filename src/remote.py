@@ -1967,9 +1967,9 @@ class OwnAccess:
         return list(dict.fromkeys(role.source for role in self.roles.values()))
 
     def warnings(self) -> list[str]:
-        """What the user confirms: no ceiling, on an instance that runs alone."""
+        """What the user confirms: no boundary, on an instance that runs alone."""
         lines = [f"{p}: no cactus role, {role.role_arn.rsplit('/', 1)[-1]} assumed from {role.source} (its "
-                 f"credentials go to the instance); no ceiling but that role's" for p, role in self.roles.items()]
+                 f"credentials go to the instance); no boundary but that role's" for p, role in self.roles.items()]
         lines += [f"{p}: its own credentials, with no session policy, requests or revocation" for p in self.direct]
         return lines
 

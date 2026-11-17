@@ -6,6 +6,7 @@ What happens inside, and why it is built this way.
 - **Simple, but secure.** Host and container talk through files in two directories, not a service; the only listener added is the Web UI's, on loopback. The host decides, everything the container writes is hostile input, and what cannot be set up or checked fails closed.
 
 <!-- cards -->
+- 🔒 [Security invariants](#security-invariants): what Cactus promises, whatever the agent, editor or platform.
 - 🪪 [AWS access](#aws-access): a dedicated role, a session policy, grants, and taking access back.
 - 📜 [The journal](#the-journal): the host's own copy of the chat, recorded before each call runs.
 - 🤖 [The analyses](#the-analyses): reports and live monitoring by a model that cannot act.
@@ -14,7 +15,7 @@ What happens inside, and why it is built this way.
 - 🖥️ [The Web UI](#the-web-ui-and-its-tokens): a loopback server and its tokens.
 - 🛡️ [Out of scope](#what-cactus-does-not-do): choices, not gaps.
 
-See also [The container and the platforms](container.md) and [How remote sessions work](remote.md).
+See also [Container design](container.md) and [Remote design](remote.md).
 
 ## Security invariants
 
@@ -33,7 +34,7 @@ What Cactus promises, whatever the agent, editor or platform. Breaking one is a 
 ## AWS access
 
 ```
-the role's policy (ceiling and permissions boundary)  ∩  SCPs, resource policies
+the role's policy (the boundary, also its IAM permissions boundary)  ∩  SCPs, resource policies
   └─ session policy (per session and profile)
        └─ grants you approved (added to the session policy)
 ```
@@ -53,9 +54,9 @@ The session name in CloudTrail (`session-<session id>`) proves nothing: the call
 - **A statement of its own** for `sts:SetSourceIdentity`: the `sts:RoleSessionName` key the other statement checks is absent when AWS authorizes it.
 - **Without one**, the report falls back to the `AssumeRole` event that issued the keys. `require_source_identity` refuses such sessions.
 
-### The ceiling is also the permissions boundary
+### The boundary is also the IAM permissions boundary
 
-Revoking needs `iam:PutRolePolicy`, which could also add an `Allow`. So the ceiling is also the role's permissions boundary, and the deny against hopping is a managed policy `PutRolePolicy` cannot replace: an added inline policy can only take access away.
+Revoking needs `iam:PutRolePolicy`, which could also add an `Allow`. So the role's policy is also set as its IAM permissions boundary, and the deny against hopping is a managed policy `PutRolePolicy` cannot replace: an added inline policy can only take access away.
 
 ### How credentials reach the container
 
@@ -68,7 +69,7 @@ Revoking needs `iam:PutRolePolicy`, which could also add an `Allow`. So the ceil
 
 1. `cactus-perm`, in the container, writes the request as a file in the session's request directory, the only one it can write.
 2. The host reads it with size limits, strips control characters and shows it to you as data. It writes the answer where the container can only read.
-3. A granted statement becomes an `Allow` in the profile's inline session policy. Cactus assumes the role again with it: new credentials at once, never beyond the ceiling or past a deny.
+3. A granted statement becomes an `Allow` in the profile's inline session policy. Cactus assumes the role again with it: new credentials at once, never beyond the boundary or past a deny.
 
 Access Analyzer and the AI review are advice shown next to the request.
 
@@ -85,7 +86,7 @@ STS credentials cannot be cancelled: an issued copy stays valid up to an hour. S
 
 **The profile's own credentials.** Asked for by users with a permission set and no role to assume: a session policy needs an AssumeRole, which Identity Center does not offer, so the only way left is the credentials themselves. Cactus resolves the profile on the host as any AWS tool would and writes the resulting temporary credentials, renewed by the same rotation (a new session each time, so an SSO permission set's are fetched again with the host's login). The configuration and the SSO token stay on the host, and long-term keys are refused, so what the container holds still expires. What a role gives is missing, and the start, the Web UI and the report say so: no session policy (so no guard, and a policy given for the profile is refused rather than ignored), no permission requests (nothing to grant into; `cactus-perm` is left out when every profile is on its own credentials), no revocation (Cactus cannot change a permission set's role; revoking deletes the files and states until when a copy stays valid), and no source identity (the report takes the user from the host's record and finds the events by access key).
 
-**On remote sessions, the user way only, confirmed.** The computer works out each profile's outcome before anything is sent: a role's source profile goes as its temporary credentials, and the instance's AWS config names the role and that source, so the session there assumes it with the session policy as a local one would; a profile with no role goes as its own credentials. The role way refuses it: its instance holds no credential of the user's to assume another role from, and making every administrator role trust the instances' role would widen who can reach them. Because an unattended instance with no ceiling, or with credentials that cannot be revoked, is where a ceiling matters most, the start asks for the word `yes` in the terminal and a ticked confirmation in the Web UI (checked by the server, and given at scheduling time for a scheduled start).
+**On remote sessions, the user way only, confirmed.** The computer works out each profile's outcome before anything is sent: a role's source profile goes as its temporary credentials, and the instance's AWS config names the role and that source, so the session there assumes it with the session policy as a local one would; a profile with no role goes as its own credentials. The role way refuses it: its instance holds no credential of the user's to assume another role from, and making every administrator role trust the instances' role would widen who can reach them. Because an unattended instance with no boundary, or with credentials that cannot be revoked, is where a boundary matters most, the start asks for the word `yes` in the terminal and a ticked confirmation in the Web UI (checked by the server, and given at scheduling time for a scheduled start).
 
 **An administrator role.** With `/n` on a profile (`no_role`), Cactus makes the AssumeRole a `role_arn` profile would make (from its `source_profile`, or from `@SOURCE`, the profile's account naming the role's ARN) and adds the session policy. Its own IAM calls on that role (revoking, the pre-start checks) run on the host as the same role without the session policy; the container never sees them. Revocation writes the same `CactusRevokedSessions` policy. Nothing caps the session but that role's policy: a deployed role stays the recommendation.
 
@@ -148,7 +149,7 @@ When Claude Code or Codex reaches its plan's usage limit, the host reads it as i
 - **A scheduled session is a start made later, not a new path.** Its options are the start form's, kept in the schedule on your computer and read with the same parser when it runs, so the checks of a start by hand apply on the configuration of then. A local one starts in the Web UI's server, where its permission requests are answered; its first instruction goes to the agent's CLI like a resume, in a new conversation.
 - **The editors' own AI:** remotely, their CLIs print the limit; their credits return with the month or a top-up, so nothing retries without a reset in sight. In the editor nothing tells cactus (their hooks report an error without its cause, their chat stays outside the container); guessing from undocumented files was weighed and dropped.
 
-User guide: [Usage limits and the schedule](../usage-limits.md).
+User guide: [Limits and scheduling](../usage-limits.md).
 
 ## The Web UI and its tokens
 

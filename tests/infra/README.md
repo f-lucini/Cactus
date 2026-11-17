@@ -144,7 +144,7 @@ The end-to-end scenarios marked `aws` start real sessions: they assume a cactus 
 
 With `--aws`, Terraform (`aws_scenarios=true`) makes the account a test account of its own. **No user's credentials reach the machines.**
 
-- **A test cactus role.** It deploys `cactus-platform-tests-agent` from the product's own template (`templates/cactus-agent-role.yaml`, with the parameters `cactus setup -t` passes). Its ceiling is PowerUserAccess, and it trusts **only the instances' role**.
+- **A test cactus role.** It deploys `cactus-platform-tests-agent` from the product's own template (`templates/cactus-agent-role.yaml`, with the parameters `cactus setup -t` passes). Its boundary is PowerUserAccess, and it trusts **only the instances' role**.
 - **The instances' role** gets, beyond SSM, exactly the calls cactus makes from the host:
   - assume that role, with a source identity;
   - read it and simulate its policies (escalation guard);
