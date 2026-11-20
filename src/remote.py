@@ -2180,7 +2180,7 @@ def history_plan(remote: Any, shadow: Any, workspace: Path, folder: list[str]) -
 def say_warnings(the_plan: Plan, say: Say) -> None:
     """The plan's warnings, set apart: what the user confirms with it."""
     if the_plan.warnings:
-        say("  WITHOUT THE CACTUS ROLE, on an instance that runs alone (discouraged):")
+        say("  WARNINGS, on an instance that runs alone:")
         for line in the_plan.warnings:
             say(f"    ! {line}")
 

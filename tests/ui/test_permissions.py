@@ -41,7 +41,7 @@ def aws_server(docker, artifacts):
     ~/.cactus/api-token, so it runs only when no other server does.
     """
     from api.launcher import get_running_pid
-    from tests.e2e.conftest import PROFILE, ROLE_NAME
+    from tests.e2e.conftest import PROFILE
 
     if get_running_pid() is not None:
         # A second server on this home would replace the token the first signs its pages in with.
@@ -53,7 +53,7 @@ def aws_server(docker, artifacts):
     if identity.returncode != 0:
         pytest.skip(f"profile {PROFILE} has no valid session (run `aws sso login`): {identity.stderr.strip()}")
     with serve(Path.home(), artifacts, "aws", isolated=False) as started:
-        yield started, PROFILE, ROLE_NAME
+        yield started, PROFILE
 
 
 def send_request(requests_dir: Path, request_id: str, body: dict) -> None:
@@ -68,17 +68,17 @@ def send_request(requests_dir: Path, request_id: str, body: dict) -> None:
 def test_permission_requests_answered_from_the_ui(page, aws_server, sign_in, expect, tmp_path_factory):
     from cactus.devcontainer import workspace_hash
 
-    server, profile, role = aws_server
+    server, profile = aws_server
     workspace = tmp_path_factory.mktemp("ui-perm-workspace")
     subprocess.run(["git", "init", "-q", "-b", "main", str(workspace)], capture_output=True)
     (workspace / "README.md").write_text("ui test\n", encoding="utf-8")
     git = ["git", "-C", str(workspace), "-c", "user.name=UI test", "-c", "user.email=ui@example.com"]
     subprocess.run([*git, "add", "."], capture_output=True)
     subprocess.run([*git, "commit", "-q", "-m", "init"], capture_output=True)
-    # The session's own config (-c): the role, requests on, no analysis (no model call, no billed check),
+    # The session's own config (-c): requests on, no analysis (no model call, no billed check),
     # the allowlist and clone mode for the network and push requests.
     config = workspace.parent / f"{workspace.name}.yaml"
-    config.write_text(yaml.safe_dump({"role_name": role, "ask_access": True,
+    config.write_text(yaml.safe_dump({"ask_access": True,
                                       "analysis": {"auto_minutes": 0, "monitor_minutes": 0},
                                       "egress": {"mode": "allowlist"}, "git": {"clone": True}}), encoding="utf-8")
     sign_in(page, via=server)
@@ -130,7 +130,7 @@ def test_permission_requests_answered_from_the_ui(page, aws_server, sign_in, exp
         assert read_json(responses / "req-101.json") is None
         card.get_by_role("button", name="Cancel edit").click()
 
-        # Approved for this session: the role is assumed again with it, and the agent is told.
+        # Approved for this session: the credentials are scoped again with it, and the agent is told.
         card.get_by_role("button", name="Approve (this session)").click()
         expect(card).to_have_count(0, timeout=120_000)
         answer = wait_for(lambda: read_json(responses / "req-101.json"), 60, "the answer to request 101")

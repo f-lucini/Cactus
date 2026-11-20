@@ -63,7 +63,7 @@ Each bot's token is replaced once its session's work is back (the instance's cop
 
 ## The companion: signing in on your mobile device
 
-With `remote.mobile_signin` (off by default: [its risk](remote.md#your-credentials-the-role-the-mobile-sign-in)), a remote session asks you, about 20 minutes before your credentials end, to sign in to AWS on your phone, as `aws sso login` does. The companion is your cactus bot's Mini App, opened only from your cactus chat. **You need** session profiles that sign in with IAM Identity Center (`sso_start_url` or an `sso-session`), on one portal per session, and `qrencode`.
+With `remote.mobile_signin` (off by default: [its risk](remote.md#your-credentials-the-mobile-sign-in)), a remote session asks you, about 20 minutes before your credentials end, to sign in to AWS on your phone, as `aws sso login` does. The companion is your cactus bot's Mini App, opened only from your cactus chat. **You need** session profiles that sign in with IAM Identity Center (`sso_start_url` or an `sso-session`), on one portal per session, and `qrencode`.
 
 1. **Host its page**: *Remote › Configure › Set up…* with *Sign in on your mobile device* ticked (pairing also does it).
 2. **Pair it**: *Mobile › Status › Pair the companion* (`cactus setup channel companion`) shows a QR code, and puts *Pair* and a *Companion* menu button in your cactus chat. Tap *Pair*, scan, check the four groups match, and choose a phrase you will recognise.

@@ -113,12 +113,9 @@ Only when something is found (high-impact actions, planted instructions, an iden
 
 ## Who ran a session
 
-Each session has its own CloudTrail name (`session-<session id>`) and keys, so people can share a role and each report sees only its session. Who started it:
+The agent's calls carry your own identity in CloudTrail, as your own work does: scoped credentials keep it. What tells the session apart is its access keys, which Cactus records for every credential it issues; the report finds the session's events by those keys, so your own work at the same time is left out. Who started it comes from the `GetScopedCredentials` event that issued the keys: its caller is the session STS authenticated, which nothing in the container can change. A conflict with Cactus's record is flagged. A [remote session](remote.md) is named the same way.
 
-1. **The source identity** STS stamps on every event: needs `sts:SetSourceIdentity` ([cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json)) and a trust policy allowing it (the `cactus setup` default).
-2. **Otherwise the `AssumeRole` event** that issued the keys.
-
-A conflict with Cactus's record is flagged; `require_source_identity: true` on the role refuses unnamed sessions ([Setup file reference](aws-setup.md#setup-file-reference)). A [remote session](remote.md) with your own credentials is named the same way. With the instances' role (`remote.credentials: role`), the name is only a claim whenever any trace of an instance shows: the report looks up who launched it with `remote.profile`; you, and the name is established; someone else, a conflict.
+There is no source identity on scoped credentials: a CloudTrail search by user name finds the agent's calls next to yours, and only the access key (or the report) separates them ([why](design/overview.md#who-the-agent-is-in-cloudtrail)).
 
 ## The chat journal
 
@@ -139,7 +136,7 @@ A shrunk, rewritten or deleted transcript is recorded with the lines removed. Ag
 | Deterministic findings | High-impact actions, denied access, identity conflicts | See data events without Athena |
 | The analysis | Discrepancies with your request; session data reaches it marked off as data, with no tools, and planted instructions are reported | Prove a clean session: injected text can skew it |
 | Live monitoring | An early alert, after the call succeeded | Block anything: the session policy does, or `budget.enforce` |
-| The name | The source identity cannot be changed and is only your own by default | The session name proves nothing |
+| The name | Who issued the session's keys, from the `GetScopedCredentials` event, which the container cannot change | Tell the agent's calls from yours without the recorded keys: both carry your identity |
 | The journal | Every call, recorded before it runs | Stop forged additions, or see Codex's web search |
 
 > **Warning** With `auth: bedrock` and the `claude` or `codex` engine, the sandbox holds the agent profile's credentials, limited by how you prepared the profile, not by a session policy. It reaches only Bedrock and its model has no tools, so an injection cannot use them. Keep the profile to invoking models ([Using Amazon Bedrock](sign-in.md#using-amazon-bedrock)), or use Nova, which copies nothing.

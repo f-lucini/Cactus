@@ -43,22 +43,21 @@ Reason:
   Task: upload the build report. Needs s3:PutObject on the reports prefix.
 Expected calls:
   - aws s3 cp ./report.json s3://example-bucket/reports/report.json
-Statements to add to the inline session policy (within the role's boundary):
+Statements to add to the session policy (never beyond your own permissions):
   [{"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::example-bucket/reports/*"]}]
-Inline session policy after approval: 412/2048 characters.
+Session policy after approval: 412/2048 characters.
 Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the statements first  [N] no:
 ```
 
 | Answer | Effect |
 |---|---|
-| `y` Approve | Added to the profile's inline session policy, with new credentials at once |
+| `y` Approve | Added to the profile's session policy, with new credentials at once. It cannot give more than the profile itself can do: a grant your permission set lacks stays denied |
 | `a` Always | The same, and saved for this workspace: later sessions start with it (`N granted statement(s)` in the start table) |
 | `e` Edit | Opens the statements in the Web UI or your editor (`editor`, else `$VISUAL`, `$EDITOR`, `nano`, `vi`) to narrow them; you see the diff and answer again |
 | `n` Deny | Denied (also when nobody can answer); the agent is told not to ask again |
 
 - **Warnings** (`!` lines) flag wildcards, `Resource: *`, IAM, STS, KMS or audit actions, destructive or code-running actions, a missing reason or expected calls. Nothing is refused for you.
-- **Rejected** back to the agent: only what cannot be applied (not JSON, unknown profile, no `Action` or `Resource`, too large).
-- **The session's own role**: a grant allowing changes to it brings a deny on that, so the session cannot rewrite its role's denies.
+- **Rejected** back to the agent: only what cannot be applied (not JSON, unknown profile, no `Action` or `Resource`, too large: the named policies, the inline file and the grants share 2,048 characters).
 - **Long-running tools** (an MCP server, a notebook, an SDK client) need a restart to see a grant (the AWS CLI sees it at once); the agent is told so.
 
 ## Checks before you answer
@@ -94,7 +93,7 @@ In [clone mode](git.md#clone-mode), the agent asks with the same command to push
 
 The agent can give back its own grants (`"remove": ["<id>"]` in a request), never session policies or [guard](session-policies.md#escalation-guard) denies.
 
-Each action also revokes credentials already issued (otherwise valid up to an hour), within seconds, by AWS's clock; one that does not stay in the role's policy is reported as failed. It needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` on the Cactus roles ([permissions](aws-setup.md#prerequisites-and-permissions)); without them, the UI warns. In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
+Each action writes new credentials at once and deletes the old files, but STS cannot cancel scoped credentials: a copy taken before keeps working until it expires, at most 30 minutes later, and Cactus says until when ([why](design/overview.md#taking-access-back)). In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
 
 ## Turning requests off
 

@@ -24,8 +24,7 @@ Working notes for whoever touches the tests or the test machines: the traps foun
 
 The end-to-end markers:
 
-- `aws`: a host profile and a cactus role. On the machines, `--aws` provides both.
-- `aws_write`: changes IAM; needs `CACTUS_E2E_AWS_WRITE=1`.
+- `aws`: a host profile with temporary credentials, allowed `sts:GetScopedCredentials`. On the machines, `--aws` is not yet adapted to scoped credentials ([Terraform](#terraform)).
 - `slow`: waits for CloudTrail; needs `CACTUS_E2E_SLOW=1`.
 - `model`: needs `CACTUS_E2E_MODEL=1`.
 - `network`: needs the internet.
@@ -59,11 +58,11 @@ The AWS scenarios check behaviour that does not change between platforms (STS, I
 - **Nested virtualization** (WSL 2) exists only on 8th-generation Intel types (c8i, m8i, r8i) and is set with `cpu_options`. On another type, WSL 2 fails to start with no clear error.
 - **The WSL machine needs `m8i.xlarge`**: WSL 2's virtual machine, the image builds and three editors do not fit in 8 GiB.
 - **The instance profile is new at every apply.** EC2 may refuse it for a few seconds after its creation ("Invalid IAM Instance Profile"). The AWS provider retries; if an apply still fails on it, apply again.
+- **`--aws` still deploys a test cactus role** from `templates/cactus-agent-role.yaml`, which scoped credentials removed: until it is reworked (the machines' instance role as the session profile, allowed `sts:GetScopedCredentials`), run without `--aws`. The notes below describe that role.
 - **A trust policy change takes about 2 minutes** to apply in IAM. Until then, AssumeRole on the new test role may be refused. The machines' setup lasts longer than that, so `full-run.sh` does not wait. A quick manual run right after `apply` may hit it.
 - **The test role is the product's template** (`templates/cactus-agent-role.yaml`), deployed as a CloudFormation stack. A template change is therefore tested by the next `--aws` run. Never fork it into Terraform.
   - Its trust names the account root and checks `aws:PrincipalArn` with `ArnLike`, so it keeps matching the instance role when that role is recreated.
   - `sts:SetSourceIdentity` must stay in a statement of its own. `sts:RoleSessionName` is not in the request context when AWS authorises it, so a statement conditioned on that key silently grants nothing (measured on a real account).
-- **An `aws_write` run leaves an inline policy** (`CactusRevokedSessions`) on the test role if its test fails before cleanup. CloudFormation cannot then delete the role. Delete the inline policy (`aws iam delete-role-policy --role-name cactus-platform-tests-agent --policy-name CactusRevokedSessions`), then `destroy` again.
 - **Mac hosts**:
   - An EC2 Mac host is billed 24 hours at least and cannot be released earlier.
   - After its instance is terminated, the host is scrubbed for up to a couple of hours, during which `destroy` fails on it. Release it later.

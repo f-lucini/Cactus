@@ -12,22 +12,19 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 
 | Key | Default | What it does |
 |---|---|---|
-| `profiles` | `[default]` | Host profiles from `~/.aws/config` (names or globs), each a container profile ([several accounts](cli.md#working-with-several-accounts)). `[]`: no AWS. CLI: `-p` |
+| `profiles` | `[default]` | Host profiles from `~/.aws/config` (names or globs) with temporary credentials, each a container profile with those credentials scoped down ([several accounts](cli.md#working-with-several-accounts)). `[]`: no AWS. CLI: `-p` |
 | `source_profile` | none | One profile's name: the same as `profiles: [<name>]`; `profiles` wins |
 | `default_profile` | none | Also written as the container's `[default]`; without it, commands name their profile |
-| `role_name` | `CactusAgentRole` | The IAM role assumed in every account. CLI: `-r` |
-| `roles` | `{}` | Profile glob → role name, first match wins. CLI: `-p PROFILE:ROLE` |
-| `no_role` | `false` | [Without the cactus role](cli.md#without-the-cactus-role). `true`: each profile uses its own access: the role it switches to (`role_arn`, from its `source_profile`) with the session policy, not recommended (no boundary but that role); with no `role_arn` (SSO), its own credentials, [always discouraged](cli.md#the-profiles-own-credentials): no session policy, permission requests or revocation. Or a list, per profile glob: `GLOB` or `{profile: GLOB, role: ROLE, source: PROFILE}` ([from a management profile](cli.md#from-a-management-profile)); the first match applies. CLI: `-n`, `-p PROFILE/n`, `-p PROFILE:ROLE/n@SOURCE` |
-| `region` | each profile's | STS region, and the container profiles' region. CLI: `--region` |
+| `region` | each profile's | STS region (a regional endpoint: `us-east-1` when the profile names none), and the container profiles' region. CLI: `--region` |
 
 ## 2. Session policies
 
 | Key | Default | What it does |
 |---|---|---|
-| `policies.default` | `managed: [ReadOnlyAccess]` | The [session policy](session-policies.md) when no rule matches. `null`: an unmatched profile is an error |
-| `policies.rules[]` | `[]` | `match` (glob or list), `managed` (up to 10 names, short forms or ARNs), `inline` (a JSON policy file). CLI: `-p`, `--policy-file` |
+| `policies.default` | `managed: [readonly]` | The [session policy](session-policies.md) when no rule matches. `null`: an unmatched profile is an error |
+| `policies.rules[]` | `[]` | `match` (glob or list), `managed` (up to 10 names, short forms or ARNs, copied in), `inline` (a JSON policy file); together within 2,048 characters. CLI: `-p`, `--policy-file` |
 | `escalation_guard` | `off` | `off`, `low`, `medium` or `high`: denies against privilege escalation ([Escalation guard](session-policies.md#escalation-guard)). CLI: `-g` |
-| `mcp_only` | `false` | AWS only through the AWS MCP Server: a deny on every other request in each session policy, the server given to the agents ([AWS through MCP only](session-policies.md#aws-through-mcp-only)). Not with a profile on [its own credentials](cli.md#the-profiles-own-credentials). CLI: `-s mcp_only=true` |
+| `mcp_only` | `false` | AWS only through the AWS MCP Server: a deny on every other request in each session's guard layer, the server given to the agents ([AWS through MCP only](session-policies.md#aws-through-mcp-only)). CLI: `-s mcp_only=true` |
 
 ## 3. Permission requests
 
@@ -126,9 +123,7 @@ models:
 |---|---|---|
 | `remote.profile` | none | The account that runs the instances |
 | `remote.subnet` | none | A subnet with a way out: best behind a NAT gateway, with a private address only (a public subnet needs `remote.public_subnet`). *Set up* can make one and write it here |
-| `remote.credentials` | `user` | `user`: your temporary credentials. `role`: the instances' role, trusted by each account's cactus role |
-| `remote.mobile_signin` | `false` | With `user`: before your credentials end, a sign-in on your phone renews them ([Telegram](telegram.md)) |
-| `remote.instance_profile` | `cactus setup remote`'s | With `role` only: the instances' role |
+| `remote.mobile_signin` | `false` | Before your credentials end, a sign-in on your phone renews them ([Telegram](telegram.md)) |
 | `remote.security_group` | made at the first start | One that lets in only SSH from the VPC's EC2 Instance Connect Endpoint |
 | `remote.public_subnet` | `false` | Accept a public subnet (internet gateway, no NAT); the instance gets a public address, closed to the internet |
 | `remote.disk_key` | `cactus` | What encrypts the disk. `cactus`: a KMS key only you may use, one per session unless *Set up* keeps one. `account`: the default EBS key. Or a KMS key ARN or alias |
@@ -205,7 +200,7 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | Path | Content | In the container |
 |---|---|---|
 | `cactus.yaml`, `orgs/` | Configuration | Never |
-| `sessions/<id>/meta.json` | The record: times, accounts, roles, policies, credentials issued, git review | Never |
+| `sessions/<id>/meta.json` | The record: times, accounts, your identity in each, policies, credentials issued (their access keys), git review | Never |
 | `sessions/<id>/permission-requests.jsonl`, `journal/` (the [chat journal](reports.md#the-chat-journal)), `report.md`, `evidence.json`, `observed-policy.json`, `monitor.jsonl`, `budget.json` | Requests and answers, the recorded chat, reports, monitoring, budget use | Never |
 | `sessions/<id>/resume.json`, `resume-request.json` | The usage limit and its resume; an answer from the Web UI, `cactus start --continue` or the phone | Never |
 | `sessions/<id>/aws/` | Credentials, deleted at stop | Read-only, as `~/.aws` |
@@ -224,4 +219,3 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `channel/` | The cactus bot's token and pairing, its session bots (`session-bots.json`), the authenticator seeds (the sessions', and the starts' that never leaves), the companion's key and page (`companion-page.json`) | Never (a remote instance gets its session bot's token and the sessions' seed, in memory) |
 | `ca-certificates.pem` | Optional: CAs of a company proxy that inspects TLS, built into the images ([how](troubleshooting.md#starting-a-session)) | In the images' certificate store |
 | `api-token`, `analyzer-token`, `notifications.jsonl`, `update-check.json` | The Web UI's token; an optional analysis token; notifications; the last release check | Never |
-| `locks/` | Locks so this computer's sessions update a role's revocation policy one at a time | Never |

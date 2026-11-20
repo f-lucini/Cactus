@@ -162,13 +162,14 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
     ] + _network_request_lines(egress_hosts) + _push_request_lines(push_branches) + _granted_lines(grants) + [
         "## Session policy size limits",
         "",
-        "- The inline session policy (your granted statements plus the tool's denies) is passed to AWS STS as the "
-        "`Policy` parameter, whose plaintext still cannot exceed **2048 characters** - so keep requested statements "
-        "tight (specific actions and resource ARNs, few statements).",
-        "- Separately, STS now assembles the whole session token (managed policies + inline policy + session tags) "
-        "under a single **4096-byte** limit, reported as `SessionTokenUtilization` (the older `PackedPolicySize` "
-        "field mirrors it). A `PackedPolicyTooLarge` error means that combined budget, not just the 2048-character "
-        "inline text, was exceeded. Prefer a managed policy ARN over a large inline block when you can.",
+        "- Your credentials are the user's own, scoped down with `sts:GetScopedCredentials`. Its session policy "
+        "(the user's chosen policies, copied in, plus your granted statements) is one inline `Policy` of at most "
+        "**2048 characters** - so keep requested statements tight (specific actions and resource ARNs, few "
+        "statements). Naming a managed policy saves no room: its statements are copied in.",
+        "- Nothing you are granted goes beyond the user's own permissions: a request for something the user cannot "
+        "do stays refused even once approved.",
+        "- Separately, STS limits the whole session token, reported as `SessionTokenUtilization`; a "
+        "`PackedPolicyTooLarge` error means that combined budget was exceeded.",
         "",
         "## Producing least-privilege policies efficiently",
         "",

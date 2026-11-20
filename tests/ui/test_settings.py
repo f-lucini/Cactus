@@ -44,36 +44,36 @@ def test_form_edit_is_saved_to_the_file_and_reverted(settings, server, expect):
     page.get_by_role("navigation", name="Sections").get_by_role("link", name="AWS access").click()
     save = page.get_by_role("button", name="Save", exact=True)
     expect(save).to_have_count(0)  # nothing to save yet
-    role = page.get_by_label("role_name", exact=True)
-    expect(role).to_have_attribute("placeholder", "CactusAgentRole")  # the default that applies
+    region = page.get_by_label("region", exact=True)
+    expect(region).to_have_attribute("placeholder", "from profile")  # the default that applies
 
-    role.fill("UiTestRole")
+    region.fill("eu-south-1")
     expect(page.get_by_role("region", name="Save the configuration")).to_contain_text("Unsaved changes in AWS access")
     save_and_wait(page, server, expect)
-    assert saved_config(server) == {"role_name": "UiTestRole"}
-    assert server.api("GET", "/config")[1]["role_name"] == "UiTestRole"
+    assert saved_config(server) == {"region": "eu-south-1"}
+    assert server.api("GET", "/config")[1]["region"] == "eu-south-1"
     page.reload()
-    expect(role).to_have_value("UiTestRole")
+    expect(region).to_have_value("eu-south-1")
 
     # Emptied, the key leaves the file and the default applies again.
-    role.fill("")
+    region.fill("")
     save_and_wait(page, server, expect)
     assert saved_config(server) == {}
-    assert server.api("GET", "/config")[1]["role_name"] == "CactusAgentRole"
+    assert server.api("GET", "/config")[1]["region"] is None
 
 
 def test_unsaved_changes_follow_the_user_across_pages(settings, server, expect):
     """A change not saved yet stays while another page is open, and the save bar there names where it is."""
     page = settings
     go(page, "settings/aws")
-    page.get_by_label("role_name", exact=True).fill("UiKeptRole")
+    page.get_by_label("region", exact=True).fill("eu-west-3")
     page.locator("nav.app-nav").get_by_role("link", name=re.compile(r"^Guardrails")).click()
     bar = page.get_by_role("region", name="Save the configuration")
     expect(bar.get_by_role("link", name="AWS access")).to_be_visible()
     bar.get_by_role("link", name="AWS access").click()
-    expect(page.get_by_label("role_name", exact=True)).to_have_value("UiKeptRole")
+    expect(page.get_by_label("region", exact=True)).to_have_value("eu-west-3")
     page.get_by_role("button", name="Discard", exact=True).click()
-    expect(page.get_by_label("role_name", exact=True)).to_have_value("")
+    expect(page.get_by_label("region", exact=True)).to_have_value("")
     assert not server.config_file.exists()
 
 
@@ -129,14 +129,14 @@ def test_an_invalid_file_says_why_and_is_fixed_as_text(page, server, sign_in, ke
     """A file the server cannot read shows its reason on every page that edits it, and Raw YAML still opens it."""
     keep_files(server.config_file)
     server.config_file.parent.mkdir(parents=True, exist_ok=True)
-    server.config_file.write_text("role_name: [unclosed\n", encoding="utf-8")
+    server.config_file.write_text("region: [unclosed\n", encoding="utf-8")
     watch.allow(r"/api/config")
     sign_in(page, "guardrails")
     expect(page.get_by_text(re.compile(rf"^Cannot read {re.escape(str(server.config_file))}"))).to_be_visible()
     page.get_by_role("link", name="Settings › Raw YAML").click()
     raw = page.get_by_role("textbox", name="Raw YAML", exact=True)
-    expect(raw).to_have_value("role_name: [unclosed\n")
-    raw.fill("role_name: UiRole\n")
+    expect(raw).to_have_value("region: [unclosed\n")
+    raw.fill("region: eu-south-1\n")
     page.get_by_role("button", name="Save", exact=True).click()
     expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
     go(page, "guardrails")
@@ -146,29 +146,29 @@ def test_an_invalid_file_says_why_and_is_fixed_as_text(page, server, sign_in, ke
 def test_raw_yaml_is_checked_before_it_is_written(settings, server, expect, watch):
     page = settings
     server.config_file.parent.mkdir(parents=True, exist_ok=True)
-    server.config_file.write_bytes(b"# kept as typed\nrole_name: UiRawRole\n")
+    server.config_file.write_bytes(b"# kept as typed\nregion: eu-south-1\n")
     page.get_by_role("navigation", name="Sections").get_by_role("link", name="Raw YAML").click()
     page.get_by_role("button", name="Reload").click()
     raw = page.get_by_role("textbox", name="Raw YAML", exact=True)
-    expect(raw).to_have_value("# kept as typed\nrole_name: UiRawRole\n")
+    expect(raw).to_have_value("# kept as typed\nregion: eu-south-1\n")
     save = page.get_by_role("button", name="Save", exact=True)
 
     watch.allow(r"/api/config/file")
-    raw.fill("role_name: UiRawRole\nbogus_key: 1\n")
+    raw.fill("region: eu-south-1\nbogus_key: 1\n")
     save.click()
     expect(page.get_by_text("unknown keys: bogus_key")).to_be_visible()
-    raw.fill("role_name: [unclosed\n")
+    raw.fill("region: [unclosed\n")
     save.click()
     expect(page.get_by_text(re.compile(r"^not valid YAML"))).to_be_visible()
-    assert server.config_file.read_text(encoding="utf-8") == "# kept as typed\nrole_name: UiRawRole\n"
+    assert server.config_file.read_text(encoding="utf-8") == "# kept as typed\nregion: eu-south-1\n"
 
     # Comments and layout are kept as typed.
-    raw.fill("# still kept\nrole_name: UiRawTwo\n")
+    raw.fill("# still kept\nregion: eu-west-3\n")
     save.click()
     expect(page.get_by_text(f"Saved to {server.config_file}")).to_be_visible()
-    assert server.config_file.read_text(encoding="utf-8") == "# still kept\nrole_name: UiRawTwo\n"
+    assert server.config_file.read_text(encoding="utf-8") == "# still kept\nregion: eu-west-3\n"
     page.get_by_role("navigation", name="Sections").get_by_role("link", name="AWS access").click()
-    expect(page.get_by_label("role_name", exact=True)).to_have_value("UiRawTwo")
+    expect(page.get_by_label("region", exact=True)).to_have_value("eu-west-3")
 
 
 def test_escalation_guard_is_saved_from_the_bar(settings, server, expect):
@@ -214,7 +214,7 @@ def test_organization_is_created_used_and_deleted(settings, server, expect, keep
     create.click()
     expect(page.get_by_text(re.compile(r"^The name must be 1-64 characters of letters, digits"))).to_be_visible()
     # The server refuses it on its own, whatever page or program asks.
-    status, body = server.api("PUT", "/config/file?org=..%2Facme", {"content": "role_name: Evil\n"})
+    status, body = server.api("PUT", "/config/file?org=..%2Facme", {"content": "region: eu-west-1\n"})
     assert status == 400 and "must be 1-64 characters" in body["detail"], (status, body)
     status, body = server.api("PUT", "/config/orgs/active", {"name": "../acme"})
     assert status == 400, (status, body)

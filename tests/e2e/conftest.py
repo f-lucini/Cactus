@@ -70,8 +70,6 @@ def pytest_collection_modifyitems(config, items):
                 item.add_marker(pytest.mark.skip(reason=f"runs on {marker} only (this is {PLATFORM})"))
         if "model" in item.keywords and os.environ.get("CACTUS_E2E_MODEL") != "1":
             item.add_marker(pytest.mark.skip(reason="sends a prompt to the model: set CACTUS_E2E_MODEL=1"))
-        if "aws_write" in item.keywords and os.environ.get("CACTUS_E2E_AWS_WRITE") != "1":
-            item.add_marker(pytest.mark.skip(reason="changes IAM in the e2e account: set CACTUS_E2E_AWS_WRITE=1"))
         if "slow" in item.keywords and os.environ.get("CACTUS_E2E_SLOW") != "1":
             item.add_marker(pytest.mark.skip(reason="waits many minutes on CloudTrail: set CACTUS_E2E_SLOW=1"))
 

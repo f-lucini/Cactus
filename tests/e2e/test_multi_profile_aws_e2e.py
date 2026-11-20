@@ -5,13 +5,11 @@ The second profile is the e2e profile under another name: its sections of
 the AWS config and shared credentials files are copied into temporary files
 the server is pointed at (AWS_CONFIG_FILE, AWS_SHARED_CREDENTIALS_FILE), so
 ~/.aws is never edited and any kind of profile works (SSO, a role, keys with
-a session token). Both are in the same account and assume the same role;
-`default_profile` names the second one.
+a session token). Both are in the same account and identity, each scoped
+down on its own; `default_profile` names the second one.
 
-AWS calls: sts:GetCallerIdentity and sts:AssumeRole for each profile,
-iam:GetPolicy and iam:GetPolicyVersion (the start's escalation check,
-read-only, allowed to fail), iam:GetRolePolicy (tidying revocations, allowed
-to fail), and from the container EC2 calls with --dry-run, which create
+AWS calls: sts:GetCallerIdentity and sts:GetScopedCredentials for each
+profile, and from the container EC2 calls with --dry-run, which create
 nothing.
 
     CACTUS_E2E=1 pytest tests/e2e/test_multi_profile_aws_e2e.py -v -s
@@ -62,14 +60,14 @@ class TestTwoProfiles:
     def test_both_profiles_are_delivered(self, session):
         detail = session.detail()
         assert [p["name"] for p in detail["profiles"]] == [PROFILE, SECOND]
-        assert detail["permissions"] == [f"{PROFILE}=ReadOnlyAccess", f"{SECOND}=ReadOnlyAccess"]
+        assert detail["permissions"] == [f"{PROFILE}=readonly (cactus)", f"{SECOND}=readonly (cactus)"]
         assert set(detail["credentials"]) == {PROFILE, SECOND}
         files = {"config", f"{PROFILE}.json", f"{SECOND}.json"}
         assert {p.name for p in session.aws_dir.iterdir()} == files
         assert set(session.container.sh(f"ls -A {AWS_MOUNT}").stdout.split()) == files
         assert set(session.container.sh("aws configure list-profiles").stdout.split()) == {"default", PROFILE, SECOND}
 
-    def test_each_profile_is_the_session_role(self, session):
+    def test_each_profile_keeps_the_users_identity(self, session):
         account = session.detail()["profiles"][0]["account_id"]
         for profile in (PROFILE, SECOND):
             identity = session.identity(profile)

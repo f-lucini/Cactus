@@ -56,35 +56,11 @@ The image holds the tools images of your agents and `tools`, nothing of yours; a
 
 ## The session's AWS credentials
 
-`remote.credentials` (*Remote › Configure*):
+The instance gets your temporary credentials for each session profile, in memory, and scopes them down there for the agent with the session policy, as your computer does for a local session. Nothing is deployed for it.
 
-| | `user` (default): yours | `role`: the instances' role |
-|---|---|---|
-| The instance uses | Your temporary credentials for each session profile, in memory | Its own role, trusted by each account's cactus role |
-| Lasts | Until your profiles' session ends (a permission set: 1 to 12 hours), or longer with a mobile sign-in | The whole session |
-| Setup | None | Once per account |
-
-- **Yours**: your SSO login stays home; an IAM user's keys go as a session token. When they end, the agent goes on without AWS, or the session ends (`remote.end_with_credentials`). Sign in just before the start for the longest run, with a longer permission set session (up to 12 hours, set in IAM Identity Center).
-- **Renewed from your phone** (`remote.mobile_signin`, off): about 20 minutes before they end, the session asks you to sign in with [the companion](telegram.md#the-companion-signing-in-on-your-mobile-device); it needs session profiles on one IAM Identity Center portal ([risk](#your-credentials-the-role-the-mobile-sign-in)). For one session: **Renew from the phone** in the start panel's AWS tab, or `-s remote.mobile_signin=false`.
-- **The instances' role**: deployed with `--remote PROFILE=ROLE` (default `CactusRemoteHost`, or an existing role's ARN), then `remote.credentials: role`. Set up once by whoever deploys the cactus role (in a setup file, `remote: my-sandbox=CactusRemoteHost`). With `auth: bedrock`, the agent profile still goes as your temporary credentials and ends with them: the plan says so.
-
-```bash
-cactus setup -p dev=poweruser --remote my-sandbox=CactusRemoteHost
-cactus setup remote --remote my-sandbox=CactusRemoteHost --roles-in <profile>   # roles deployed before: asks before updating their trust
-```
-
-> **Warning** If the instances' account is outside your organisation, sessions assume your organisation's cactus roles from outside it, which audits spot. Do it only where your rules allow; a resource control policy (RCP) can rule it out.
-
-### Without the cactus role
-
-`-n` and `/n` ([without the cactus role](cli.md#without-the-cactus-role)) work remotely with `remote.credentials: user` only, and the start asks you to confirm them: in the terminal, typing `yes` (a `y` is not enough; `-y` skips it); in the Web UI, a box under the plan. What goes to the instance:
-
-| The profile | On the instance |
-|---|---|
-| A `role_arn`, or a role named (`:ROLE`, `@SOURCE`) | The source profile's temporary credentials; the session assumes the role there, with the session policy |
-| Neither (SSO) | Its own temporary credentials, with no session policy, permission requests or revocation |
-
-So the instance holds the source profile's credentials too (often the management account's), and nothing caps the session but each role: discouraged on an instance that runs alone. A profile that assumes the others' role from itself (`-p 'acme-*:Org/n@acme-mgmt'` matching `acme-mgmt`) is left out. With the mobile sign-in, the sources sign in, so they must be on the same IAM Identity Center portal.
+- **They last** until your profiles' session ends (a permission set: 1 to 12 hours), or longer with a mobile sign-in. Your SSO login stays home. When they end, the agent goes on without AWS, or the session ends (`remote.end_with_credentials`). Sign in just before the start for the longest run, with a longer permission set session (up to 12 hours, set in IAM Identity Center).
+- **Renewed from your phone** (`remote.mobile_signin`, off): about 20 minutes before they end, the session asks you to sign in with [the companion](telegram.md#the-companion-signing-in-on-your-mobile-device); it needs session profiles on one IAM Identity Center portal ([risk](#your-credentials-the-mobile-sign-in)). For one session: **Renew from the phone** in the start panel's AWS tab, or `-s remote.mobile_signin=false`.
+- **An IAM user's keys never leave as such**: a session token of those keys goes instead, for the session's hours.
 
 ## Starting a remote session
 
@@ -262,7 +238,7 @@ On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there)
 | Start it again, maybe with other user data | Only you, and EC2's Spot service after an interruption |
 | Stop or terminate it, delete its key | Whoever the account allows, so someone can end the costs if you are cut off. Neither reads anything |
 
-- **Session profiles in that account**, local ones too, are denied the `cactus:remote`-tagged instances, keys and companion, and passing the instances' role: the agent cannot touch its host.
+- **Session profiles in that account**, local ones too, are denied the `cactus:remote`-tagged instances, keys and companion: the agent cannot touch its host.
 - **A shared account**: an SCP can deny EC2 Instance Connect on `cactus:remote` to everyone but you; leave stop and terminate allowed.
 
 ### The disk key
@@ -275,12 +251,11 @@ On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there)
 
 `remote.public_subnet: true` accepts a subnet with an internet gateway (no NAT). The security group and firewall still let in only SSH from the endpoint, but anyone allowed to change the group could open it (the firewall and the SSH key still stand). Its address changes at every start, SCPs may refuse it and posture tools flag it; it costs far less than a NAT gateway.
 
-### Your credentials, the role, the mobile sign-in
+### Your credentials, the mobile sign-in
 
 | | Risk |
 |---|---|
-| `user` | Your credentials sit in the instance's memory, out of the container, until they end; whoever got into the instance could use them. [Without the cactus role](#without-the-cactus-role), a role's source profile too |
-| `role` | Nothing of yours leaves your computer, but anyone allowed to launch an instance with that role (`ec2:RunInstances`, `iam:PassRole`) could assume the cactus roles trusting it: keep that account to Cactus. The report marks the user as stated until CloudTrail shows who launched the instance |
+| Your credentials | They sit in the instance's memory, out of the container, until they end, unscoped: whoever got into the instance could use them with all your permissions |
 | Mobile sign-in | Reaches every account and role you have in that Identity Center while it lasts: off by default |
 
 ### What remains
@@ -306,7 +281,6 @@ On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there)
 | A public IPv4 address (public subnet) | By the hour | Released when the instance stops |
 | Cactus's images (Set up), one per template built | Their snapshots, by the GB-month | Clean up |
 | The companion's page: S3 and CloudFront | Cents a month | Clean up |
-| Stack `cactus-remote`, the instances' role | None | Delete the stack |
 
 Prices: AWS pricing pages. **If you lose access to the account**, someone else there ends the costs: cancel the spot request first (it would otherwise start a new instance), terminate the instance (both tagged `cactus:remote`), schedule the key's deletion. Work not brought back is lost.
 
@@ -344,8 +318,6 @@ In the account of `remote.profile`:
 | EC2 Instance Connect Endpoint | `ec2:CreateInstanceConnectEndpoint`, `ec2:CreateNetworkInterface`, `ec2:DescribeInstanceConnectEndpoints`, `ec2-instance-connect:OpenTunnel` (limit it to port 22 with `ec2-instance-connect:remotePort`); the account's first endpoint: `iam:CreateServiceLinkedRole` |
 | KMS | `CreateKey`, `TagResource`, `CreateAlias` (a kept key), `DescribeKey`; Clean up: `DeleteAlias`. The key's own policy gives you the rest |
 | SSM | `ssm:GetParameter` on Debian's public image parameters (read only) |
-| CloudTrail | `LookupEvents`, for the report of a `role` session |
-| The role way | `cloudformation:DescribeStacks`, `iam:PassRole` on the instances' role |
 
 ## How it works
 

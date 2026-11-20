@@ -1,6 +1,6 @@
 # Getting started
 
-A first session in one AWS account in about 5 minutes, plus the first image build (under 10), with Claude Code in VS Code ([others](agents-and-editors.md)). You need Linux, macOS or WSL, and an AWS profile allowed to deploy a CloudFormation stack with an IAM role (or an administrator who [deploys it for you](aws-setup.md#deploying-from-the-aws-console)).
+A first session in one AWS account in about 5 minutes, plus the first image build (under 10), with Claude Code in VS Code ([others](agents-and-editors.md)). You need Linux, macOS or WSL, and an AWS profile with temporary credentials whose permissions allow `sts:GetScopedCredentials`: nothing is deployed in AWS.
 
 ## Step 1: Install Cactus
 
@@ -29,46 +29,40 @@ Then add `"window.restoreWindows": "none"` to your editor's **user** settings, s
 
 ```bash
 aws sso login --profile <name>                    # if your profile needs a sign-in
-aws sts get-caller-identity --profile <name>      # the permission set or ARN the role will trust
+aws sts get-caller-identity --profile <name>      # who the agent will be, with less: assumed-role/<permission set>/<you>
 ```
 
-## Step 3: Deploy the Cactus role
+Nothing is deployed in AWS: Cactus scopes your profile's own temporary credentials down with `sts:GetScopedCredentials`. Your permission set must allow that action, and the profile must give temporary credentials (SSO, a role, a `credential_process`), not access keys ([Setting up AWS](aws-setup.md)).
+
+## Step 3: Start a session
 
 ```bash
-cactus setup -p <name>=poweruser      # =readonly for a read-only boundary; -t <permission set> to trust another one
-```
-
-Answer `y`. This creates `CactusAgentRole`, all Cactus needs in AWS; its policy is the **boundary**, the most any session can do there. Organizations and other ways: [Setting up AWS](aws-setup.md). In some setups you can [do without the role](cli.md#without-the-cactus-role), with less protection: discouraged.
-
-## Step 4: Start a session
-
-```bash
-cactus ~/my-project -p <name>                 # read-only (ReadOnlyAccess); -p <name>=poweruser for more
+cactus ~/my-project -p <name>                 # read-only (readonly); -p <name>=poweruser for more
 cactus ~/my-project -p 'acme-*'               # every profile of ~/.aws/config whose name matches, each read-only
 ```
 
-A pattern needs the role deployed in each matching account; quote it, so the shell does not expand it. Cactus asks before creating a missing folder, shows the accounts, role and policies, and waits for `y`:
+Quote a pattern, so the shell does not expand it. Cactus asks before creating a missing folder, shows the accounts, whose credentials each session is scoped from, and the policies, and waits for `y`:
 
 ```
-Profile  Account       Role             Session policies (managed)  Inline
-default  111122223333  CactusAgentRole  ReadOnlyAccess              (deny sts:AssumeRole* only)
+Profile  Account       Scoped from                       Session policies (named)  Inline
+default  111122223333  AWSReservedSSO_Dev_.../jane.doe   readonly (cactus)         -
 ```
 
-It assumes the role with that policy, builds the tools image the first time, and opens the editor on the container. **Leave the terminal open**: it renews the credentials and shows the agent's requests, and warns half an hour before your SSO sign-in ends: run `aws sso login` again. Every option: [Using the terminal](cli.md#starting-a-session).
+It scopes your credentials down with that policy, builds the tools image the first time, and opens the editor on the container. **Leave the terminal open**: it renews the credentials every 15 minutes and shows the agent's requests, and warns half an hour before your SSO sign-in ends: run `aws sso login` again, since the session's credentials never outlive yours. Every option: [Using the terminal](cli.md#starting-a-session).
 
-## Step 5: Sign in to the agent
+## Step 4: Sign in to the agent
 
 Click the Claude icon in the sidebar and sign in once, with a claude.ai plan or a Claude Console account; every session reuses it, and a login already on your machine is picked up ([Agent sign-in](sign-in.md)). Then, in the container's terminal:
 
 ```bash
-aws sts get-caller-identity          # assumed-role/CactusAgentRole/session-<session id>
+aws sts get-caller-identity          # your own identity: scoped credentials keep it
 aws s3 ls                            # works: reads are allowed
 echo hello | aws s3 cp - s3://<a bucket listed above>/hello.txt   # AccessDenied: the session is read-only
 ```
 
 When the agent needs more, a request appears in the terminal ([Permission requests](permission-requests.md)).
 
-## Step 6: Stop the session
+## Step 5: Stop the session
 
 `Ctrl+C` in Cactus's terminal, or `cactus stop ~/my-project`: credentials and container are deleted, the record kept. About 5 minutes later (up to 15, for CloudTrail):
 
@@ -80,7 +74,7 @@ cactus scan <session id>       # what the agent asked and did, and anything risk
 ## What you have now
 
 <!-- cards -->
-- 🔐 **AWS**: read-only in the accounts you named, within the boundary, rotated hourly; more only if you approve.
+- 🔐 **AWS**: read-only in the accounts you named, never more than you can do, renewed every 15 minutes; more only if you approve.
 - 🧱 **Your machine**: the agent sees the workspace and its own home, never your `~/.aws`, SSO login or other folders.
 - 🌿 **Git**: commits with your name and email; no push until you give it a [token](git.md) for the repository.
 - 🌐 **Network**: open, until you turn on the [allowlist](egress.md#turning-on-the-allowlist) of the domains the container may reach.

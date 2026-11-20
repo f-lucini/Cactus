@@ -149,14 +149,14 @@ def test_profile_picker_and_session_policies(session_form, expect):
     # The config's policy is listed once, as the default, never twice.
     policy = page.get_by_title(POLICY_TITLE)
     expect(policy.locator("option")).to_have_count(len(COMMON_POLICIES) + 1)  # + Custom
-    expect(policy.locator("option:checked")).to_have_text("ReadOnlyAccess (config default)")
+    expect(policy.locator("option:checked")).to_have_text("readonly (Cactus's compact read-only) (config default)")
     labels = option_labels(policy)
-    assert "ReadOnlyAccess" not in labels and not any("From config" in label for label in labels), labels
+    assert "readonly (Cactus's compact read-only)" not in labels and not any("From config" in label for label in labels), labels
 
     command = open_advanced(page)
     expect(command).to_have_text(re.compile(r"-p ui-dev (?!=)"))
-    policy.select_option(label="SecurityAudit")
-    expect(command).to_contain_text("-p ui-dev=SecurityAudit")
+    policy.select_option(label="PowerUserAccess")
+    expect(command).to_contain_text("-p ui-dev=PowerUserAccess")
 
     # A policy that can rewrite IAM raises the escalation guard, and says why.
     policy.select_option(label="AdministratorAccess")
@@ -166,7 +166,7 @@ def test_profile_picker_and_session_policies(session_form, expect):
     expect(page.get_by_role("group", name="Escalation guard (-g)", exact=True)).to_be_in_viewport()
     expect(command).to_contain_text("-p ui-dev=AdministratorAccess")
     expect(command).to_contain_text("-g medium")
-    policy.select_option(label="ReadOnlyAccess (config default)")
+    policy.select_option(label="readonly (Cactus's compact read-only) (config default)")
     expect(command).to_have_text(re.compile(r"-p ui-dev (?!=)"))
 
     # A glob typed in the bar is added as a pattern, expanded at start.
@@ -216,7 +216,7 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
 
     # The config names other defaults: the same lists, its choices marked instead.
     write_config(server, {"ide": "cursor",
-                          "policies": {"default": {"managed": ["arn:aws:iam::aws:policy/SecurityAudit"]}}})
+                          "policies": {"default": {"managed": ["arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess"]}}})
     page.reload()
     open_session_form(page, expect)
     expect(editor).to_contain_text(cursor)
@@ -229,9 +229,9 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     bar.press("Escape")
     policy = page.get_by_title(POLICY_TITLE)
     expect(policy.locator("option")).to_have_count(len(COMMON_POLICIES) + 1)
-    expect(policy.locator("option:checked")).to_have_text("SecurityAudit (config default)")
+    expect(policy.locator("option:checked")).to_have_text("AmazonS3ReadOnlyAccess (config default)")
     labels = option_labels(policy)
-    assert "ReadOnlyAccess" in labels and "SecurityAudit" not in labels, labels
+    assert "readonly (Cactus's compact read-only)" in labels and "AmazonS3ReadOnlyAccess" not in labels, labels
 
 
 def test_escalation_slider_in_the_form(session_form, expect):

@@ -14,7 +14,10 @@ First, `docker version` must show a client and a server ([Checking the engine](p
 ## Starting a session
 
 - **"your AWS SSO session has expired"** or **"AWS SSO login for ... ends in N min"**: run the `aws sso login --profile <name>` it names. A running session renews within 30 seconds. Cactus resolves a profile as the `aws` CLI does, the role credentials it cached in `~/.aws/cli/cache` included: while `aws` still works, so does Cactus.
-- **"cannot assume arn:aws:iam::…:role/X (AccessDenied)"**: role `X` is missing in that account or does not trust your permission set (or role). Check its OUs and `trust` ([Setting up AWS](aws-setup.md)), or map the role in `roles`. `-r` names a role, not a permission level (`-p <profile>=poweruser`).
+- **"sts:GetScopedCredentials was refused"**: your permission set, or an SCP, does not allow `sts:GetScopedCredentials` ([Setting up AWS](aws-setup.md)).
+- **"it resolves to long-term or non-expiring credentials"**: the profile holds access keys; use an SSO, role (`role_arn`) or `credential_process` profile whose credentials expire ([why](aws-setup.md#limits-to-know)).
+- **"the host profile's credentials expire in N s"**: run the `aws sso login` for that profile; scoped credentials never outlive yours.
+- **"the session policy is N characters; GetScopedCredentials takes 2048"**: the named policies, the inline file and the grants together are too long. Use `readonly` instead of AWS's large read-only policies, or a shorter policy of your own ([Session policies](session-policies.md)).
 - **"managed policy 'X' is neither an AWS managed policy nor a customer managed policy…"**: check the spelling, or use the ARN. *"is ambiguous: A, B"*: give one name. `AccessDenied` on the lookup: your profile lacks `iam:GetPolicy` or `iam:ListPolicies`; use ARNs.
 - **"profile pattern … matches no host profile"**: compare with `aws configure list-profiles`.
 - **"no policy rule matches profile … and policies.default is null"**: with `default: null`, every profile needs a rule.
@@ -52,7 +55,7 @@ First, `docker version` must show a client and a server ([Checking the engine](p
 
 - **A request never gets an answer**: answer on Cactus's terminal, or in the Web UI for its sessions (no terminal: all denied). `cactus-perm wait` returns `pending` after 60 seconds, and the agent runs it again.
 - **`cactus-perm: /run/cactus/requests is not writable`**: the session has `ask_access: false`; start again with requests on.
-- **"the credentials issued before … could not be revoked"**: you lack `iam:PutRolePolicy` on the Cactus role ([Prerequisites and permissions](aws-setup.md#prerequisites-and-permissions)). New credentials follow the change; old ones stay valid until they expire.
+- **"GetScopedCredentials with the new policy failed … keeps its previous policy"**: usually the policy grew past 2,048 characters, or your own credentials ended (sign in again). Nothing changed; answer again once fixed.
 
 ## Network and git
 

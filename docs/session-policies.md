@@ -1,26 +1,24 @@
 # Session policies
 
-A session reaches only the AWS accounts you choose, with less access than you have, inside a boundary no request can pass.
+A session reaches only the AWS accounts you choose, with less access than you have, never more.
 
 <!-- cards -->
 - 🧱 [Account isolation](#only-the-accounts-you-choose): never the other accounts and roles your SSO sign-in reaches.
-- 🪪 [Dedicated role](#the-cactus-role-is-the-boundary): the most Cactus can ever assume, deployable across the organization.
+- 🪪 [Your permissions, scoped down](#your-permissions-are-the-ceiling): nothing to deploy; the session never does more than you can.
 - 🔐 [Session policy](#choosing-a-session-policy): read-only by default, per session and profile.
 - 🚫 [Escalation guard](#escalation-guard): no hopping to another role, ever; denies against privilege escalation, proposed at start for admin-capable sessions.
 - 🔌 [AWS through MCP only](#aws-through-mcp-only): the agent reaches AWS only through the AWS MCP Server, never the CLI or an SDK.
 - 🏦 [Data in your accounts](#keeping-data-in-your-accounts): a data perimeter against copies to other accounts inside AWS.
 
-**In short:** sessions get `ReadOnlyAccess` by default. Pass `-p PROFILE=POLICY` for one session, or add `policies:` rules to your configuration.
-
-![Your SSO access, narrowed to the chosen accounts: the Cactus role is the boundary, the session policy narrows it, grants add to it, denies always win](images/cactus-permissions.png)
+**In short:** sessions get `readonly`, Cactus's compact read-only policy, by default. Pass `-p PROFILE=POLICY` for one session, or add `policies:` rules to your configuration.
 
 ## Only the accounts you choose
 
 A session gets only the profiles you name (`-p`, or `profiles:`), each as a container profile of the same name with its own short-lived credentials. Your `~/.aws` and SSO login stay on your machine: the agent cannot reach your other accounts, nor assume another role ([several accounts](cli.md#working-with-several-accounts)).
 
-## The Cactus role is the boundary
+## Your permissions are the ceiling
 
-In each account the session assumes a dedicated role (`CactusAgentRole` by default). Its policy is the **boundary**: no session policy or grant goes beyond it. Deploy it yourself with `cactus setup`, or an administrator deploys it across the organization, a boundary per OU or team ([Setting up AWS](aws-setup.md)). IAM Identity Center cannot narrow a permission set's credentials; a role can.
+Cactus takes your profile's own temporary credentials and scopes them down with [`sts:GetScopedCredentials`](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetScopedCredentials.html): what the session may do is what you may do, narrowed by the session policy. No role is deployed, and no session policy or grant can go beyond your own permissions. So the profile you give a session decides the most it could ever do: with an administrator permission set, only the session policy and the guards stand in the way; for a hard ceiling, start sessions from a narrower permission set ([Setting up AWS](aws-setup.md#limits-to-know)).
 
 ## Choosing a session policy
 
@@ -36,18 +34,20 @@ cactus ~/proj -p dev=readonly -p dev=AWSLambda_FullAccess    # two policies for 
 ```yaml
 policies:
   default:
-    managed: [ReadOnlyAccess]
+    managed: [readonly]
   rules:
     - match: "prod-*"
-      managed: [job-function/ViewOnlyAccess]
+      managed: [AmazonS3ReadOnlyAccess]
     - match: ["dev-*", sandbox]
-      managed: [ReadOnlyAccess, AWSLambda_FullAccess]
+      managed: [readonly, AWSLambda_FullAccess]
       inline: ~/.cactus/policies/dev-extra.json
 ```
 
-**Names**: an ARN; an AWS managed policy name (paths included), else a customer managed one in that account; or a short form, `readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit` (`Access` added, case and punctuation ignored). Ambiguous names stop the start. Lookups need `iam:GetPolicy` and `iam:ListPolicies`.
+**Names**: `readonly`, Cactus's own; an ARN; an AWS managed policy name (paths included), else a customer managed one in that account; or a short form, `poweruser`, `admin` (`Access` added, case and punctuation ignored). Ambiguous names stop the start. Lookups need `iam:GetPolicy`, `iam:GetPolicyVersion` and `iam:ListPolicies`: the policy's document is read and copied into the session policy, since `GetScopedCredentials` takes inline policies only.
 
-**Inline**: a JSON policy ([example](../examples/policies/dev-extra.json)) from a rule's `inline:` or `--policy-file [PROFILE=]PATH` (which replaces the rule's). Checked locally; Cactus adds its denies. A rule with no `Allow` is an error.
+**2,048 characters in all**: the named policies, the inline file and the grants share one session policy of 2,048 characters (whitespace and statement ids dropped). AWS's `ReadOnlyAccess` (about 100,000 characters), `ViewOnlyAccess` and `SecurityAudit` can never fit: that is why `readonly` exists. It allows the read actions (`Describe*`, `Get*`, `List*` and the like) of about thirty common services, minus reads of secret values; anything else the agent [asks for](permission-requests.md).
+
+**Inline**: a JSON policy ([example](../examples/policies/dev-extra.json)) from a rule's `inline:` or `--policy-file [PROFILE=]PATH` (which replaces the rule's). Checked locally. A rule with no `Allow` is an error.
 
 ## Keeping data in your accounts
 
@@ -75,7 +75,7 @@ policies:
 
 ## Escalation guard
 
-Denies against privilege escalation, added to the inline policy. A deny always wins: nothing it denies can be granted back.
+Denies against privilege escalation, in the session's guard layer. A deny always wins: nothing it denies can be granted back.
 
 | Level | Also denies | Use it when |
 |---|---|---|
@@ -86,11 +86,11 @@ Denies against privilege escalation, added to the inline policy. A deny always w
 
 Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
-**Automatic `medium`**: when a profile's session policy *and* role both allow IAM escalation (typically `AdministratorAccess`); the terminal asks first (Enter: yes), the Web UI shows a yellow triangle. `PowerUserAccess` and `ReadOnlyAccess` never trigger it. Such a session can never change its own role ([why](design/overview.md#why-a-dedicated-role)).
+**Automatic `medium`**: when a profile's session policy allows IAM escalation (typically `AdministratorAccess`); the terminal asks first (Enter: yes), the Web UI shows a yellow triangle. `PowerUserAccess` and `readonly` never trigger it. Your own permissions are not read: the session policy alone decides.
 
 ## AWS through MCP only
 
-`mcp_only: true` (off by default; `-s mcp_only=true` for one session, or *Options › AWS* in the Web UI) leaves the agent one way to AWS: the [AWS MCP Server](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html). Every profile's session policy gets one more deny, on every request that does not come through an AWS managed MCP server (the `aws:ViaAWSMCPService` key), apart from the server's check of its own action (`aws:IsMcpServiceAction`) and what a service does on the session's behalf after such a request (`aws:ViaAWSService`, S3 decrypting with KMS, say):
+`mcp_only: true` (off by default; `-s mcp_only=true` for one session, or *Options › AWS* in the Web UI) leaves the agent one way to AWS: the [AWS MCP Server](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html). Every profile's guard layer gets one more deny, on every request that does not come through an AWS managed MCP server (the `aws:ViaAWSMCPService` key), apart from the server's check of its own action (`aws:IsMcpServiceAction`) and what a service does on the session's behalf after such a request (`aws:ViaAWSService`, S3 decrypting with KMS, say):
 
 ```json
 {"Sid": "CactusDenyOutsideMcp", "Effect": "Deny", "Action": "*", "Resource": "*",
@@ -99,15 +99,16 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 ```
 
 - **The agent gets the server** as `aws-mcp`, next to your [`mcp_servers`](container.md#locking-installs), through AWS's MCP proxy, which signs with the session's credentials (all its profiles; the first unless a call names another). Its endpoint is the first profile's Region where the server has one, else one on the same continent. The agent is told to use it; without `mcp_only` nothing is said.
-- **The AWS CLI, the SDKs, Terraform and the CDK** get `AccessDenied`. What the server may do is the rest of the session policy, grants included: read-only with `ReadOnlyAccess`, as always.
-- **Not with a profile on [its own credentials](cli.md#the-profiles-own-credentials)**, which have no session policy: the start stops. Without AWS (`-p none`) it does nothing.
+- **The AWS CLI, the SDKs, Terraform and the CDK** get `AccessDenied`. What the server may do is the rest of the session policy, grants included: read-only with `readonly`, as always.
+- **Without AWS** (`-p none`) it does nothing.
 - **The tools image** gets the proxy in a variant of its own (`cactus-devcontainer…-aws-mcp`), built the first time, a few minutes.
-- **A granted permission** reaches the server when its credentials are renewed (within the hour), or at once when you restart the MCP server.
-- **Limits**: the Bedrock profile of `auth: bedrock` is not a session profile and gets no deny. Claude Code then runs only the config's MCP servers and `aws-mcp`, as with any `mcp_servers`. With `allowed_tools`, `mcp__aws-mcp__*` is always allowed. The deny is 197 of the 2,048 inline characters.
+- **A granted permission** reaches the server when its credentials are renewed (within 15 minutes), or at once when you restart the MCP server.
+- **Limits**: the Bedrock profile of `auth: bedrock` is not a session profile and gets no deny. Claude Code then runs only the config's MCP servers and `aws-mcp`, as with any `mcp_servers`. With `allowed_tools`, `mcp__aws-mcp__*` is always allowed. The deny takes 197 characters of the guard layer, none of your session policy's.
 
 ## Security
 
 - **Broad policies are the risk**: `PowerUserAccess` changes most resources, `AdministratorAccess` also IAM. Start narrow and let the agent [ask for more](permission-requests.md), or raise the guard.
+- **Your own permissions are the only hard limit**: a grant you approve can reach anything your profile can do. Give sessions a narrower permission set when you need a ceiling.
 - **Left to your organization**: turning off Config, GuardDuty or Security Hub. Deny it with SCPs.
 
 ## Reference
@@ -116,17 +117,19 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 | Layer | Set by | Example |
 |---|---|---|
-| Role policy (the boundary) | [`cactus setup`](aws-setup.md), once per account | `PowerUserAccess` |
-| Session policies | You: up to 10 managed, one inline | `ReadOnlyAccess` (default) |
-| Grants | [Requests](permission-requests.md) you approve, in the inline policy | `s3:PutObject` on a prefix |
-| Denies | The role and Cactus: role assumption, changes to the own role, the guards, `mcp_only` | `sts:AssumeRole*` |
+| Your own permissions (the ceiling) | Your permission set or role, SCPs, resource policies | An SSO permission set |
+| Guard layer | Cactus: `Allow *` minus role assumption, the guards, `mcp_only`; a second one if the denies need it | `sts:AssumeRo*` |
+| Session layer | You: up to 10 named policies and one inline file, copied into one policy | `readonly` (default) |
+| Grants | [Requests](permission-requests.md) you approve, in the session layer | `s3:PutObject` on a prefix |
 
-**Role assumption is always denied.** When the role does not deny it itself ([how Cactus checks](design/overview.md#why-a-dedicated-role)), the session policy does; the start's table says which: `(deny sts:AssumeRole* only)` or `(none: the role denies sts:AssumeRole*)`.
+Each layer is a `GetScopedCredentials` call on the credentials of the one before: AWS allows a request only when every layer and your own permissions allow it, and an explicit deny in any of them wins.
+
+**Role assumption is always denied** (`sts:AssumeRole*`, `sts:AssumeRoot`): a role's credentials would carry none of the layers.
 
 ### Size limits
 
-The inline policy holds 2,048 characters; the whole session token (all policies, compressed) has a limit Cactus shows as a percentage, warning above 80%. Guard levels reserve at most 256, 576 and 1,024 characters, the [exfiltration guard](egress.md#exfiltration-guard) 768, [`mcp_only`](#aws-through-mcp-only) 197, so grants always fit (with `high` and the exfiltration guard, about 390 characters are left, 345 with `org`; with `mcp_only` too, about 190 and 150). Short of space, prefer managed policies.
+The session layer holds 2,048 characters: the named policies, the inline file and the grants together. The guard layer has 2,048 of its own, and a second one when the denies need more (with `high` and the exfiltration guard, say), so the guards never take room from your policies. STS also limits the whole session token, which Cactus shows as a percentage, warning above 80%. Short of space, prefer a narrower policy of your own to a broad named one.
 
 ## How it works
 
-STS enforces the session policy on every call. Design: [AWS access](design/overview.md#aws-access).
+STS enforces every layer on every call. Design: [AWS access](design/overview.md#aws-access).

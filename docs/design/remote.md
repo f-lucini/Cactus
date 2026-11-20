@@ -10,7 +10,7 @@ How a session runs on an EC2 instance and reaches your mobile device, and why. U
 
 ## The host moves with the container
 
-A session has two parts. The **host** decides: it assumes the roles, renews the credentials, answers the requests and keeps the journal. The **container** runs the agent, and everything it writes is hostile input. They talk through directories on one machine.
+A session has two parts. The **host** decides: it scopes the credentials down, renews them, answers the requests and keeps the journal. The **container** runs the agent, and everything it writes is hostile input. They talk through directories on one machine.
 
 Moving only the container would leave the host on a computer that sleeps, so the whole host moves. The instance runs the same `Session` code, with no editor. The agent's CLI takes one turn per instruction (`claude -p --resume`, `codex exec resume`), under the same managed settings, hooks and `allowed_tools`. With Cursor or Kiro and no agent, their own CLI runs instead, signed in with an API key; Cactus does not see its tool calls, so the host keeps each instruction and reply in the records, and refuses `allowed_tools` it could not enforce.
 
@@ -60,18 +60,15 @@ Set up (`remotesetup.py`) makes once what a first start would make. Free things 
 - **Stopping:** a session that ends by itself commits its work and stops the instance, leaving only the disk to pay. Stopped from the computer, the instance runs while the computer fetches the work, then stops. The fetch's own one-hour limit, set only once the fetch goes ahead, covers a computer that went away.
 - **Spot:** a persistent request that stops the instance when interrupted, so disk and work stay. Only EC2 restarts it, when capacity returns; *Bring back* and *Continue* refuse until then. The request is cancelled on every way out, or it would start a new instance. The time limit and the metadata block are set again at every boot. A session whose process did not survive is finished by the next *Bring back* (`remotehost finalize`).
 - **Failed starts:** the time limit comes first in the user data; an instance that fails before anything was sent is terminated at once. A start killed on the computer is told by its lock: the next start, Clean up or the Web UI's remote list marks it failed and frees its bot, endpoint rule, NAT gateway and key.
-- **The metadata service:** IMDSv2 only, hop limit 1, and a `DOCKER-USER` rule, so the containers never reach the instance's role.
+- **The metadata service:** IMDSv2 only, hop limit 1, and a `DOCKER-USER` rule, so the containers never reach the metadata service, nor an instance profile an account's automation attaches.
 
 ## The credentials
 
-**Yours** (default): no role of the session's accounts trusts the instance. It gets your temporary *source* credentials from the computer (a permission set's, a role's, or an IAM user's session token), read through `credential_process`. The SSO login stays on the computer.
+The instance gets your temporary *source* credentials from the computer (a permission set's, a role's, or an IAM user's session token), read through `credential_process`, and its host scopes them down with `sts:GetScopedCredentials` for the container, as the computer does for a local session: the same guard and session layers, the same renewal. Nothing in the session's accounts trusts the instance, and the SSO login stays on the computer. The source credentials stay in the host's memory, out of the container, unscoped: that is the price of having nothing deployed.
 
-**Renewed from the mobile device:** the session gets an Identity Center token of its own ([Signing in on the mobile device](#signing-in-on-the-mobile-device)); `credential_process` then gives that token's role credentials, and the computer's until there is one.
+**Renewed from the mobile device:** the session gets an Identity Center token of its own ([Signing in on the mobile device](#signing-in-on-the-mobile-device)); `credential_process` then gives that token's role credentials, and the computer's until there is one. Scoped credentials never outlive the ones they come from, so without it the session's AWS access ends with the computer's sign-in.
 
-**The instances' role:** the cactus role of each account trusts it in statements of its own, allowing AssumeRole only for `session-*` sessions with a source identity, and SetSourceIdentity apart. The instance's host assumes the cactus role with the instances' role's credentials, renewed by the metadata service; the session policy still applies, within the boundary. Only this way gives the instance a role. Bedrock's `agent_profile` is the exception: it still goes as your temporary credentials and ends with them, and the plan says so.
-
-- **The source identity is stated, not proven:** anything on the instance's host could state another, so the role must be cactus's alone. The report marks it as stated until the instances' account's CloudTrail shows the same user launched the instance (RunInstances); a different launcher is a conflict. It fails closed: any trace of an instance among the callers makes the name a claim.
-- **Deploying the trust:** the instances' role first (IAM refuses a trust in a missing role); or later, only that parameter of the stacks and StackSets found, each confirmed, never a StackSet's stack in a member account, which the StackSet would undo. The role's name is yours (`PROFILE=ROLE`); it keeps the list of cactus role names it may assume, so separate setups add to it.
+**Who ran it:** the scoped credentials keep your identity, and the report finds the session's events by the access keys the instance records, as a local session's ([Who the agent is in CloudTrail](overview.md#who-the-agent-is-in-cloudtrail)).
 
 ## Keeping the instance to the user
 
@@ -104,7 +101,7 @@ The principal is `*`, narrowed by conditions on the ARN's text (a named principa
 - **User data someone else changes:** whoever may stop the instance may change its user data, which cloud-init runs as root. So the first boot disables cloud-init for later boots, and every restart checks the user data's SHA-256 against the launch's, and afterwards that no other way in appeared.
 - **The key's alias** comes from your name, which anyone could take first on their own key; the computer refuses an alias whose key it did not make.
 - **Left to the account, on purpose:** stopping, terminating and deleting the key. A user who is cut off must not leave costs running, and none of these reads anything: stopping clears the memory, and the disk is unreadable without the key.
-- **A session profile in the instances' account** could otherwise stop its host, open its security group, delete the endpoint, schedule the key's deletion, change the companion's page, or pass the instances' role to an instance of its own. Its session policy denies EC2, EC2 Instance Connect (keys pushed to an instance or its serial console), KMS and CloudFront on what carries the `cactus:remote` tag, changes to that tag, S3 and CloudFormation on the companion's bucket and stack, and `iam:PassRole` on the instances' role. Local sessions get them too, in every account where this computer's records show running instances or the companion. The statements are merged to fit the 2,048-character inline policy. Left over: CloudFront's response-headers policy and origin access control cannot be tagged; and an instance profile known only by its ARN is taken to hold a role of the same name, so a role named otherwise escapes the `iam:PassRole` deny.
+- **A session profile in the instances' account** could otherwise stop its host, open its security group, delete the endpoint, schedule the key's deletion, or change the companion's page. Its session policy denies EC2, EC2 Instance Connect (keys pushed to an instance or its serial console), KMS and CloudFront on what carries the `cactus:remote` tag, changes to that tag, and S3 and CloudFormation on the companion's bucket and stack. Local sessions get them too, in every account where this computer's records show running instances or the companion. The statements go in the guard layer, which has 2,048 characters of its own. Left over: CloudFront's response-headers policy and origin access control cannot be tagged.
 
 ## What the instance holds
 
@@ -213,7 +210,7 @@ A device-code sign-in started by the instance was weighed and dropped: the insta
 
 ### Why the token goes to the instance
 
-Identity Center's GetRoleCredentials refuses origins other than its own portal, so a page cannot turn the token into role credentials. The token is the CLI's (`sso:account:access`): every account and role you have in that Identity Center. It stays in the instance host's memory, out of the container. The role way avoids it.
+Identity Center's GetRoleCredentials refuses origins other than its own portal, so a page cannot turn the token into role credentials. The token is the CLI's (`sso:account:access`): every account and role you have in that Identity Center. It stays in the instance host's memory, out of the container.
 
 ### Whose Mini App
 

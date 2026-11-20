@@ -48,30 +48,18 @@ from cactus.egress import outbound_network, proxy_name  # noqa: E402 (after the 
 
 from .conftest import CONTAINER_USER, PROFILE, Container, run, wait_for  # noqa: E402 (after the importorskip above)
 
-READ_ONLY = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+READ_ONLY = "readonly"
 LIVE = ("starting", "running", "stopping")
 
 # Probes: EC2 calls run with --dry-run, which create nothing. EC2 checks the
 # permission and answers DryRunOperation when the call would be allowed,
-# UnauthorizedOperation when it would not. None of these is in ReadOnlyAccess,
+# UnauthorizedOperation when it would not. None of these is in `readonly`,
 # and none needs an existing resource.
 CREATE_VPC = "ec2 create-vpc --cidr-block 10.99.0.0/16"
 CREATE_INTERNET_GATEWAY = "ec2 create-internet-gateway"
 CREATE_KEY_PAIR = "ec2 create-key-pair --key-name cactus-e2e-dry-run"
 ALLOCATE_ADDRESS = "ec2 allocate-address --domain vpc"
 CREATE_DHCP_OPTIONS = "ec2 create-dhcp-options --dhcp-configurations Key=domain-name,Values=example.com"
-
-AWS_WRITE = os.environ.get("CACTUS_E2E_AWS_WRITE") == "1"
-
-
-def aws_write(test: Callable) -> Callable:
-    """
-    Kept for the scenarios that take access back: they change nothing in IAM
-    any more (scoped credentials are not revoked in AWS, they expire), so
-    they run with the other AWS scenarios.
-    """
-    return test
-
 
 def server_log(lines: int = 40) -> str:
     """The end of the background server's log (~/.cactus/api.log): the session threads print there."""
@@ -218,7 +206,6 @@ class ApiSession:
         self.session_id: Optional[str] = None
         self.container: Optional[Container] = None
         self.regions: dict[str, str] = {}
-        self.wrote_iam = False  # kept for the scenarios that set it
 
     # --- lifecycle ---------------------------------------------------------
 

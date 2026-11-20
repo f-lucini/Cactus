@@ -610,12 +610,12 @@ def format_request(request: PermissionRequest, account_id: str, warnings: list[s
         *([f"  - {clean_line(c)}" for c in request.expected_calls] or ["  (none listed)"]),
     ]
     if removing:
-        out += ["Permissions granted earlier that the agent gives back (taken away, older credentials revoked):",
+        out += ["Permissions granted earlier that the agent gives back (taken away, new credentials issued at once):",
                 *(f"  - {line}" for line in removing)]
     if request.statements:
-        out += ["Statements to add to the inline session policy (within the role's boundary):",
+        out += ["Statements to add to the session policy (never beyond your own permissions):",
                 json.dumps(request.statements, indent=2, ensure_ascii=True)]
-    out.append(f"Inline session policy after approval: {inline_chars}/{inline_max} characters.")
+    out.append(f"Session policy after approval: {inline_chars}/{inline_max} characters.")
     if warnings:
         out += ["Warnings:", *(f"  ! {clean_line(w)}" for w in warnings)]
     if analyzer_lines:

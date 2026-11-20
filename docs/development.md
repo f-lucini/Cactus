@@ -21,7 +21,7 @@ Seconds, with no Docker, AWS or model: AWS stubbed with `botocore.stub.Stubber`,
 
 ### Functional tests on AWS Emulator
 
-`tests/functional/` (part of `pytest`) runs Cactus's AWS side end to end on [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html), AWS's own local emulator of its APIs: no account, nothing sent to AWS. `cactus setup` deploys its real CloudFormation templates (the cactus role, the remote instances' role) and finds them again; a session assumes the role it made, is held to its session policy, renews its keys, gets a granted permission (the call it was refused then works, and only that one) and is revoked; `cactus scan` finds the session's refused call in CloudTrail and nobody else's.
+`tests/functional/` (part of `pytest`) runs Cactus's AWS side end to end on [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html), AWS's own local emulator of its APIs: no account, nothing sent to AWS. Its session scenarios are skipped for now: the emulator signs in with an IAM user's long-term keys, which `sts:GetScopedCredentials` refuses, and whether it implements that API is unchecked. Until then the unit tests (stubbed STS) and the `aws` end-to-end tests (real STS) cover sessions ([help wanted](contributing.md#where-help-is-most-useful)).
 
 Each test starts an emulator of its own on a free port of 127.0.0.1, with its keys and certificate under the test's tmp directory and telemetry off, and stops it at the end; your `~/.aws` and environment are never used. Where the emulator comes from:
 
@@ -60,21 +60,19 @@ CACTUS_E2E=1 CACTUS_E2E_MODEL=1 pytest tests/e2e -m model -v -s
 | `test_ui_server_e2e.py` | `cactus-ui` as a real process: health, token, 401s, a session started through the API, `--stop` ending server and session; the desktop shortcut on each platform | + the `ui` extra |
 | `test_api_permissions_e2e.py` | Requests answered through the Web UI API (deny, approve, edit, always: saved and back after a restart), probed with EC2 `--dry-run` calls. With `aws_write`: a grant taken back, AWS refuses the old credentials | `aws` |
 | `test_permission_checks_aws_e2e.py` | Access Analyzer's real findings on a broad request; an approved escalation action still refused by the guard's deny. With `aws_write`: credentials taken back, refused by AWS | `aws` |
-| `test_multi_profile_aws_e2e.py` | Two profiles: both delivered as the session role, `default_profile` honoured, a grant widens only its profile | `aws` |
+| `test_multi_profile_aws_e2e.py` | Two profiles: both delivered, each scoped down on its own, `default_profile` honoured, a grant widens only its profile | `aws` |
 | `test_scan_e2e.py` | `cactus scan` finds the session's calls in CloudTrail (waits up to 20 minutes for delivery). With `model`: the analysis on Bedrock (`CACTUS_E2E_BEDROCK_PROFILE`) | `aws`, `slow` |
 
 | Setting | Effect |
 |---|---|
 | `CACTUS_E2E_PROFILE` | The AWS profile (default `default`) |
-| `CACTUS_E2E_ROLE` | The role (default: the one your `~/.cactus/cactus.yaml` assumes for that profile, else `CactusAgentRole`) |
-| `CACTUS_E2E_AWS_WRITE=1` (marker `aws_write`) | Lets the tests that take credentials back put (and then remove) an inline policy on the cactus role |
 | `CACTUS_E2E_SLOW=1` (marker `slow`) | Tests that wait for CloudTrail |
 | `CACTUS_E2E_MODEL=1` (marker `model`) | Tests that prompt a real model (a few tokens) |
 | Markers `wsl`, `macos`, `linux` | Select platform-specific tests |
 
 ### What the AWS tests call
 
-Nothing is created: `sts:GetCallerIdentity`, `sts:AssumeRole`, EC2 `--dry-run` calls, IAM reads or refused calls, Access Analyzer's `ValidatePolicy` and `CheckAccessNotGranted` (billed per call). The one write is `CACTUS_E2E_AWS_WRITE=1`'s inline policy. The tests use the real `~/.cactus` and remove what they create. Run the whole set on each platform you ship to.
+Nothing is created: `sts:GetCallerIdentity`, `sts:GetScopedCredentials`, EC2 `--dry-run` calls, IAM reads or refused calls, Access Analyzer's `ValidatePolicy` and `CheckAccessNotGranted` (billed per call). The profile's permissions must allow `sts:GetScopedCredentials` and the EC2 actions the dry runs probe (`ec2:CreateVpc` and the like), since a grant never goes beyond them. The tests use the real `~/.cactus` and remove what they create. Run the whole set on each platform you ship to.
 
 The unit tests and the end-to-end set without AWS (`-m "not aws"`) pass on:
 
@@ -118,7 +116,7 @@ What GitHub's Linux runner cannot check ([what it runs](contributing.md#tests-fo
 
 They create billable resources, so run them only on purpose. Before creating anything:
 
-1. Choose the **AWS profile** (no default), the **platforms, region, network**, and whether the AWS scenarios run (`--aws`: a test role in that account, trusted by the machines' instance role).
+1. Choose the **AWS profile** (no default), the **platforms, region, network**, and whether the AWS scenarios run (`--aws`: not yet adapted to scoped credentials, since it deploys a test role from a template Cactus no longer has; the machines' instance role could serve as the session profile instead).
 2. Check the **expected cost**: `tests/infra/scripts/full-run.sh --estimate` prints current prices and creates nothing.
 3. **Destroy everything** at the end; `full-run.sh` does unless told `--keep`.
 

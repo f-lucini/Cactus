@@ -2,7 +2,7 @@
 
 **Coding Agents Cloud Temporary User Sessions.** Run Claude Code or Codex, in VS Code, Cursor or Kiro, inside an isolated container, with short-lived AWS credentials limited to the access the task needs, and a record of everything it did.
 
-![A Cactus session: your computer decides the access and keeps the record; the agent runs in a container with 1-hour credentials from a dedicated role, and reaches only allowed hosts](docs/images/cactus-session.png)
+![A Cactus session: your computer decides the access and keeps the record; the agent runs in a container with 30-minute credentials scoped down from yours, and reaches only allowed hosts](docs/images/cactus-session.png)
 
 ## Why you need it
 
@@ -14,11 +14,11 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 
 <!-- cards -->
 - 🪪 [Account isolation](docs/session-policies.md#only-the-accounts-you-choose): sessions see only the profiles you name, never other accounts and roles your SSO sign-in gives you.
-- 🛡️ [Dedicated role](docs/session-policies.md#the-cactus-role-is-the-boundary): a dedicated role caps what Cactus can assume, deployed by you or by an administrator across the org.
+- 🛡️ [Nothing to deploy](docs/aws-setup.md): your own credentials, scoped down with `sts:GetScopedCredentials`; never more than you can do.
 - 🔐 [Session policy](docs/session-policies.md#choosing-a-session-policy): each session gets a base session policy, read-only by default, and credentials that rotate every hour.
 - ⏱️ [Just-in-time access](docs/permission-requests.md): the agent asks for exact permissions and says why; you approve, edit or deny, and revoke any time.
 - 🎯 [Least privilege](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts each request with AWS's IAM Policy Autopilot, from the very code it is about to run.
-- 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): role hopping is always denied; where a session could rewrite IAM, Cactus proposes escalation denies.
+- 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): assuming a role is always denied; where a session could rewrite IAM, Cactus proposes escalation denies.
 
 ![The journal and CloudTrail feed deterministic findings and a sandboxed AI analysis: a report at the end, alerts while it runs](docs/images/cactus-observability.png)
 
@@ -44,13 +44,13 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 📱 [Telegram](docs/telegram.md): notifications, approvals and AWS sign-in, with voice messages and authenticator codes. *Experimental.*
 - 🖥️ [UI and terminal](docs/ui.md): start sessions, answer requests and read reports in the browser, your editor or [the terminal](docs/cli.md).
 
-Cactus runs on your machine; in AWS it needs only the role. It works alongside your organization's guardrails, not instead of them, and does not replace a review of the code the agent writes: [Security invariants](docs/design/overview.md#security-invariants).
+Cactus runs on your machine; in AWS it deploys nothing (your permission set needs `sts:GetScopedCredentials`). It works alongside your organization's guardrails, not instead of them, and does not replace a review of the code the agent writes: [Security invariants](docs/design/overview.md#security-invariants).
 
 ## Where to start
 
 <!-- cards -->
-- ⌨️ [Getting started](docs/getting-started.md): install, deploy the role and run a first session, in about 15 minutes.
-- 🪪 [Setting up AWS](docs/aws-setup.md): the role Cactus needs, in one account or across a whole organization.
+- ⌨️ [Getting started](docs/getting-started.md): install and run a first session, in about 10 minutes.
+- 🪪 [Setting up AWS](docs/aws-setup.md): what your permissions need, the optional Athena table, and the limits of scoped credentials.
 - 🔐 [Session policies](docs/session-policies.md): what a session may do in AWS, how you choose it and how it widens.
 - ⚙️ [Configuration](docs/configuration.md): every setting of the configuration file, with its default value.
 

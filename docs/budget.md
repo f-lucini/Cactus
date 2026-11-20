@@ -47,7 +47,7 @@ Calls that spend a lot at once, or start a charge hard to stop, alert immediatel
 | Over the budget | `enforce: false` (default) | `enforce: true` |
 |---|---|---|
 | Tokens | **Stop session** offered | The session stops |
-| AWS spend | **Revoke AWS session** or **Stop session** offered | AWS credentials revoked; the container keeps running |
+| AWS spend | **Revoke AWS session** or **Stop session** offered | AWS credentials deleted and no longer renewed (a copy taken before works until it expires, 30 minutes at most); the container keeps running |
 
 Each limit is reported once, in the Web UI and VS Code; a terminal asks (`[s]` stop, `[r]` revoke, Enter carries on).
 

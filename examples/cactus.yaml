@@ -13,7 +13,8 @@
 # ============================================================================
 
 # Host profiles (names or globs from ~/.aws/config) the session gets. Each one
-# becomes a container profile with the same name, backed by its own AssumeRole.
+# becomes a container profile with the same name: the profile's own temporary
+# credentials, scoped down by the session policy (sts:GetScopedCredentials).
 # [] (or none) starts a session with no AWS access at all. CLI: -p PROFILE
 profiles: [default]
 
@@ -21,65 +22,47 @@ profiles: [default]
 # the container names its profile (--profile / AWS_PROFILE).
 default_profile: null
 
-# The IAM role assumed in every account (the RoleName of the deployed stack).
-# It is the boundary; what a session may do is set by `policies`. CLI: -r ROLE
-role_name: CactusAgentRole
-
-# Accounts whose role has another name: profile glob -> role, first match wins.
-# CLI: -p PROFILE:ROLE
-roles: {}
-#   "prod-*": ClaudeReadOnly
-
-# Profiles without the cactus role (docs/cli.md, "Without the cactus role"):
-#   true    every profile uses its own access: the role it switches to
-#           (role_arn, from its source_profile) with the session policy, not
-#           recommended (no boundary but that role's own policy); a profile
-#           with no role_arn (an SSO permission set's) hands over its own
-#           credentials, always discouraged: no session policy, no permission
-#           requests, no revocation
-#   a list  per profile glob, the same, optionally with another role of its
-#           account and the profile that assumes it (an Identity Center
-#           profile then stands for its account). The first match applies
-# CLI: -n, -p PROFILE/n, -p PROFILE:ROLE/n@SOURCE
-no_role: false
-#   - "acme-*-admin"
-#   - {profile: "acme-*", role: OrganizationAccountAccessRole, source: acme-management}
-
-# Region of the STS calls; null: each profile's own. CLI: --region
+# Region of the STS calls; null: each profile's own (us-east-1 when it names
+# none: GetScopedCredentials needs a regional endpoint). CLI: --region
 region: null
 
 # ============================================================================
 # 2. Session policies                                  docs/session-policies.md
 # ============================================================================
 
-# What each profile's session may do. The first matching rule wins, `default`
-# covers the rest; `default: null` makes an unmatched profile an error.
-#   managed: up to 10 policy names, short forms (readonly, poweruser) or ARNs
+# What each profile's session may do, within your own permissions. The first
+# matching rule wins, `default` covers the rest; `default: null` makes an
+# unmatched profile an error.
+#   managed: up to 10 named policies: readonly (Cactus's compact read-only
+#            policy), poweruser, admin, or a managed policy's name or ARN,
+#            whose document is read from IAM and copied in
 #   inline:  a JSON policy file
-# A deny on sts:AssumeRole* is always added. CLI: -p PROFILE=POLICY
+# Named policies, the inline file and the grants share 2,048 characters:
+# AWS's ReadOnlyAccess or ViewOnlyAccess can never fit. The guards below have
+# a layer of their own. CLI: -p PROFILE=POLICY
 policies:
   default:
-    managed: [arn:aws:iam::aws:policy/ReadOnlyAccess]
+    managed: [readonly]
   rules: []
   #   - match: "prod-*"
-  #     managed: [job-function/ViewOnlyAccess]
+  #     managed: [AmazonS3ReadOnlyAccess]
   #   - match: ["dev-*", "sandbox"]
-  #     managed: [ReadOnlyAccess, AWSLambda_FullAccess]
+  #     managed: [readonly]
   #     inline: ~/.cactus/policies/dev-extra.json
 
-# Privilege-escalation guard, a deny set added to every session policy:
-#   off     only the deny on sts:AssumeRole*
+# Privilege-escalation guard, a deny set in every session's guard layer:
+#   off     only the deny on sts:AssumeRo* (AssumeRole, AssumeRoot)
 #   low     also credentials that outlive the session (users, access keys...)
 #           and turning off CloudTrail
-#   medium  also iam:PassRole, new roles and IAM policy changes (raised to on its
-#           own when a profile's policy and role both allow IAM escalation)
+#   medium  also iam:PassRole, new roles and IAM policy changes (offered on its
+#           own when a profile's session policy allows IAM escalation)
 #   high    also running code as an existing role (Lambda, SSM, CodeBuild...)
 # Quoted: YAML reads a bare off as false. CLI: -g LEVEL
 escalation_guard: "off"
 
-# AWS only through the AWS MCP Server: every session policy denies any other
-# request (the CLI, the SDKs, Terraform), and the agents get the server.
-# Not with a profile on its own credentials (no session policy). CLI: -s mcp_only=true
+# AWS only through the AWS MCP Server: every session's guard layer denies any
+# other request (the CLI, the SDKs, Terraform), and the agents get the server.
+# CLI: -s mcp_only=true
 mcp_only: false
 
 # ============================================================================
@@ -290,9 +273,7 @@ budget:
 #   subnet: subnet-0123456789abcdef0        # required: with a way out (NAT), no public address
 #   public_subnet: false                    # true: a subnet with an internet gateway and no NAT is accepted;
 #                                           # the instance gets a public address, closed to the internet
-#   credentials: user                       # user (yours) or role (cactus setup --remote)
-#   mobile_signin: false                    # user only: renewed on your mobile device (the companion)
-#   instance_profile: null                  # role only (cactus setup remote)
+#   mobile_signin: false                    # your credentials renewed on your mobile device (the companion)
 #   security_group: null                    # made at the first start: SSH from the endpoint only
 #   disk_key: cactus                        # cactus (your own KMS key), account, or a key's ARN or alias
 #   instance_type: t3.large

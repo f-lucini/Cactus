@@ -6,7 +6,7 @@ Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the 
 - ⌨️ [Start a session](#starting-a-session): profiles, policies and options in one command.
 - 🔁 [Continue a session](#continuing-a-session): after a usage limit, or a remote session later.
 - 📊 [Scan](#scanning-a-session): the activity report of a finished session.
-- 🪪 [Several accounts](#working-with-several-accounts): a role and a policy per profile.
+- 🪪 [Several accounts](#working-with-several-accounts): a policy per profile.
 
 | Command | What it does |
 |---|---|
@@ -17,7 +17,7 @@ Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the 
 | `cactus shell <workspace> [command]` | A shell in the running session's container, or a command there such as the agent's CLI ([without an editor](#without-an-editor)) |
 | `cactus schedule [list\|run\|cancel <target>]` | [What is scheduled](#the-schedule), and the process that runs it |
 | `cactus scan [<session id>]` | [The activity report](#scanning-a-session); without an id, the recent sessions |
-| `cactus setup …` | [Deploys the roles](aws-setup.md); `setup remote` prepares [remote sessions](#setting-up-aws), `setup channel` [Telegram](#telegram) |
+| `cactus setup …` | [The optional Athena table](aws-setup.md); `setup remote` prepares [remote sessions](#setting-up-aws), `setup channel` [Telegram](#telegram) |
 | `cactus settings [KEY[=VALUE]]` | [Shows or changes the configuration](#settings-from-the-terminal) |
 
 Updating Cactus is the install script's job: `./install.sh --update` in the Cactus folder ([Updating](updating.md)).
@@ -38,18 +38,18 @@ cactus ~/proj --ide none                        # no editor: a shell in the cont
 Options override the [configuration](configuration.md) for this session. Cactus shows the plan and waits for `y`:
 
 ```
-Profile       Account       Role               Session policies (managed)            Inline
-dev-payments  111111111111  CactusAgentRole    ReadOnlyAccess, AWSLambda_FullAccess  /home/me/extra.json
-prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess           (deny sts:AssumeRole* only)
+Profile       Account       Scoped from                                   Session policies (named)          Inline
+dev-payments  111111111111  AWSReservedSSO_Dev_.../jane.doe   readonly (cactus), AWSLambda_FullAccess  /home/me/extra.json
+prod-a        222222222222  AWSReservedSSO_Read_.../jane.doe  readonly (cactus)                        -
 ```
+
+The session gets at most what each profile can do itself: Cactus scopes the profile's own temporary credentials down ([Setting up AWS](aws-setup.md)).
 
 ### Options
 
 | Option | Meaning |
 |---|---|
-| `-p`, `--permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]` | A profile and its session policy. Repeatable ([below](#the--p-option)) |
-| `-r`, `--role ROLE` | The role assumed in every profile (default `CactusAgentRole`) |
-| `-n`, `--no-role` | No cactus role: every profile uses its own access ([without the cactus role](#without-the-cactus-role)). A profile with a `role_arn` assumes that role with the session policy; one without (SSO), discouraged, hands over its own credentials, with no session policy, permission requests or revocation. `no_role` entries and `-p …/n@SOURCE` keep their role and source |
+| `-p`, `--permission PROFILE[=POLICY]` | A profile and its session policy. Repeatable ([below](#the--p-option)) |
 | `-a`, `--ask-access true\|false` | Let the agent [ask for permissions](permission-requests.md) (default `true`) |
 | `-g`, `--escalation-guard off\|low\|medium\|high` | The [escalation guard](session-policies.md#escalation-guard) |
 | `-b`, `--budget KEY=VALUE,…` | [Budget](budget.md): `tokens=N`, `aws=USD` (needs live monitoring), `0` for none; `enforce=true` stops the session or its AWS access instead of alerting |
@@ -75,9 +75,8 @@ prod-a        222222222222  CactusProdViewOnly job-function/ViewOnlyAccess      
 ### The -p option
 
 - **PROFILE**: a name or glob from `~/.aws/config`. `-p none`: no AWS credentials (with `auth: bedrock`, only the agent's profile); git and the editor still work.
-- **=POLICY**: `readonly`, `poweruser`, `viewonly`, `admin`, `securityaudit`, a managed policy name or an ARN, within the role's boundary. Without it, the configuration's (`ReadOnlyAccess` by default).
-- **:ROLE**: the role to assume in that account instead of `CactusAgentRole`.
-- **/n**: no cactus role for this profile: with `:ROLE` that role of its account, else the role it switches to (`role_arn`), else (SSO) its own credentials; **/n@SOURCE**: the role assumed from host profile `SOURCE` ([without the cactus role](#without-the-cactus-role)).
+- **PROFILE** must give temporary credentials: an SSO permission set, a role it switches to (`role_arn`), a `credential_process`. Long-term access keys are refused ([why](aws-setup.md#limits-to-know)).
+- **=POLICY**: `readonly` (Cactus's compact read-only policy), `poweruser`, `admin`, a managed policy name or an ARN, never beyond what the profile itself can do. Its document is copied into the session policy, which holds 2,048 characters: AWS's `ReadOnlyAccess`, `ViewOnlyAccess` or `SecurityAudit` never fit. Without it, the configuration's (`readonly` by default).
 
 ### The --git option
 
@@ -181,11 +180,10 @@ A job runs at its time, or when a runner starts up to 24 hours later (*ran late*
 
 ## Setting up AWS
 
-`cactus setup`: [Setting up AWS](aws-setup.md#reference). `cactus setup remote`, in the account of `remote.profile` ([Remote sessions](remote.md)):
+`cactus setup`: [the Athena table](aws-setup.md#setup-options), optional; sessions need nothing deployed. `cactus setup remote`, in the account of `remote.profile` ([Remote sessions](remote.md)):
 
 | Command | What it does |
 |---|---|
-| `--remote PROFILE[=ROLE]\|ROLE_ARN [--roles-in PROFILE]` | Deploys the instances' role (with an ARN, uses that role) and updates the roles that profile deployed before to trust it |
 | `--prepare [--network config\|public\|private]` | Makes once what sessions need; `public` or `private`: a VPC of Cactus's, its subnet written to your settings. The options below cost money and are off by default |
 | `--prepare --keep-nat`, `--keep-disk-key` | Keep the private network's NAT gateway (else one is made at each start), or one disk key for every session (else one per session) |
 | `--prepare --image [--image-agents A,B]` | An image (AMI) with the tools images of these agents (`claude-code`, `codex`, `editor`; default: your settings') |
@@ -209,24 +207,22 @@ Keys and values are written as with [`-s`](#changing-a-setting-for-one-session).
 
 ## Working with several accounts
 
-Map a role and a policy to each host profile; the first match wins. The file is `~/.cactus/cactus.yaml` (or `--config`), on your machine only, edited by the Web UI's **Settings** ([Configuration](configuration.md), annotated [examples/cactus.yaml](../examples/cactus.yaml)).
+Map a policy to each host profile; the first match wins. The file is `~/.cactus/cactus.yaml` (or `--config`), on your machine only, edited by the Web UI's **Settings** ([Configuration](configuration.md), annotated [examples/cactus.yaml](../examples/cactus.yaml)).
 
 ```yaml
 profiles: [dev-payments, dev-orders, "prod-*"]
-role_name: CactusAgentRole      # in every account...
-roles: {"prod-*": CactusProdViewOnly}   # ...except where a profile matches
 policies:
-  default: {managed: [ReadOnlyAccess]}
+  default: {managed: [readonly]}
   rules:
-    - {match: "prod-*", managed: [job-function/ViewOnlyAccess]}
-    - {match: "dev-*", managed: [ReadOnlyAccess, AWSLambda_FullAccess]}
+    - {match: "prod-*", managed: [AmazonS3ReadOnlyAccess]}
+    - {match: "dev-*", managed: [readonly, AWSLambda_FullAccess]}
 ```
 
-Each profile becomes a container profile of the same name (`aws --profile dev-orders …`); `default_profile` makes one the container's `[default]`. `-p PROFILE=POLICY` and `-p PROFILE:ROLE` come before the file's rules.
+Each profile becomes a container profile of the same name (`aws --profile dev-orders …`); `default_profile` makes one the container's `[default]`. `-p PROFILE=POLICY` comes before the file's rules. Each profile's own permissions stay the ceiling: give the agent an account through a profile whose permission set is no broader than you want the session's ever to be.
 
 ## Settings per organization
 
-A file in `~/.cactus/orgs/`, laid over the main configuration, holds what differs: usually profiles, roles and the log archive account. `cactus setup --org <name>` writes one. Use it with `--org acme` on `start` or `scan`; without `--org`, the one selected in the Web UI's **Settings** (**Use for new sessions**) applies, and `--org ''` uses the main configuration alone.
+A file in `~/.cactus/orgs/`, laid over the main configuration, holds what differs: usually profiles, policies and the log archive account. `cactus setup --org <name>` writes one. Use it with `--org acme` on `start` or `scan`; without `--org`, the one selected in the Web UI's **Settings** (**Use for new sessions**) applies, and `--org ''` uses the main configuration alone.
 
 ## Several sessions at once
 
@@ -243,75 +239,3 @@ Sessions on different workspaces each get their own credentials, container, netw
 | **Docker's default bridge**, when the session's own network cannot be made | Says so, in the terminal and as a notification | Stop, and start again once it can |
 
 Design: [Sessions side by side](design/container.md#sessions-side-by-side).
-
-## Without the cactus role
-
-**Recommended: a [deployed cactus role](aws-setup.md)**, whose boundary no session can pass. Without one, `-n` (every profile) or `/n` (one profile) uses each profile's own access, with less protection. What a profile gets follows from its entry in `~/.aws/config`:
-
-| The profile | What the session gets |
-|---|---|
-| Switches to a role (`role_arn`, `source_profile`) | [That role](#an-administrator-role), with the session policy: no boundary but the role's own policy |
-| Has no role to switch to: an SSO permission set, a `credential_process` | [Its own credentials](#the-profiles-own-credentials), with no session policy. Always discouraged |
-
-```ini
-# A role to switch to, assumed from another profile
-[profile acme-dev-admin]
-role_arn = arn:aws:iam::111122223333:role/OrganizationAccountAccessRole
-source_profile = acme-management
-
-# An SSO permission set: no role Cactus could assume
-[profile acme-test]
-sso_session = acme
-sso_account_id = 444455556666
-sso_role_name = Developers
-```
-
-```bash
-cactus ~/proj -p acme-dev-admin/n         # that role, with the session policy (read-only by default)
-cactus ~/proj -p acme-test/n              # its own credentials
-cactus ~/proj -p 'acme-*' -n              # every profile: its role if it has one, else its own credentials
-```
-
-The plan shows which is which before you confirm:
-
-```
-Profile         Account       Role                           Session policies (managed)  Inline
-acme-dev-admin  111122223333  OrganizationAccountAccessRole  ReadOnlyAccess              (deny sts:AssumeRole* only)
-acme-test       444455556666  its own credentials            NONE (direct)               -
-```
-
-### An administrator role
-
-> **Warning** There is no boundary but that role, usually administrator: an approved [request](permission-requests.md) can grant anything it can do. The session policy always denies `sts:AssumeRole*`; when the role can rewrite IAM, Cactus offers the `medium` [escalation guard](session-policies.md#escalation-guard). Revoking works as on a cactus role.
-
-Cactus makes the AssumeRole the profile makes, from its `source_profile`, and adds the session policy: `-p acme-dev-admin=readonly/n`. Profiles with `mfa_serial` or `credential_source` are not supported.
-
-#### From a management profile
-
-No `role_arn` profile per account? Name the role with `:ROLE` and the host profile that assumes it with `@SOURCE`, for example from the management account:
-
-```bash
-cactus ~/proj -p 'acme-*:OrganizationAccountAccessRole=readonly/n@acme-management'   # every acme-* account
-cactus ~/proj -p acme-test:OrganizationAccountAccessRole/n@acme-management             # an SSO profile's account
-```
-
-- **The matching profile only names the account** (its `role_arn`'s, its `sso_account_id`, or its credentials'); the container profile keeps its name.
-- **Either part alone**: `-p acme-dev-admin:OtherRole/n` assumes that role from the profile's `source_profile`; `-p acme-dev-admin/n@acme-management` assumes its `role_arn` from `acme-management`.
-- **Check the listed accounts**: a pattern can match `SOURCE` (left out if its account lacks the role) or other organizations' profiles. `@SOURCE` is a profile name, not a pattern.
-
-To make it the default, list the profiles under `no_role` in the [configuration](configuration.md).
-
-### The profile's own credentials
-
-> **Warning** Always discouraged. The agent gets the profile's own credentials, as they are: whatever the profile can do, the agent can.
-
-For an account with no role you could assume, typically a permission set you sign in to with `aws sso login`. Cactus resolves the credentials on the host, as any AWS tool would, writes them for the container like the other profiles' and renews them; your `~/.aws` and SSO cache stay on the host. Long-term access keys are refused, so what the container holds always expires.
-
-What the session lacks, as the start tells you:
-
-- **No session policy**, so no [escalation](session-policies.md#escalation-guard) or [exfiltration guard](egress.md#exfiltration-guard). A policy given for the profile (`=POLICY`, `--policy-file`) is refused, and the configuration's `policies:` do not apply.
-- **No [permission requests](permission-requests.md)**: there is nothing to add a grant to.
-- **No revocation**: revoking deletes the credential files, but a copy stays valid until it expires (up to the permission set's session duration, often hours), even after the stop, which prints that time.
-- **No source identity**: reports take the user from the host's record, and find the CloudTrail events by access key.
-
-Design: [Without the cactus role](design/overview.md#without-the-cactus-role).

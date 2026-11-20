@@ -11,8 +11,8 @@ Opt in, like the end-to-end tests:
 
 Markers (pyproject.toml): `ui` on every test here; `e2e` on the ones that
 start a real session, which needs Docker; `aws` on the one that also needs
-`aws sso login` on CACTUS_E2E_PROFILE and the cactus role there, as in
-tests/e2e. What this machine lacks is skipped with a reason, never failed.
+`aws sso login` on CACTUS_E2E_PROFILE, allowed sts:GetScopedCredentials, as
+in tests/e2e. What this machine lacks is skipped with a reason, never failed.
 
 The server runs with HOME (USERPROFILE on Windows) pointed at a throwaway
 directory: every path it uses derives from the home directory, so its

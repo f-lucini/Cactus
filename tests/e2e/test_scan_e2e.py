@@ -2,11 +2,11 @@
 `cactus scan` on a real session (report.py run_report, cli.py scan).
 
 A session on CACTUS_E2E_PROFILE makes a few read-only AWS calls from the
-container (ec2:DescribeVpcs, s3:ListBuckets: both read-only, and allowed by a
-PowerUserAccess ceiling as by ReadOnlyAccess) and stops. CloudTrail
-delivers its events 5 to 15 minutes later, so the scan is run again every
-minute, for up to SCAN_WAIT_MINUTES, until it finds them: by the session's
-own access keys, under its own session name. `--level low` because the calls
+container (ec2:DescribeVpcs, s3:ListBuckets: both read-only, allowed by
+Cactus's `readonly`) and stops. CloudTrail delivers its events 5 to 15
+minutes later, so the scan is run again every minute, for up to
+SCAN_WAIT_MINUTES, until it finds them: by the session's own access keys
+(the identity is the user's own). `--level low` because the calls
 are reads, which the default level leaves out; nothing is created.
 
 Then, with CACTUS_E2E_MODEL=1, the analysis on Amazon Bedrock (Nova, one
@@ -98,9 +98,8 @@ def test_the_scan_finds_the_sessions_calls(scanned):
     evidence = json.loads((scanned["session_dir"] / "evidence.json").read_text(encoding="utf-8"))
     meta = load_metadata(scanned["session_dir"])
     ours = [e for e in evidence["cloudtrail"]["events"] if e["name"] in EXPECTED]
-    # By this session's keys and name: another session on the same role is not mixed in.
+    # By this session's keys: the user's own calls, under the same identity, are not mixed in.
     assert all(e["access_key_id"] in meta.access_key_ids for e in ours), ours
-    assert all(e["access_key_id"] in meta.access_key_ids for e in ours if e.get("access_key_id")), ours
     assert evidence["session"]["identity"], evidence["session"]
     assert "Identity:" in scan.stdout
 
