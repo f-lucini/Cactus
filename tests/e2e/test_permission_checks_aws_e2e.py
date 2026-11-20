@@ -96,9 +96,9 @@ class TestEscalationGuard:
     def test_an_iam_action_the_guard_does_not_list_is_not_denied_by_it(self, session):
         """
         The control: a read on the same user (allowed by `readonly`) is
-        not refused by the session's deny. With a role that allows it the
-        answer is NoSuchEntity; with PowerUserAccess as the role's ceiling it
-        is the role's own refusal, never an explicit deny.
+        not refused by the session's deny. Where the host profile allows it
+        (the platform tests' instance role does) the answer is NoSuchEntity;
+        where it does not, the profile's own refusal, never an explicit deny.
         """
         result = session.aws(PROFILE, f"iam list-access-keys --user-name {NO_SUCH_USER}")
         assert result.returncode != 0

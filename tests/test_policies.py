@@ -230,7 +230,16 @@ class TestResolveManaged:
         stubber = Stubber(iam)
         stubber.add_client_error("get_policy", service_error_code="AccessDenied")
         stubber.activate()
-        with pytest.raises(PolicyError, match="iam:GetPolicy.*AccessDenied"):
+        # Said as what it means: the profile cannot read IAM (PowerUserAccess), and what to do instead.
+        with pytest.raises(PolicyError, match="may not call iam:GetPolicy.*PowerUserAccess.*inline file"):
+            resolve_managed(["X"], ACCOUNT, iam)
+
+    def test_another_lookup_error_names_its_code(self):
+        iam = boto3.client("iam", region_name="us-east-1")
+        stubber = Stubber(iam)
+        stubber.add_client_error("get_policy", service_error_code="Throttling")
+        stubber.activate()
+        with pytest.raises(PolicyError, match="iam:GetPolicy.*failed .Throttling"):
             resolve_managed(["X"], ACCOUNT, iam)
 
     def test_duplicates_collapse_and_limit_applies(self):
@@ -290,8 +299,15 @@ class TestNamedPolicies:
     def test_a_managed_policy_too_large_points_to_readonly(self):
         huge = {"Version": "2012-10-17", "Statement": [
             {"Effect": "Allow", "Action": [f"svc{i}:Get*" for i in range(300)], "Resource": "*"}]}
-        with pytest.raises(PolicyError, match="ReadOnlyAccess or ViewOnlyAccess can never fit, use readonly"):
+        with pytest.raises(PolicyError, match=r"named policies ~\d+\).*ReadOnlyAccess.*readonly is Cactus's own"):
             resolve_policy(PolicySpec(managed=[RO]), ACCOUNT, FakeIam({RO: huge}))
+
+    def test_saved_grants_that_no_longer_fit_are_named(self):
+        """Grants saved before (no size limit beside a managed ARN) may not fit beside `readonly` now."""
+        grants = [{"Sid": f"Grant{i}", "Effect": "Allow", "Action": [f"svc{i}:Action{j}" for j in range(8)],
+                   "Resource": f"arn:aws:svc{i}:eu-west-1:123456789012:thing/name-{i}"} for i in range(6)]
+        with pytest.raises(PolicyError, match=r"named policies ~\d+, granted statements ~\d+\).*take back grants"):
+            resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None, grants=grants)
 
 
 class TestInline:
@@ -365,6 +381,27 @@ class TestGuardLayers:
                    "Resource": "*"} for i in range(3)]
         with pytest.raises(PolicyError, match="lower escalation_guard level"):
             guard_layers(denies)
+
+    @pytest.mark.parametrize("deny", [
+        {"Sid": "Everything", "Effect": "Deny", "Action": "*", "Resource": "*"},
+        {"Sid": "AllSts", "Effect": "Deny", "Action": ["sts:*"], "Resource": "*",
+         "Condition": {"Bool": {"aws:ViaAWSService": "false"}}},
+        {"Sid": "AllButS3", "Effect": "Deny", "NotAction": "s3:*", "Resource": "*"},
+    ])
+    def test_a_deny_that_would_refuse_the_next_layer_is_refused(self, deny):
+        """The session layer is added on the guard layer's credentials: a deny of that call leaves none."""
+        with pytest.raises(PolicyError, match=r"covers sts:GetScopedCredentials.*NotAction"):
+            guard_layers([deny])
+
+    def test_the_tool_s_own_denies_leave_the_next_layer_alone(self):
+        from cactus.escalation import inline_deny_statements
+        from cactus.exfiltration import exfiltration_deny
+        from cactus.policies import MCP_ONLY_DENY
+        from cactus.remote import instance_deny_statements
+        denies = [*inline_deny_statements("high", enabled=True), *exfiltration_deny(ACCOUNT, "account"),
+                  *instance_deny_statements(), MCP_ONLY_DENY]
+        for deny in denies:
+            guard_layers([deny])
 
 
 class TestResolvePolicy:

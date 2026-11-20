@@ -799,8 +799,6 @@ export interface RemotePlan {
   folder: string[];
   git: boolean;
   profiles: string[];
-  /** What the plan says to watch for, shown with it. */
-  warnings?: string[];
 }
 
 /** A long action on a remote session, and what it said so far. */

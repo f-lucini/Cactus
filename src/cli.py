@@ -712,8 +712,7 @@ def start_remote(args: argparse.Namespace, config: Config, workspace: Path, opti
     try:
         carry = continue_locally_started(config, layout, workspace) if args.continue_session else None
         launch(config, layout, workspace, task.strip(), options, carry_on=carry,
-               confirm_send=lambda plan: confirm_plan(plan.warnings, "Start the instance and send these files?",
-                                                      args.yes),
+               confirm_send=lambda _plan: confirm_plan("Start the instance and send these files?", args.yes),
                template=args.template, new_folder=args.new_folder)
     except RemoteError as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -724,15 +723,10 @@ def start_remote(args: argparse.Namespace, config: Config, workspace: Path, opti
     return 0
 
 
-def confirm_plan(warnings: list[str], question: str, assume_yes: bool) -> bool:
-    """
-    A remote start's yes (`-y`: given). With warnings (printed with the plan),
-    the word itself: a reflex `y` is not enough.
-    """
+def confirm_plan(question: str, assume_yes: bool) -> bool:
+    """A remote start's yes, once the plan is shown (`-y`: given)."""
     if assume_yes:
         return True
-    if warnings:
-        return input(f"{question} Type yes to confirm: ").strip().lower() == "yes"
     return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
 
 
@@ -921,8 +915,7 @@ def continue_remote(args: argparse.Namespace, layout: Layout, target: str, task:
         cancel_job(layout, target)
     try:
         continue_session(config, layout, target, task,
-                         confirm_send=lambda plan: confirm_plan(plan.warnings, "Start the instance and continue it?",
-                                                                args.yes))
+                         confirm_send=lambda _plan: confirm_plan("Start the instance and continue it?", args.yes))
     except RemoteError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

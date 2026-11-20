@@ -622,7 +622,7 @@ class TestOriginAndHost:
         assert int(re.search(r"export const API_REVISION = (\d+);", extension).group(1)) == main.API_REVISION
 
     def test_start_session_takes_the_cli_options(self, client, monkeypatch, tmp_path):
-        """-p / --policy-file / --role / --region / --ask-access / --ide none / --yes, parsed by the CLI's own code."""
+        """-p / --policy-file / --region / --ask-access / --ide none / --yes, parsed by the CLI's own code."""
         seen = {}
 
         def fake_start(workspace, config, launch_ide, config_path=None, options=None):
@@ -665,7 +665,7 @@ class TestOriginAndHost:
         }
 
         r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["prod:ProdRole"]})
-        assert r.status_code == 400 and "not a valid profile name" in r.json()["detail"]  # no role to name
+        assert r.status_code == 400 and "no role is assumed any more" in r.json()["detail"]  # said as such
         r = client.post("/api/sessions", json={"workspace": str(ws), "exfiltration_guard": True})
         assert r.status_code == 422  # a level, not a switch
         r = client.post("/api/sessions", json={"workspace": str(ws), "escalation_guard": "extreme"})

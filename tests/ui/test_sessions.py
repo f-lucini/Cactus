@@ -16,7 +16,7 @@ from .conftest import (HOST_PROFILES, choose_chip, field, launch_tab, open_advan
 
 pytestmark = pytest.mark.ui
 
-POLICY_TITLE = "Session policy (-p PROFILE=POLICY)"
+POLICY_TITLE = "Session policy for ui-dev (-p ui-dev=POLICY)"  # the picker's select, per profile
 
 
 def setting_values(items: list[str]) -> list[tuple]:
@@ -271,9 +271,9 @@ def test_exfiltration_guard_in_the_form(session_form, expect):
     launch_tab(page, "Network")
     choice.select_option("org")
     expect(command).to_contain_text("exfiltration=org")
-    # Its characters count with the escalation guard's, against the same limit.
+    # Its characters count with the escalation guard's, against the same limit: the guard layer's.
     launch_tab(page, "AWS")
-    expect(guard).to_contain_text(re.compile(r"\d+ \+ \d+ of 2048 inline characters"))
+    expect(guard).to_contain_text(re.compile(r"\d+ \+ \d+ of 2048 guard-layer characters"))
 
     launch_tab(page, "Network")
     choice.select_option("")
@@ -338,8 +338,10 @@ def test_timeline_filters_tools_and_searches(page, server, sign_in, expect, fini
     transcript.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
 
     sign_in(page)
-    page.get_by_test_id("session-card").filter(has_text=session_id).click()
-    page.get_by_role("button", name="Timeline", exact=True).click()
+    card = page.get_by_test_id("session-card").filter(has_text=session_id)
+    card.click()
+    # The card has its own Timeline button, as the details do: the card's.
+    card.get_by_role("button", name="Timeline", exact=True).click()
     timeline = page.get_by_test_id("session-timeline")
     chat = timeline.get_by_role("group", name="Chat shown")
     points = timeline.locator("ol > li")
@@ -446,7 +448,6 @@ def test_form_sends_what_its_command_says(session_form, server, expect, watch, t
     command = open_advanced(page)
 
     launch_tab(page, "AWS")
-    page.get_by_label("IAM role, every profile (-r)", exact=True).fill("UiTestRole")
     page.get_by_label("Region (--region)", exact=True).fill("eu-central-1")
     launch_tab(page, "Container")
     page.get_by_role("checkbox", name=re.compile(r"^Do not open the editor")).check()
@@ -490,7 +491,7 @@ def test_form_sends_what_its_command_says(session_form, server, expect, watch, t
 
     assert args.workspace == body["workspace"] == str(workspace)
     assert args.permission == body["permissions"] == ["ui-dev"]
-    assert args.role == body["roles"] == ["UiTestRole"]
+    assert "roles" not in body and not hasattr(args, "role")  # no role is assumed any more
     assert args.region == body["region"] == "eu-central-1"
     assert agent_args(args.agent) == body["agent"] == ["claude-code", "codex"]
     assert args.ide == ["none"] and grouped.get("launch_ide") is body["launch_ide"] is False

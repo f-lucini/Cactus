@@ -949,11 +949,6 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             {plan.folder.map((line) => <div key={line}>• {line}</div>)}
           </div>
         )}
-        {remote && plan && (plan.warnings || []).length > 0 && (
-          <div style={{ ...styles.warning, flexDirection: 'column', alignItems: 'stretch' }}>
-            {(plan.warnings || []).map((line) => <div key={line}><span aria-hidden>⚠️ </span>{line}</div>)}
-          </div>
-        )}
       </div>
 
       <section aria-labelledby="launch-options-title" style={styles.launch}>

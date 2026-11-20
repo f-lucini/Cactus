@@ -4,26 +4,20 @@
 #   through that role (AmazonSSMManagedInstanceCore), so the account needs no
 #   Default Host Management Configuration.
 # - With aws_scenarios, the same role is the "host profile" of the AWS
-#   end-to-end scenarios: a cactus role, cactus-platform-tests-agent, is deployed
-#   from the product's own template (templates/cactus-agent-role.yaml, as `cactus
-#   setup -t <instance role ARN>` would) and trusts that instance role only.
-#   On the machines, the profile cactus-e2e takes its credentials from the
-#   instance metadata (see test-suite.sh). The instance role may assume the
-#   cactus role and make the host-side calls cactus makes (the policy below),
-#   nothing else: a container cannot reach those credentials (IMDSv2, one hop).
+#   end-to-end scenarios, as a user's permission set is: cactus scopes its
+#   temporary credentials down with sts:GetScopedCredentials for the session's
+#   container, so what this role may do is the sessions' ceiling. Nothing is
+#   deployed for cactus itself. On the machines, the profile cactus-e2e takes
+#   the role's credentials from the instance metadata (see test-suite.sh); a
+#   container cannot reach them (IMDSv2, one hop).
 
 variable "aws_scenarios" {
-  description = "Deploy the cactus role the AWS end-to-end scenarios assume, trusted by the instances' role only"
+  description = "Let the instances' role be the AWS end-to-end scenarios' host profile: the ceiling below and the host-side calls cactus makes"
   type        = bool
   default     = false
 }
-variable "aws_write" {
-  description = "With aws_scenarios: also let the instances write the cactus role's inline policy (taking credentials back, the aws_write scenarios)"
-  type        = bool
-  default     = false
-}
-variable "agent_role_ceiling" {
-  description = "Managed policy attached to the test cactus role: the ceiling of its sessions (the scenarios' EC2 dry runs need EC2 write actions in it)"
+variable "scenarios_ceiling" {
+  description = "Managed policy attached to the instances' role with aws_scenarios: the ceiling of the sessions scoped from it (the scenarios' EC2 dry runs need EC2 write actions in it)"
   type        = string
   default     = "arn:aws:iam::aws:policy/PowerUserAccess"
 }
@@ -69,54 +63,31 @@ resource "aws_iam_instance_profile" "instances" {
   role = aws_iam_role.instances.name
 }
 
-locals {
-  agent_role_name = "cactus-platform-tests-agent"
-  agent_role_arn  = "arn:${data.aws_partition.this.partition}:iam::${data.aws_caller_identity.this.account_id}:role/${local.agent_role_name}"
+# The sessions' ceiling: what the scenarios' containers may ever do, once
+# scoped down (their EC2 calls are dry runs).
+resource "aws_iam_role_policy_attachment" "scenarios_ceiling" {
+  count      = var.aws_scenarios ? 1 : 0
+  role       = aws_iam_role.instances.name
+  policy_arn = var.scenarios_ceiling
 }
 
-# The cactus role under test: the product's template, with the parameters
-# `cactus setup -t` passes. Its trust names the account and checks
-# aws:PrincipalArn with ArnLike, so it keeps matching the instance role even if
-# that role is recreated (no principal id is pinned).
-resource "aws_cloudformation_stack" "agent_role" {
-  count         = var.aws_scenarios ? 1 : 0
-  name          = "cactus-platform-tests-agent-role"
-  template_body = file("${path.module}/../../../templates/cactus-agent-role.yaml")
-  capabilities  = ["CAPABILITY_NAMED_IAM"]
-  parameters = {
-    RoleName            = local.agent_role_name
-    TrustedPrincipalArn = aws_iam_role.instances.arn
-    RolePolicyArn       = var.agent_role_ceiling
-  }
-}
-
-# What cactus does from the host during the scenarios, and nothing more.
+# What cactus does from the host during the scenarios, and the two IAM probes
+# the escalation guard's scenario needs beyond the ceiling (PowerUserAccess has
+# no IAM writes): allowed here, on users that cannot exist, so that only the
+# guard layer's explicit deny can refuse them in the container.
 resource "aws_iam_role_policy" "scenarios" {
   count = var.aws_scenarios ? 1 : 0
   name  = "cactus-e2e-host"
   role  = aws_iam_role.instances.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = concat([
+    Statement = [
       {
-        Sid      = "AssumeTheCactusRole"
-        Effect   = "Allow"
-        Action   = ["sts:AssumeRole", "sts:SetSourceIdentity", "sts:TagSession"]
-        Resource = local.agent_role_arn
-      },
-      {
-        # The escalation guard reads the role's policies and simulates them;
-        # revoke reads the role's inline policy.
-        Sid      = "ReadTheCactusRole"
-        Effect   = "Allow"
-        Action   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:SimulatePrincipalPolicy"]
-        Resource = local.agent_role_arn
-      },
-      {
-        Sid    = "ReadOnlyLookups"
+        Sid    = "ScopeAndLookups"
         Effect = "Allow"
         Action = [
-          "iam:GetPolicy", "iam:GetPolicyVersion",                                   # session policies by name
+          "sts:GetScopedCredentials",                                                # the sessions' credentials
+          "iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicies",               # session policies by name
           "access-analyzer:ValidatePolicy", "access-analyzer:CheckAccessNotGranted", # request checks
           "cloudtrail:LookupEvents",                                                 # cactus scan (slow)
           "pricing:GetProducts",                                                     # budget estimates
@@ -124,15 +95,12 @@ resource "aws_iam_role_policy" "scenarios" {
         ]
         Resource = "*"
       },
-      ], var.aws_write ? [{
-        Sid      = "TakeCredentialsBack"
+      {
+        Sid      = "GuardProbesOnUsersThatDoNotExist"
         Effect   = "Allow"
-        Action   = ["iam:PutRolePolicy", "iam:DeleteRolePolicy"]
-        Resource = local.agent_role_arn
-    }] : [])
+        Action   = ["iam:CreateAccessKey", "iam:ListAccessKeys"]
+        Resource = "arn:${data.aws_partition.this.partition}:iam::${data.aws_caller_identity.this.account_id}:user/cactus-e2e-nonexistent-*"
+      },
+    ]
   })
-}
-
-output "agent_role_name" {
-  value = var.aws_scenarios ? local.agent_role_name : null
 }

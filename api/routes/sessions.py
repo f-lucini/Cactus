@@ -441,9 +441,10 @@ def _remove(session_id: str, grant_ids: Optional[list[str]]) -> RevocationResult
     "/{session_id}/grants/{grant_id}",
     response_model=RevocationResult,
     summary="Take one granted permission back",
-    description="Re-assumes the role without the grant's statements, rewrites the credential file, removes the "
-                "grant from the workspace's saved ones if it was saved there, and revokes the credentials issued "
-                "before (a Deny on the role for this session's older tokens). The container keeps running.",
+    description="Scopes new credentials without the grant's statements, rewrites the credential file and removes "
+                "the grant from the workspace's saved ones if it was saved there. Credentials issued before cannot "
+                "be revoked apart from the user's own session: a copy stays valid until it expires (at most 30 "
+                "minutes), which the warnings say. The container keeps running.",
     responses={
         400: {"model": ErrorResponse, "description": "Unknown grant, or the change could not be applied"},
         404: {"model": ErrorResponse, "description": "Session not running"},

@@ -18,6 +18,8 @@ A session gets only the profiles you name (`-p`, or `profiles:`), each as a cont
 
 ## Your permissions are the ceiling
 
+![Your SSO access, narrowed to the chosen accounts: your permission set is the ceiling, STS scopes it down with Cactus's guard layer and the session layer, grants add to the session layer, denies always win](images/cactus-permissions.png)
+
 Cactus takes your profile's own temporary credentials and scopes them down with [`sts:GetScopedCredentials`](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetScopedCredentials.html): what the session may do is what you may do, narrowed by the session policy. No role is deployed, and no session policy or grant can go beyond your own permissions. So the profile you give a session decides the most it could ever do: with an administrator permission set, only the session policy and the guards stand in the way; for a hard ceiling, start sessions from a narrower permission set ([Setting up AWS](aws-setup.md#limits-to-know)).
 
 ## Choosing a session policy
@@ -26,7 +28,7 @@ Cactus takes your profile's own temporary credentials and scopes them down with 
 
 ```bash
 cactus ~/proj -p default=poweruser                          # a short form, a name or an ARN
-cactus ~/proj -p dev=readonly -p dev=AWSLambda_FullAccess    # two policies for one profile
+cactus ~/proj -p dev=readonly -p dev=AmazonSQSFullAccess     # two policies for one profile (2,048 characters in all)
 ```
 
 **By default** the configuration decides: `-p`, then the first rule matching the profile, then `default` (`null`: an unmatched profile stops the session).

@@ -7,7 +7,7 @@ poll for permission requests, and broadcast events via WebSocket.
 Permission requests go through the core `Session._handle_request`, the same
 code path as the terminal: the UI's answer is fed in place of the keyboard
 and an edit in place of the editor. Validation, the audit log
-(permission-requests.jsonl), the rollback when AssumeRole fails and the
+(permission-requests.jsonl), the rollback when GetScopedCredentials fails and the
 message returned to the agent are therefore the ones the CLI has.
 """
 
@@ -136,8 +136,8 @@ class ManagedSession:
     # Access Analyzer's outcome per request, once it is ready: what the answer
     # is logged with, so the checks never run a second time.
     outcomes: dict[str, CheckOutcome] = field(default_factory=dict)
-    # Requests being answered right now: the file is still there while the
-    # role is re-assumed, and the poll must not pick it up as new.
+    # Requests being answered right now: the file is still there while new
+    # credentials are scoped, and the poll must not pick it up as new.
     answering: set[str] = field(default_factory=set)
     # profile -> expiration already warned about, so the warning goes out once
     expiry_warned: dict[str, float] = field(default_factory=dict)
@@ -894,7 +894,7 @@ class SessionManager:
                 },
             ))
 
-        # A grant re-assumes the role and rewrites the credential file.
+        # A grant scopes new credentials and rewrites the credential file.
         if state.credentials is not credentials_before:
             self._broadcast(WSEvent(
                 type=WSEventType.CREDENTIALS_RENEWED,
@@ -911,7 +911,7 @@ class SessionManager:
         None when the session is not running here.
 
         Raises:
-            SessionError: unknown grant, credentials revoked, or AssumeRole failed.
+            SessionError: unknown grant, credentials revoked, or GetScopedCredentials failed.
         """
         session = self._running_session(session_id)
         if session is None:

@@ -4,9 +4,9 @@ with the official AWS icons of draw.io's aws4 library:
 
     python3 docs/images/generate_architecture.py docs/images/cactus-architecture.drawio
 
-The PNGs next to it (cactus-developer, cactus-environments, cactus-teams,
-cactus-session, cactus-permissions, cactus-request, cactus-observability,
-cactus-governance, cactus-remote) are exported from that file, one per page: in draw.io, File > Export as > PNG; or
+The PNGs next to it (cactus-session, cactus-permissions, cactus-request,
+cactus-observability, cactus-governance, cactus-remote) are exported from
+that file, one per page: in draw.io, File > Export as > PNG; or
 headless, with the draw.io viewer (viewer.diagrams.net/js/viewer-static.min.js)
 rendering each page in a browser and a screenshot of it at 2x. Passing the file
 to the viewer, in `data-mxgraph='{"xml": ..., "page": n}'`, the ampersands of
@@ -17,6 +17,10 @@ and cut the diagram short.
 Labels are placed by hand here, so keep each one inside the box it belongs to:
 the account boxes are as wide as their longest label, and an icon whose label
 sits beside it is offset so that the label stays in.
+
+Nothing is deployed in the session's accounts: the agent's credentials are the
+user's own, scoped down by STS (GetScopedCredentials), which is what the
+Session and Permissions pages show.
 """
 
 import html
@@ -47,18 +51,11 @@ def group(icon, color, dashed=False):
 
 
 ICONS = {
-    "org": (service("organizations", "#E7157B"), 56),
-    "cfn": (service("cloudformation", "#E7157B"), 56),
     "trail": (service("cloudtrail", "#E7157B"), 56),
-    "athena": (service("athena", "#8C4FFF"), 56),
-    "s3": (service("s3", "#7AA116"), 56),
     "idc": (service("single_sign_on", "#DD344C"), 56),
-    "ou": (resource("organizations_organizational_unit2", "#E7157B"), 48),
-    "account": (resource("organizations_account", "#E7157B"), 48),
     "role": (resource("role", "#DD344C"), 48),
     "policy": (resource("policy", "#7AA116"), 40),
     "user": (resource("user", "#232F3D"), 44),
-    "users": (resource("users", "#232F3D"), 44),
     "laptop": (resource("client", "#232F3D"), 48),
     "phone": (resource("mobile_client", "#232F3D"), 44),
     "agent": (resource("source_code", "#232F3D"), 44),
@@ -148,91 +145,6 @@ class Page:
 BR = "<br>"
 
 
-def developer():
-    """One developer, one account, one role."""
-    p = Page("Developer", 940, 400)
-    user = p.icon("user", 120, 40, "Developer", at="left")
-    laptop = p.icon("laptop", 120, 190, f"cactus{BR}+ container{BR}(Claude Code)")
-    idc = p.icon("idc", 330, 184, f"IAM Identity Center{BR}permission set{BR}AdministratorAccess")
-    p.box(group("group_account", "#CD2264"), 450, 20, 470, 360, "AWS account")
-    p.icon("cfn", 560, 50, f"cactus setup{BR}(stack)", at="right")
-    p.icon("trail", 800, 50, "CloudTrail", at="right")
-    sso = p.icon("role", 530, 188, f"AWSReservedSSO_{BR}AdministratorAccess", at="top")
-    role = p.icon("role", 710, 188, f"CactusAgentRole{BR}ceiling PowerUserAccess", at="top")
-    policy = p.icon("policy", 860, 192, f"session policy{BR}ReadOnlyAccess")
-    p.edge(user, laptop)
-    p.edge(user, idc, "sign in", "exitX=1;exitY=0.5;entryX=0.5;entryY=0;")
-    p.edge(idc, sso)
-    p.edge(sso, role, "AssumeRole")
-    p.edge(role, policy, "", "dashed=1;endArrow=none;")
-    p.edge(role, laptop, "1-hour credentials", "exitX=0.5;exitY=1;entryX=1;entryY=0.5;",
-           [(710, 330), (240, 330), (240, 214)])
-    return p
-
-
-def management(p, width, cfn_x=620):
-    """The management account: Organizations, and the StackSets cactus setup deploys."""
-    p.box(group("group_account", "#CD2264"), 170, 0, width, 130, "Management account")
-    org = p.icon("org", 430, 45, "AWS Organizations", at="left")
-    cfn = p.icon("cfn", cfn_x, 45, f"cactus setup{BR}CloudFormation StackSets", at="right")
-    p.edge(cfn, org, "StackSets")
-    return org
-
-
-def environments():
-    """One role per environment OU; the OU decides the ceiling."""
-    p = Page("Environments", 1000, 640)
-    org = management(p, 930)
-    trail = p.icon("trail", 930, 45, f"CloudTrail{BR}organization trail", at="right")
-    dev = p.icon("user", 80, 170, "Developer", at="right")
-    idc = p.icon("idc", 80, 320, f"IAM Identity Center{BR}permission set Developers")
-    p.edge(dev, idc)
-    envs = [(260, "Prod", "CactusProdViewOnly", "ViewOnlyAccess"),
-            (450, "PreProd", "CactusPreprodReadOnly", "ReadOnlyAccess"),
-            (640, "Dev", "CactusDevPowerUser", "PowerUserAccess")]
-    for cx, name, role_name, policy in envs:
-        # Wide enough for "ceiling PowerUserAccess", the longest line inside.
-        p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 88, 250, 176, 360)
-        ou = p.icon("ou", cx, 160, name.upper(), at="right")
-        p.edge(org, ou, "", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
-        p.icon("account", cx, 264, f"{name} account")
-        role = p.icon("role", cx, 400, f"{role_name}{BR}ceiling {policy}")
-        p.icon("policy", cx, 520, "session policy")
-        p.edge(idc, role, "", "exitX=1;exitY=0.5;entryX=0.5;entryY=0;", [(160, 348), (160, 375), (cx, 375)])
-    p.box(group("group_account", "#CD2264"), 780, 250, 220, 360, "Log archive")
-    s3 = p.icon("s3", 930, 300, f"S3 bucket{BR}CloudTrail logs")
-    athena = p.icon("athena", 930, 460, f"Athena{BR}cactus scan")
-    p.edge(trail, s3, "", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
-    p.edge(athena, s3, "reads", "exitX=1;exitY=0.5;entryX=1;entryY=0.5;", [(985, 488), (985, 328)])
-    return p
-
-
-def teams():
-    """One role per team, in the foundation accounts where the team works."""
-    p = Page("Teams", 960, 700)
-    org = management(p, 700, cfn_x=560)
-    ous = [(340, "INFRASTRUCTURE", [(220, "Network", "CactusNetworkAdmin", "NetworkAdministrator"),
-                                    (460, "Shared Services", "CactusPlatformEngineer", "PowerUserAccess")]),
-           (700, "SECURITY", [(700, "Security", "CactusSecurityAuditor", "SecurityAudit")])]
-    roles = {}
-    for ou_x, ou_name, accounts in ous:
-        ou = p.icon("ou", ou_x, 160, ou_name, at="right")
-        p.edge(org, ou, "", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
-        # The account boxes hold the longest label they contain (CactusPlatformEngineer),
-        # so the role sits left of centre and its policy right of it, both inside.
-        for cx, account, role_name, policy in accounts:
-            p.box("rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#879196;dashed=1;", cx - 110, 250, 220, 280)
-            p.icon("account", cx, 264, f"{account}{BR}account")
-            roles[role_name] = p.icon("role", cx - 25, 440, f"{role_name}{BR}{policy}", at="top")
-            p.icon("policy", cx + 55, 444, "session policy")
-    for cx, team, role_name in [(195, "NetworkTeam", "CactusNetworkAdmin"), (435, "PlatformTeam", "CactusPlatformEngineer"),
-                                (675, "SecurityTeam", "CactusSecurityAuditor")]:
-        t = p.icon("users", cx, 600, team)
-        p.edge(t, roles[role_name], "", "exitX=0.5;exitY=0;entryX=0.5;entryY=1;")
-    p.icon("idc", 70, 596, "IAM Identity Center")
-    return p
-
-
 def session():
     """One session at a glance: who decides, where the agent runs, what reaches AWS and the internet."""
     p = Page("Session", 1200, 480, font=15)
@@ -240,16 +152,16 @@ def session():
     p.box(group("group_account", "#CD2264"), 760, 0, 420, 220, "AWS account")
     you = p.icon("user", 60, 100, f"You{BR}Web UI · IDE ·{BR}terminal · Telegram")
     host = p.icon("laptop", 390, 110, f"cactus{BR}decides access, keeps the journal,{BR}reports and alerts", at="top")
-    role = p.icon("role", 860, 110, f"CactusAgentRole{BR}the ceiling", at="top")
-    policy = p.icon("policy", 1000, 114, f"session policy{BR}+ grants you approve")
+    sts = p.icon("sts", 860, 112, f"STS{BR}GetScopedCredentials", at="top")
+    policy = p.icon("policy", 1000, 114, f"guards, session policy{BR}+ grants you approve")
     trail = p.icon("trail", 1120, 106, "CloudTrail", at="top")
     p.box(CONTAINER, 180, 250, 510, 200, "Container")
     agent = p.icon("agent", 390, 290, f"coding agent{BR}Claude Code · Codex", at="left")
     proxy = p.icon("proxy", 600, 350, f"egress proxy{BR}allowlist")
     net = p.icon("internet", 860, 350, "allowed hosts")
     p.edge(you, host, "approve · alerts", "startArrow=block;startFill=1;")
-    p.edge(host, role, f"AssumeRole + session policy{BR}→ 1-hour credentials", "startArrow=block;startFill=1;")
-    p.edge(role, policy, "", "dashed=1;endArrow=none;")
+    p.edge(host, sts, f"your credentials, scoped down{BR}→ 30-minute credentials", "startArrow=block;startFill=1;")
+    p.edge(sts, policy, "", "dashed=1;endArrow=none;")
     p.edge(agent, host, f"↓ credentials, read-only{BR}↑ requests · each call{BR}recorded first", "exitX=0.5;exitY=0;entryX=0.5;entryY=1;startArrow=block;startFill=1;")
     p.edge(agent, proxy, "all traffic", "exitX=0.5;exitY=1;entryX=0;entryY=0.5;", [(390, 374)])
     p.edge(proxy, net, "allowed only")
@@ -259,7 +171,7 @@ def session():
 
 
 def permissions():
-    """What a session can do: only the accounts chosen, the role's ceiling, the session policy, grants, denies."""
+    """What a session can do: only the accounts chosen, your own permissions as the ceiling, the layers STS adds."""
     p = Page("Permissions", 1160, 500, font=15)
     idc = p.icon("idc", 70, 180, f"IAM Identity Center{BR}your sign-in")
     p.box(MUTED, 200, 10, 200, 120, "prod account")
@@ -269,17 +181,17 @@ def permissions():
     p.box(NOTE, 200, 140, 200, 40, "not in this session:<br>never reach the container")
     p.box(NOTE, 200, 290, 200, 40, "not in this session:<br>never reach the container")
     p.box(group("group_account", "#CD2264"), 440, 70, 700, 290, "dev account (-p dev=readonly)")
-    sso = p.icon("role", 520, 182, f"your permission set{BR}(administrator)", at="top")
-    role = p.icon("role", 680, 182, f"CactusAgentRole{BR}ceiling: PowerUser", at="top")
+    sso = p.icon("role", 520, 182, f"your permission set{BR}the ceiling", at="top")
+    sts = p.icon("sts", 680, 184, f"STS{BR}GetScopedCredentials", at="top")
     p.box(DASHED, 770, 150, 360, 130)
-    pol = p.icon("policy", 830, 170, f"session policy{BR}ReadOnlyAccess")
+    pol = p.icon("policy", 830, 170, f"session layer{BR}readonly")
     p.icon("grant", 950, 170, f"+ grants{BR}just in time")
-    p.icon("deny", 1070, 170, f"− denies:{BR}no hopping,{BR}escalation guard")
+    p.icon("deny", 1070, 170, f"guard layer:{BR}no hopping,{BR}escalation guard")
     container = p.icon("container", 680, 420, f"container{BR}profile dev only", at="right")
     p.edge(idc, sso, "sign in")
-    p.edge(sso, role, "AssumeRole")
-    p.edge(role, pol, "", "dashed=1;endArrow=none;")
-    p.edge(role, container, f"1-hour credentials,{BR}delivered by cactus", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+    p.edge(sso, sts, "your credentials")
+    p.edge(sts, pol, "", "dashed=1;endArrow=none;")
+    p.edge(sts, container, f"30-minute credentials,{BR}delivered by cactus", "exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
     return p
 
 
@@ -365,8 +277,7 @@ def remote():
 
 
 def main(out):
-    pages = [developer(), environments(), teams(), session(), permissions(), request(), observability(),
-             governance(), remote()]
+    pages = [session(), permissions(), request(), observability(), governance(), remote()]
     with open(out, "w", encoding="utf-8") as f:
         f.write('<mxfile host="cactus">' + "".join(p.xml() for p in pages) + "</mxfile>\n")
 

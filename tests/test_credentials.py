@@ -50,7 +50,7 @@ class TestScopedCredentials:
             creds = scoped_credentials(host, [self.GUARD, self.SESSION], 900, "cactus x",
                                        lambda c: given.append(c.access_key_id) or layer)
         assert creds.access_key_id == "ASIASESSION00001" and creds.token_utilization == 61
-        assert creds.layer_keys == ("ASIALAYER0000001",) and given == ["ASIALAYER0000001"]
+        assert given == ["ASIALAYER0000001"]
         assert creds.expiration.tzinfo is not None
 
     @pytest.mark.parametrize("layers", [0, MAX_SCOPE_LAYERS + 1])
@@ -117,7 +117,7 @@ class TestCredentialFiles:
         assert data == {
             "Version": 1,
             "AccessKeyId": "AKIATEST",
-            "SecretAccessKey": "testsecret",
+            "SecretAccessKey": "testsecret",  # fake  # pragma: allowlist secret
             "SessionToken": "testtoken",
             "Expiration": "2024-01-01T12:00:00+00:00",
         }

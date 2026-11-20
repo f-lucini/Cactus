@@ -44,7 +44,7 @@ Ubuntu and WSL run on **Spot** (`use_spot`, on by default). AWS may take a Spot 
 
 - **No inbound rule anywhere**, no SSH, no RDP. The machines are driven with SSM Run Command and go out on ports 80 and 443 only.
 - **The instances' role** gives SSM its access (`AmazonSSMManagedInstanceCore`), so the account needs no other SSM setup. Containers on the machines cannot read its credentials: the instance metadata requires IMDSv2 with one hop.
-- The profile needs to create VPC (unless you bring the subnet), EC2 (including Spot and, for macOS, a dedicated host), S3 and IAM resources (a role, an instance profile, and, with `aws_scenarios`, a CloudFormation stack), and to send SSM commands.
+- The profile needs to create VPC (unless you bring the subnet), EC2 (including Spot and, for macOS, a dedicated host), S3 and IAM resources (a role, its policies and an instance profile), and to send SSM commands.
 
 ### Network
 
@@ -112,7 +112,6 @@ tests/infra/scripts/full-run.sh --platforms ubuntu --suites "unit ui" --no-deskt
 | `--suites` | Any of `unit e2e ui ext ext-editors` (default: all). `ext-editors`: the extension's tests again in Cursor and in Kiro |
 | `--no-desktop` | Leaves out the desktop checks |
 | `--aws` | The [AWS scenarios](#the-aws-scenarios), on every AWS machine (not on Scaleway) |
-| `--aws-write` | With `--aws`: also the scenarios that change IAM (`CACTUS_E2E_AWS_WRITE=1`: taking back a session's credentials puts an inline policy on the test role) |
 | `--slow` | With `--aws`: also the scenarios that wait for CloudTrail delivery (`cactus scan`, up to 20 minutes; `CACTUS_E2E_SLOW=1`). With `--model` too, the scan's analysis runs on Bedrock |
 | `--model` | Also the scenarios that send a few tokens to a model (`CACTUS_E2E_MODEL=1`) |
 | `--var name=value` | Passed to Terraform: the [network](#network), instance types, `region`, `az` |
@@ -140,23 +139,22 @@ What runs where:
 
 ## The AWS scenarios
 
-The end-to-end scenarios marked `aws` start real sessions: they assume a cactus role, rotate its credentials and answer permission requests through the Web UI's API. The platform tests do not need them: unit, e2e without AWS, Web UI, extension and desktop checks cover the platforms. Without `--aws` they are left out.
+The end-to-end scenarios marked `aws` start real sessions: they scope the host profile's credentials down with `sts:GetScopedCredentials`, rotate them and answer permission requests through the Web UI's API. The platform tests do not need them: unit, e2e without AWS, Web UI, extension and desktop checks cover the platforms. Without `--aws` they are left out.
 
-With `--aws`, Terraform (`aws_scenarios=true`) makes the account a test account of its own. **No user's credentials reach the machines.**
+With `--aws`, Terraform (`aws_scenarios=true`) makes the instances' role the scenarios' host profile, as a user's permission set is for a real session. Nothing is deployed for cactus itself, and **no user's credentials reach the machines.**
 
-- **A test cactus role.** It deploys `cactus-platform-tests-agent` from the product's own template (`templates/cactus-agent-role.yaml`, with the parameters `cactus setup -t` passes). Its boundary is PowerUserAccess, and it trusts **only the instances' role**.
-- **The instances' role** gets, beyond SSM, exactly the calls cactus makes from the host:
-  - assume that role, with a source identity;
-  - read it and simulate its policies (escalation guard);
+- **The instances' role** is the sessions' ceiling: it gets PowerUserAccess (`scenarios_ceiling`; the scenarios' EC2 calls are dry runs) and, beyond SSM, the calls cactus makes from the host:
+  - `sts:GetScopedCredentials`;
+  - reading named policies (`iam:GetPolicy`, `GetPolicyVersion`, `ListPolicies`);
   - IAM Access Analyzer;
   - CloudTrail `LookupEvents` (`cactus scan`);
   - the Price List;
   - Bedrock (the analyses, with `--model`);
-  - with `--aws-write` only, write that role's inline policy.
+  - `iam:CreateAccessKey` and `iam:ListAccessKeys` on users named `cactus-e2e-nonexistent-*`, which never exist: so that the escalation guard's explicit deny, not the ceiling, is what refuses the first in the container.
 - **On the machines**, the profile `cactus-e2e` names no credentials, so botocore and the AWS CLI take the instance role's from the instance metadata. WSL is one hop too far for the metadata: Windows reads it and hands the credentials over as `credential_process`.
-- **Containers** on the machines cannot read those credentials (IMDSv2 with one hop).
+- **Containers** on the machines cannot read those credentials (IMDSv2 with one hop): they get only the scoped ones cactus writes.
 
-The test role and the policy are destroyed with the rest. The scenarios run in the machines' account, the one `CACTUS_TEST_PROFILE` names.
+The policies are destroyed with the rest. The scenarios run in the machines' account, the one `CACTUS_TEST_PROFILE` names.
 
 The probes the scenarios run in the container change nothing. EC2 calls use `--dry-run`. IAM calls name a user that does not exist, and a missing user means the call was allowed.
 

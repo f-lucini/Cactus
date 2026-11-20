@@ -175,7 +175,7 @@ def remote_plan(request: StartSessionRequest) -> dict[str, Any]:
     except (ClientError, BotoCoreError) as e:  # a profile's login expired, say: as the terminal says it
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"AWS error: {e}") from e
     return {"lines": found.lines, "folder": found.folder, "git": found.git, "profiles": found.profiles,
-            "workspace": str(workspace), "warnings": found.warnings}
+            "workspace": str(workspace)}
 
 
 class ContinueRequest(BaseModel):

@@ -26,15 +26,18 @@ from .config import Config, Layout, added, builtin_extensions, session_extension
 from .context import aws_mcp_lines, read_only_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
+    LIFETIME_MARGIN,
     SCOPED_DURATION,
     CredentialRotator,
     ScopeError,
     SessionCredentials,
     atomic_write,
     delete_credential_files,
+    has_long_term_keys,
     profile_credentials,
     scoped_credentials,
     scoped_duration,
+    session_token,
     write_aws_config,
     write_credential_file,
     write_in_place,
@@ -424,6 +427,9 @@ class ProfileState:
     region: str
     policy: ResolvedPolicy
     credentials: Optional[SessionCredentials] = None
+    # An IAM user's profile (long-term keys): the session token its credentials are scoped from, reused while it lasts.
+    iam_user: bool = False
+    source: Optional[SessionCredentials] = None
 
 
 @dataclass
@@ -748,6 +754,8 @@ class Session:
                 self._scope(state)
             except ScopeError as e:
                 raise SessionError(f"profile {state.name!r}: {e}. Run: aws sso login --profile {state.name}") from e
+            except ValueError as e:  # profile_credentials: no credentials, or a session token with no expiration
+                raise SessionError(f"profile {state.name!r}: {e}") from e
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") not in ("AccessDenied", "AccessDeniedException"):
                     raise
@@ -1203,7 +1211,11 @@ class Session:
             raise SessionError(f"profile {profile!r}: {e}") from e
 
         state = ProfileState(name=profile, boto_session=boto_session, account_id=account_id,
-                             caller_arn=identity["Arn"], region=region, policy=policy)
+                             caller_arn=identity["Arn"], region=region, policy=policy,
+                             iam_user=has_long_term_keys(boto_session))
+        if state.iam_user:
+            print(f"[{profile}] long-term keys: a session token of them (sts:GetSessionToken, 12 hours) is scoped "
+                  f"down; the keys stay here. Without MFA that token cannot call IAM, so neither can the agent.")
         self.metadata.profiles.append(profile)
         self.metadata.accounts.append(account_id)
         self.metadata.regions[profile] = state.region
@@ -1279,10 +1291,14 @@ class Session:
                 needs the sign-in).
             ClientError / BotoCoreError: STS refused or failed.
         """
-        parent = profile_credentials(state.boto_session)
+        if state.iam_user:
+            # GetScopedCredentials refuses long-term keys: a session token of them is scoped instead.
+            state.source = session_token(sts_client(state.boto_session, state.region), state.source)
+            parent, first = state.source, layer_client(state, state.source)
+        else:
+            parent, first = profile_credentials(state.boto_session), sts_client(state.boto_session, state.region)
         duration = scoped_duration(parent, SCOPED_DURATION)
-        state.credentials = scoped_credentials(sts_client(state.boto_session, state.region), state.policy.layers(),
-                                               duration, scope_description(self.session_id),
+        state.credentials = scoped_credentials(first, state.policy.layers(), duration, scope_description(self.session_id),
                                                lambda credentials: layer_client(state, credentials))
         self.metadata.access_key_ids.append(state.credentials.access_key_id)
         self.metadata.access_keys.setdefault(state.name, []).append(state.credentials.access_key_id)
@@ -1292,6 +1308,20 @@ class Session:
             print(f"  Warning [{state.name}]: the scoped credentials use {size}% of the session token's size limit")
         print(f"  [{state.name}] credentials obtained, expire at {state.credentials.expiration}")
         return True
+
+    @staticmethod
+    def _can_outlast(state: ProfileState) -> bool:
+        """
+        Whether new credentials would end later than the current ones. Not
+        while the host's own are about to end and their sign-in is due: each
+        issue would be cut to the same end, and the rotator, finding them due
+        again on its next tick, would scope every 30 seconds until they lapse.
+        An IAM user's session token renews itself ahead (session_token).
+        """
+        if state.iam_user or state.credentials is None:
+            return True
+        parent = profile_credentials(state.boto_session)
+        return parent.expiration.timestamp() - LIFETIME_MARGIN > state.credentials.expiration.timestamp() + 60
 
     def _write_credentials(self) -> None:
         if self._stopped:
@@ -1435,7 +1465,7 @@ class Session:
                 try:
                     if item is self._agent_profile:
                         renewed = self._renew_agent_profile() or renewed
-                    else:
+                    elif self._can_outlast(item):
                         renewed = self._scope(item) or renewed
                 except Exception as e:  # botocore raises RuntimeError too: one failure must not lose the others' renewal
                     if _sso_expired(e):

@@ -36,7 +36,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from .config import MAX_MANAGED_POLICIES, PROFILE_PATTERN, PoliciesConfig, PolicySpec
 from .credentials import MAX_SCOPE_LAYERS, atomic_write
 from .escalation import (ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, DENY_SID_PREFIX, ESCALATION_ACTIONS,
-                         broad_iam_actions, guard_level, reserved_sid)
+                         broad_iam_actions, guard_level, reserved_sid, statement_matches)
 from .exfiltration import EXFILTRATION_OFF, exfiltration_level
 
 
@@ -50,6 +50,9 @@ TOKEN_UTILIZATION_WARN_PERCENT = 80
 MAX_GUARD_LAYERS = MAX_SCOPE_LAYERS - 1
 
 AWS_MANAGED_PREFIX = "arn:aws:iam::aws:policy/"
+
+# What the host calls on each layer's credentials to add the next one.
+SCOPE_ACTION = "sts:GetScopedCredentials"
 
 # The guard layer's own allow: a layer must allow what passes through it, and
 # this one only takes away (its denies); the session layer says what is allowed.
@@ -71,8 +74,11 @@ DEFAULT_DENY_STATEMENTS = [ASSUME_ROLE_DENY]
 # The keys of one operator are ANDed, and AWS sets all three, never the caller:
 # a direct call has none.
 # What the MCP server may do is still the rest of the session policy.
+# sts:GetScopedCredentials is left out: the host calls it directly on a guard
+# layer's credentials to add the next layer, and this deny would refuse that
+# call. Whoever holds the session's credentials can only narrow them with it.
 MCP_ONLY_SID = f"{DENY_SID_PREFIX}OutsideMcp"
-MCP_ONLY_DENY = {"Sid": MCP_ONLY_SID, "Effect": "Deny", "Action": "*", "Resource": "*",
+MCP_ONLY_DENY = {"Sid": MCP_ONLY_SID, "Effect": "Deny", "NotAction": "sts:GetScopedCredentials", "Resource": "*",
                  "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false", "aws:IsMcpServiceAction": "false",
                                                 "aws:ViaAWSService": "false"}}}
 
@@ -378,10 +384,13 @@ def _policy_exists(arn: str, iam_client: Any, ref: str) -> bool:
         code = e.response.get("Error", {}).get("Code")
         if code in ("NoSuchEntity", "NoSuchEntityException"):
             return False
-        raise PolicyError(
-            f"cannot resolve managed policy {ref!r}: iam:GetPolicy on {arn} failed ({code}). "
-            f"Give the full ARN instead."
-        ) from e
+        if code in ("AccessDenied", "AccessDeniedException"):
+            raise PolicyError(
+                f"cannot read managed policy {ref!r}: your profile may not call iam:GetPolicy (a PowerUserAccess "
+                f"permission set cannot, nor an IAM user's session token without MFA). Use readonly, copy the "
+                f"statements you need into an inline file, or have iam:GetPolicy and iam:GetPolicyVersion added"
+            ) from e
+        raise PolicyError(f"cannot resolve managed policy {ref!r}: iam:GetPolicy on {arn} failed ({code})") from e
     except BotoCoreError as e:
         raise PolicyError(f"cannot resolve managed policy {ref!r}: {e}") from e
 
@@ -473,11 +482,14 @@ def compose_inline(
 
     warnings = []
     if len(document) > INLINE_POLICY_MAX_CHARS:
-        named_chars = len(_document(named)) if named else 0
+        parts = [(what, len(_document(found))) for what, found in (
+            ("named policies", named), ("inline file", _statements(custom) if custom else []),
+            ("granted statements", grants)) if found]
         raise PolicyError(
-            f"the session policy is {len(document)} characters; GetScopedCredentials takes {INLINE_POLICY_MAX_CHARS}"
-            + (f" (the named policies are ~{named_chars} of them: AWS's ReadOnlyAccess or ViewOnlyAccess can never "
-               f"fit, use readonly; or copy only the statements you need into an inline file)" if named_chars else "")
+            f"the session policy is {len(document)} characters; GetScopedCredentials takes {INLINE_POLICY_MAX_CHARS} "
+            f"({', '.join(f'{what} ~{size}' for what, size in parts)}). Name fewer or smaller policies (AWS's "
+            f"ReadOnlyAccess and ViewOnlyAccess never fit: readonly is Cactus's own), keep only the statements you "
+            f"need in an inline file, or take back grants saved for this workspace (the Web UI's Permissions page)"
         )
     if len(document) > INLINE_POLICY_WARN_CHARS:
         warnings.append(f"session policy is {len(document)}/{INLINE_POLICY_MAX_CHARS} characters")
@@ -492,10 +504,17 @@ def guard_layers(deny_statements: list[dict[str, Any]]) -> list[str]:
     session, so splitting them changes nothing but the size.
 
     Raises:
-        PolicyError: the denies do not fit.
+        PolicyError: the denies do not fit, or one would refuse the call that
+            adds the next layer.
     """
     layers: list[list[dict[str, Any]]] = [[GUARD_ALLOW]]
     for statement in deny_statements:
+        # The next layer is added with sts:GetScopedCredentials on this layer's own credentials:
+        # a deny that covers it (even a conditional one: the host's call carries no MCP or service
+        # keys) leaves the session without credentials, with an AccessDenied that names nothing.
+        if statement.get("Effect") == "Deny" and statement_matches(statement, SCOPE_ACTION):
+            raise PolicyError(f"deny statement {statement.get('Sid')!r} covers {SCOPE_ACTION}, which Cactus calls on "
+                              f"the guard layer's credentials to add the session layer: leave it out (NotAction)")
         if len(_document([*layers[-1], statement])) > INLINE_POLICY_MAX_CHARS:
             if len(layers[-1]) == 1:
                 raise PolicyError(f"deny statement {statement.get('Sid')!r} alone is over "

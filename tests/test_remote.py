@@ -69,15 +69,13 @@ class TestSettings:
         ({"max_hours": 37}, "remote.max_hours"),
         ({"idle_minutes": True}, "remote.idle_minutes"),
         ({"agent_permissions": "root"}, "remote.agent_permissions"),
-        ({"credentials": "role"}, "unknown keys"),
         ({"renew": True}, "unknown keys"),
         ({"subnet": "vpc-1"}, "remote.subnet"),
         ({"instance_type": "large"}, "remote.instance_type"),
         ({"token": "x"}, "unknown keys"),
         ({"stack": "x"}, "unknown keys"),
         ({"security_group": "default"}, "remote.security_group"),
-        ({"instance_profile": "Mine"}, "unknown keys"),  # the instances get no role
-    ])
+    ])  # credentials and instance_profile, the role way's: a warning, not an error (test_config.TestRetiredKeys)
     def test_remote_refused(self, value, message):
         with pytest.raises(ValueError, match=message):
             parse_remote(value)
@@ -104,7 +102,7 @@ class TestConfigAsJson:
 
 
 def frozen(token):
-    return SimpleNamespace(access_key="AKIA", secret_key="secret", token=token)
+    return SimpleNamespace(access_key="AKIA", secret_key="secret", token=token)  # fake  # pragma: allowlist secret
 
 
 class FakeSession:
@@ -122,7 +120,7 @@ class FakeSession:
 class TestCredentials:
     def test_temporary_ones_as_they_are(self):
         exported = export_credentials("dev", 8, lambda profile_name: FakeSession(token="tok", expiry=EXPIRY))
-        assert exported == {"Version": 1, "AccessKeyId": "AKIA", "SecretAccessKey": "secret", "SessionToken": "tok",
+        assert exported == {"Version": 1, "AccessKeyId": "AKIA", "SecretAccessKey": "secret", "SessionToken": "tok",  # a test fixture, not a credential  # pragma: allowlist secret
                             "Expiration": EXPIRY.isoformat()}
 
     def test_long_term_keys_are_never_sent(self):
@@ -134,6 +132,57 @@ class TestCredentials:
         with stub:
             exported = export_credentials("iam-user", 8, lambda profile_name: FakeSession(token=None, sts=sts))
         assert exported["AccessKeyId"] == "ASIATEMPEXAMPLE00" and exported["SessionToken"] == "t"
+
+
+class TestIamUserPolicies:
+    """An IAM user's session token cannot read IAM on the instance: its named policies are read here."""
+
+    DOCUMENT = {"Version": "2012-10-17", "Statement": [{"Sid": "S", "Effect": "Allow", "Action": "sqs:*", "Resource": "*"}]}
+
+    def iam(self):
+        iam = boto3.client("iam", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="y")
+        stub = Stubber(iam)
+        arn = "arn:aws:iam::aws:policy/AmazonSQSFullAccess"
+        stub.add_response("get_policy", {"Policy": {"Arn": arn, "DefaultVersionId": "v3"}}, {"PolicyArn": arn})
+        stub.add_response("get_policy", {"Policy": {"Arn": arn, "DefaultVersionId": "v3"}}, {"PolicyArn": arn})
+        stub.add_response("get_policy_version", {"PolicyVersion": {"Document": json.dumps(self.DOCUMENT)}},
+                          {"PolicyArn": arn, "VersionId": "v3"})
+        return iam, stub
+
+    def test_only_long_term_keys_count(self):
+        sessions = {"iam-user": FakeSession(token=None), "sso": FakeSession(token="tok", expiry=EXPIRY)}
+        assert remote_module.long_term_profiles(["sso", "iam-user"], sessions.__getitem__) == ["iam-user"]
+
+    def test_named_policies_go_as_statements_first_in_the_rules(self, tmp_path):
+        inline = tmp_path / "extra.json"
+        inline.write_text(json.dumps({"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Action": "sns:Publish", "Resource": "*"}]}))
+        config = Config._from_dict({"policies": {"default": {"managed": ["readonly", "AmazonSQSFullAccess"],
+                                                             "inline": str(inline)}}})
+        bundle = Bundle(public=tmp_path / "public", secret=tmp_path / "secret")
+        sent = remote_config(config, ["dev"], bundle, "r1")
+        iam, stub = self.iam()
+        with stub:
+            remote_module.resolve_named_here(sent, config, ["dev"], {"dev": "111111111111"}, bundle, "r1",
+                                             lambda profile: SimpleNamespace(client=lambda name: iam))
+        shipped = json.loads((bundle.public / "files" / "named-dev.json").read_text())
+        # The named policy's statements (Sid dropped) and the inline file's: what the session layer would hold.
+        assert shipped["Statement"] == [{"Effect": "Allow", "Action": "sqs:*", "Resource": "*"},
+                                        {"Effect": "Allow", "Action": "sns:Publish", "Resource": "*"}]
+        from cactus.policies import select_spec
+        spec = select_spec("dev", sent.policies)
+        assert spec.managed == ["readonly"]
+        assert str(spec.inline_file) == "/home/admin/cactus-remote/r1/files/named-dev.json"
+        assert select_spec("other", sent.policies).managed == ["readonly", "AmazonSQSFullAccess"]  # only that profile
+        assert any("read here" in note for note in bundle.notes)
+
+    def test_readonly_alone_needs_no_iam(self, tmp_path):
+        config = Config._from_dict({})
+        bundle = Bundle(public=tmp_path / "public", secret=tmp_path / "secret")
+        sent = remote_config(config, ["dev"], bundle, "r1")
+        remote_module.resolve_named_here(sent, config, ["dev"], {"dev": "111111111111"}, bundle, "r1",
+                                         lambda profile: pytest.fail("no IAM call for readonly"))
+        assert sent.policies.rules == [] and not (bundle.public / "files").exists()
 
 
 class TestRemoteConfig:
@@ -817,6 +866,7 @@ class TestMobileSignIn:
             "Version": 1, "AccessKeyId": "A", "SecretAccessKey": "S", "SessionToken": "T",
             "Expiration": "2030-01-01T10:00:00+00:00"})
         monkeypatch.setattr(boto3_module, "Session", lambda profile_name=None, **k: SimpleNamespace(region_name="eu-west-1"))
+        monkeypatch.setattr(remote_module, "long_term_profiles", lambda profiles, session_factory=None: [])
         config = Config._from_dict({"profiles": list(profiles), "channel": {"type": "telegram"},
                                     "remote": {"profile": "sandbox", **({} if mobile is None else
                                                                         {"mobile_signin": mobile})}})
@@ -900,9 +950,8 @@ def test_the_mobile_sign_in_settings():
                                 "channel": {"type": "telegram"}})
     assert config.remote.mobile_signin is True
     assert Config._from_dict({"remote": {"profile": "sandbox"}}).remote.mobile_signin is False  # off unless set
-    for bad in ({"credentials": "phone"}, {"mobile_signin": "sometimes"}):
-        with pytest.raises(ValueError, match="remote"):
-            Config._from_dict({"remote": bad})
+    with pytest.raises(ValueError, match="remote"):
+        Config._from_dict({"remote": {"mobile_signin": "sometimes"}})
     with pytest.raises(ValueError, match="unknown keys companion"):  # its address is cactus's, not a setting
         Config._from_dict({"channel": {"companion": "https://d111111abcdef8.cloudfront.net/"}})
     with pytest.raises(ValueError, match="channel.type"):

@@ -6,7 +6,7 @@ import subprocess as subprocess_module
 import os
 import signal
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
@@ -284,10 +284,14 @@ class TestLifecycle:
         try:
             state = session._states[0]
             inline = state.policy.deny_statements
-            assert inline[-1] == {"Sid": "CactusDenyOutsideMcp", "Effect": "Deny", "Action": "*", "Resource": "*",
+            # Everything but the call that adds the session layer on the guard layer's credentials, made by the
+            # host directly (no MCP key on it): denied, it would leave the session without credentials.
+            assert inline[-1] == {"Sid": "CactusDenyOutsideMcp", "Effect": "Deny",
+                                  "NotAction": "sts:GetScopedCredentials", "Resource": "*",
                                   "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false",
                                                                  "aws:IsMcpServiceAction": "false",
                                                                  "aws:ViaAWSService": "false"}}}
+            assert len(state.policy.layers()) == 2 and "CactusDenyOutsideMcp" in state.policy.layers()[0]
             context = layout.context_dir(session.session_id)
             server = json.loads((context / "managed-mcp.json").read_text())["mcpServers"]["aws-mcp"]
             assert server["command"] == "mcp-proxy-for-aws-cli"
@@ -527,6 +531,52 @@ class TestLifecycle:
             session.start()
         session.stop()
 
+    def test_an_iam_user_is_scoped_from_a_session_token_of_its_keys(self, monkeypatch, quiet_host, layout, workspace):
+        """GetScopedCredentials refuses long-term keys: a session token of them is scoped, and reused."""
+        from botocore.credentials import Credentials
+
+        sts, stubber = stubbed_sts(issues=0, caller_arn="arn:aws:iam::123456789012:user/jane.doe")
+        token = {"Credentials": {"AccessKeyId": "ASIATOKEN0000000", "SecretAccessKey": "s" * 40,
+                                 "SessionToken": "t" * 40,
+                                 "Expiration": datetime.now(timezone.utc) + timedelta(hours=12)}}
+        stubber.add_response("get_session_token", token, {"DurationSeconds": 12 * 3600})
+        add_scoped_issue(stubber, "ASIAEXAMPLE000000")
+        add_scoped_issue(stubber, "ASIAEXAMPLE000001")  # the renewal: no second session token
+        use_aws(monkeypatch, lambda p: {"sts": sts, "credentials": Credentials("AKIAEXAMPLE", "s" * 40)})
+        used = []
+        monkeypatch.setattr(session_module, "layer_client", lambda state, credentials: used.append(
+            credentials.access_key_id) or state.boto_session.client("sts"))
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        try:
+            state = session._states[0]
+            assert state.iam_user and state.source.access_key_id == "ASIATOKEN0000000"
+            assert used[0] == "ASIATOKEN0000000"  # the first layer is asked for with the token, never the keys
+            assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
+            state.credentials.expiration = datetime.now(timezone.utc)
+            session._renew_credentials()
+            assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000001"
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_no_renewal_while_new_credentials_could_not_end_later(self, monkeypatch, quiet_host, layout, workspace):
+        """The host's own credentials ending (sign-in due): scoping again every tick would give the same end."""
+        from cactus.credentials import LIFETIME_MARGIN
+
+        sts, _ = stubbed_sts()
+        host = host_credentials(hours=0.25)
+        use_aws(monkeypatch, lambda p: {"sts": sts, "credentials": host})
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        try:
+            state = session._states[0]
+            state.credentials.expiration = host._expiry_time - timedelta(seconds=LIFETIME_MARGIN)
+            monkeypatch.setattr(session, "_scope", lambda s: pytest.fail("scoped again for nothing"))
+            assert session._renew_credentials() is None
+        finally:
+            session.stop()
+
     def test_the_lifetime_asked_for_is_cut_to_the_host_credentials(self, monkeypatch, quiet_host, layout, workspace):
         """DurationSeconds: at most 30 minutes, never past the host credentials' own end (STS would refuse)."""
         sts = boto3.client("sts", region_name="us-east-1")
@@ -756,7 +806,7 @@ class TestLifecycle:
             finally:
                 second.stop()  # as cactus start's finally does
             assert layout.active_file(first.ws_hash).exists()
-            assert quiet_host.containers == {workspace_hash(str(workspace)): "abc123def456"}
+            assert quiet_host.containers == {workspace_hash(str(workspace)): "abc123def456"}  # a container id  # pragma: allowlist secret
         finally:
             first.stop()
 

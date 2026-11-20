@@ -89,12 +89,12 @@ class TestFile:
         f.write_text("")
         assert Config.load(config_path=f).region is None
 
-    def test_the_role_settings_of_an_earlier_cactus_are_unknown_keys(self, tmp_path, capsys):
-        """Cactus assumes no role any more: role_name, roles and no_role are ignored with a warning."""
+    def test_the_role_settings_of_an_earlier_cactus_are_ignored_and_named(self, tmp_path, capsys):
+        """Cactus assumes no role any more: role_name, roles and no_role are ignored with a warning that says why."""
         f = tmp_path / "c.yaml"
         f.write_text("role_name: CactusAgentRole\nroles: {prod: R}\nno_role: true\n")
         Config.load(config_path=f)
-        assert "ignoring unknown config keys: no_role, role_name, roles" in capsys.readouterr().err
+        assert "no_role, role_name, roles no longer used and ignored" in capsys.readouterr().err
 
     def test_unknown_keys_warn_on_stderr(self, tmp_path, capsys):
         f = tmp_path / "c.yaml"
@@ -176,7 +176,7 @@ class TestSplitProfilePrefix:
     def test_values_with_equals_but_no_profile_are_kept_whole(self):
         assert split_profile_prefix("=x") == (None, "=x")
         assert split_profile_prefix("dev=") == (None, "dev=")
-        assert split_profile_prefix("/tmp/a=b.json") == (None, "/tmp/a=b.json")
+        assert split_profile_prefix("/tmp/a=b.json") == (None, "/tmp/a=b.json")  # a path parsed  # nosec B108
 
 
 class TestPermissionArg:
@@ -192,8 +192,11 @@ class TestPermissionArg:
         assert (arg.profile, arg.policy) == parts
 
     @pytest.mark.parametrize("value, message", [
-        ("dev:TeamRole", "not a valid profile name"),  # no role to name any more
-        ("dev/n", "not a valid profile name"),
+        # The forms of the versions that assumed a role: said as such, with the form to use instead.
+        ("dev:TeamRole", r"no role is assumed any more.*Use -p dev$"),
+        ("dev:TeamRole=readonly", r"no role is assumed any more.*Use -p dev=readonly$"),
+        ("dev/n", r"no role is assumed any more.*Use -p dev$"),
+        ("dev=readonly/n@sso", r"no role is assumed any more.*Use -p dev=readonly$"),
         ("../evil", "not a valid profile name"),
         ("dev=", "the policy after '=' is empty"),
     ])
@@ -634,6 +637,27 @@ class TestGitClone:
     def test_rejects(self, git, message):
         with pytest.raises(ValueError, match=message):
             Config._from_dict({"git": git})
+
+
+class TestRetiredKeys:
+    """A config written for the versions that assumed a role still loads, and says what to remove."""
+
+    def test_top_level_role_keys_are_named_and_ignored(self, tmp_path, capsys):
+        path = tmp_path / "cactus.yaml"
+        path.write_text("role_name: CactusAgentRole\nno_role: true\nregion: eu-west-1\nnot_a_key: 1\n")
+        config = Config.load(config_path=path)
+        assert config.region == "eu-west-1"
+        err = capsys.readouterr().err
+        assert "no_role, role_name no longer used and ignored" in err and "sts:GetScopedCredentials" in err
+        assert "ignoring unknown config keys: not_a_key" in err  # still told apart from a typo
+
+    def test_remote_role_keys_are_a_warning_not_an_error(self, capsys):
+        from cactus.config import parse_remote
+        remote = parse_remote({"profile": "sandbox", "instance_profile": "CactusRemoteHost", "credentials": "role"})
+        assert remote.profile == "sandbox"
+        assert "remote: credentials, instance_profile no longer used" in capsys.readouterr().err
+        with pytest.raises(ValueError, match="remote: unknown keys nope"):
+            parse_remote({"nope": 1})
 
 
 class TestDirect:

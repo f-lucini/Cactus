@@ -6,7 +6,7 @@
 #   RESULTS_URL  presigned PUT for results.tgz (put-url.sh): JUnit XML, coverage, logs, screenshots
 #   CACTUS_E2E_AWS  1: the `aws` scenarios run, on the profile cactus-e2e (the instance role);
 #                   else they are left out
-#   CACTUS_E2E_ROLE, CACTUS_E2E_MODEL, CACTUS_E2E_AWS_WRITE, CACTUS_E2E_SLOW  passed through
+#   CACTUS_E2E_MODEL, CACTUS_E2E_SLOW  passed through
 #   E2E_K        a pytest -k expression: only those end-to-end tests (a rerun of the failed ones)
 #   SUITES       which suites, default "unit e2e ui ext ext-editors" (ext-editors: the extension's
 #                tests again in Cursor and in Kiro, installed by the machine's setup; not in WSL,

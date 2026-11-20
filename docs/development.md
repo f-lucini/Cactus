@@ -21,7 +21,7 @@ Seconds, with no Docker, AWS or model: AWS stubbed with `botocore.stub.Stubber`,
 
 ### Functional tests on AWS Emulator
 
-`tests/functional/` (part of `pytest`) runs Cactus's AWS side end to end on [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html), AWS's own local emulator of its APIs: no account, nothing sent to AWS. Its session scenarios are skipped for now: the emulator signs in with an IAM user's long-term keys, which `sts:GetScopedCredentials` refuses, and whether it implements that API is unchecked. Until then the unit tests (stubbed STS) and the `aws` end-to-end tests (real STS) cover sessions ([help wanted](contributing.md#where-help-is-most-useful)).
+`tests/functional/` (part of `pytest`) runs Cactus's AWS side end to end on [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html), AWS's own local emulator of its APIs: no account, nothing sent to AWS: `cactus setup` deploying the Athena stack, and sessions from start to stop on the emulator's IAM user (a session token of its keys, scoped as any IAM user's). The session scenarios first ask the emulator for `sts:GetScopedCredentials` and are skipped, saying so, while it does not implement it (1.0.545, November 2026: *unknown action*); until then the unit tests (stubbed STS) and the `aws` end-to-end tests (real STS) cover sessions.
 
 Each test starts an emulator of its own on a free port of 127.0.0.1, with its keys and certificate under the test's tmp directory and telemetry off, and stops it at the end; your `~/.aws` and environment are never used. Where the emulator comes from:
 
@@ -58,8 +58,8 @@ CACTUS_E2E=1 CACTUS_E2E_MODEL=1 pytest tests/e2e -m model -v -s
 | `test_cli_flags_e2e.py` | One `-p none` session with every start flag (`--agent` both, `-w tool=`/`ext=` added and left out, `--egress allow=`/`deny=`/`packages=false`, `--git token=`/`identity=`/`host_config=`), each effect checked in the container | + internet for the proxy's answers (`network`) |
 | `test_lifecycle_e2e.py` | `cactus stop` after the session process was killed cleans up everything; the git review reports hooks and config planted during the session | Docker, Dev Containers CLI |
 | `test_ui_server_e2e.py` | `cactus-ui` as a real process: health, token, 401s, a session started through the API, `--stop` ending server and session; the desktop shortcut on each platform | + the `ui` extra |
-| `test_api_permissions_e2e.py` | Requests answered through the Web UI API (deny, approve, edit, always: saved and back after a restart), probed with EC2 `--dry-run` calls. With `aws_write`: a grant taken back, AWS refuses the old credentials | `aws` |
-| `test_permission_checks_aws_e2e.py` | Access Analyzer's real findings on a broad request; an approved escalation action still refused by the guard's deny. With `aws_write`: credentials taken back, refused by AWS | `aws` |
+| `test_api_permissions_e2e.py` | Requests answered through the Web UI API (deny, approve, edit, always: saved and back after a restart), probed with EC2 `--dry-run` calls; a grant taken back, a copy of the old credentials still valid until it expires | `aws` |
+| `test_permission_checks_aws_e2e.py` | Access Analyzer's real findings on a broad request; an approved escalation action still refused by the guard's deny | `aws` |
 | `test_multi_profile_aws_e2e.py` | Two profiles: both delivered, each scoped down on its own, `default_profile` honoured, a grant widens only its profile | `aws` |
 | `test_scan_e2e.py` | `cactus scan` finds the session's calls in CloudTrail (waits up to 20 minutes for delivery). With `model`: the analysis on Bedrock (`CACTUS_E2E_BEDROCK_PROFILE`) | `aws`, `slow` |
 
@@ -94,7 +94,7 @@ pip install playwright && python -m playwright install --with-deps chromium
 CACTUS_UI_TESTS=1 pytest tests/ui -m "not aws" -v -rs
 ```
 
-**The VS Code extension** (`ui/vscode-extension/src/test/`): the extension in a real VS Code (downloaded into `.vscode-test/`) against the real server: activation and commands, a server that cannot prove it holds the token, a changed `cactus.apiUrl`, version notices, reports, permissions (`CACTUS_E2E_PROFILE`, plus `CACTUS_E2E_AWS_WRITE=1` to take a grant back), a real session started, stopped and restarted, reconnecting after a server restart.
+**The VS Code extension** (`ui/vscode-extension/src/test/`): the extension in a real VS Code (downloaded into `.vscode-test/`) against the real server: activation and commands, a server that cannot prove it holds the token, a changed `cactus.apiUrl`, version notices, reports, permissions (`CACTUS_E2E_PROFILE`), a real session started, stopped and restarted, reconnecting after a server restart.
 
 ```bash
 cd ui/vscode-extension && npm ci

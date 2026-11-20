@@ -1371,6 +1371,57 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
     return remote
 
 
+def long_term_profiles(profiles: Sequence[str], session_factory: Optional[Callable[..., Any]] = None) -> list[str]:
+    """The profiles that resolve to an IAM user's long-term keys: the instance gets a session token of them."""
+    from .credentials import has_long_term_keys
+    from .ssologin import profile_session
+
+    make = session_factory or profile_session
+    return [p for p in profiles if has_long_term_keys(make(p))]
+
+
+def resolve_named_here(sent: Config, config: Config, profiles: Sequence[str], accounts: dict[str, str],
+                       bundle: "Bundle", remote_id: str,
+                       session_factory: Optional[Callable[..., Any]] = None) -> None:
+    """
+    An IAM user's profile goes to the instance as a session token, which,
+    obtained without MFA, cannot call IAM: the instance could not read its
+    named policies. They are read here, with the keys, and sent as the
+    statements they hold, in an inline file of that profile's own, first in
+    the rules the instance reads (with the inline file it had, if any, and
+    `readonly` kept as a name). What the session layer holds is the same.
+    """
+    from .config import PolicyRule, PolicySpec
+    from .policies import (READONLY, PolicyError, _statements, is_readonly, load_inline_file, managed_statements,
+                           resolve_managed, select_spec)
+    from .ssologin import profile_session
+
+    make = session_factory or profile_session
+    for profile in profiles:
+        spec = select_spec(profile, config.policies)  # this computer's paths
+        named = [ref for ref in spec.managed if not is_readonly(ref)]
+        if not named:
+            continue
+        try:
+            iam = make(profile).client("iam")
+            statements = managed_statements(resolve_managed(named, accounts[profile], iam), iam)
+            if spec.inline_file:
+                statements += _statements(load_inline_file(Path(spec.inline_file).expanduser()))
+        except PolicyError as e:
+            raise RemoteError(f"profile {profile!r}: {e}") from e
+        name = f"named-{profile}.json"
+        target_dir = bundle.public / "files"
+        target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_write(target_dir / name, json.dumps({"Version": "2012-10-17", "Statement": statements}) + "\n", 0o600)
+        on_instance = Path(f"{REMOTE_ROOT}/{remote_id}/files/{name}")
+        kept = [READONLY] if any(is_readonly(ref) for ref in spec.managed) else []
+        sent.policies.rules.insert(0, PolicyRule(match=[profile], spec=PolicySpec(managed=kept, inline_file=on_instance)))
+        # A --policy-file override would replace that file on the instance: this profile's comes first.
+        sent.policies.inline_overrides = {profile: on_instance, **sent.policies.inline_overrides}
+        bundle.notes.append(f"{profile}: an IAM user's session token cannot read IAM on the instance; its named "
+                            f"policies ({', '.join(named)}) were read here and go as their statements")
+
+
 def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str, remote_id: str, task: str,
                    options: dict[str, Any], profiles: list[str], staging: Path,
                    full_config: Optional[dict[str, Any]] = None, instance_account: Optional[str] = None,
@@ -1479,6 +1530,11 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         bundle.notes.append(f"{', '.join(guarded)}: in the account that runs the instance; the session's denies "
                             f"cover every way into the instance (by its tag {REMOTE_TAG}) and the companion's page")
     session_config = remote_config(config, profiles, bundle, remote_id, read_only)
+    iam_users = long_term_profiles(profiles)
+    if iam_users:
+        missing = [p for p in iam_users if p not in identities]
+        known = {**identities, **(profile_identities(missing) if missing else {})}
+        resolve_named_here(session_config, config, iam_users, {p: known[p][0] for p in iam_users}, bundle, remote_id)
     bundle.data = {
         "version": 1,
         "id": remote_id,
@@ -1861,8 +1917,6 @@ class Plan:
     git: bool
     snapshot: Any = None
     agent: str = ""
-    # What the start needs confirmed beyond the plan, with the word itself.
-    warnings: list[str] = field(default_factory=list)
     history: Any = None  # shadow.FolderBranch: the branch that goes with its history (remote.git_history)
     # read_only_folders: (the folder here, its copy's name on the instance), sent as files and never brought back.
     read_only: list[tuple[Path, str]] = field(default_factory=list)
@@ -2177,14 +2231,6 @@ def history_plan(remote: Any, shadow: Any, workspace: Path, folder: list[str]) -
     return branch
 
 
-def say_warnings(the_plan: Plan, say: Say) -> None:
-    """The plan's warnings, set apart: what the user confirms with it."""
-    if the_plan.warnings:
-        say("  WARNINGS, on an instance that runs alone:")
-        for line in the_plan.warnings:
-            say(f"    ! {line}")
-
-
 def profile_lines(config: Config, profiles: list[str]) -> list[str]:
     """One line per session profile: its session policy."""
     from .policies import select_spec
@@ -2227,8 +2273,7 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
     say(f"Remote session {remote_id}: {workspace}" + (" (a new folder)" if new_folder else ""))
     for line in the_plan.lines:
         say(f"  {line}")
-    say_warnings(the_plan, say)
-    empty_dir =Path(tempfile.mkdtemp(prefix="cactus-new-folder-")) if new_folder else None
+    empty_dir = Path(tempfile.mkdtemp(prefix="cactus-new-folder-")) if new_folder else None
     shadow = ShadowRepo(layout.shadow_repo(ws_hash), empty_dir or workspace)
     if not new_folder:
         say(("The folder goes as it is now, uncommitted changes included, through a shadow repository "
@@ -2483,7 +2528,6 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
     say(f"Remote session {remote_id}: continuing ({state.workspace})")
     for line in the_plan.lines:
         say(f"  {line}")
-    say_warnings(the_plan, say)
     if not confirm_send(the_plan):
         raise RemoteError("aborted by the user")
     try:

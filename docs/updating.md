@@ -40,6 +40,16 @@ venv/bin/pip install -e '.[ui]'
 
 **Going back**: `git checkout v0.2.0`, then the last two commands. An older release warns about config keys it does not know.
 
+## From a version that assumed a role
+
+Sessions now scope your own credentials with `sts:GetScopedCredentials` ([Setting up AWS](aws-setup.md)): nothing in your accounts is used any more. After updating:
+
+- **Your permission set** needs `sts:GetScopedCredentials` ([Your permissions](aws-setup.md#your-permissions)). Without it a start stops with *sts:GetScopedCredentials was refused*.
+- **The configuration**: `role_name`, `roles`, `no_role` and `remote.instance_profile` / `remote.credentials` are ignored, with a warning that names them: remove them. `-r`, `-n` and `-p PROFILE:ROLE` or `/n` are gone; `-p PROFILE=POLICY` is unchanged.
+- **The session policy**: the default is now `readonly`, Cactus's compact read-only policy, instead of AWS's `ReadOnlyAccess`, which is far over the 2,048 characters a scoped session takes. A config that names `ReadOnlyAccess` or `ViewOnlyAccess` stops at start: name `readonly`. Grants saved with *Always* share those characters; a start that says they no longer fit names them.
+- **What `cactus setup` deployed** stays in your accounts until you delete it: the role stacks (`cactus-<role name>`, `cactus-CactusAgentRole` by default) and their StackSets in the management account, and the remote instances' role stack (`cactus-remote`). Nothing uses them: delete them in CloudFormation (a StackSet's instances first). The Athena stack (`cactus-athena-audit`) and the companion's (`cactus-companion`) are still used.
+- **Sessions recorded before** can still be scanned: their events are found by the keys they recorded.
+
 ## Security
 
 - **Signers come from the version you have**: whoever could change the repository could change the new list too. Trust goes from release to release, starting with the clone you reviewed.

@@ -9,9 +9,9 @@ Nothing has to be deployed for a session. The agent gets **your own credentials,
 
 ## Your permissions
 
-The profiles you start sessions with are your usual ones: an IAM Identity Center permission set (`aws sso login`), or a profile with a `role_arn`, or any profile whose credentials expire. Long-term access keys are refused: whatever reaches the container must expire on its own.
+The profiles you start sessions with are your usual ones: an IAM Identity Center permission set (`aws sso login`), or a profile with a `role_arn`, or any profile whose credentials expire. An IAM user's access keys never reach the container: Cactus scopes a session token of them instead (`sts:GetSessionToken`, 12 hours, renewed), and a session token obtained without MFA cannot call IAM, so in such a session neither can the agent (a [remote session](remote.md)'s named policies are read on your computer, with the keys).
 
-Your permission set needs, in every account a session works in, the actions of [cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json) (an `AdministratorAccess` or `PowerUserAccess` permission set has them already):
+Your permission set needs, in every account a session works in, the actions of [cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json). An `AdministratorAccess` permission set has them all; `PowerUserAccess` has no IAM actions, so with it only `readonly` and inline files work as session policies (a named policy needs the IAM reads below):
 
 | Actions | Used for |
 |---|---|

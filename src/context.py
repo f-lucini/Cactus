@@ -144,7 +144,8 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "send it again.",
         "5. Give back what you no longer need: add `\"remove\": [\"<request id>\", ...]` to your next request "
         "with the ids of permissions granted earlier (listed below). When the user approves, they are taken "
-        "away and the credentials issued before are revoked. A request may carry only `remove` and no "
+        "away: new credentials without them replace the file, and the ones issued before stay valid until they "
+        "expire (at most 30 minutes). A request may carry only `remove` and no "
         "`statements`. This is also how to make room when a request is rejected as too large.",
         "",
         "Rules for requests:",

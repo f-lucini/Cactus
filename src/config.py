@@ -355,6 +355,13 @@ def session_extensions(agents: Sequence[Agent], editor: Optional[Editor], extens
     return list(dict.fromkeys([*(e for e in builtin_extensions(*agents, editor=editor) if e not in gone),
                                *added(extensions)]))
 
+# Keys of the versions that assumed a cactus role: ignored with a note that says why, not as unknown
+# (a config written then still loads). Top-level, then remote:'s.
+RETIRED_KEYS = ("role_name", "roles", "no_role")
+RETIRED_REMOTE_KEYS = ("instance_profile", "credentials")
+RETIRED_NOTE = ("no longer used and ignored: sessions scope your own credentials with sts:GetScopedCredentials, "
+                "no role is assumed (docs/updating.md); remove them")
+
 KNOWN_KEYS = {
     "source_profile", "profiles", "region", "debug_renewal_seconds", "policies",
     "analysis",
@@ -1086,9 +1093,12 @@ class Config:
         if not isinstance(data, dict):
             raise ValueError(f"config file must be a YAML mapping, got {type(data).__name__}")
 
-        unknown = sorted(set(data) - KNOWN_KEYS)
+        retired = sorted(set(data) & set(RETIRED_KEYS))
+        if retired:
+            print(f"Warning: {path}: {', '.join(retired)} {RETIRED_NOTE}", file=sys.stderr)
+        unknown = sorted(set(data) - KNOWN_KEYS - set(RETIRED_KEYS))
         if unknown:
-            print(f"Warning: ignoring unknown config keys: {', '.join(unknown)}", file=sys.stderr)
+            print(f"Warning: {path}: ignoring unknown config keys: {', '.join(unknown)}", file=sys.stderr)
         return data
 
     @classmethod
@@ -1308,7 +1318,13 @@ def parse_permission_arg(value: str) -> PermissionArg:
         ValueError: a profile part that is not a valid profile glob, or an
             empty policy.
     """
-    profile, sep, policy = value.partition("=")
+    retired = re.search(r"/n(@[A-Za-z0-9_.-]*)?$", value)
+    profile, sep, policy = (value[:retired.start()] if retired else value).partition("=")
+    if retired or ":" in profile:
+        # The forms of the versions that assumed a role: PROFILE:ROLE, and /n[@SOURCE] at the end.
+        kept = profile.partition(":")[0] + (f"={policy}" if sep else "")
+        raise ValueError(f"-p {value!r}: :ROLE and /n named the role a session assumed; no role is assumed any more "
+                         f"(sessions scope your own credentials with sts:GetScopedCredentials). Use -p {kept}")
     if sep and not policy:
         raise ValueError(f"-p {value!r}: the policy after '=' is empty")
     if not PROFILE_GLOB_PATTERN.match(profile):
@@ -1439,12 +1455,11 @@ def overlay(base: dict[str, Any], org: dict[str, Any]) -> dict[str, Any]:
     An organization's file laid over the base config: its values win, and a
     section both files set as a mapping is merged key by key, so an org file
     that sets only `analysis.auto_minutes` keeps the base's other analysis settings.
-    Lists, scalars and `roles` (whose order decides which glob matches first)
-    are replaced whole.
+    Lists and scalars are replaced whole.
     """
     merged = dict(base)
     for key, value in org.items():
-        if key != "roles" and isinstance(value, dict) and isinstance(merged.get(key), dict):
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
             merged[key] = overlay(merged[key], value)
         else:
             merged[key] = value
@@ -2161,7 +2176,10 @@ def parse_remote(value: Any) -> RemoteConfig:
              "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials",
              "mobile_signin", "disk_key", "public_subnet", "templates", "template", "folders",
              "git_history"}
-    unknown = sorted(set(value) - known)
+    retired = sorted(set(value) & set(RETIRED_REMOTE_KEYS))
+    if retired:
+        print(f"Warning: remote: {', '.join(retired)} {RETIRED_NOTE}", file=sys.stderr)
+    unknown = sorted(set(value) - known - set(RETIRED_REMOTE_KEYS))
     if unknown:
         raise ValueError(f"remote: unknown keys {', '.join(unknown)}")
     remote = RemoteConfig()

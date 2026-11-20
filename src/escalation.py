@@ -207,6 +207,11 @@ def _as_list(value: Any) -> list[str]:
     return [value] if isinstance(value, str) else [v for v in value or [] if isinstance(v, str)]
 
 
+def statement_matches(statement: dict[str, Any], action: str) -> bool:
+    """Whether a statement's Action (or NotAction, by leaving it out) covers `action`, wildcards included."""
+    return _matches(statement, action)
+
+
 def _matches(statement: dict[str, Any], action: str) -> bool:
     import fnmatch
 

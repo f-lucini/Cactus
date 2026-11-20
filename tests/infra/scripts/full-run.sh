@@ -4,16 +4,15 @@
 # everything. Run it only after the user agreed on the profile, the platforms and the cost
 # (../README.md); `--estimate` prints the current prices and stops.
 #
-#   full-run.sh [--platforms ubuntu,wsl] [--aws [--aws-write] [--slow] [--model]]
+#   full-run.sh [--platforms ubuntu,wsl] [--aws [--slow] [--model]]
 #               [--suites "unit e2e ui ext ext-editors"] [--no-desktop] [--var name=value ...] [--keep] [--estimate]
 #
 #   --platforms     any of ubuntu, wsl, scaleway, mac. Default: ubuntu,wsl.
 #                   scaleway = a Scaleway Mac mini (scaleway-mac.sh: 24 hours at least, reused
 #                   while they last); mac = an EC2 Mac dedicated host (24 hours at least, dearer)
-#   --aws           also the `aws` scenarios: a test cactus role is deployed in the machines'
-#                   account, trusted by their instance role only (terraform/iam.tf); no user
-#                   credentials reach the machines. Not on Scaleway (no instance role there)
-#   --aws-write     with --aws: also the scenarios that change IAM (an inline policy on that role)
+#   --aws           also the `aws` scenarios: the machines' instance role is their host profile,
+#                   its credentials scoped down by cactus (terraform/iam.tf); no user credentials
+#                   reach the machines. Not on Scaleway (no instance role there)
 #   --slow          with --aws: also the scenarios that wait for CloudTrail (`cactus scan`)
 #   --model         also the scenarios that send a few tokens to a model (CACTUS_E2E_MODEL=1)
 #   --var name=value  passed to Terraform: the network (enable_nat=true, existing_subnet_id=...,
@@ -39,7 +38,6 @@ while [ $# -gt 0 ]; do
     --aws) aws=1 ;;
     --var) extra+=(-var "$2"); shift ;;
     --model) export CACTUS_E2E_MODEL=1 ;;
-    --aws-write) export CACTUS_E2E_AWS_WRITE=1 ;;
     --slow) export CACTUS_E2E_SLOW=1 ;;
     --suites) export SUITES=$2; shift ;;
     --no-desktop) desktop=0 ;;
@@ -52,8 +50,8 @@ done
 has() { case ",$platforms," in *",$1,"*) return 0 ;; esac; return 1; }
 region=$(sed -n 's/^ *default *= *"\(..-[a-z]*-[0-9]\)".*/\1/p' "$INFRA/terraform/main.tf" | head -1)
 for v in "${extra[@]}"; do case $v in region=*) region=${v#region=} ;; esac; done
-if [ $aws = 0 ] && [ -n "${CACTUS_E2E_AWS_WRITE:-}${CACTUS_E2E_SLOW:-}" ]; then
-  echo "--aws-write and --slow need --aws" >&2; exit 2
+if [ $aws = 0 ] && [ -n "${CACTUS_E2E_SLOW:-}" ]; then
+  echo "--slow needs --aws" >&2; exit 2
 fi
 
 if [ $estimate = 1 ]; then
@@ -79,7 +77,6 @@ for p in ubuntu wsl mac; do
   if has $p; then flags+=(-var "enable_$p=true"); else flags+=(-var "enable_$p=false"); fi
 done
 flags+=(-var "aws_scenarios=$([ $aws = 1 ] && echo true || echo false)")
-flags+=(-var "aws_write=$([ -n "${CACTUS_E2E_AWS_WRITE:-}" ] && echo true || echo false)")
 flags+=("${extra[@]}")
 run=$(date +%Y%m%d-%H%M%S)
 OUT="$INFRA/out/$run"; mkdir -p "$OUT"
@@ -105,10 +102,8 @@ if [ -n "${CACTUS_TEST_LOGINS:-}" ]; then
 fi
 
 if [ $aws = 1 ]; then
-  # The machines' instance role is the scenarios' host profile; the role they assume is the
-  # test cactus role Terraform deployed in the same account.
+  # The machines' instance role is the scenarios' host profile: cactus scopes its credentials down.
   export CACTUS_E2E_AWS=1 CACTUS_E2E_REGION=$AWS_REGION
-  export CACTUS_E2E_ROLE; CACTUS_E2E_ROLE=$(terraform -chdir="$INFRA/terraform" output -raw agent_role_name)
 fi
 
 # Online in SSM and answering a command; after a reboot the old status lingers for a while.

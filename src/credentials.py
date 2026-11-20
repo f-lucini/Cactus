@@ -4,7 +4,8 @@ background rotation.
 
 The container's credentials are the user's own profile's, scoped down on the
 host: GetScopedCredentials takes the temporary credentials a host profile
-resolves to (an IAM Identity Center permission set's, a role profile's) and
+resolves to (an IAM Identity Center permission set's, a role profile's, an IAM
+user's session token: session_token) and
 returns new ones for the same session, narrowed by a policy and a shorter
 lifetime. Each call adds its policy as a layer the next cannot remove (at most
 three per session): the first carries Cactus's own denies, the second the
@@ -62,8 +63,6 @@ class SessionCredentials:
     expiration: datetime
     # Scoped ones: the percentage of the maximum session token size used (SessionTokenUtilization).
     token_utilization: Optional[int] = None
-    # Scoped ones: the keys of the intermediate layers, used only on the host to scope further.
-    layer_keys: tuple[str, ...] = ()
 
     def to_credential_process_json(self) -> dict[str, Any]:
         return {
@@ -114,15 +113,13 @@ def scoped_credentials(sts_client: Any, layers: list[str], duration: int, descri
     """
     if not layers or len(layers) > MAX_SCOPE_LAYERS:
         raise ValueError(f"scoped credentials take 1 to {MAX_SCOPE_LAYERS} policy layers, not {len(layers)}")
-    client, credentials, keys = sts_client, None, []
+    client, credentials = sts_client, None
     for index, layer in enumerate(layers):
         kwargs: dict[str, Any] = {"Policy": layer, "ScopedSessionDescription": description}
         if index == 0:
             kwargs["DurationSeconds"] = duration
         response = client.get_scoped_credentials(**kwargs)
         issued = response["Credentials"]
-        if credentials is not None:
-            keys.append(credentials.access_key_id)
         credentials = SessionCredentials(
             access_key_id=issued["AccessKeyId"], secret_access_key=issued["SecretAccessKey"],
             session_token=issued["SessionToken"], expiration=issued["Expiration"],
@@ -132,7 +129,6 @@ def scoped_credentials(sts_client: Any, layers: list[str], duration: int, descri
             client = next_client(credentials)
     if credentials is None:  # unreachable: at least one layer was checked above
         raise ValueError("no layer was scoped")
-    credentials.layer_keys = tuple(keys)
     return credentials
 
 
@@ -227,7 +223,8 @@ def profile_credentials(boto_session: Any) -> SessionCredentials:
     The temporary credentials a host profile resolves to right now (SSO, a
     role, a credential_process with an expiration), refreshed by botocore when
     they are close to expiring. Long-term access keys are refused: whatever is
-    written for the container must expire on its own.
+    written for the container must expire on its own (a session's profiles
+    take a session token of them instead: session_token).
 
     Raises:
         ValueError: the profile has no credentials, or only long-term ones.
@@ -244,6 +241,36 @@ def profile_credentials(boto_session: Any) -> SessionCredentials:
                          "(role_arn) or credential_process profile whose credentials expire")
     return SessionCredentials(access_key_id=frozen.access_key, secret_access_key=frozen.secret_key,
                               session_token=frozen.token, expiration=expiration)
+
+
+# An IAM user's session token (sts:GetSessionToken): GetScopedCredentials takes
+# temporary credentials only, so a profile with long-term keys is scoped from a
+# session token of them, AWS's default twelve hours, renewed once less than a
+# scoped lifetime is left.
+SESSION_TOKEN_DURATION = 12 * 3600
+
+
+def has_long_term_keys(boto_session: Any) -> bool:
+    """Whether a host profile resolves to access keys with no session token (an IAM user, or root)."""
+    credentials = boto_session.get_credentials()
+    return credentials is not None and not credentials.get_frozen_credentials().token
+
+
+def session_token(sts_client: Any, previous: Optional[SessionCredentials] = None,
+                  now: Optional[datetime] = None) -> SessionCredentials:
+    """
+    The temporary credentials an IAM user's profile is scoped from: `previous`
+    while it can still give a whole scoped lifetime, else a new session token
+    of the long-term keys (`sts_client` signs with them). The keys never leave
+    the host. A session token obtained without MFA cannot call IAM, and neither
+    can anything scoped from it: AWS's rule for GetSessionToken.
+    """
+    now = now or datetime.now(timezone.utc)
+    if previous is not None and (previous.expiration - now).total_seconds() > SCOPED_DURATION + LIFETIME_MARGIN:
+        return previous
+    issued = sts_client.get_session_token(DurationSeconds=SESSION_TOKEN_DURATION)["Credentials"]
+    return SessionCredentials(access_key_id=issued["AccessKeyId"], secret_access_key=issued["SecretAccessKey"],
+                              session_token=issued["SessionToken"], expiration=issued["Expiration"])
 
 
 def delete_credential_files(aws_dir: Path) -> None:

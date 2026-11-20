@@ -9,7 +9,7 @@
 # survive Windows PowerShell's command-line quoting.
 $ErrorActionPreference = 'Continue'
 $distro = 'Ubuntu-24.04'
-$vars = foreach ($name in 'CODE_URL', 'RESULTS_URL', 'RESULTS_S3', 'RESULTS_REGION', 'CACTUS_E2E_AWS', 'CACTUS_E2E_ROLE', 'CACTUS_E2E_REGION', 'CACTUS_E2E_MODEL', 'CACTUS_E2E_AWS_WRITE', 'CACTUS_E2E_SLOW', 'SUITES', 'E2E_K') {
+$vars = foreach ($name in 'CODE_URL', 'RESULTS_URL', 'RESULTS_S3', 'RESULTS_REGION', 'CACTUS_E2E_AWS', 'CACTUS_E2E_REGION', 'CACTUS_E2E_MODEL', 'CACTUS_E2E_SLOW', 'SUITES', 'E2E_K') {
   $value = Get-Variable -Name $name -ValueOnly -ErrorAction SilentlyContinue
   if ($value) { "export $name='$value'" }
 }

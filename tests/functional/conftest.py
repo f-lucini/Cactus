@@ -33,9 +33,8 @@ import pytest
 
 ACCOUNT = "000000000000"  # the emulator's one account
 REGION = "us-east-1"
-# The caller the emulator's keys stand for: what a deploying profile's trust names.
+# The caller the emulator's keys stand for: an IAM user, whose identity scoped credentials keep.
 CALLER_ARN = f"arn:aws:iam::{ACCOUNT}:user/emulator"
-CEILING = "arn:aws:iam::aws:policy/PowerUserAccess"
 START_SECONDS = 60
 IDLE_TIMEOUT = 900  # a run left behind (a killed pytest) stops by itself
 IMAGE = "aws-emulator"

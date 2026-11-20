@@ -2,7 +2,7 @@
 Permission requests from the container (Optional O5, design section 4.8).
 
     container: cactus-perm request  ──▶ sessions/<id>/requests/req-<n>.json   (container: read-write)
-    host:      validate, warn, ask Y/A/E/N (E: edit the statements in $EDITOR), AssumeRole again
+    host:      validate, warn, ask Y/A/E/N (E: edit the statements in $EDITOR), scope again
     host:      sessions/<id>/responses/req-<n>.json ──▶ cactus-perm wait     (container: read-only)
 
 A request of type `network` asks for host names instead (egress allowlist):

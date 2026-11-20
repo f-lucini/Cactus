@@ -9,8 +9,8 @@ BUCKET=$(terraform -chdir="$INFRA/terraform" output -raw bucket)
 
 # job_vars <sh|ps1> <results-name>: the variables a job starts with, as shell or PowerShell
 # assignments: CODE_URL (the working tree), RESULTS_S3 / RESULTS_URL (where the job uploads
-# <results-name>.tgz, fetched afterwards with get.sh), and, when set here, CACTUS_E2E_AWS, CACTUS_E2E_ROLE,
-# CACTUS_E2E_REGION, CACTUS_E2E_MODEL, CACTUS_E2E_AWS_WRITE, CACTUS_E2E_SLOW, SUITES and TEST_LOGINS (the
+# <results-name>.tgz, fetched afterwards with get.sh), and, when set here, CACTUS_E2E_AWS,
+# CACTUS_E2E_REGION, CACTUS_E2E_MODEL, CACTUS_E2E_SLOW, SUITES and TEST_LOGINS (the
 # logins were installed: logins.sh); with WANT_LOGINS=1, LOGINS_URL too, valid 15 minutes. The URLs carry
 # temporary credentials: never print them in logs.
 job_vars() {
@@ -24,7 +24,7 @@ job_vars() {
   _assign RESULTS_S3 "s3://$BUCKET/out/$name.tgz"
   _assign RESULTS_REGION "$AWS_REGION"
   [ "${WANT_LOGINS:-}" = 1 ] && _assign LOGINS_URL "$(aws s3 presign "s3://$BUCKET/logins.tgz" --expires-in 900)"
-  for v in CACTUS_E2E_AWS CACTUS_E2E_ROLE CACTUS_E2E_REGION CACTUS_E2E_MODEL CACTUS_E2E_AWS_WRITE CACTUS_E2E_SLOW SUITES E2E_K TEST_LOGINS; do
+  for v in CACTUS_E2E_AWS CACTUS_E2E_REGION CACTUS_E2E_MODEL CACTUS_E2E_SLOW SUITES E2E_K TEST_LOGINS; do
     [ -n "${!v:-}" ] && _assign "$v" "${!v}"
   done
   return 0
