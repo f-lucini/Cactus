@@ -11,6 +11,16 @@ Description: >
 Resources:
   Bucket:
     Type: AWS::S3::Bucket
+    # One static page, read only by the distribution: every change to it is a CloudTrail event and a kept version.
+    Metadata:
+      checkov:
+        skip:
+          - {id: CKV_AWS_18, comment: "One static page read only by CloudFront; changes are in CloudTrail and versioned"}
+      cdk_nag:
+        rules_to_suppress:
+          - {id: AwsSolutions-S1, reason: "One static page read only by CloudFront; changes are in CloudTrail and versioned"}
+      guard:
+        SuppressedRules: [S3_BUCKET_LOGGING_ENABLED]
     Properties:
       BucketEncryption:
         ServerSideEncryptionConfiguration:
@@ -30,6 +40,10 @@ Resources:
 
   BucketPolicy:
     Type: AWS::S3::BucketPolicy
+    # TlsOnly below is that rule's deny, written in a form its check does not recognise.
+    Metadata:
+      guard:
+        SuppressedRules: [S3_BUCKET_SSL_REQUESTS_ONLY]
     Properties:
       Bucket: !Ref Bucket
       PolicyDocument:
@@ -88,6 +102,21 @@ Resources:
 
   Distribution:
     Type: AWS::CloudFront::Distribution
+    # One static page on CloudFront's own domain (no certificate of the user's to look after): a minimum TLS
+    # version can be set only with a certificate of one's own, and the page holds nothing a WAF, access logs or
+    # geo restrictions would protect; what it does runs on the device, against IAM Identity Center.
+    Metadata:
+      checkov:
+        skip:
+          - {id: CKV_AWS_174, comment: "CloudFront's default certificate: its TLS policy cannot be chosen without a custom domain"}
+          - {id: CKV_AWS_68, comment: "One static page, no input or origin logic: a WAF has nothing to filter and costs per month"}
+          - {id: CKV_AWS_86, comment: "One static page with no data: access logs would need a log bucket and record only the user's own visits"}
+      cdk_nag:
+        rules_to_suppress:
+          - {id: AwsSolutions-CFR4, reason: "CloudFront's default certificate: its TLS policy cannot be chosen without a custom domain"}
+          - {id: AwsSolutions-CFR3, reason: "One static page with no data: access logs would record only the user's own visits"}
+          - {id: AwsSolutions-CFR2, reason: "One static page, no input or origin logic: a WAF has nothing to filter"}
+          - {id: AwsSolutions-CFR1, reason: "The user's device may be anywhere: no country to restrict to"}
     Properties:
       DistributionConfig:
         Enabled: true

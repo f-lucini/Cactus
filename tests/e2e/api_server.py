@@ -290,7 +290,7 @@ class ApiSession:
 
     def save_credentials(self, profile: str) -> str:
         """A copy of the credentials the container holds now, kept in the container's /tmp; its path."""
-        path = f"/tmp/cactus-e2e-{profile}-{secrets.token_hex(4)}.json"
+        path = f"/tmp/cactus-e2e-{profile}-{secrets.token_hex(4)}.json"  # a path inside the container, random name  # nosec B108
         self.container.sh(f"cp {AWS_MOUNT}/{profile}.json {path}")
         return path
 

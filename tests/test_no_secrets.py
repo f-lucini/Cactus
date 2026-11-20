@@ -28,7 +28,7 @@ PATTERNS = {
     # A private key with a real body: a placeholder's body is a few characters, a real one hundreds.
     "private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\n|\s)+[A-Za-z0-9+/=\s\\n]{100,}"),
 }
-# What the fixtures' fake ids carry (AKIAIOSFODNN7EXAMPLE, ASIAAGENT00000000001...); a real
+# What the fixtures' fake ids carry (AKIAIOSFODNN7EXAMPLE, ASIAAGENT00000000001...); a real  # pragma: allowlist secret
 # generated key never spells a word or six zeros in a row.
 PLACEHOLDER = re.compile(r"EXAMPLE|TEST|0{6}", re.IGNORECASE)
 
@@ -63,19 +63,19 @@ def test_no_credential_in_the_repository():
 
 @pytest.mark.parametrize("text", [
     "access_key: SCWABCDEFGHJKMNPQRST",
-    "secret_key: 3f1c2a9e-1b2c-4d5e-8f90-a1b2c3d4e5f6",
-    "printf 'X-Auth-Token: 3f1c2a9e-1b2c-4d5e-8f90-a1b2c3d4e5f6'",
-    "aws_access_key_id = AKIAZ7Q2XRT5KW3MBQ1L",
-    "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW" * 3 + "\n",
+    "secret_key: 3f1c2a9e-1b2c-4d5e-8f90-a1b2c3d4e5f6",  # real-looking on purpose: the pattern must catch it  # pragma: allowlist secret  gitleaks:allow
+    "printf 'X-Auth-Token: 3f1c2a9e-1b2c-4d5e-8f90-a1b2c3d4e5f6'",  # real-looking on purpose  # pragma: allowlist secret  gitleaks:allow
+    "aws_access_key_id = AKIAZ7Q2XRT5KW3MBQ1L",  # real-looking on purpose  # pragma: allowlist secret  gitleaks:allow
+    "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW" * 3 + "\n",  # real-looking on purpose  # pragma: allowlist secret  gitleaks:allow
 ])
 def test_the_patterns_catch_real_looking_keys(text):
     assert secrets_in(text), text
 
 
 @pytest.mark.parametrize("text", [
-    "-----BEGIN OPENSSH PRIVATE KEY-----\nnot-a-key\n-----END OPENSSH PRIVATE KEY-----\n",
-    "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE",
-    "ASIAAGENT00000000001",
+    "-----BEGIN OPENSSH PRIVATE KEY-----\nnot-a-key\n-----END OPENSSH PRIVATE KEY-----\n",  # a test fixture, not a credential  # pragma: allowlist secret
+    "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE",  # a test fixture, not a credential  # pragma: allowlist secret
+    "ASIAAGENT00000000001",  # a test fixture, not a credential  # pragma: allowlist secret
     "secret_key: <the secret>",
     'printf \'X-Auth-Token: %s\\n\' "$(setting SCW_SECRET_KEY secret_key)"',
 ])

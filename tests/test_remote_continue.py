@@ -166,7 +166,7 @@ class TestTemplates:
         assert apply_template(Config(), None) is None
 
     @pytest.mark.parametrize("bad", ["git@github.com:a/b.git", "ssh://git@github.com/a/b", "file:///etc",
-                                     "https://user:token@github.com/a/b", "https://github.com/../x", "-u https://x/y",
+                                     "https://user:token@github.com/a/b", "https://github.com/../x", "-u https://x/y",  # refused on purpose  # pragma: allowlist secret
                                      "http://github.com/a/b"])
     def test_repository_urls(self, bad):
         with pytest.raises(ValueError):

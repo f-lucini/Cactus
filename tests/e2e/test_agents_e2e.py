@@ -332,7 +332,7 @@ def test_vs_code_and_cursor_attach_over_ssh_by_default(docker_env, tmp_path_fact
         config = tmp_path / "ssh_config"
         config.write_text(sshremote.host_entry(key) + "  LogLevel ERROR\n")
         # A real agent with a key, asked for with -A: the entry and the session's sshd refuse it.
-        agent_dir = Path(tempfile.mkdtemp(prefix="ag", dir="/tmp"))
+        agent_dir = Path(tempfile.mkdtemp(prefix="ag", dir="/tmp"))  # mkdtemp: private, 0700  # nosec B108
         run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(agent_dir / "k")])
         agent = subprocess.Popen(["ssh-agent", "-D", "-a", str(agent_dir / "s")], stdout=subprocess.DEVNULL)
         try:

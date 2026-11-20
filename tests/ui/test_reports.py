@@ -38,7 +38,7 @@ def scan_report(session_id: str, workspace: str) -> str:
         detail = {"eventName": name, "eventSource": "s3.amazonaws.com", "readOnly": False, "awsRegion": "eu-west-1",
                   "requestParameters": {"bucketName": f"acme-logs-{i}"}, **({"errorCode": error} if error else {})}
         raw = {"EventId": f"e{i}", "EventName": name, "EventSource": "s3.amazonaws.com",
-               "EventTime": START + timedelta(minutes=i), "AccessKeyId": "ASIAUITESTEXAMPLE001",
+               "EventTime": START + timedelta(minutes=i), "AccessKeyId": "ASIAUITESTEXAMPLE001",  # a fake key id  # pragma: allowlist secret
                "Resources": [{"ResourceType": "AWS::S3::Bucket", "ResourceName": f"acme-logs-{i}"}],
                "CloudTrailEvent": json.dumps(detail)}
         return normalise_event(raw, "ui-dev", "eu-west-1")

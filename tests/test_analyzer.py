@@ -213,7 +213,7 @@ class TestDockerCommand:
         assert cmd[:3] == ["docker", "run", "--rm"]
         assert "--read-only" in cmd and "--cap-drop ALL" in text and "no-new-privileges:true" in text
         assert "--pids-limit 128" in text and "--memory 1g" in text
-        assert "type=tmpfs,destination=/home/analyzer" in text and "/tmp:rw,noexec,nosuid" in text
+        assert "type=tmpfs,destination=/home/analyzer" in text and "/tmp:rw,noexec,nosuid" in text  # expected mount text  # nosec B108
         assert cmd[cmd.index("-e") + 1] == "ANTHROPIC_API_KEY"  # name only: the value stays in the environment
         assert "k" not in cmd
         assert bind(tmp_path / "p.txt", PROMPT_MOUNT, ro=True) in cmd
@@ -255,7 +255,7 @@ class TestDockerCommand:
 
         assert result == GOOD
         command, env, timeout = runner.calls[0]
-        assert env["ANTHROPIC_API_KEY"] == "sk-ant-api03-k"
+        assert env["ANTHROPIC_API_KEY"] == "sk-ant-api03-k"  # a fake key  # pragma: allowlist secret
         assert "sk-ant-api03-k" not in " ".join(command)
         assert (tmp_path / "prompt.txt").read_text() == "PROMPT"
         assert timeout > 60
@@ -536,7 +536,7 @@ class TestCodexSandbox:
         assert cmd[cmd.index("--output-schema") + 1] == SCHEMA_MOUNT and cmd[-1] == "-"
         assert bind(tmp_path / "login", CODEX_LOGIN_MOUNT) in cmd
         # Its scratch symlinks in memory, not in the login copy on the host.
-        assert f"type=tmpfs,destination={CODEX_LOGIN_MOUNT}/tmp,tmpfs-size=67108864" in cmd
+        assert f"type=tmpfs,destination={CODEX_LOGIN_MOUNT}/tmp,tmpfs-size=67108864" in cmd  # expected mount text  # nosec B108
         assert bind(SYSTEM_PROMPT_FILE, SYSTEM_MOUNT, ro=True) in cmd and bind(SCHEMA_FILE, SCHEMA_MOUNT, ro=True) in cmd
         assert "--read-only" in cmd and cmd[cmd.index("--cap-drop") + 1] == "ALL"
 
@@ -630,7 +630,7 @@ class TestOnBedrock:
 
         monkeypatch.setattr(boto3, "Session", lambda profile_name=None, **_: profile_name)
         monkeypatch.setattr(analyzer, "profile_credentials", lambda session: SessionCredentials(
-            "ASIAAGENT00000000001", "agent-secret-0042", "agent-token-0042", datetime.now(timezone.utc) + timedelta(hours=1)))
+            "ASIAAGENT00000000001", "agent-secret-0042", "agent-token-0042", datetime.now(timezone.utc) + timedelta(hours=1)))  # fake credentials  # pragma: allowlist secret
 
     def test_the_sign_in_mode_does_not_choose_the_engine(self, tmp_path):
         from cactus.analyzer import SandboxBedrock, analysis_sandbox
@@ -692,7 +692,7 @@ class TestOnBedrock:
         assert result == GOOD
         assert "[profile agent]" in seen["config"] and "region = eu-west-1" in seen["config"]
         assert "credential_process = cat /home/analyzer/.aws/credentials.json" in seen["config"]
-        assert seen["credentials"]["AccessKeyId"] == "ASIAAGENT00000000001"
+        assert seen["credentials"]["AccessKeyId"] == "ASIAAGENT00000000001"  # a test fixture, not a credential  # pragma: allowlist secret
         assert "agent-secret-0042" not in " ".join(seen["command"]) and seen["env"] is None
         assert not (work / "analysis-aws").exists() and not (work / "analysis-login").exists()
 

@@ -82,6 +82,12 @@ resource "random_id" "bucket" {
 }
 
 resource "aws_s3_bucket" "artifacts" {
+  # One run's code and results, a week at most, destroyed with the run: nothing to replicate, version or log.
+  # checkov:skip=CKV_AWS_144: a single run's artifacts, destroyed at its end
+  # checkov:skip=CKV_AWS_21: objects expire in 7 days and the bucket is destroyed with the run
+  # checkov:skip=CKV_AWS_18: short-lived test bucket reached only by the run's presigned URLs and the instances' role
+  # checkov:skip=CKV2_AWS_62: nothing reacts to the run's uploads
+  # checkov:skip=CKV_AWS_145: SSE-S3 (the default) is enough for test artifacts; a KMS key would outlive the run
   bucket        = "cactus-platform-tests-${random_id.bucket.hex}"
   force_destroy = true
 }
@@ -102,6 +108,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "artifacts" {
     filter {}
     expiration {
       days = 7
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
     }
   }
 }
@@ -166,9 +175,11 @@ resource "aws_instance" "ubuntu" {
 }
 
 resource "aws_instance" "windows" {
+  # checkov:skip=CKV_AWS_126: a test machine of a few hours: detailed monitoring is a cost with no reader
   for_each             = local.windows
   ami                  = data.aws_ssm_parameter.windows.value
   instance_type        = var.windows_instance_type
+  ebs_optimized        = true
   subnet_id            = local.instance_subnet
   iam_instance_profile = aws_iam_instance_profile.instances.name
   # null: the subnet decides (public by default, none behind the NAT).

@@ -9,6 +9,9 @@
 # its home and the default PATH are already there. Everything below installs as
 # root into system locations; the container itself runs as `vscode` with
 # no-new-privileges (see the devcontainer runArgs), so nothing installs at run time.
+# checkov:skip=CKV_DOCKER_3: the base image's `vscode` user; devcontainer.json runs the container as it
+# checkov:skip=CKV_DOCKER_2: an interactive work container the session watches itself, not a service to probe
+# checkov:skip=CKV2_DOCKER_1: the only sudo here is the step that removes vscode's sudoers entry
 FROM mcr.microsoft.com/devcontainers/base:ubuntu
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -38,7 +41,10 @@ ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt \
 # team's published public key (fingerprint below, from the AWS CLI User Guide)
 # before install, so a tampered download is rejected. The key is fetched from a
 # keyserver by that exact fingerprint.
-ARG AWSCLI_KEY_FINGERPRINT="FB5DB77FD5C118B80511ADA8A6310ACC4672475C"
+# A public key's fingerprint, not a secret (secret scanners read it as a hex string or an access key):
+# checkov:skip=CKV_SECRET_2: the AWS CLI team's public GPG key fingerprint
+# pragma: allowlist nextline secret
+ARG AWSCLI_SIGNER_FINGERPRINT="FB5DB77FD5C118B80511ADA8A6310ACC4672475C"
 # The built-in tools the config leaves out (`tools: [-aws-cli, -terraform]`),
 # separated by spaces: their step installs nothing.
 ARG WITHOUT_TOOLS=""
@@ -52,8 +58,8 @@ RUN set -eux; \
     curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip" -o /tmp/awscliv2.zip; \
     curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip.sig" -o /tmp/awscliv2.sig; \
     GNUPGHOME="$(mktemp -d)"; export GNUPGHOME; \
-    ( gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys "${AWSCLI_KEY_FINGERPRINT}" \
-      || gpg --batch --keyserver hkps://keys.openpgp.org --recv-keys "${AWSCLI_KEY_FINGERPRINT}" ); \
+    ( gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys "${AWSCLI_SIGNER_FINGERPRINT}" \
+      || gpg --batch --keyserver hkps://keys.openpgp.org --recv-keys "${AWSCLI_SIGNER_FINGERPRINT}" ); \
     gpg --batch --verify /tmp/awscliv2.sig /tmp/awscliv2.zip; \
     unzip -q /tmp/awscliv2.zip -d /tmp; \
     /tmp/aws/install --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli; \
@@ -85,8 +91,9 @@ ARG AGENT_CLI_PACKAGE=""
 # HashiCorp's: APT checks every package against the repository key, and no
 # downloaded script runs as root. The key is kept only if it is the one with
 # this fingerprint (NodeSource's signing key since 2016), so a key swapped on
-# the download server fails the build instead of being trusted.
-ARG NODESOURCE_KEY_FINGERPRINT="6F71F525282841EEDAF851B42F59B5F99B1BE0B4"
+# the download server fails the build instead of being trusted. A public fingerprint, not a secret:
+# pragma: allowlist nextline secret
+ARG NODESOURCE_SIGNER_FINGERPRINT="6F71F525282841EEDAF851B42F59B5F99B1BE0B4"
 # The CLI's current release on purpose, as the extension installs it: not pinned.
 # hadolint ignore=DL3016
 RUN set -eux; \
@@ -95,7 +102,7 @@ RUN set -eux; \
       curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o /tmp/nodesource.key; \
       GNUPGHOME="$(mktemp -d)"; export GNUPGHOME; \
       gpg --batch --import /tmp/nodesource.key; \
-      gpg --batch --export "${NODESOURCE_KEY_FINGERPRINT}" > /etc/apt/keyrings/nodesource.gpg; \
+      gpg --batch --export "${NODESOURCE_SIGNER_FINGERPRINT}" > /etc/apt/keyrings/nodesource.gpg; \
       test -s /etc/apt/keyrings/nodesource.gpg; \
       chmod a+r /etc/apt/keyrings/nodesource.gpg; \
       rm -rf /tmp/nodesource.key "${GNUPGHOME}"; unset GNUPGHOME; \

@@ -163,7 +163,7 @@ class TestEvents:
 
     def test_a_secret_deleted_by_its_arn(self):
         [change] = extract("secretsmanager.amazonaws.com", "DeleteSecret",
-                           {"secretId": "arn:aws:secretsmanager:eu-west-1:111111111111:secret:db/pass-AbCdEf"}, None)
+                           {"secretId": "arn:aws:secretsmanager:eu-west-1:111111111111:secret:db/pass-AbCdEf"}, None)  # an ARN  # pragma: allowlist secret
         assert change["id"] == "db/pass"
 
     def test_an_unexpected_shape_prices_nothing(self):

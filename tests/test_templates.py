@@ -29,7 +29,7 @@ CfnLoader.add_multi_constructor("!", _intrinsic)
 
 
 def load(path):
-    return yaml.load(path.read_text(encoding="utf-8"), Loader=CfnLoader)
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=CfnLoader)  # CfnLoader is a SafeLoader  # nosec B506
 
 
 class TestAthenaAuditTemplate:

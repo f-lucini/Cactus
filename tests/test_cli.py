@@ -958,7 +958,7 @@ class TestNoEditor:
 
         from cactus.agents import CLAUDE_CODE
 
-        monkeypatch.setattr(devcontainer, "running_container", lambda ws: "0123456789abcdef0123")
+        monkeypatch.setattr(devcontainer, "running_container", lambda ws: "0123456789abcdef0123")  # a container id  # pragma: allowlist secret
         session = SimpleNamespace(editor=SimpleNamespace(attach="ssh"), workspace_path="/home/me/my proj",
                                   folder="/home/me/my proj", agents=(CLAUDE_CODE,))
         box = REAL_SHELL_BOX(session)

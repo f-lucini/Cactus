@@ -19,7 +19,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CMD = os.environ.get("MOCK_CMD", "echo hello-from-tool")
-LOG = os.environ.get("MOCK_LOG", "/tmp/mock-requests.jsonl")
+LOG = os.environ.get("MOCK_LOG", "/tmp/mock-requests.jsonl")  # the mock model's log, test machines only  # nosec B108
 DONE = "Done: the command ran."
 
 

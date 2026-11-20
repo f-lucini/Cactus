@@ -28,7 +28,8 @@ def write_token(cache, key, expires, refreshable=False):
         token.update(refreshToken="r", clientId="c", clientSecret="s",
                      registrationExpiresAt=(NOW + timedelta(days=60)).isoformat())
     cache.mkdir(exist_ok=True)
-    (cache / (hashlib.sha1(key.encode()).hexdigest() + ".json")).write_text(json.dumps(token))
+    # botocore's cache file name: SHA-1 as a name, not for security.
+    (cache / (hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest() + ".json")).write_text(json.dumps(token))
 
 
 def watch(tmp_path, profiles, events):

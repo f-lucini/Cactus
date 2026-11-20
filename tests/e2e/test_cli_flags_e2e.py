@@ -34,7 +34,7 @@ from .session_helpers import http_status, refused_by_proxy
 pytestmark = pytest.mark.e2e
 
 GITHUB_TOKEN = "ghp_e2eFlagsTokenNotReal000"
-GITLAB_TOKEN = "glpat-e2eFlagsTokenNotReal"
+GITLAB_TOKEN = "glpat-e2eFlagsTokenNotReal"  # not a real token  # pragma: allowlist secret  gitleaks:allow
 TOOLS = ["hello", "-terraform"]
 FLAGS = (
     "-p", "none",
@@ -58,7 +58,7 @@ def session(docker_env, tmp_path_factory):
     github = private_file(here / "flags-github-token", GITHUB_TOKEN + "\n")
     gitlab = private_file(here / "flags-gitlab-token", GITLAB_TOKEN + "\n")
     key = private_file(here / "flags-ssh-key",
-                       "-----BEGIN OPENSSH PRIVATE KEY-----\nnot-a-key\n-----END OPENSSH PRIVATE KEY-----\n")
+                       "-----BEGIN OPENSSH PRIVATE KEY-----\nnot-a-key\n-----END OPENSSH PRIVATE KEY-----\n")  # a placeholder key  # pragma: allowlist secret
     # host_config=pull.rebase copies the key from the host's global git config:
     # this file, for the cactus process only (GIT_CONFIG_GLOBAL is read when it starts).
     host_gitconfig = here / "flags-host-gitconfig"

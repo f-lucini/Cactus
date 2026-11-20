@@ -26,7 +26,7 @@ def fake_service(monkeypatch):
     calls = []
 
     def begin(store, secret=None, opener=None):
-        if secret == "bad":
+        if secret == "bad":  # pragma: allowlist secret
             raise ChannelError("this is not a bot token")
         calls.append(("begin", secret))
         return PairingStart(code="c0de", link="https://example.invalid/bot?start=c0de", bot="cactus_bot",
@@ -36,8 +36,8 @@ def fake_service(monkeypatch):
         calls.append(("finish", start.code))
         return Pairing(chat="42", user="42", username="jane", bot="cactus_bot")
 
-    service = Provider(type="telegram", title="Telegram", secret_file="telegram-token", secret_label="Bot token",
-                       secret_help="from the bot father", open=lambda store, opener: None, begin=begin, finish=finish)
+    service = Provider(type="telegram", title="Telegram", secret_file="telegram-token", secret_label="Bot token",  # labels  # pragma: allowlist secret
+                       secret_help="from the bot father", open=lambda store, opener: None, begin=begin, finish=finish)  # pragma: allowlist secret
     monkeypatch.setattr(routes, "provider", lambda kind: service)
     return calls
 

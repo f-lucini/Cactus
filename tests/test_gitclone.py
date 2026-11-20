@@ -113,7 +113,7 @@ class TestPush:
         marker = tmp_path / "ran"
         for name in ("post-checkout", "pre-push", "reference-transaction", "post-update"):
             (clone.path / ".git" / "hooks" / name).write_text(f"#!/bin/sh\ntouch {marker}\n")
-            os.chmod(clone.path / ".git" / "hooks" / name, 0o755)
+            os.chmod(clone.path / ".git" / "hooks" / name, 0o755)  # an executable hook, on purpose  # nosec B103
         with open(clone.path / ".git" / "config", "a") as f:
             f.write(f"[core]\n\tfsmonitor = touch {marker}\n[uploadpack]\n\tpackObjectsHook = touch {marker}\n"
                     f"[diff \"evil\"]\n\tcommand = touch {marker}\n")

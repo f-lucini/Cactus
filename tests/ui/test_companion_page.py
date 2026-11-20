@@ -69,7 +69,7 @@ def page(browser):
             # A CORS simple request, as on a device: AWS answers its preflight 403 without CORS headers.
             assert route.request.headers.get("content-type", "").startswith("text/plain")
             seen["register"].append(body)
-            route.fulfill(json={"clientId": "client-1", "clientSecret": "secret-1",
+            route.fulfill(json={"clientId": "client-1", "clientSecret": "secret-1",  # fake  # pragma: allowlist secret
                                 "clientSecretExpiresAt": int(datetime.now(timezone.utc).timestamp()) + 90 * 86400},
                           headers={"access-control-allow-origin": "*"})
         else:

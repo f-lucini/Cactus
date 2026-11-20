@@ -90,6 +90,18 @@ Resources:
   # write access to the audit log itself.
   ResultsBucket:
     Type: AWS::S3::Bucket
+    # Query results, each expiring after ResultsRetentionDays: nothing to keep versions of, and every query is
+    # already in CloudTrail and Athena's history, so server access logs would only repeat them.
+    Metadata:
+      checkov:
+        skip:
+          - {id: CKV_AWS_18, comment: "Athena query results only, expiring in days; queries are logged by CloudTrail and Athena"}
+          - {id: CKV_AWS_21, comment: "Query results expire in days: versions would only keep them longer"}
+      cdk_nag:
+        rules_to_suppress:
+          - {id: AwsSolutions-S1, reason: "Athena query results only, expiring in days; queries are logged by CloudTrail and Athena"}
+      guard:
+        SuppressedRules: [S3_BUCKET_LOGGING_ENABLED, S3_BUCKET_VERSIONING_ENABLED]
     # Kept when the stack is deleted (it may hold results), but not when its
     # first creation rolls back: a retained empty bucket would block the next try.
     DeletionPolicy: RetainExceptOnCreate
@@ -115,6 +127,10 @@ Resources:
 
   ResultsBucketPolicy:
     Type: AWS::S3::BucketPolicy
+    # DenyInsecureTransport below is that rule's deny, written in a form its check does not recognise.
+    Metadata:
+      guard:
+        SuppressedRules: [S3_BUCKET_SSL_REQUESTS_ONLY]
     Properties:
       Bucket: !Ref ResultsBucket
       PolicyDocument:
@@ -270,6 +286,11 @@ Resources:
   # SSO permission set, or the profile named by logging_account.profile).
   ReaderPolicy:
     Type: AWS::IAM::ManagedPolicy
+    Metadata:
+      cdk_nag:
+        rules_to_suppress:
+          - id: AwsSolutions-IAM5
+            reason: "Objects of two named buckets (the trail's, to read; the results', to write): their keys are not known ahead"
     Properties:
       ManagedPolicyName: !Sub '${AWS::StackName}-reader'
       Description: Read-only access to the cactus CloudTrail table through Athena

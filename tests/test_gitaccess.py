@@ -179,7 +179,7 @@ class TestGitDirectory:
         from cactus.config import GitConfig
 
         key = tmp_path / "id_deploy"
-        key.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----")
+        key.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----")  # a placeholder key  # pragma: allowlist secret  gitleaks:allow
         setup = gitaccess.prepare(GitConfig(identity="none", ssh_key=key), tmp_path / "git")
         text = (tmp_path / "git" / gitaccess.GITCONFIG_FILE).read_text()
         assert setup.ssh_key is True and "ssh_key" in setup.to_dict()

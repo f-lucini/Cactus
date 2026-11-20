@@ -205,7 +205,7 @@ def user_repo(tmp_path):
     (work / "src" / "app.py").write_text("print('mine, not committed')\n")
     (work / ".env").write_text("TOKEN=secret\n")
     git(work, "remote", "add", "origin", "https://github.com/acme/app.git")
-    git(work, "remote", "add", "creds", "https://user:token@github.com/acme/app.git")
+    git(work, "remote", "add", "creds", "https://user:token@github.com/acme/app.git")  # a fake credential in a URL  # pragma: allowlist secret
     git(work, "remote", "add", "near", "/srv/git/app")
     return work
 

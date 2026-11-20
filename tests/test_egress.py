@@ -32,7 +32,7 @@ class TestConfig:
         ({"ports": [80]}, "unknown keys"),
         ({"upstream": "proxy.corp.example:8080"}, "egress.upstream"),
         ({"upstream": "https://proxy.corp.example:8080"}, "egress.upstream"),
-        ({"upstream": "http://jane:secret@proxy.corp.example:8080"}, "no user name or password"),
+        ({"upstream": "http://jane:secret@proxy.corp.example:8080"}, "no user name or password"),  # refused on purpose  # pragma: allowlist secret
         ({"upstream": "http://proxy.corp.example"}, "egress.upstream"),
         ({"upstream": "http://proxy.corp.example:99999"}, "egress.upstream"),
         ({"upstream_credentials": "~/.cactus/proxy"}, "needs egress.upstream"),

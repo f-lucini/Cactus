@@ -359,7 +359,7 @@ class TestCodexLogin:
     def test_an_api_key_is_a_login_and_logged_out_is_not(self, tmp_path):
         from cactus.agents import CODEX
         key = tmp_path / "key.json"
-        write(key, self.auth(api_key="sk-x"), 1_000)
+        write(key, self.auth(api_key="sk-x"), 1_000)  # fake  # pragma: allowlist secret
         assert login_module.has_login(key, CODEX)
         out = tmp_path / "out.json"
         write(out, '{"OPENAI_API_KEY": null, "tokens": null}', 2_000)
@@ -387,7 +387,7 @@ class TestCodexLogin:
 class TestKiroLogin:
     """Kiro's own AI in the container: its token, and the client registration an IdC token names, nothing else."""
 
-    CLIENT = "f45221bd0b4cd23cee26f03b6cb7072a020aed0f"
+    CLIENT = "f45221bd0b4cd23cee26f03b6cb7072a020aed0f"  # a client id's hash  # pragma: allowlist secret
 
     @staticmethod
     def token(minutes=60, client=CLIENT, refresh="r"):

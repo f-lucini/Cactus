@@ -3,6 +3,7 @@
 # (read-only root, tmpfs home, no capabilities, only the prompt file mounted).
 # Pinned to the Claude Code version this tool was verified against; override
 # with --build-arg CLAUDE_CODE_VERSION=... if needed.
+# checkov:skip=CKV_DOCKER_2: one CLI run per analysis, removed when it exits: no service to probe
 FROM node:22-bookworm-slim
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]

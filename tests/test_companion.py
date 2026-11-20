@@ -36,7 +36,7 @@ FULL_CONFIG = {
 
 def cache(**overrides):
     data = {"startUrl": START, "region": "eu-west-1", "accessToken": "access-1", "expiresAt": "2030-01-01T13:00:00Z",
-            "clientId": "client", "clientSecret": "secret", "registrationExpiresAt": "2030-03-01T00:00:00Z",
+            "clientId": "client", "clientSecret": "secret", "registrationExpiresAt": "2030-03-01T00:00:00Z",  # fake  # pragma: allowlist secret
             "refreshToken": "refresh-1"}
     data.update(overrides)
     return data

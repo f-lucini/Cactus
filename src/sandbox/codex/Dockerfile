@@ -5,6 +5,7 @@
 # Pinned to the Codex version the list of disabled tools was checked against
 # (analyzer.CODEX_DISABLED_FEATURES); override with
 # --build-arg CODEX_VERSION=... only after checking `codex features list`.
+# checkov:skip=CKV_DOCKER_2: one CLI run per analysis, removed when it exits: no service to probe
 FROM node:22-bookworm-slim
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]

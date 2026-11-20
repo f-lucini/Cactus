@@ -197,14 +197,14 @@ class TestNotifyIfNeeded:
         path = tmp_path / "notifications.jsonl"
         notification = notify_if_needed(
             "cactus-1", findings(injection_markers_stripped=1), None, path,
-            report_path="/tmp/report.md", workspace="/home/me/project")
+            report_path="/tmp/report.md", workspace="/home/me/project")  # a path in a record  # nosec B108
         assert notification.severity == "critical"
         [record] = read_notifications(path)
-        assert record["report_path"] == "/tmp/report.md"
+        assert record["report_path"] == "/tmp/report.md"  # nosec B108
         assert record["workspace"] == "/home/me/project"
         assert json.loads(json.dumps(record))  # it round-trips as JSON
 
     def test_desktop_hint_names_the_session_and_the_report(self):
-        notification = Notification("cactus-1", "critical", "Security problem", ["a reason"], "/tmp/r.md")
+        notification = Notification("cactus-1", "critical", "Security problem", ["a reason"], "/tmp/r.md")  # nosec B108
         text = desktop_hint(notification)
-        assert "cactus-1" in text and "a reason" in text and "/tmp/r.md" in text
+        assert "cactus-1" in text and "a reason" in text and "/tmp/r.md" in text  # nosec B108

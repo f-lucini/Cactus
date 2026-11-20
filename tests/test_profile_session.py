@@ -35,7 +35,7 @@ def cached(cache, access_key, expiration):
                                   sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     cache.mkdir(exist_ok=True)
     (cache / f"{key}.json").write_text(json.dumps({"ProviderType": "sso", "Credentials": {
-        "AccessKeyId": access_key, "SecretAccessKey": "secret", "SessionToken": "token", "Expiration": expiration}}))
+        "AccessKeyId": access_key, "SecretAccessKey": "secret", "SessionToken": "token", "Expiration": expiration}}))  # fake  # pragma: allowlist secret
 
 
 def test_the_clis_cached_role_credentials_are_used_while_they_last(sso_profile):

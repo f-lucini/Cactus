@@ -234,7 +234,7 @@ def scoped_response(access_key_id: str = "ASIAEXAMPLE000000", minutes: int = 30)
     return {
         "Credentials": {
             "AccessKeyId": access_key_id,
-            "SecretAccessKey": "secret" * 5,
+            "SecretAccessKey": "secret" * 5,  # fake  # pragma: allowlist secret
             "SessionToken": "token" * 20,
             "Expiration": datetime.now(timezone.utc) + timedelta(minutes=minutes),
         },
@@ -326,6 +326,6 @@ def socket_dir():
     import tempfile
     from pathlib import Path
 
-    path = Path(tempfile.mkdtemp(prefix="cactus-", dir="/tmp" if os.name != "nt" else None))
+    path = Path(tempfile.mkdtemp(prefix="cactus-", dir="/tmp" if os.name != "nt" else None))  # mkdtemp: private, 0700  # nosec B108
     yield path
     shutil.rmtree(path, ignore_errors=True)

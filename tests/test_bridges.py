@@ -27,7 +27,7 @@ def executable(path: Path, body: str) -> Path:
 
 class TestAgent:
     def test_the_keys_are_listed_by_type_and_comment(self, monkeypatch, linux):
-        monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+        monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")  # a path in the environment  # nosec B108
         monkeypatch.setattr(bridges.shutil, "which", lambda name: "/usr/bin/ssh-add")
         monkeypatch.setattr(bridges, "_output", lambda command, **k: (
             "256 SHA256:abc jane@laptop (ED25519)\n3072 SHA256:def  (RSA)\n"))
@@ -36,7 +36,7 @@ class TestAgent:
     def test_no_agent_or_no_key_is_nothing(self, monkeypatch, linux):
         monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
         assert bridges.agent_keys() == []
-        monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+        monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")  # a path in the environment  # nosec B108
         monkeypatch.setattr(bridges.shutil, "which", lambda name: "/usr/bin/ssh-add")
         monkeypatch.setattr(bridges, "_output", lambda command, **k: None)  # "The agent has no identities": exit 1
         assert bridges.agent_keys() == []

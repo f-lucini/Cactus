@@ -219,7 +219,7 @@ class TestForwardedSockets:
         too, unless the container already has a display: it gets one that leads nowhere.
         """
         env = generate_devcontainer_json(tmp_path)["containerEnv"]
-        assert env["DISPLAY"] == ":0" and "/tmp/.X11-unix/X0" in FORWARDED_SOCKETS  # the blocked path
+        assert env["DISPLAY"] == ":0" and "/tmp/.X11-unix/X0" in FORWARDED_SOCKETS  # the blocked path  # nosec B108
         assert env["WAYLAND_DISPLAY"]
 
     def test_ensure_mount_sources_creates_a_file_not_a_directory(self, tmp_path):
@@ -436,7 +436,7 @@ class TestDocker:
         """~/.cactus/ca-certificates.pem: checked, then a build arg and part of the image's label."""
         path = tmp_path / "ca-certificates.pem"
         assert devcontainer.extra_ca(path) == ""
-        for bad in ("not a certificate", "-----BEGIN CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\n"):
+        for bad in ("not a certificate", "-----BEGIN CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\n"):  # refused on purpose  # pragma: allowlist secret
             path.write_text(bad)
             with pytest.raises(ValueError, match="expected PEM certificates"):
                 devcontainer.extra_ca(path)

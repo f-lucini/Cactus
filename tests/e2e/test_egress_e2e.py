@@ -88,7 +88,7 @@ class TestPreinstalledToolsUseTheProxy:
     def test_the_aws_cli_reaches_aws(self, session):
         """No credentials needed: AWS answering at all means the request went through the proxy."""
         result = session["container"].sh(
-            "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE AWS_SECRET_ACCESS_KEY=x AWS_DEFAULT_REGION=eu-west-1 "
+            "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE AWS_SECRET_ACCESS_KEY=x AWS_DEFAULT_REGION=eu-west-1 "  # AWS's documented example key  # pragma: allowlist secret
             "aws sts get-caller-identity", check=False)
         assert "InvalidClientTokenId" in (result.stderr + result.stdout)
 

@@ -148,10 +148,10 @@ class TestClose:
             return subprocess.CompletedProcess(cmd, 0, "closed\n", "")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        assert close_editor_window("/home/u/it's mine", "abc123def456", VSCODE_DC) is True
+        assert close_editor_window("/home/u/it's mine", "abc123def456", VSCODE_DC) is True  # a container id  # pragma: allowlist secret
         script = scripts[0]
         assert "$name = 'it''s mine'" in script
-        assert "$hash = 'abc123def456'" in script
+        assert "$hash = 'abc123def456'" in script  # a test fixture, not a credential  # pragma: allowlist secret
         # Every top-level window is enumerated: MainWindowTitle sees one window per process.
         assert "EnumWindows" in script and "MainWindowTitle" not in script
         assert "$marker = 'Dev Container'" in script and "Contains($marker)" in script
@@ -224,7 +224,7 @@ class TestEditors:
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/kiro")
         monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
             a[0], 0, stdout="1.1.14\nf694ef1b025756b1ae27ae7c3d9ed4215b0160fe\nx64\n", stderr=""))
-        assert launcher.editor_version(launcher.KIRO) == ("1.1.14", "f694ef1b025756b1ae27ae7c3d9ed4215b0160fe")
+        assert launcher.editor_version(launcher.KIRO) == ("1.1.14", "f694ef1b025756b1ae27ae7c3d9ed4215b0160fe")  # a commit hash  # pragma: allowlist secret
 
     def test_editor_named(self):
         assert launcher.editor_named(None) is launcher.VSCODE and launcher.editor_named("kiro") is launcher.KIRO

@@ -362,7 +362,7 @@ def test_the_alert_names_no_more_than_the_agent_said(watch):
     session, w, alerts, calls = watch()
     resets = int((NOW + timedelta(minutes=60)).timestamp())
     append(session.home / "projects" / "-workspaces-demo" / f"{THREAD}.jsonl",
-           claude_limit(text="You've hit your session limit‮" + "A" * 2000, resets=resets))
+           claude_limit(text="You've hit your session limit‮" + "A" * 2000, resets=resets))  # an RTL override on purpose: it must not fool the parser  # nosec B613
     w.tick(NOW, scan=True)
     assert all(len(r) < 400 and "‮" not in r for r in alerts[0].reasons)
 

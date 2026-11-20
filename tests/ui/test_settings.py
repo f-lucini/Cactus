@@ -280,7 +280,7 @@ def test_egress_allowlist_and_upstream_are_saved_and_checked(settings, server, e
     watch.allow(r"/api/config")
     upstream = page.get_by_label("egress.upstream", exact=True)
     reason = page.get_by_text(re.compile(r"^egress\.upstream must be http://HOST:PORT"))
-    for bad in ("http://jane:s3cret@proxy.example.com:3128", "https://proxy.example.com:3128", "proxy.example.com"):
+    for bad in ("http://jane:s3cret@proxy.example.com:3128", "https://proxy.example.com:3128", "proxy.example.com"):  # refused on purpose  # pragma: allowlist secret
         upstream.fill(bad)
         with page.expect_response(lambda r: r.url.endswith("/api/config") and r.request.method == "PUT") as answer:
             page.get_by_role("button", name="Save", exact=True).click()

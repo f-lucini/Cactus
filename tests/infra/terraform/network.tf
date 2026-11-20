@@ -52,6 +52,7 @@ data "aws_subnet" "existing" {
 }
 
 resource "aws_vpc" "this" {
+  # checkov:skip=CKV2_AWS_11: the test run's own VPC, no ingress, destroyed at the end; flow logs would outlive it
   count                = local.create_vpc ? 1 : 0
   cidr_block           = "10.250.0.0/16"
   enable_dns_support   = true

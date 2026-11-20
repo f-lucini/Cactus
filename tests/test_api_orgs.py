@@ -201,8 +201,8 @@ class TestNotifications:
         assert len(client.get("/api/notifications?limit=100000").json()["notifications"]) == 5
 
     def test_records_are_plain_json_for_the_extension(self, client, home):
-        publish(Notification("cactus-1", "critical", "Security problem", ["x"], "/tmp/r.md", "/ws"),
+        publish(Notification("cactus-1", "critical", "Security problem", ["x"], "/tmp/r.md", "/ws"),  # a path in a record  # nosec B108
                 home / "notifications.jsonl")
         [record] = client.get("/api/notifications").json()["notifications"]
-        assert json.loads(json.dumps(record))["report_path"] == "/tmp/r.md"
+        assert json.loads(json.dumps(record))["report_path"] == "/tmp/r.md"  # nosec B108
         assert record["workspace"] == "/ws"

@@ -325,6 +325,6 @@ def _release(*args: Any, **kwargs: Any) -> Any:
     return release(*args, **kwargs)
 
 
-PROVIDER = Provider(type="telegram", title="Telegram", secret_file=TOKEN_FILE, secret_label="Bot token",  # nosec B106
+PROVIDER = Provider(type="telegram", title="Telegram", secret_file=TOKEN_FILE, secret_label="Bot token",  # nosec B106  # pragma: allowlist secret (a label)
                     secret_help=SECRET_HELP, open=open_messenger, begin=begin, finish=finish,
                     lease=_lease, release=_release)

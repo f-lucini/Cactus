@@ -18,7 +18,7 @@ ACCOUNT = "123456789012"
 OTHER_ACCOUNT = "444455556666"  # an account outside the organisation
 REGION = "eu-west-1"
 START = datetime(2026, 9, 21, 9, 0, tzinfo=timezone.utc)
-KEY = "ASIAAGENT00000000001"
+KEY = "ASIAAGENT00000000001"  # a fake key id  # pragma: allowlist secret
 ROLE = "cactus-agent-dev"
 SESSION_ID = "5e551011-0000-4000-8000-000000000000"
 

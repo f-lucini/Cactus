@@ -442,7 +442,7 @@ class TestEditorImage:
         assert dockerfile.splitlines()[1] == "FROM cactus-devcontainer"
         run = next(line for line in dockerfile.splitlines() if line.startswith("RUN "))
         args = json.loads(run[4:])
-        assert args[:5] == ["bash", "-c", 'bash "$0" "$@" && rm -f "$0"', "/tmp/cactus-prepare.sh", "c" * 40]
+        assert args[:5] == ["bash", "-c", 'bash "$0" "$@" && rm -f "$0"', "/tmp/cactus-prepare.sh", "c" * 40]  # expected argv  # nosec B108
         assert args[-3:] == [VSCODE.latest_server, "acme.tool", "anthropic.claude-code"]
         assert "USER vscode" in dockerfile and dockerfile.rstrip().endswith("USER root")
         assert docker.others == []  # the older image and the Dev Containers CLI's child of it
