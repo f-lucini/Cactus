@@ -146,8 +146,8 @@ export async function respondToPermission(
   });
 }
 
-// Granted permissions: taking them back re-assumes the role without them and
-// revokes the credentials issued before; the container keeps running.
+// Granted permissions: taking them back scopes the credentials down again without
+// them; copies issued before stay valid until they expire. The container keeps running.
 export async function removeGrant(sessionId: string, grantId: string): Promise<RevocationResult> {
   return apiFetch(`/sessions/${sessionId}/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
 }

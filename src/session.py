@@ -1,4 +1,4 @@
-"""Session lifecycle: assume the roles, deliver credentials, rotate, clean up."""
+"""Session lifecycle: scope the profiles' credentials down, deliver them, rotate, clean up."""
 
 import fnmatch
 import functools
@@ -14,27 +14,27 @@ import sys
 import threading
 import time
 from dataclasses import asdict, dataclass, field, fields, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence, Union
+from typing import Any, Callable, Optional, Sequence
 
 import boto3
 import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import Config, Layout, OwnRole, added, builtin_extensions, chosen_policies, session_extensions
+from .config import Config, Layout, added, builtin_extensions, session_extensions
 from .context import aws_mcp_lines, read_only_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
-    AssumeRoleParams,
+    SCOPED_DURATION,
     CredentialRotator,
+    ScopeError,
     SessionCredentials,
-    assume_role,
     atomic_write,
     delete_credential_files,
-    is_source_identity_denied,
     profile_credentials,
-    sanitise_source_identity,
+    scoped_credentials,
+    scoped_duration,
     write_aws_config,
     write_credential_file,
     write_in_place,
@@ -74,8 +74,7 @@ from .egress import (
     start_proxy,
     stop_proxy,
 )
-from .escalation import (ASSUME_ROLE_DENY_SID, ESCALATION_LEVELS_ORDER, ROLE_PROTECTION_CHECKED, ROLE_PROTECTION_SID,
-                         broad_iam_actions, guard_level, inline_deny_statements, role_protection_deny)
+from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
 from .exfiltration import exfiltration_deny
 from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
 from .gitclone import (
@@ -135,37 +134,26 @@ from .channel import ChannelError, ChannelStore, NotificationForwarder
 from .channel import connect as connect_channel
 from .policycheck import CheckOutcome, client_for_profile, run_checks
 from .ssologin import LoginWatch, profile_session
-from .revoke import (
-    REVOKE_POLICY_NAME,
-    RevokeError,
-    cutoff_now,
-    issued_at,
-    prune_expired,
-    revoke_older_credentials,
-    role_lock,
-)
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
     MCP_ONLY_DENY,
-    PACKED_SIZE_WARN_PERCENT,
+    TOKEN_UTILIZATION_WARN_PERCENT,
     PolicyError,
     ResolvedPolicy,
     describe_inline,
     describe_managed,
-    effective_escalation_actions,
+    escalation_actions,
     expand_profiles,
+    is_readonly,
     load_grants,
     load_inline_file,
     resolve_policy,
-    role_self_denies,
     save_grant,
     select_spec,
 )
 
 
 SSO_EXPIRED_CODES = {"ExpiredToken", "ExpiredTokenException"}
-# Every RoleSessionName starts so: the cactus role's trust policy admits only `session-*` (templates/).
-ROLE_SESSION_PREFIX = "session-"
 
 
 class SessionError(Exception):
@@ -188,16 +176,16 @@ class SessionMetadata:
     end_time: Optional[str] = None
     profiles: list[str] = field(default_factory=list)
     accounts: list[str] = field(default_factory=list)  # aligned with `profiles`
-    roles: dict[str, str] = field(default_factory=dict)  # profile -> role ARN assumed
     regions: dict[str, str] = field(default_factory=dict)  # profile -> region used for STS
     session_policies: dict[str, Any] = field(default_factory=dict)  # profile -> ResolvedPolicy.to_dict()
-    access_key_ids: list[str] = field(default_factory=list)  # every key issued, all profiles
+    # Every key the container got, all profiles: the session's events in
+    # CloudTrail carry the user's own identity, so these keys are what tells
+    # them from the user's other work.
+    access_key_ids: list[str] = field(default_factory=list)
     access_keys: dict[str, list[str]] = field(default_factory=dict)  # profile -> keys issued
-    # profile -> the source identity STS attached, or None when it refused one.
-    # A hint for the report, which still resolves the identity from CloudTrail.
-    source_identities: dict[str, Optional[str]] = field(default_factory=dict)
-    # profile -> the ARN of the host principal that assumed the role. Written by
-    # the tool on the host, so the agent cannot influence it.
+    # profile -> the ARN of the host principal whose credentials were scoped
+    # down (the user's Identity Center session). Written by the tool on the
+    # host, so the agent cannot influence it.
     caller_arns: dict[str, str] = field(default_factory=dict)
     workspace_path: Optional[str] = None
     git_state_at_start: list[str] = field(default_factory=list)
@@ -229,11 +217,6 @@ class SessionMetadata:
     # egress: allowlist - the proxy, the host patterns it let through and its
     # decision log (egress.py). Empty for an open session.
     egress: dict[str, Any] = field(default_factory=dict)
-    # The RoleSessionName the roles were assumed with (`session_role_name`).
-    role_session_name: str = ""
-    # The profiles whose own credentials reached the container as they are
-    # (`direct`): no role assumed, no session policy, nothing revocable.
-    direct: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -271,8 +254,6 @@ def start_options(
     permissions: Optional[list[str]] = None,
     no_aws: Optional[bool] = None,
     policy_files: Optional[list[str]] = None,
-    roles: Optional[list[str]] = None,
-    no_role: Optional[Union[bool, str]] = None,
     region: Optional[str] = None,
     ask_access: Optional[bool] = None,
     escalation_guard: Optional[str] = None,
@@ -299,18 +280,17 @@ def start_options(
     (from the UI's "start again", or by hand). Values the user did not give are
     left out, so the config file's values apply again at the next start.
 
-    `no_role` is true (every profile on its own role) or `direct` (every
-    profile on its own credentials); `exfiltration_guard` a level.
+    `exfiltration_guard` is a level.
     """
     record: dict[str, Any] = {"workspace": workspace, "launch_ide": launch_ide}
     for key, value in (
-        ("permissions", permissions), ("policy_files", policy_files), ("roles", roles),
+        ("permissions", permissions), ("policy_files", policy_files),
         ("extensions", extensions), ("tools", tools), ("settings", settings),
     ):
         if value:
             record[key] = list(value)
     for key, value in (
-        ("region", region), ("no_aws", no_aws), ("no_role", no_role), ("ask_access", ask_access),
+        ("region", region), ("no_aws", no_aws), ("ask_access", ask_access),
         ("escalation_guard", escalation_guard), ("exfiltration_guard", exfiltration_guard),
         ("config_path", config_path), ("org", org), ("egress", egress), ("report_after", report_after), ("monitor_every", monitor_every), ("agent", agent), ("ide", ide), ("attach", attach),
         ("git_credentials", git_credentials), ("token_budget", token_budget), ("aws_budget", aws_budget),
@@ -350,153 +330,24 @@ def option_settings(options: dict[str, Any]) -> list[str]:
     return items
 
 
-def username_from_arn(caller_arn: str) -> str:
+def scope_description(session_id: str) -> str:
     """
-    Last path element of the caller ARN, verbatim.
-
-        arn:aws:sts::123:assumed-role/AWSReservedSSO_Admin_x/john.doe -> john.doe
-        arn:aws:iam::123:user/john.doe                                -> john.doe
-
-    For an IAM Identity Center session this is the SSO user name, and it is also
-    the part of `aws:userid` after the colon - which is what lets a trust policy
-    check that a declared source identity really is the caller's
-    (`templates/cactus-agent-role.yaml`). It is returned unaltered for exactly that
-    reason: see `source_identity_for`.
+    The ScopedSessionDescription of a session's credentials: CloudTrail logs it
+    with every GetScopedCredentials call, so the issue of a session's keys can
+    be told from the user's other scoped sessions. It proves nothing about who
+    ran the session (the caller writes it): that comes from the call's own
+    userIdentity (identity.py).
     """
-    return caller_arn.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    return f"cactus {session_id}"
 
 
-def source_identity_for(caller_arn: str) -> Optional[str]:
+def sts_client(boto_session: Any, region: str) -> Any:
     """
-    The source identity to declare for this caller, or None to declare none.
-
-    STS only accepts a restricted character set, so the caller's user name has
-    to pass `sanitise_source_identity` first. If sanitising *changed* anything -
-    an unusual character, or a name longer than the 64 STS allows - the value no
-    longer equals the caller's user name, and declaring it would be both a
-    slightly false claim and a mismatch for a trust policy that binds
-    `sts:SourceIdentity` to `aws:userid`. In that case nothing is declared and
-    the report falls back to the AssumeRole event, which needs no cooperation
-    from the caller at all (identity.py).
+    STS on `region`'s own endpoint (botocore's default since the SDKs moved to
+    regional STS endpoints): the global endpoint refuses GetScopedCredentials,
+    so a region is always given, even for a profile that names none.
     """
-    username = username_from_arn(caller_arn)
-    cleaned = sanitise_source_identity(username)
-    return cleaned if cleaned == username else None
-
-
-def session_role_name(session_id: str) -> str:
-    """
-    The RoleSessionName for a session: `session-<session-id>`, and nothing else.
-
-    It deliberately carries no user name. A RoleSessionName is chosen by
-    whoever calls AssumeRole, so a name in it proves nothing about who ran the
-    session - anyone able to assume the role could put someone else's name
-    there, and CloudTrail would faithfully record the lie. The session id is a
-    random token that only identifies the session's own record on this host;
-    who the session belongs to comes from the source identity STS attached, or
-    from the AssumeRole event CloudTrail recorded (identity.py).
-
-    The prefix is what the cactus role's trust policy requires
-    (`sts:RoleSessionName` like `session-*`): it names no agent, since any
-    of them runs under it.
-    """
-    return f"{ROLE_SESSION_PREFIX}{session_id.removeprefix('cactus-')}"
-
-
-def recorded_role_name(meta: "SessionMetadata") -> Optional[str]:
-    """The RoleSessionName a recorded session used."""
-    return meta.role_session_name or None
-
-
-def build_role_arn(account_id: str, role_name: str) -> str:
-    return f"arn:aws:iam::{account_id}:role/{role_name}"
-
-
-@dataclass(frozen=True)
-class ProfileRole:
-    """
-    The role a `no_role` session assumes, and from which host profile: the
-    profile's own `role_arn` from its `source_profile`, or what its `no_role`
-    entry names instead (`-p PROFILE:ROLE/n@SOURCE`).
-    """
-
-    role_arn: str
-    source: str
-    external_id: Optional[str] = None
-    # True when this is exactly the role the profile switches to: the
-    # profile's own credentials are then that role, and the host's IAM calls
-    # on it (revocation, the escalation checks) are made with them.
-    switched: bool = True
-
-
-def profile_role(profile: str, rule: OwnRole) -> ProfileRole:
-    """
-    The role a session on `profile` assumes without the cactus role
-    (`no_role`): the same AssumeRole the profile would make, with the
-    session policy added. `rule.role` is a role of the profile's account
-    instead of its role_arn (the account then comes from the role_arn, or
-    `sso_account_id`, or the profile's own credentials), `rule.source` the
-    host profile that assumes it instead of its source_profile.
-
-    Raises:
-        SessionError: a profile with no role_arn and no role named (IAM
-            Identity Center: its role trusts only SSO), or one this cannot
-            reproduce (no source, an MFA prompt).
-    """
-    config = botocore.session.Session(profile=profile).get_scoped_config()
-    own_arn, own_source = config.get("role_arn"), config.get("source_profile")
-    if not own_arn and not rule.role:  # Session._own_credentials gives such a profile its own credentials first
-        raise SessionError(f"profile {profile!r} has no role_arn, so it has no role of its own to assume: name "
-                           f"one (-p {profile}:ROLE/n@SOURCE)")
-    source = rule.source or own_source
-    if not source or (not rule.source and config.get("mfa_serial")):
-        raise SessionError(
-            f"profile {profile!r}: -n needs a role_arn reached from a source_profile, without mfa_serial "
-            f"(credential_source and MFA prompts are not supported), or the profile that assumes the role "
-            f"named with -p {profile}/n@SOURCE (no_role's source).")
-    role_arn = own_arn if not rule.role else build_role_arn(profile_account(profile, config), rule.role)
-    return ProfileRole(role_arn=role_arn, source=source,
-                       external_id=config.get("external_id") if not rule.role else None,
-                       switched=role_arn == own_arn and source == own_source)
-
-
-def profile_account(profile: str, config: dict[str, Any]) -> str:
-    """
-    The account of a host profile: its role_arn's, its `sso_account_id`
-    (both read from ~/.aws/config, no AWS call), or its credentials' caller.
-    """
-    if config.get("role_arn"):
-        parts = str(config["role_arn"]).split(":")
-        account = parts[4] if len(parts) > 5 else ""
-    elif config.get("sso_account_id"):
-        account = str(config["sso_account_id"])
-    else:
-        try:
-            account = profile_session(profile).client("sts").get_caller_identity()["Account"]
-        except (ClientError, BotoCoreError) as e:
-            raise SessionError(f"profile {profile!r}: cannot tell its account (no role_arn or sso_account_id, "
-                               f"and its credentials do not answer: {e})") from e
-    if not re.fullmatch(r"\d{12}", account):
-        raise SessionError(f"profile {profile!r}: {account!r} is not an AWS account id")
-    return account
-
-
-def role_session(role: ProfileRole, session_id: str, region: Optional[str]) -> Any:
-    """
-    A boto3 session on `role`, assumed from its source profile without a
-    session policy: the host's own access to a role the profile's
-    credentials are not (a `no_role` entry naming a role or a source), for
-    the IAM calls a session makes on its role. On the host only, never
-    delivered; a fresh AssumeRole each time, as those calls are few
-    (start, revocation) and hours apart.
-    """
-    sts = profile_session(role.source, region).client("sts")
-    extra = {"ExternalId": role.external_id} if role.external_id else {}
-    name = f"cactus-host-{session_id.removeprefix('cactus-')}"
-    credentials = sts.assume_role(RoleArn=role.role_arn, RoleSessionName=name, **extra)["Credentials"]
-    return boto3.Session(aws_access_key_id=credentials["AccessKeyId"],
-                         aws_secret_access_key=credentials["SecretAccessKey"],
-                         aws_session_token=credentials["SessionToken"], region_name=region)
+    return boto_session.client("sts", region_name=region)
 
 
 def read_active(active_file: Path) -> Optional[dict[str, Any]]:
@@ -565,22 +416,14 @@ class ProfileState:
     """One host profile turned into one container profile."""
 
     name: str
-    sts: Any
+    # The host profile's own session: its credentials are what is scoped down,
+    # resolved afresh by botocore (an SSO permission set's with the host's login).
+    boto_session: Any
     account_id: str
     caller_arn: str
     region: str
     policy: ResolvedPolicy
-    params: AssumeRoleParams
     credentials: Optional[SessionCredentials] = None
-    # sts:SetSourceIdentity was refused for this profile, so the parameter was
-    # dropped and the message printed once rather than at every renewal.
-    source_identity_refused: bool = False
-    # A `no_role` entry's role that the profile's own credentials are not: the
-    # host's IAM calls on the session's role assume it (`role_session`).
-    host_role: Optional[ProfileRole] = None
-    # `direct`: the profile's own credentials, resolved on the host and
-    # delivered as they are; `params.role_arn` is then the caller's ARN.
-    direct: bool = False
 
 
 @dataclass
@@ -619,35 +462,35 @@ def without_statements(statements: list[dict[str, Any]], removed: list[dict[str,
     return remaining
 
 
-# What a direct profile's row says in the role column (the policy table, the managed instructions).
-DIRECT_ROLE = "its own credentials"
+def layer_client(state: ProfileState, credentials: SessionCredentials) -> Any:
+    """STS on a layer's credentials, in the profile's region: the next layer is scoped from them, on the host."""
+    return boto3.Session(aws_access_key_id=credentials.access_key_id,
+                         aws_secret_access_key=credentials.secret_access_key,
+                         aws_session_token=credentials.session_token, region_name=state.region).client("sts")
 
 
-def direct_warning(profiles: list[str]) -> str:
-    """The start's warning for the profiles whose own credentials reach the container (`direct`)."""
-    return (f"OWN CREDENTIALS (discouraged): {', '.join(profiles)} {'has' if len(profiles) == 1 else 'have'} no role "
-            f"to assume (no role_arn), so without the cactus role (-n, /n) the profile's own credentials reach the "
-            f"container, as they are. No session policy (so no escalation or exfiltration guard), no permission "
-            f"requests, and no revocation: a copy stays valid until it expires, even after the stop. The agent can "
-            f"do whatever the profile can. Prefer a deployed cactus role (cactus setup).")
+def caller_name(caller_arn: str) -> str:
+    """
+    Whose credentials a profile scopes down, for tables:
+
+        arn:aws:sts::123:assumed-role/AWSReservedSSO_Admin_x/jane.doe -> AWSReservedSSO_Admin_x/jane.doe
+    """
+    return caller_arn.split(":assumed-role/", 1)[-1] if ":assumed-role/" in caller_arn else caller_arn.rsplit(":", 1)[-1]
 
 
-def direct_validity(state: ProfileState) -> str:
-    """How long a direct profile's last credentials stay valid, whatever the session does."""
-    until = state.credentials.expiration.astimezone().strftime("%Y-%m-%d %H:%M %Z") if state.credentials else "they expire"
+def valid_until(state: ProfileState) -> str:
+    """How long a profile's last scoped credentials stay valid, whatever the session does."""
+    until = state.credentials.expiration.astimezone().strftime("%H:%M %Z") if state.credentials else "they expire"
     return f"a copy stays valid until {until}"
 
 
 def format_policy_table(states: list[ProfileState]) -> list[str]:
-    """profile -> account -> role -> managed policies -> inline file, for the confirmation prompt."""
-    rows = [("Profile", "Account", "Role", "Session policies (managed)", "Inline")]
+    """profile -> account -> whose credentials -> named policies -> inline file, for the confirmation prompt."""
+    rows = [("Profile", "Account", "Scoped from", "Session policies (named)", "Inline")]
     for state in states:
-        if state.direct:
-            rows.append((state.name, state.account_id, DIRECT_ROLE, "NONE (direct)", "-"))
-            continue
-        role = state.params.role_arn.rsplit("/", 1)[-1]
         managed = ", ".join(describe_managed(a) for a in state.policy.managed_arns) or "-"
-        rows.append((state.name, state.account_id, role, managed, describe_inline(state.policy)))
+        rows.append((state.name, state.account_id, caller_name(state.caller_arn), managed,
+                     describe_inline(state.policy)))
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
     lines = []
     for i, row in enumerate(rows):
@@ -658,7 +501,7 @@ def format_policy_table(states: list[ProfileState]) -> list[str]:
 
 
 class Session:
-    """One session: assume the roles, feed the container, rotate, tear down."""
+    """One session: scope the profiles' credentials down, feed the container, rotate, tear down."""
 
     def __init__(
         self,
@@ -713,9 +556,8 @@ class Session:
         self.aws_dir = self.layout.aws_dir(self.session_id)
         self.network: Optional[str] = network_name(self.ws_hash)
 
-        # The tool's deny statements for this session's inline policies: the
-        # role-assumption deny alone, or the fuller escalation-guard set when it
-        # is applied inline (Optional O2).
+        # The tool's deny statements for this session's guard layer: the
+        # role-assumption deny alone, or the fuller escalation-guard set.
         self._deny_statements = inline_deny_statements(
             config.escalation_guard.level, config.escalation_guard.inline
         )
@@ -726,7 +568,7 @@ class Session:
         self.journal: Optional[Journal] = None
         self._rotator: Optional[CredentialRotator] = None
         self._channel: Optional[RequestChannel] = None
-        # The rotator thread and a granted request both re-assume and rewrite files.
+        # The rotator thread and a granted request both scope new credentials and rewrite files.
         self._lock = threading.Lock()
         # Policy changes (an answer, a grant taken back, a revocation) one at a
         # time: each computes the new policy from the current one, and two at
@@ -746,8 +588,6 @@ class Session:
         # saved ones, then this session's approvals), and whether the user has
         # revoked the session's AWS credentials altogether.
         self.grants: list[Grant] = []
-        # The profiles whose role denies changes to itself on its own (_guard_broad_profiles).
-        self._role_kept: set[str] = set()
         self.credentials_revoked = False
         # One Access Analyzer client per profile, built on first use: the
         # checks run on every request and must not pay for a new session each time.
@@ -780,10 +620,6 @@ class Session:
         self.extra_deny: dict[str, list[dict[str, Any]]] = local_deny(self.layout, config)
         # A remote session that asks before the agent acts (remotehost.py): the journal's gate for tool calls.
         self.tool_gate: Optional[Callable[[str, dict[str, Any]], Optional[tuple[str, str]]]] = None
-        # Remote sessions, the role way (remotehost.py): the profiles' credentials are the
-        # instance's role, so each profile's account and the user's identity come from the computer.
-        self.profile_accounts: dict[str, str] = {}
-        self.profile_identities: dict[str, Optional[str]] = {}
 
         # Snapshot of everything that runs outside the container (git on the
         # host, agents and editors opened on the folder there, the next
@@ -793,7 +629,6 @@ class Session:
 
         self.metadata = SessionMetadata(
             session_id=self.session_id,
-            role_session_name=session_role_name(self.session_id),
             start_time=_now(),
             workspace_path=self.workspace_path,
             git_state_at_start=sorted(self._git_state_at_start),
@@ -873,9 +708,7 @@ class Session:
         # touches AWS if one of them is wrong.
         try:
             profiles = expand_profiles(self.config.profiles, self._available_profiles())
-            self._own_credentials(profiles)
-            # A direct profile gets no session policy: the configured one does not apply.
-            specs = {p: select_spec(p, self.config.policies) for p in profiles if not self.config.is_direct(p)}
+            specs = {p: select_spec(p, self.config.policies) for p in profiles}
             for spec in specs.values():
                 if spec.inline_file:
                     load_inline_file(spec.inline_file)
@@ -883,26 +716,14 @@ class Session:
             grants = {p: load_grants(self.layout.workspace_policy_file(self.ws_hash, p)) for p in specs}
         except PolicyError as e:
             raise SessionError(str(e)) from e
-        direct = [p for p in profiles if self.config.is_direct(p)]
-        if self.config.mcp_only and direct:
-            raise SessionError(f"mcp_only works through the session policy, and {', '.join(direct)} "
-                               f"{'uses its' if len(direct) == 1 else 'use their'} own credentials (direct), "
-                               f"which have none")
         if self.config.auth.bedrock and self.config.auth.agent_profile in profiles:
             raise SessionError(f"profile {self.config.auth.agent_profile!r} is auth.agent_profile, copied into "
                                f"the container as it is: it cannot also be a session profile")
-        profiles = [p for p in profiles if not self._source_without_its_role(p)]
-        if not profiles:
-            raise SessionError("no profile left: the role named for the no_role source is not in its own "
-                               "account (-p PROFILE:ROLE/n@SOURCE assumes ROLE in PROFILE's account)")
         self._prepare_git()
         print(f"Profiles: {', '.join(profiles)}")
 
         # Identity and policy per profile. Still no credentials issued.
         for profile in profiles:
-            if profile not in specs:
-                self._states.append(self._prepare_direct(profile))
-                continue
             self._states.append(self._prepare_profile(profile, specs[profile], grants[profile]))
             if grants[profile]:
                 self.grants.append(Grant(
@@ -912,40 +733,28 @@ class Session:
 
         self._guard_broad_profiles()
 
-        print("\nSession policies (the role's own policy in each account remains the boundary):")
+        print("\nSession policies (your own permissions in each account remain the ceiling):")
         for line in format_policy_table(self._states):
             print("  " + line)
         for state in self._states:
             for warning in state.policy.warnings:
                 print(f"  Warning [{state.name}]: {warning}")
-        if self.metadata.direct:
-            print(f"\n{'!' * 78}\n{direct_warning(self.metadata.direct)}\n{'!' * 78}")
         if not self._confirm("Start the session with these policies?"):
             raise SessionError("aborted by the user")
 
         for state in self._states:
-            if state.direct:
-                self._assume(state)
-                continue
-            self._prune_revocations(state)
-            print(f"Assuming {state.params.role_arn} as {state.params.session_name}")
+            print(f"Scoping down {caller_name(state.caller_arn)} for {state.name}")
             try:
-                self._assume(state)
+                self._scope(state)
+            except ScopeError as e:
+                raise SessionError(f"profile {state.name!r}: {e}. Run: aws sso login --profile {state.name}") from e
             except ClientError as e:
-                if e.response.get("Error", {}).get("Code") != "AccessDenied":
+                if e.response.get("Error", {}).get("Code") not in ("AccessDenied", "AccessDeniedException"):
                     raise
-                if self.config.uses_profile_role(state.name):
-                    raise SessionError(
-                        f"profile {state.name!r}: cannot assume {state.params.role_arn} ({e}).\n"
-                        f"The source profile ({state.caller_arn}) must be allowed to assume it: the role must exist "
-                        f"in account {state.account_id} and trust it."
-                    ) from e
                 raise SessionError(
-                    f"profile {state.name!r}: cannot assume {state.params.role_arn} ({e}).\n"
-                    f"Check that the role exists in account {state.account_id} and trusts your SSO permission set "
-                    f"(templates/cactus-agent-role.yaml). --role/-r and `role_name` name the IAM role to assume, "
-                    f"not a permission level: to change what the session may do, use -p PROFILE=POLICY or "
-                    f"`policies:`."
+                    f"profile {state.name!r}: sts:GetScopedCredentials was refused ({e}).\n"
+                    f"Your permission set (or an SCP) must allow sts:GetScopedCredentials: it is how Cactus narrows "
+                    f"your own credentials for the agent (docs/aws-setup.md)."
                 ) from e
 
         self._build_image()
@@ -955,11 +764,7 @@ class Session:
         # channel: the directories must exist before the container starts, or
         # Docker creates them as root.
         self._start_agent_profile()
-        if self.config.ask_access and all(s.direct for s in self._states):
-            # Nothing to add a grant to: each profile is its own credentials, with no session policy.
-            self.config.ask_access = False
-            print(f"{PERM_COMMAND}: disabled (direct credentials only: no session policy to grant anything in)")
-        elif self.config.ask_access:
+        if self.config.ask_access:
             self._open_channel()
             if self.checks_enabled and not self.config.analysis.bedrock:  # Nova needs no container
                 self._prepare_review_sandbox()
@@ -990,7 +795,7 @@ class Session:
         The `-p none` / `profiles: []` path: the container and the git review,
         without AWS.
 
-        No role is assumed, no credential file is written and ~/.aws is not
+        No credentials are scoped, no credential file is written and ~/.aws is not
         mounted, so there is nothing to rotate and nothing to grant either:
         `cactus-perm` is not mounted (a permission request could only ask for
         access to credentials that do not exist). Everything else - the tools
@@ -1311,8 +1116,9 @@ class Session:
             remove_git_tokens(self.layout.git_dir(self.session_id))
         print("Credential files deleted.")
         for state in self._states:
-            if state.direct and state.credentials:
-                print(f"[{state.name}] direct credentials: Cactus cannot revoke them; {direct_validity(state)}.")
+            if state.credentials and not self.credentials_revoked:
+                print(f"[{state.name}] scoped credentials cannot be revoked apart from your own session; "
+                      f"{valid_until(state)}.")
         try:
             self._sync_login()  # a refresh in the last second must reach the shared copy
             self._report_git_findings()
@@ -1362,73 +1168,6 @@ class Session:
 
     # --- internals ---------------------------------------------------------
 
-    def _own_credentials(self, profiles: list[str]) -> None:
-        """
-        The `no_role` profiles with no role to assume: no role named for them
-        and no role_arn of their own (IAM Identity Center, whose role trusts
-        only SSO; credential_process). Their own credentials reach the
-        container as they are (`config.direct`), as the only way to use them
-        without a cactus role. Read from ~/.aws/config, no AWS call. A session
-        policy the start itself names for one of them is refused, since it
-        could not apply; the configuration's simply does not, and the plan
-        says so before anything is confirmed.
-
-        Raises:
-            SessionError: such a policy; a source named without the role it
-                would assume (`/n@SOURCE` with no `:ROLE`).
-        """
-        options = self.metadata.start_options or {}
-        for profile in profiles:
-            rule = self.config.own_role(profile)
-            if rule is None or rule.role or self.config.is_direct(profile):
-                continue
-            try:
-                scoped = botocore.session.Session(profile=profile).get_scoped_config()
-            except BotoCoreError:
-                continue  # an unknown profile: its own resolution says what is wrong
-            if scoped.get("role_arn"):
-                continue
-            if rule.source:
-                raise SessionError(
-                    f"profile {profile!r} has no role_arn: name the role {rule.source!r} assumes in its account "
-                    f"(-p {profile}:ROLE/n@{rule.source}, or no_role's role), or leave the source out to use the "
-                    f"profile's own credentials")
-            named = chosen_policies(profile, list(options.get("permissions") or []),
-                                    list(options.get("policy_files") or []))
-            if named:
-                raise SessionError(
-                    f"profile {profile!r} has no role to assume (no role_arn: IAM Identity Center or "
-                    f"credential_process), so without the cactus role it hands over its own credentials, with no "
-                    f"session policy: {', '.join(named)} cannot apply. Leave the policy out, name a role of its "
-                    f"account (-p {profile}:ROLE/n@SOURCE), or use the cactus role (no -n, /n).")
-            self.config.direct.append(profile)
-
-    def _source_without_its_role(self, profile: str) -> bool:
-        """
-        True when `profile` is the source of its own `no_role` entry (`-p
-        '*:ROLE/n@SOURCE'` matches SOURCE too) and its account has no such
-        role: it then only assumes the role for the others and is left out,
-        with a message. With the role (an organization that has it in the
-        management account too) it is a session profile like the others, on
-        that role assumed from itself. Read with the profile's own
-        credentials (iam:GetRole) before anything is confirmed; when that
-        cannot tell, the profile stays and the AssumeRole decides.
-        """
-        rule = self.config.own_role(profile)
-        if not rule or rule.source != profile or not rule.role or self.config.is_direct(profile):
-            return False
-        try:
-            profile_session(profile, self.config.region).client("iam").get_role(
-                RoleName=rule.role)
-        except ClientError as e:
-            if e.response.get("Error", {}).get("Code") != "NoSuchEntity":
-                return False
-            print(f"Left out: {profile}, which assumes {rule.role} for the others: its own account has no such role")
-            return True
-        except BotoCoreError:
-            return False
-        return False
-
     @staticmethod
     def _available_profiles() -> list[str]:
         """Host profiles from ~/.aws/config and ~/.aws/credentials (no AWS call)."""
@@ -1438,214 +1177,77 @@ class Session:
             return []
 
     def _prepare_profile(self, profile: str, spec: Any, grants: Optional[list[dict[str, Any]]] = None) -> ProfileState:
+        """
+        Who the profile is and the policy its credentials get, before any is
+        issued: its caller (whose temporary credentials are scoped down), its
+        account, and the session's layers, the named policies read from IAM
+        with the profile's own credentials.
+        """
         boto_session = profile_session(profile, self.config.region)
-        rule = self.config.own_role(profile)
-        own_role = profile_role(profile, rule) if rule else None
-        if own_role:  # AssumeRole is made where the profile makes it, or from the source its entry names
-            sts = profile_session(own_role.source, self.config.region).client("sts")
-            external_id = own_role.external_id
-        else:
-            sts, external_id = boto_session.client("sts"), None
-        caller = own_role.source if own_role else profile
+        region = boto_session.region_name or "us-east-1"
         try:
-            identity = sts.get_caller_identity()
+            identity = sts_client(boto_session, region).get_caller_identity()
         except (ClientError, BotoCoreError) as e:
             if _sso_expired(e):
-                raise SessionError(f"your AWS SSO session for profile {caller!r} has expired. Run: aws sso login") from e
+                raise SessionError(f"your AWS SSO session for profile {profile!r} has expired. Run: aws sso login") from e
             raise
-        if own_role:
-            role_arn = own_role.role_arn
-            account_id = role_arn.split(":")[4]
-            which = "the profile's own role" if own_role.switched else f"from {own_role.source}"
-            print(f"[{profile}] caller: {identity['Arn']}, assuming {role_arn} ({which}; no cactus "
-                  f"role: the session policy is the only limit within that role's own permissions)")
-        else:
-            account_id = self.profile_accounts.get(profile) or identity["Account"]
-            role_arn = build_role_arn(account_id, self.config.role_for(profile))
-            print(f"[{profile}] caller: {identity['Arn']}")
-        host_role = own_role if own_role and not own_role.switched else None
+        account_id = identity["Account"]
+        print(f"[{profile}] caller: {identity['Arn']}")
 
-        # iam:GetPolicy is needed only to turn policy *names* into ARNs.
-        iam = None
-        if any(not r.startswith("arn:") for r in spec.managed):
-            iam = (role_session(host_role, self.session_id, self.config.region) if host_role else boto_session).client("iam")
+        # iam:GetPolicy/GetPolicyVersion read the named policies (all but `readonly`).
+        iam = boto_session.client("iam") if any(not is_readonly(r) for r in spec.managed) else None
         try:
             policy = resolve_policy(spec, account_id, iam, grants,
                                     self._deny_statements + self._account_deny(account_id))
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
 
-        # The session name identifies the session, not the user (see
-        # `session_role_name`); who the user is travels as the source identity
-        # when STS lets it, and is read back from CloudTrail either way.
-        params = AssumeRoleParams(
-            role_arn=role_arn,
-            session_name=session_role_name(self.session_id),
-            policy_arns=policy.managed_arns,
-            inline_policy=policy.inline_document or None,
-            source_identity=(self.profile_identities[profile] if profile in self.profile_identities
-                             else source_identity_for(identity["Arn"])),
-            external_id=external_id,
-        )
-        if params.source_identity is None:
-            print(f"  [{profile}] not declaring a source identity: {username_from_arn(identity['Arn'])!r} is not "
-                  f"a value STS accepts unchanged, and a truncated or rewritten one would neither be true nor "
-                  f"match a trust policy that binds it to the caller. The report will use the AssumeRole event.")
-        state = ProfileState(
-            name=profile,
-            sts=sts,
-            account_id=account_id,
-            caller_arn=identity["Arn"],
-            region=boto_session.region_name or "us-east-1",
-            policy=policy,
-            params=params,
-            host_role=host_role,
-        )
+        state = ProfileState(name=profile, boto_session=boto_session, account_id=account_id,
+                             caller_arn=identity["Arn"], region=region, policy=policy)
         self.metadata.profiles.append(profile)
         self.metadata.accounts.append(account_id)
-        self.metadata.roles[profile] = params.role_arn
         self.metadata.regions[profile] = state.region
         self.metadata.session_policies[profile] = policy.to_dict()
         return state
 
-    @staticmethod
-    def _direct_session(profile: str, region: Optional[str]) -> Any:
-        """A new boto3 session on a direct profile: its credentials resolved afresh, as the AWS CLI would."""
-        return profile_session(profile, region)
-
-    def _prepare_direct(self, profile: str) -> ProfileState:
-        """
-        `direct` (discouraged): the profile's own credentials - an IAM
-        Identity Center permission set's, a role_arn profile's, a
-        credential_process's - resolved on the host and delivered as they
-        are. The one exception to session-policy-narrowed credentials,
-        chosen by the user for an account without a cactus role or an
-        administrator role to assume: no role is assumed, so there is no
-        session policy, nothing to grant and nothing to revoke. Only
-        expiring credentials are delivered (profile_credentials refuses
-        long-term keys). Nothing is issued here; `_assume` resolves them.
-        """
-        boto_session = self._direct_session(profile, self.config.region)
-        try:
-            identity = boto_session.client("sts").get_caller_identity()
-        except (ClientError, BotoCoreError) as e:
-            if _sso_expired(e):
-                raise SessionError(f"your AWS SSO session for profile {profile!r} has expired. Run: aws sso login") from e
-            raise
-        print(f"[{profile}] caller: {identity['Arn']}, DIRECT: these credentials reach the container as they are "
-              f"(no role assumed, no session policy)")
-        state = ProfileState(
-            name=profile, sts=None, account_id=identity["Account"], caller_arn=identity["Arn"],
-            region=boto_session.region_name or "us-east-1",
-            policy=ResolvedPolicy(managed_arns=[], inline_document="", deny_statements=[]),
-            params=AssumeRoleParams(role_arn=identity["Arn"], session_name=""),
-            direct=True,
-        )
-        self.metadata.profiles.append(profile)
-        self.metadata.accounts.append(state.account_id)
-        self.metadata.roles[profile] = identity["Arn"]
-        self.metadata.regions[profile] = state.region
-        self.metadata.direct.append(profile)
-        return state
-
-    def _refresh_direct(self, state: ProfileState) -> bool:
-        """
-        A direct profile's credentials, resolved again from a new session (an
-        SSO permission set's are fetched again with the host's SSO login).
-        False when they are the ones the container already has.
-        """
-        try:
-            credentials = profile_credentials(self._direct_session(state.name, self.config.region))
-        except ValueError as e:
-            raise SessionError(f"profile {state.name!r} (direct): {e}") from e
-        if state.credentials and credentials.access_key_id == state.credentials.access_key_id:
-            return False
-        state.credentials = credentials
-        self.metadata.access_key_ids.append(credentials.access_key_id)
-        self.metadata.access_keys.setdefault(state.name, []).append(credentials.access_key_id)
-        self.metadata.source_identities[state.name] = None
-        self.metadata.caller_arns[state.name] = state.caller_arn
-        print(f"  [{state.name}] direct credentials obtained, expire at {credentials.expiration} (cannot be revoked)")
-        return True
-
     def _guard_broad_profiles(self) -> None:
         """
-        What each profile's role allows and denies on its own, read before any
-        credentials are issued, and the session's denies that follow:
+        A session policy that allows IAM escalation actions (iam:PassRole,
+        iam:CreateRole, policy rewrites: `admin`, typically) gets the `medium`
+        guard offered, read from the session layer alone: the user's own
+        permissions are the ceiling, and a policy that allows escalation is
+        taken to mean it.
 
-        - a role whose effective permissions (session policy AND role) include
-          IAM escalation actions (iam:PassRole, iam:CreateRole, policy
-          rewrites; an AdministratorAccess session on an AdministratorAccess
-          role, typically) gets the `medium` guard offered, and in any case a
-          deny on changing that same role (escalation.role_protection_deny):
-          rewriting it would drop its own denies or the revocation entries;
-        - the `sts:AssumeRole*` deny is left out only where the role denies
-          both assuming roles and changes to itself (the role template does:
-          templates/cactus-agent-role.yaml), so it costs no room in the session
-          policy for nothing. A profile's own role (`no_role`) always keeps it.
-
-        On the terminal the user is asked about `medium` (default yes);
-        without one (the Web UI, --yes) it is applied, and recorded in
-        meta.json so the UI can show it. A level chosen for this session (`-g`,
-        or the Web UI's slider) is the user's own decision and is left alone:
-        they were told what the session can do before it started, and `-g off`
-        means off; the role's protection is added all the same. A check that
-        cannot run (no IAM permission on the host profile) is reported and
-        changes nothing: every session keeps the AssumeRole deny then.
+        On the terminal the user is asked (default yes); without one (the Web
+        UI, --yes) it is applied, and recorded in meta.json so the UI can show
+        it. A level chosen for this session (`-g`, or the Web UI's slider) is
+        the user's own decision and is left alone: they were told what the
+        session can do before it started, and `-g off` means off.
         """
         chosen = bool((self.metadata.start_options or {}).get("escalation_guard"))
         level = self.config.escalation_guard.session_level
-        broad: dict[str, list[str]] = {}
-        self_denies: dict[str, set[str]] = {}
-        guarded = [s for s in self._states if not s.direct]  # a direct profile has no session policy to deny in
-        for state in guarded:
-            # Two checks, each a safety net on its own: neither may stop a start.
-            try:
-                self_denies[state.name] = role_self_denies(self._iam_client(state), state.params.role_arn)
-            except Exception as e:
-                print(f"  [{state.name}] could not read what the role denies on its own ({e!r}); "
-                      f"the sts:AssumeRole* deny stays in the session policy.")
-            try:
-                actions = effective_escalation_actions(self._iam_client(state), state.policy, state.params.role_arn)
-            except Exception as e:
-                print(f"  [{state.name}] could not check the effective IAM permissions ({e!r}); "
-                      f"the escalation guard stays {level}.")
-                continue
-            if actions:
-                broad[state.name] = actions
-        raised = False
-        if broad and not chosen and ESCALATION_LEVELS_ORDER.index(level) < ESCALATION_LEVELS_ORDER.index("medium"):
-            print("\nThese profiles can escalate their own privileges (allowed by both the session policy and the role):")
-            for profile, actions in broad.items():
-                print(f"  {profile}: {', '.join(actions)}")
-            raised = self._confirm("Enable escalation guard medium on them (no iam:PassRole, no role creation, "
-                                   "no policy rewrite)?", default=True)
-            if not raised:
-                print("Escalation guard left as configured; the roles themselves cannot be changed by the session.")
+        broad = {s.name: actions for s in self._states if (actions := escalation_actions(s.policy))}
+        if not broad or chosen or ESCALATION_LEVELS_ORDER.index(level) >= ESCALATION_LEVELS_ORDER.index("medium"):
+            return
+        print("\nThese profiles' session policies allow escalating privileges (within your own permissions):")
+        for profile, actions in broad.items():
+            print(f"  {profile}: {', '.join(actions)}")
+        if not self._confirm("Enable escalation guard medium on them (no iam:PassRole, no role creation, "
+                             "no policy rewrite)?", default=True):
+            print("Escalation guard left as configured.")
+            return
         medium = inline_deny_statements("medium", enabled=True)
-        for state in guarded:
-            deny = [*medium, *self._account_deny(state.account_id)] if raised and state.name in broad \
-                else list(state.policy.deny_statements)
-            denied = self_denies.get(state.name)
-            role_kept = denied is not None and set(ROLE_PROTECTION_CHECKED) <= denied
-            if role_kept:
-                self._role_kept.add(state.name)
-            if denied is not None and "sts:AssumeRole" in denied and role_kept \
-                    and not self.config.uses_profile_role(state.name):
-                deny = [d for d in deny if d.get("Sid") != ASSUME_ROLE_DENY_SID]
-            if state.name in broad and not role_kept and guard_level(deny) != "medium" and guard_level(deny) != "high":
-                deny = [*deny, role_protection_deny(state.params.role_arn)]
-            if deny == state.policy.deny_statements:
+        for state in self._states:
+            if state.name not in broad:
                 continue
             try:
-                state.policy = replace(state.policy, deny_statements=deny).with_grants(state.policy.grants)
+                state.policy = replace(state.policy, deny_statements=[*medium, *self._account_deny(state.account_id)])
+                state.policy.guard_layers()
             except PolicyError as e:
                 raise SessionError(f"profile {state.name!r}: the session's denies do not fit ({e})") from e
-            state.params.inline_policy = state.policy.inline_document or None
             self.metadata.session_policies[state.name] = state.policy.to_dict()
-        if raised:
-            self.metadata.guard_raised = broad
-            print(f"Escalation guard medium enabled on: {', '.join(broad)}")
+        self.metadata.guard_raised = broad
+        print(f"Escalation guard medium enabled on: {', '.join(broad)}")
 
     def _account_deny(self, account_id: str) -> list[dict[str, Any]]:
         """
@@ -1665,52 +1267,30 @@ class Session:
             raise SessionError("no terminal to confirm the policies on; pass --yes to skip the prompt") from None
         return answer in ("y", "yes") or (default and not answer)
 
-    def _assume(self, state: ProfileState) -> bool:
+    def _scope(self, state: ProfileState) -> bool:
         """
-        AssumeRole for one profile, asking STS to stamp the caller's identity on
-        the session. True when new credentials were issued (a direct profile's
-        may be unchanged: `_refresh_direct`).
+        New credentials for one profile: the host profile's own temporary
+        credentials (resolved afresh, an SSO permission set's with the host's
+        login) scoped down by the session's layers, for at most
+        SCOPED_DURATION. True when issued.
 
-        A source identity is the only part of a session's identity that the
-        session itself cannot choose, so it is worth asking for; but setting one
-        needs `sts:SetSourceIdentity` in the role's trust policy. Where it is
-        missing the request is refused with a message naming the action, and the
-        session is created without it - the report then falls back to the
-        AssumeRole event in CloudTrail, which is just as trustworthy
-        (identity.py). The attempt is made once per profile: after the first
-        refusal the parameter is dropped for good, so renewals and grants do not
-        pay for it again.
+        Raises:
+            ScopeError: the host credentials are about to expire (their renewal
+                needs the sign-in).
+            ClientError / BotoCoreError: STS refused or failed.
         """
-        if state.direct:
-            return self._refresh_direct(state)
-        try:
-            state.credentials = assume_role(state.sts, state.params)
-        except ClientError as e:
-            if not (state.params.source_identity and is_source_identity_denied(e)):
-                raise
-            if not state.source_identity_refused:
-                state.source_identity_refused = True
-                print(f"  [{state.name}] sts:SetSourceIdentity was refused on {state.params.role_arn}; "
-                      f"continuing without a source identity. The report identifies the user from the "
-                      f"AssumeRole event in CloudTrail instead.\n"
-                      f"    The usual cause is not a missing permission but a trust policy that grants "
-                      f"sts:SetSourceIdentity in a statement conditioned on sts:RoleSessionName: that key is "
-                      f"absent when AWS authorises SetSourceIdentity, so the condition is false and the grant "
-                      f"does not apply - while plain AssumeRole, where the key is present, keeps working. "
-                      f"Put sts:SetSourceIdentity in its own statement (templates/cactus-agent-role.yaml does; "
-                      f"see docs/aws-setup.md, Design notes).")
-            state.params.source_identity = None
-            state.credentials = assume_role(state.sts, state.params)
-
+        parent = profile_credentials(state.boto_session)
+        duration = scoped_duration(parent, SCOPED_DURATION)
+        state.credentials = scoped_credentials(sts_client(state.boto_session, state.region), state.policy.layers(),
+                                               duration, scope_description(self.session_id),
+                                               lambda credentials: layer_client(state, credentials))
         self.metadata.access_key_ids.append(state.credentials.access_key_id)
         self.metadata.access_keys.setdefault(state.name, []).append(state.credentials.access_key_id)
-        self.metadata.source_identities[state.name] = state.credentials.source_identity
         self.metadata.caller_arns[state.name] = state.caller_arn
-        size = state.credentials.packed_policy_size
-        if size is not None and size >= PACKED_SIZE_WARN_PERCENT:
-            print(f"  Warning [{state.name}]: session policy uses {size}% of the packed size limit")
-        stamped = f", source identity {state.credentials.source_identity}" if state.credentials.source_identity else ""
-        print(f"  [{state.name}] credentials obtained, expire at {state.credentials.expiration}{stamped}")
+        size = state.credentials.token_utilization
+        if size is not None and size >= TOKEN_UTILIZATION_WARN_PERCENT:
+            print(f"  Warning [{state.name}]: the scoped credentials use {size}% of the session token's size limit")
+        print(f"  [{state.name}] credentials obtained, expire at {state.credentials.expiration}")
         return True
 
     def _write_credentials(self) -> None:
@@ -1758,14 +1338,13 @@ class Session:
         local = expires_at.astimezone().strftime("%H:%M")
         title = f"AWS SSO login for {', '.join(profiles)} ends in {minutes} min ({local})"
         print(f"\n{title}. Run `{command}`: the session's credentials are renewed as soon as you do; "
-              f"otherwise they stop renewing and lapse within the hour"
-              f"{' (direct profiles: when their own credentials expire)' if set(profiles) & set(self.metadata.direct) else ''}.")
+              f"otherwise they stop renewing and lapse when your own credentials do.")
         publish(Notification(session_id=self.session_id, severity="medium", kind="login", title=title,
                              reasons=[f"Run: {command}", "The session's credentials are renewed as soon as you do."],
                              workspace=self.workspace_path), self.layout.notifications)
 
     def _login_renewed(self, profiles: list[str]) -> None:
-        """LoginWatch: the user signed in again; renew these profiles' credentials now, not in up to 45 minutes."""
+        """LoginWatch: the user signed in again; renew these profiles' credentials now, not at the next rotation."""
         renewed: list[str] = []
         with self._lock:
             if self._stopped:
@@ -1778,7 +1357,7 @@ class Session:
                     if item is self._agent_profile:
                         if self._renew_agent_profile():
                             renewed.append(item.name)
-                    elif self._assume(item):
+                    elif self._scope(item):
                         renewed.append(item.name)
                 except Exception as e:
                     print(f"\nCannot renew credentials for {item.name}: {e}")
@@ -1857,7 +1436,7 @@ class Session:
                     if item is self._agent_profile:
                         renewed = self._renew_agent_profile() or renewed
                     else:
-                        renewed = self._assume(item) or renewed
+                        renewed = self._scope(item) or renewed
                 except Exception as e:  # botocore raises RuntimeError too: one failure must not lose the others' renewal
                     if _sso_expired(e):
                         print(f"\nCannot renew credentials for {item.name}: your AWS SSO session has expired.")
@@ -2316,8 +1895,8 @@ class Session:
         One pass over the requests directory: validate each request, show it,
         ask, apply the answer. Returns the number of requests handled.
 
-        Approval widens the profile's inline session policy, re-assumes the
-        role at once and rewrites its credential file; `A` also persists the
+        Approval widens the profile's session policy, scopes new credentials
+        at once and rewrites its credential file; `A` also persists the
         statements for future sessions on this workspace; `E` opens the
         statements in the user's editor first (`open_editor`, default
         `$EDITOR`) and asks again. The container is answered whatever
@@ -2337,17 +1916,13 @@ class Session:
         Raises:
             RequestError: it cannot be read or applied as sent (the agent is
                 told what to fix and send again).
-            PolicyError: the resulting inline policy would not fit AssumeRole.
+            PolicyError: the resulting session policy would not fit its layer.
         """
         if incoming.error:
             raise RequestError(incoming.error)
         if self.credentials_revoked:
             raise RequestError("the user revoked this session's AWS credentials; nothing can be granted")
-        direct = [s.name for s in self._states if s.direct]
-        if isinstance(incoming.data, dict) and incoming.data.get("profile") in direct:
-            raise RequestError(f"profile {incoming.data['profile']} runs on its own credentials (direct): it has no "
-                               f"session policy, so nothing can be granted on it")
-        request = parse_request(incoming.id, incoming.data, [s.name for s in self._states if not s.direct])
+        request = parse_request(incoming.id, incoming.data, [s.name for s in self._states])
         state = next(s for s in self._states if s.name == request.profile)
         mine = {g.id: g for g in self.grants if g.profile == state.name}
         removed = [mine[i] for i in request.remove if i in mine]
@@ -2495,16 +2070,8 @@ class Session:
             channel.respond(request.id, STATUS_DENIED, message + ". Do not repeat the request.")
             return
 
-        try:
-            candidate = self._protect_role(state, candidate)
-        except PolicyError as e:
-            # Never the grant without its protection: the user saw a policy that keeps the session's role.
-            message = f"not granted: the deny on changing the session's own role must go with it and does not fit ({e})"
-            print(f"Request {request.id}: {message}.")
-            channel.log(request.id, STATUS_DENIED, message, original, original_warnings, answer, extra=edit_record)
-            channel.respond(request.id, STATUS_DENIED, message + ". Ask for less.")
-            return
         previous = state.policy
+        previous_expiry = state.credentials.expiration if state.credentials else None
         failed: Optional[Exception] = None
         # The policy changes under the lock, rollback included: a renewal in
         # between would otherwise write credentials with a policy taken back.
@@ -2517,23 +2084,21 @@ class Session:
                 channel.respond(request.id, STATUS_REJECTED, revoked)
                 return
             state.policy = candidate
-            state.params.inline_policy = candidate.inline_document
             try:
-                self._assume(state)
+                self._scope(state)
                 self._write_credentials()
-            except (ClientError, BotoCoreError) as e:
+            except (ClientError, BotoCoreError, ScopeError) as e:
                 state.policy = previous
-                state.params.inline_policy = previous.inline_document
                 failed = e
         if failed is not None:
-            message = f"AssumeRole with the new policy failed ({failed}); the session keeps its previous policy"
+            message = f"GetScopedCredentials with the new policy failed ({failed}); the session keeps its previous policy"
             print(f"Request {request.id}: {message}.")
             channel.log(request.id, STATUS_REJECTED, message, original, original_warnings, answer, extra=edit_record)
             channel.respond(request.id, STATUS_REJECTED, message)
             return
 
         # Permissions given back: gone from the new credentials; saved ones go
-        # from the workspace, and the credentials issued before are revoked.
+        # from the workspace. A copy of the earlier credentials keeps them until it expires.
         removal_notes: list[str] = []
         if removed:
             saved = [st for g in removed if g.scope == "workspace" for st in g.statements]
@@ -2542,10 +2107,7 @@ class Session:
                 if warning:
                     removal_notes.append(warning)
             self.grants = [g for g in self.grants if g not in removed]
-            # Everything issued before the credentials just written, by STS's clock (revoke.issued_at).
-            warning = self._revoke_older_credentials(state, self._issued_at(state))
-            if warning:
-                removal_notes.append(warning)
+            removal_notes.append(self._copies_note(state, previous_expiry))
             for note in removal_notes:
                 print(f"  Warning: {note}")
 
@@ -2720,26 +2282,37 @@ class Session:
 
     # --- taking permissions back -------------------------------------------
 
+    @staticmethod
+    def _copies_note(state: ProfileState, expiry: Optional[datetime]) -> str:
+        """
+        What a copy of the credentials issued before a change can still do:
+        STS cannot cancel scoped credentials apart from the user's own session,
+        so a copy keeps what was taken away until it expires.
+        """
+        until = expiry.astimezone().strftime("%H:%M %Z") if expiry else "they expire"
+        return (f"[{state.name}] a copy of the earlier credentials keeps the permission until {until} "
+                f"(scoped credentials cannot be revoked apart from your own session)")
+
     @_one_change_at_a_time
     def remove_grants(self, grant_ids: Optional[list[str]] = None) -> list[str]:
         """
         Take granted permissions away mid-session: those in `grant_ids`, or all
         of them. The container keeps running.
 
-        For each profile concerned the role is re-assumed without the removed
-        statements and the credential file rewritten; a grant saved for the
-        workspace is also removed from its file, so later sessions do not get
-        it back. The credentials issued before that moment are then revoked
-        (revoke.py), so a copy of them cannot keep the permission either.
+        For each profile concerned new credentials are scoped without the
+        removed statements and the credential file rewritten; a grant saved
+        for the workspace is also removed from its file, so later sessions do
+        not get it back. A copy of the earlier credentials keeps the
+        permission until it expires (at most SCOPED_DURATION): the warnings
+        say until when.
 
         Returns:
-            Warnings for the user: a revocation that failed (those credentials
-            stay valid until they expire), a workspace file that could not be
-            updated.
+            Warnings for the user: how long earlier copies stay valid, a
+            workspace file that could not be updated.
 
         Raises:
-            SessionError: an unknown grant, credentials already revoked, or the
-                AssumeRole with the reduced policy failed (nothing changed for
+            SessionError: an unknown grant, credentials already revoked, or
+                scoping with the reduced policy failed (nothing changed for
                 that profile, nor for the ones after it).
         """
         if self.credentials_revoked:
@@ -2756,22 +2329,21 @@ class Session:
             mine = [g for g in chosen if g.profile == profile]
             removed = [st for g in mine for st in g.statements]
             previous = state.policy
+            previous_expiry = state.credentials.expiration if state.credentials else None
             failed: Optional[Exception] = None
             with self._lock:  # as in _handle_request: no renewal between the change and its rollback
                 if self.credentials_revoked:  # revoked meanwhile: every credential is gone already
                     raise SessionError("this session's AWS credentials were revoked; there is nothing left to remove")
                 state.policy = previous.with_grants(without_statements(previous.grants, removed))
-                state.params.inline_policy = state.policy.inline_document
                 try:
-                    self._assume(state)
+                    self._scope(state)
                     self._write_credentials()
-                except (ClientError, BotoCoreError) as e:
+                except (ClientError, BotoCoreError, ScopeError) as e:
                     state.policy = previous
-                    state.params.inline_policy = previous.inline_document
                     failed = e
             if failed is not None:
-                raise SessionError(f"AssumeRole without the removed permissions failed for {profile} ({failed}); "
-                                   f"the session keeps them") from failed
+                raise SessionError(f"GetScopedCredentials without the removed permissions failed for {profile} "
+                                   f"({failed}); the session keeps them") from failed
 
             saved = [st for g in mine if g.scope == "workspace" for st in g.statements]
             if saved:
@@ -2780,15 +2352,14 @@ class Session:
                     warnings.append(warning)
             self.grants = [g for g in self.grants if g not in mine]
             self.metadata.session_policies[profile] = state.policy.to_dict()
-            warning = self._revoke_older_credentials(state, self._issued_at(state))
-            if warning:
-                warnings.append(warning)
-            revoked = "" if warning else " and the previous credentials revoked"
-            print(f"[{profile}] {len(mine)} granted permission(s) removed; new credentials written{revoked}.")
+            note = self._copies_note(state, previous_expiry)
+            warnings.append(note)
+            print(f"[{profile}] {len(mine)} granted permission(s) removed; new credentials written.")
             if self._channel:
                 for grant in mine:
                     self._channel.log(grant.id, "revoked", f"permission removed by the user ({grant.scope})",
-                                      extra={"statements": grant.statements, "revocation_failed": bool(warning)})
+                                      extra={"statements": grant.statements, "copies_valid_until":
+                                             previous_expiry.isoformat() if previous_expiry else None})
 
         save_metadata(self.metadata, self.session_dir)
         if self.config.ask_access:
@@ -2799,8 +2370,10 @@ class Session:
         """
         End the session's AWS access and leave the container running: renewal
         stops, the credential files are deleted (the AWS CLI in the container
-        fails from then on), permission requests are refused, and every
-        credential issued so far is revoked in AWS.
+        fails from then on) and permission requests are refused. A copy of
+        the last credentials stays valid until it expires (at most
+        SCOPED_DURATION): STS cannot cancel scoped credentials apart from the
+        user's own session, and the warnings say until when.
 
         Not one change at a time (_changes): a permission question open in the
         terminal holds that lock until it is answered, and a revocation (the
@@ -2808,19 +2381,12 @@ class Session:
         an approval or a removal checks `credentials_revoked` under it.
 
         Returns:
-            Warnings: profiles whose credentials could not be revoked in AWS
-            (they stay valid until they expire, at most one hour).
+            Warnings: until when each profile's last credentials stay valid.
         """
-        # Under the lock: a renewal in progress finishes first, and every key it
-        # issued is older than the cutoff, so it is revoked below with the rest.
+        # Under the lock: a renewal in progress finishes first, and its file is deleted below with the rest.
         with self._lock:
             if self.credentials_revoked:  # here, not before the lock: two revocations at once revoke once
                 return []
-            # Past the latest credentials by STS's clock as well as by the host's, whichever is later: a
-            # host clock that is behind must not leave the newest ones valid (revoke.issued_at).
-            now = cutoff_now()
-            cutoffs = {s.name: max([now] + ([self._issued_at(s) + timedelta(seconds=1)] if s.credentials else []))
-                       for s in self._states}
             self.credentials_revoked = True
             for state in self._states:
                 try:
@@ -2829,95 +2395,21 @@ class Session:
                     print(f"Warning: cannot delete the credential file of {state.name}: {e}")
         if self._rotator and not self._agent_profile:  # the agent's Bedrock access keeps renewing
             self._rotator.stop()
-        warnings = [w for w in (self._revoke_older_credentials(s, cutoffs[s.name]) for s in self._states) if w]
+        warnings = [self._copies_note(s, s.credentials.expiration) for s in self._states if s.credentials]
         if remove_git_tokens(self.layout.git_dir(self.session_id)):
             warnings.append("git tokens removed from the container; revoke them at the git host too if they may "
                             "have been copied (the container could read them)")
         if self._agent_profile:
-            print(f"AWS credentials of the session revoked; the container keeps running with only "
+            print(f"AWS credentials of the session withdrawn; the container keeps running with only "
                   f"{agents_title(self.agents)}'s own Bedrock profile {self._agent_profile.name} (stop the session to end "
                   f"that too).")
         else:
-            print("AWS credentials revoked; the container keeps running without AWS access.")
+            print("AWS credentials withdrawn; the container keeps running without AWS access.")
         if self._channel:
             self._channel.log("session", "revoked", "the user revoked the session's AWS credentials",
-                              extra={"revocation_failed": [w for w in warnings]})
+                              extra={"copies_valid_until": {s.name: s.credentials.expiration.isoformat()
+                                                            for s in self._states if s.credentials}})
         return warnings
-
-    def _protect_role(self, state: ProfileState, candidate: ResolvedPolicy) -> ResolvedPolicy:
-        """
-        A grant that lets the session change its own role gets the deny on that
-        (escalation.role_protection_deny), as the start gives it to a role that
-        allows IAM changes: the start only looked at what the role allowed then.
-        Not when the role denies it on its own, or the guard already does.
-
-        Raises:
-            PolicyError: the deny does not fit beside the grant. The grant is
-                not made without it: the session could then drop its own
-                denies, the revocation's included.
-        """
-        deny = candidate.deny_statements
-        if state.name in self._role_kept or guard_level(deny) in ("medium", "high") \
-                or any(d.get("Sid") == ROLE_PROTECTION_SID for d in deny) \
-                or not broad_iam_actions([{"Statement": candidate.grants}], tuple(ROLE_PROTECTION_CHECKED)):
-            return candidate
-        protected = replace(candidate, deny_statements=[*deny, role_protection_deny(state.params.role_arn)])
-        return protected.with_grants(candidate.grants)
-
-    @staticmethod
-    def _issued_at(state: ProfileState) -> datetime:
-        """When STS issued the profile's current credentials, by its own clock."""
-        return issued_at(state.credentials.expiration, state.params.duration_seconds)
-
-    def _revoke_older_credentials(self, state: ProfileState, cutoff: datetime) -> Optional[str]:
-        """Deny this session's credentials issued before `cutoff`; a warning when that fails."""
-        if state.direct:
-            return f"[{state.name}] direct credentials cannot be revoked: {direct_validity(state)}"
-        role_name = state.params.role_arn.rsplit("/", 1)[-1]
-        try:
-            with role_lock(self.layout.base, state.params.role_arn):
-                revoke_older_credentials(self._iam_client(state), role_name, state.params.session_name, cutoff)
-        except (RevokeError, ClientError, BotoCoreError, OSError) as e:
-            return (f"[{state.name}] the credentials issued before {cutoff.isoformat()} could not be revoked in AWS "
-                    f"and stay valid until they expire (at most one hour): {e}")
-        return None
-
-    def _prune_revocations(self, state: ProfileState) -> None:
-        """
-        Tidy the role's CactusRevokedSessions before using it: the entries left
-        by earlier revocations deny nothing once their credentials have expired
-        (an hour at most), and the policy goes when none is left. Best effort,
-        on the host with the user's own credentials: a start never fails
-        because of it, and a user without the IAM permissions (who could not
-        have revoked anything either) is not told about it.
-        """
-        role_name = state.params.role_arn.rsplit("/", 1)[-1]
-        try:
-            with role_lock(self.layout.base, state.params.role_arn):
-                outcome = prune_expired(self._iam_client(state), role_name)
-        except ClientError as e:
-            if e.response.get("Error", {}).get("Code") not in ("AccessDenied", "AccessDeniedException"):
-                print(f"  [{state.name}] could not tidy {REVOKE_POLICY_NAME} on {role_name}: {e}")
-            return
-        except Exception as e:  # never let housekeeping stop a session from starting
-            print(f"  [{state.name}] could not tidy {REVOKE_POLICY_NAME} on {role_name}: {e}")
-            return
-        if outcome in ("pruned", "deleted"):
-            what = "deleted (nothing in it could still match)" if outcome == "deleted" else "expired entries removed"
-            print(f"  [{state.name}] {REVOKE_POLICY_NAME} on {role_name}: {what}")
-
-    def _iam_client(self, state: ProfileState) -> Any:
-        """
-        IAM with the host profile: the user's own Identity Center credentials,
-        never the session's. Revocation and its cleanup are the host's job;
-        the container and the cactus role have no IAM permission for them.
-        A `no_role` entry naming a role or a source: that role, assumed from
-        the source on the host without the session policy, as the profile
-        itself would be the role it switches to.
-        """
-        if state.host_role:
-            return role_session(state.host_role, self.session_id, self.config.region).client("iam")
-        return profile_session(state.name, self.config.region).client("iam")
 
     def _unsave_grants(self, profile: str, statements: list[dict[str, Any]]) -> Optional[str]:
         """Remove statements from the workspace's saved grants; a warning when the file cannot be updated."""
@@ -2989,7 +2481,7 @@ class Session:
         from .bedrock import BedrockError, analysis_client
         from .review import build_evidence, run_review, run_review_on_bedrock, session_chat
 
-        policy = {"account": state.account_id, "role": state.params.role_arn.rsplit("/", 1)[-1],
+        policy = {"account": state.account_id, "scoped_from": caller_name(state.caller_arn),
                   "managed": [describe_managed(a) for a in state.policy.managed_arns],
                   "inline": describe_inline(state.policy)}
         try:
@@ -3337,12 +2829,9 @@ def permission_summary(meta: SessionMetadata) -> list[str]:
     not part of it. Falls back to the requested `-p` values for a session that
     never got as far as resolving its policies; [] means no AWS access.
     """
-    if meta.session_policies or meta.direct:
+    if meta.session_policies:
         entries = []
         for profile in meta.profiles or list(meta.session_policies):
-            if profile in meta.direct:
-                entries.append(f"{profile}=direct")
-                continue
             policy = meta.session_policies.get(profile) or {}
             parts = [describe_managed(arn) for arn in policy.get("managed") or []]
             if policy.get("inline_file"):

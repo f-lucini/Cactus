@@ -41,7 +41,7 @@ by the instance was not: the user starts nothing that came in a message.
 The access token is the CLI's: every account and role the user has in that
 Identity Center (`sso:account:access`). It stays on the instance's host, in
 memory, out of the container, and is logged out when the session ends or
-on /revoke. The role way (`remote.credentials: role`) needs no token at all.
+on /revoke.
 
 Only the standard library here, except opening the reply (AES-GCM, the
 `cryptography` package the instance installs).

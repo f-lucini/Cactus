@@ -8,7 +8,6 @@ import pytest
 
 from cactus.escalation import DENY_SID_PREFIX, deny_chars, guard_level, inline_deny_statements, reserved_sid
 from cactus.exfiltration import (
-    EXFILTRATION_BUDGET,
     EXFILTRATION_SID_PREFIX,
     exfiltration_cost,
     exfiltration_costs,
@@ -16,7 +15,7 @@ from cactus.exfiltration import (
     exfiltration_level,
     has_exfiltration_deny,
 )
-from cactus.policies import INLINE_POLICY_MAX_CHARS, ResolvedPolicy, compose_inline, describe_inline
+from cactus.policies import INLINE_POLICY_MAX_CHARS, ResolvedPolicy, describe_inline, guard_layers
 
 ACCOUNT = "123456789012"
 
@@ -41,8 +40,8 @@ class TestStatements:
             assert reserved_sid(statement["Sid"]) and statement["Sid"].startswith(DENY_SID_PREFIX)
             for action in actions(statement):
                 assert re.fullmatch(r"[a-z0-9-]+:[A-Za-z*]+", action), action
-        # The policy validator in policies.py takes them as a document too.
-        compose_inline(None, None, statements)
+        # The guard layer takes them as they are.
+        guard_layers(statements)
 
     def test_writes_are_denied_outside_the_profiles_own_account(self):
         write = exfiltration_deny("210987654321")[0]
@@ -93,25 +92,17 @@ class TestStatements:
             assert denied(action) == [], action
 
 
-class TestBudget:
-    def test_fits_its_budget_whatever_the_account(self):
-        assert exfiltration_cost() == deny_chars(exfiltration_deny("999999999999")) <= EXFILTRATION_BUDGET == 768
-        assert exfiltration_cost("org") == deny_chars(exfiltration_deny("999999999999", "org")) <= EXFILTRATION_BUDGET
+class TestCost:
+    def test_costs_whatever_the_account(self):
+        assert exfiltration_cost() == deny_chars(exfiltration_deny("999999999999"))
         assert exfiltration_costs() == {"off": 0, "org": exfiltration_cost("org"), "account": exfiltration_cost()}
 
-    def test_high_guard_and_exfiltration_guard_leave_room_for_grants(self):
-        """Both guards at their largest and two grants: still within 2048 characters."""
-        grants = [
-            {"Sid": f"Grant{i}", "Effect": "Allow", "Action": ["lambda:InvokeFunction"],
-             "Resource": [f"arn:aws:lambda:eu-west-1:{ACCOUNT}:function:fn-{i}"]}
-            for i in range(2)
-        ]
-        for level, left in (("account", 380), ("org", 340)):  # what docs/session-policies.md says is left
-            deny = inline_deny_statements("high", enabled=True) + exfiltration_deny(ACCOUNT, level)
-            document, _ = compose_inline(None, grants, deny)
-            assert len(document) <= INLINE_POLICY_MAX_CHARS
-            bare, _ = compose_inline(None, None, deny)
-            assert INLINE_POLICY_MAX_CHARS - len(bare) >= left
+    @pytest.mark.parametrize("level", ["account", "org"])
+    def test_both_guards_at_their_largest_fit_one_guard_layer(self, level):
+        """High escalation and exfiltration guards: one guard layer, the session policy untouched."""
+        deny = inline_deny_statements("high", enabled=True) + exfiltration_deny(ACCOUNT, level)
+        [layer] = guard_layers(deny)
+        assert len(layer) <= INLINE_POLICY_MAX_CHARS
 
 
 class TestRecognised:

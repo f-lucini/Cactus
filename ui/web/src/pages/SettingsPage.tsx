@@ -16,17 +16,15 @@ const ORG_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 const MAIN_TEMPLATE = `# Cactus configuration. Every key is optional; see the documentation.
 # profiles: [default]
-# role_name: CactusAgentRole
 # policies:
 #   default:
-#     managed: [ReadOnlyAccess]
+#     managed: [readonly]
 `;
 
 const ORG_TEMPLATE = `# Settings for this organization, laid over ~/.cactus/cactus.yaml:
 # only what differs needs to be here (sections are merged key by key).
 
 # profiles: ["acme-*"]
-# role_name: CactusAgentRole
 
 # The log archive account: with athena.enabled the activity report runs one
 # query against the organizational trail there instead of calling CloudTrail

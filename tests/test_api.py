@@ -639,9 +639,8 @@ class TestOriginAndHost:
 
         r = client.post("/api/sessions", json={
             "workspace": str(ws), "create_workspace": True,
-            "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod:ProdRole"],
+            "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod"],
             "policy_files": [f"prod={tmp_path / 'inline.json'}"],
-            "roles": ["MyRole"],
             "region": "eu-west-1", "ask_access": False, "launch_ide": False,
             "escalation_guard": "medium", "exfiltration_guard": "org", "extensions": ["ms-python.python"], "tools": ["jq"],
         })
@@ -650,7 +649,6 @@ class TestOriginAndHost:
         config = seen["config"]
         assert seen["workspace"] == str(ws) and seen["launch_ide"] is False and seen["config_path"] is None
         assert config.profiles == ["dev", "prod"]
-        assert config.role_name == "MyRole" and config.roles == {"prod": "ProdRole"}
         assert config.region == "eu-west-1" and config.ask_access is False
         assert config.policies.rules[0].match == ["dev"]
         assert config.policies.rules[0].spec.managed == ["poweruser", "AWSLambda_FullAccess"]
@@ -660,16 +658,14 @@ class TestOriginAndHost:
         # What "start again" will post: the options as given, nothing the config decided
         assert seen["options"] == r.json()["options"] == {
             "workspace": str(ws), "launch_ide": False,
-            "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod:ProdRole"],
-            "policy_files": [f"prod={tmp_path / 'inline.json'}"], "roles": ["MyRole"],
+            "permissions": ["dev=poweruser", "dev=AWSLambda_FullAccess", "prod"],
+            "policy_files": [f"prod={tmp_path / 'inline.json'}"],
             "region": "eu-west-1", "ask_access": False, "escalation_guard": "medium", "exfiltration_guard": "org",
             "extensions": ["ms-python.python"], "tools": ["jq"],
         }
 
-        r = client.post("/api/sessions", json={"workspace": str(ws), "roles": ["bad role!"]})
-        assert r.status_code == 400 and "not a valid IAM role name" in r.json()["detail"]
-        r = client.post("/api/sessions", json={"workspace": str(ws), "roles": ["prod=ProdRole"]})
-        assert r.status_code == 400 and "-p prod:ProdRole" in r.json()["detail"]
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["prod:ProdRole"]})
+        assert r.status_code == 400 and "not a valid profile name" in r.json()["detail"]  # no role to name
         r = client.post("/api/sessions", json={"workspace": str(ws), "exfiltration_guard": True})
         assert r.status_code == 422  # a level, not a switch
         r = client.post("/api/sessions", json={"workspace": str(ws), "escalation_guard": "extreme"})
@@ -678,30 +674,6 @@ class TestOriginAndHost:
         assert r.status_code == 400 and "not a valid package name" in r.json()["detail"]
         r = client.post("/api/sessions", json={"workspace": "relative/path"})
         assert r.status_code == 422
-
-    def test_start_session_without_the_cactus_role(self, client, monkeypatch, tmp_path):
-        """`no_role: true` is -n: every profile on its own access, which the session works out at start."""
-        seen = {}
-
-        def fake_start(workspace, config, launch_ide, config_path=None, options=None):
-            seen.update(config=config, options=options)
-            return "cactus-0123456789abcdef"
-
-        monkeypatch.setattr(sm_module._manager, "start_session", fake_start)
-        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
-        ws = tmp_path / "project"
-        ws.mkdir()
-        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev"], "no_role": True})
-        assert r.status_code == 202, r.text
-        assert seen["config"].direct == [] and seen["config"].uses_profile_role("acme-dev")
-        assert seen["options"]["no_role"] is True
-        # Remote, it starts only once the plan's warnings are confirmed.
-        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["acme-dev"], "no_role": True,
-                                               "remote": True, "task": "do it"})
-        assert r.status_code == 400 and "confirm_no_role" in r.json()["detail"]
-        for value in ("yes", "role", "direct", 1):
-            r = client.post("/api/sessions", json={"workspace": str(ws), "no_role": value})
-            assert r.status_code == 422, value
 
     def test_start_session_without_aws(self, client, monkeypatch, tmp_path):
         """`no_aws` (the UI's checkbox, `-p none` on the CLI) beats the config file's profiles."""
@@ -1091,18 +1063,20 @@ class TestOriginAndHost:
         # No recorded options: nothing is reconstructed from the rest of the record.
         save_metadata(SessionMetadata(
             session_id="cactus-0000000000000002", start_time="2026-01-02T00:00:00+00:00", workspace_path=str(ws),
-            profiles=["dev"], roles={"dev": "arn:aws:iam::1:role/DevRole"},
+            profiles=["dev"],
         ), layout.session_dir("cactus-0000000000000002"))
         r = client.post("/api/sessions/cactus-0000000000000002/restart", json={"create_workspace": False})
         assert r.status_code == 400 and "no workspace recorded" in r.json()["detail"]
 
-        # Recorded options are taken as they are: a -r PROFILE=ROLE is refused, as on a new start.
-        older = {"workspace": str(ws), "launch_ide": True, "permissions": ["dev=readonly"], "roles": ["dev=DevRole"]}
+        # Options an earlier Cactus recorded and this one no longer has (a role) are left out.
+        older = {"workspace": str(ws), "launch_ide": True, "permissions": ["dev=readonly"], "roles": ["dev=DevRole"],
+                 "no_role": True}
         save_metadata(SessionMetadata(session_id="cactus-0000000000000004", start_time="2026-01-04T00:00:00+00:00",
                                       workspace_path=str(ws), start_options=older),
                       layout.session_dir("cactus-0000000000000004"))
         r = client.post("/api/sessions/cactus-0000000000000004/restart")
-        assert r.status_code == 400 and "-p dev:DevRole" in r.json()["detail"]
+        assert r.status_code == 202, r.text
+        assert "roles" not in seen[-1] and "no_role" not in seen[-1] and seen[-1]["permissions"] == ["dev=readonly"]
 
         # A workspace that is gone is created only on request, like --yes.
         gone = {**recorded, "workspace": str(tmp_path / "gone")}
@@ -1220,7 +1194,7 @@ class TestOriginAndHost:
 
         # Repository files the docs link to are readable as text; nothing else is
         r = client.get("/api/documentation/file", params={"path": "src/escalation.py"})
-        assert r.status_code == 200 and "LEVEL_BUDGETS" in r.text and r.headers["content-type"].startswith("text/plain")
+        assert r.status_code == 200 and "ESCALATION_LEVELS_ORDER" in r.text and r.headers["content-type"].startswith("text/plain")
         assert client.get("/api/documentation/file", params={"path": "examples/cactus.yaml"}).status_code == 200
         # Backslashes and colons are separators or drives on Windows: never past the "/" checks.
         for bad in ("../etc/passwd", "src/../../x", "venv/bin/python", ".git/config", "api/assets/cactus.png", "cactus",
@@ -1228,7 +1202,7 @@ class TestOriginAndHost:
             assert client.get("/api/documentation/file", params={"path": bad}).status_code == 404, bad
 
         # The images the pages embed, from docs/images only, served so an SVG cannot run anything
-        r = client.get("/api/documentation/image", params={"path": "docs/images/cactus-teams.png"})
+        r = client.get("/api/documentation/image", params={"path": "docs/images/cactus-session.png"})
         assert r.status_code == 200 and r.headers["content-type"] == "image/png"
         assert "default-src 'none'" in r.headers["content-security-policy"]
         for bad in ("docs/images/../../README.md", "docs/cli.md", "api/assets/cactus.png", "docs/images/nope.svg",
@@ -1244,17 +1218,20 @@ class TestOriginAndHost:
         assert r.status_code == 200
         body = r.json()
         assert body["config_exists"] is False and body["file_data"] == {}
-        assert body["role_name"] == "CactusAgentRole" and body["defaults"]["escalation_levels"] == ["off", "low", "medium", "high"]
-        assert body["defaults"]["escalation_costs"]["high"] <= body["defaults"]["escalation_budgets"]["high"] == 1024
+        assert "role_name" not in body and body["defaults"]["escalation_levels"] == ["off", "low", "medium", "high"]
+        assert body["defaults"]["escalation_costs"]["high"] < body["defaults"]["inline_policy_max_chars"] == 2048
         assert body["escalation_guard"] == {"level": "off"} and body["tools"] == []
         assert body["exfiltration_guard"] == "off" and body["egress"]["exfiltration_guard"] is None
         assert body["defaults"]["egress"]["exfiltration_guard"] is None
         assert body["defaults"]["exfiltration_levels"] == ["off", "org", "account"]
         costs = body["defaults"]["exfiltration_costs"]
-        assert costs["off"] == 0 < costs["account"] < costs["org"] <= body["defaults"]["exfiltration_budget"] == 768
+        assert costs["off"] == 0 < costs["account"] < costs["org"] and "exfiltration_budget" not in body["defaults"]
         assert body["defaults"]["builtin_tools"] == ["aws-cli", "terraform", "git", "python3", "pip"]
         assert body["defaults"]["builtin_extensions"] == ["anthropic.claude-code", "ms-vscode.live-server"]
         assert any(p["value"] == "PowerUserAccess" for p in body["defaults"]["common_policies"])
+        # Only what fits a session layer: AWS's ReadOnlyAccess never does, Cactus's readonly first.
+        assert body["defaults"]["common_policies"][0]["value"] == "readonly"
+        assert not any(p["value"] == "ReadOnlyAccess" for p in body["defaults"]["common_policies"])
         # The form proposes one policy that rewrites IAM, in its Admin group; any other is still typed by name.
         admin = [p["value"] for p in body["defaults"]["common_policies"] if p["group"] == "Admin"]
         assert admin == ["AdministratorAccess"]
@@ -1271,7 +1248,6 @@ class TestOriginAndHost:
             ({"nope": 1}, "unknown keys: nope"),
             ({"claude_cli": True}, "unknown keys: claude_cli"),  # agent_cli's earlier name: no longer read
             ({"escalation_guard": "extreme"}, "escalation_guard must be one of"),
-            ({"role_name": "bad role!"}, "role_name"),
         ):
             r = client.put("/api/config", json={"data": bad})
             assert r.status_code == 400 and message in r.json()["detail"], (bad, r.text)
@@ -1384,8 +1360,8 @@ def wait_for(predicate, timeout=10.0):
 
 
 class TestSessionManager:
-    def start(self, monkeypatch, layout, workspace, assume_role_responses=2, config=None):
-        sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
+    def start(self, monkeypatch, layout, workspace, issues=2, config=None):
+        sts, stubber = stubbed_sts(issues=issues)
         use_sts(monkeypatch, sts)
         manager = SessionManager(layout=layout)
         events = []
@@ -1422,7 +1398,7 @@ class TestSessionManager:
             # Applied by the core path: new credentials, the policy, and the audit log.
             creds = json.loads((session.aws_dir / "default.json").read_text())
             assert creds["AccessKeyId"] == "ASIAEXAMPLE000001"
-            assert "Grant100" in session._states[0].params.inline_policy
+            assert "Grant100" in session._states[0].policy.inline_document
             log = [json.loads(line) for line in layout.permission_log(sid).read_text().splitlines()]
             assert log[0]["status"] == "approved" and log[0]["answer"] == "session"
             assert [e.type for e in events][-2:] == [WSEventType.PERMISSION_RESPONDED, WSEventType.CREDENTIALS_RENEWED]
@@ -1438,7 +1414,7 @@ class TestSessionManager:
     def test_a_network_request_is_shown_and_answered(self, monkeypatch, quiet_host, layout, workspace):
         from cactus.config import EgressConfig
 
-        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1,
+        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, issues=1,
                                              config=perm_config(egress=EgressConfig(mode="allowlist")))
         try:
             session = self.session(manager, sid)
@@ -1482,8 +1458,7 @@ class TestSessionManager:
             assert manager.respond_to_permission(sid, "800", "approve", edited_statements=narrower)
             response = read_response(session, "800")
             assert response["status"] == "approved" and response["edited"] is True
-            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
-            assert inline[0]["Resource"] == ["arn:aws:s3:::bucket/reports/report.json"]
+            assert session._states[0].policy.grants[0]["Resource"] == ["arn:aws:s3:::bucket/reports/report.json"]
             # The log keeps what the agent asked next to what the user granted.
             log = [json.loads(line) for line in layout.permission_log(sid).read_text().splitlines()]
             assert log[0]["edited"] is True
@@ -1493,12 +1468,7 @@ class TestSessionManager:
             manager.stop_session(sid)
 
     def test_granted_permissions_are_listed_and_can_be_taken_back(self, monkeypatch, quiet_host, layout, workspace, client):
-        from cactus.session import Session as CoreSession
-        from tests.test_session import FakeIam
-
-        iam = FakeIam()
-        monkeypatch.setattr(CoreSession, "_iam_client", lambda self, state: iam)
-        manager, sid, events, stubber = self.start(monkeypatch, layout, workspace, assume_role_responses=3)
+        manager, sid, events, stubber = self.start(monkeypatch, layout, workspace, issues=3)
         monkeypatch.setattr(sm_module, "_manager", manager)
         try:
             session = self.session(manager, sid)
@@ -1513,9 +1483,10 @@ class TestSessionManager:
 
             assert client.delete(f"/api/sessions/{sid}/grants/nope").status_code == 400
             r = client.delete(f"/api/sessions/{sid}/grants/100")
-            assert r.status_code == 200 and r.json() == {"warnings": []}
+            # Scoped credentials cannot be revoked: the user is told until when a copy keeps the grant.
+            assert r.status_code == 200 and "keeps the permission until" in r.json()["warnings"][0]
             assert client.get(f"/api/sessions/{sid}").json()["granted_permissions"] == []
-            assert "Grant100" not in session._states[0].params.inline_policy
+            assert "Grant100" not in session._states[0].policy.inline_document
             assert events[-1].type == WSEventType.PERMISSIONS_REMOVED
             stubber.assert_no_pending_responses()
 
@@ -1538,7 +1509,7 @@ class TestSessionManager:
         from tests.test_session import FakeAccessAnalyzer, invalid_action_finding, use_aws
 
         analyzer = FakeAccessAnalyzer([invalid_action_finding(element_index=1)])
-        sts, stubber = stubbed_sts(assume_role_responses=2)
+        sts, stubber = stubbed_sts(issues=2)
         use_aws(monkeypatch, lambda profile: {"sts": sts, "accessanalyzer": analyzer})
         manager = SessionManager(layout=layout)
         events = []
@@ -1566,7 +1537,7 @@ class TestSessionManager:
             manager.stop_session(sid)
 
     def test_invalid_edit_keeps_the_request_pending(self, monkeypatch, quiet_host, layout, workspace):
-        manager, sid, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        manager, sid, _, _ = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             session = self.session(manager, sid)
             drop_request(session, "9", REQUEST)
@@ -1579,7 +1550,7 @@ class TestSessionManager:
             manager.stop_session(sid)
 
     def test_malformed_requests_are_answered_not_left_hanging(self, monkeypatch, quiet_host, layout, workspace):
-        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             session = self.session(manager, sid)
             (layout.requests_dir(sid) / "req-5.json").write_text("{not json")
@@ -1594,7 +1565,7 @@ class TestSessionManager:
             manager.stop_session(sid)
 
     def test_expiry_warning_is_sent_once(self, monkeypatch, quiet_host, layout, workspace):
-        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             state = self.session(manager, sid)._states[0]
             expires = state.credentials.expiration.timestamp()
@@ -1629,7 +1600,7 @@ class TestSessionManager:
         assert load_metadata(layout.session_dir(sid)) is None  # nothing to audit
 
     def test_stop_all_tears_every_session_down(self, monkeypatch, quiet_host, layout, workspace):
-        manager, sid, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        manager, sid, _, _ = self.start(monkeypatch, layout, workspace, issues=1)
         other = workspace.parent / "other"
         other.mkdir()
         sts, _ = stubbed_sts()

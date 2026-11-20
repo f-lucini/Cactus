@@ -247,7 +247,7 @@ class TestMonitorCost:
         event = {"event_id": "e1", "time": START.isoformat(), "profile": "default", "region": "eu-west-1",
                  "source": "s3.amazonaws.com", "name": "PutObject", "read_only": False, "error_code": "",
                  "error_message": "", "access_key_id": "ASIA1", "resources": [], "request_parameters": "",
-                 "user_agent": "", "session_name": "claude-x", "source_identity": "", "is_session_event": True}
+                 "user_agent": "", "session_name": "claude-x", "source_identity": ""}
         w.session.metadata.access_key_ids = ["ASIA1"]
         monitor = Monitor(w.session, 5, lambda a: None, reviewer=reviewer,
                           collect_events=lambda meta, now=None, include_read=False: ([event], [], {}))

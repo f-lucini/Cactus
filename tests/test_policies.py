@@ -2,24 +2,30 @@
 
 import json
 import os
+import re
 
 import boto3
 import pytest
 from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 
-from cactus.config import DEFAULT_SESSION_POLICY_ARN, PoliciesConfig, PolicyRule, PolicySpec
+from cactus.config import DEFAULT_SESSION_POLICY, PoliciesConfig, PolicyRule, PolicySpec
 from cactus.policies import (
     ASSUME_ROLE_DENY,
     ASSUME_ROLE_DENY_SID,
     INLINE_POLICY_MAX_CHARS,
+    READONLY,
     PolicyError,
     compose_inline,
     describe_inline,
     describe_managed,
+    escalation_actions,
     expand_profiles,
+    guard_layers,
     load_grants,
     load_inline_file,
+    managed_statements,
+    readonly_statements,
     resolve_managed,
     resolve_policy,
     save_grant,
@@ -112,7 +118,7 @@ class TestSelectSpec:
             select_spec("sandbox", policies)
 
     def test_builtin_default(self):
-        assert select_spec("anything", PoliciesConfig()).managed == [DEFAULT_SESSION_POLICY_ARN]
+        assert select_spec("anything", PoliciesConfig()).managed == [DEFAULT_SESSION_POLICY]
 
     def test_inline_override_is_laid_over_the_selected_spec(self, tmp_path):
         """--policy-file replaces the inline file of whatever rule or default the profile gets."""
@@ -161,25 +167,27 @@ class TestResolveManaged:
     @pytest.mark.parametrize(
         "ref,expected",
         [
-            ("readonly", RO),
-            ("ReadOnly", RO),
-            ("read-only", RO),
-            ("readonlyaccess", RO),
             ("POWERUSER", "arn:aws:iam::aws:policy/PowerUserAccess"),
+            ("poweruseraccess", "arn:aws:iam::aws:policy/PowerUserAccess"),
             ("viewonly", "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"),
             ("job-function/viewonly", "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"),
         ],
     )
     def test_short_forms_match_case_and_access_suffix(self, ref, expected):
-        """`readonly` -> ReadOnlyAccess without a dictionary: case-insensitive, 'Access' appended if needed."""
+        """`poweruser` -> PowerUserAccess without a dictionary: case-insensitive, 'Access' appended if needed."""
         iam, stubber = stubbed_iam((f"arn:aws:iam::aws:policy/{ref}", False), (f"arn:aws:iam::{ACCOUNT}:policy/{ref}", False))
         add_list_policies(stubber, "AWS", ["AmazonS3ReadOnlyAccess", "ReadOnlyAccess", "PowerUserAccess", "job-function/ViewOnlyAccess"])
         assert resolve_managed([ref], ACCOUNT, iam) == [expected]
         stubber.assert_no_pending_responses()
 
+    @pytest.mark.parametrize("ref", ["readonly", "ReadOnly", "read-only", "READONLY"])
+    def test_readonly_is_cactus_own_and_needs_no_lookup(self, ref):
+        """AWS's ReadOnlyAccess is ~100,000 characters: `readonly` is Cactus's compact policy instead."""
+        assert resolve_managed([ref], ACCOUNT, None) == [READONLY]
+
     @pytest.mark.parametrize("ref", ["admin", "Administrator"])
     def test_admin_is_administrator_access_as_in_setup(self, ref):
-        """'Access' appended does not reach AdministratorAccess: `admin` is named, as `cactus setup` names it."""
+        """'Access' appended does not reach AdministratorAccess: `admin` is named."""
         iam, stubber = stubbed_iam(("arn:aws:iam::aws:policy/AdministratorAccess", True))
         assert resolve_managed([ref], ACCOUNT, iam) == ["arn:aws:iam::aws:policy/AdministratorAccess"]
         stubber.assert_no_pending_responses()
@@ -232,6 +240,60 @@ class TestResolveManaged:
             resolve_managed([f"arn:aws:iam::aws:policy/P{i}" for i in range(11)], ACCOUNT, iam)
 
 
+class FakeIam:
+    """IAM's GetPolicy/GetPolicyVersion: the managed policies' documents, by ARN."""
+
+    def __init__(self, documents):
+        self.documents, self.read = documents, []
+
+    def get_policy(self, PolicyArn):
+        return {"Policy": {"DefaultVersionId": "v3"}}
+
+    def get_policy_version(self, PolicyArn, VersionId):
+        self.read.append((PolicyArn, VersionId))
+        if PolicyArn not in self.documents:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "GetPolicyVersion")
+        return {"PolicyVersion": {"Document": self.documents[PolicyArn]}}
+
+
+POWER_USER = "arn:aws:iam::aws:policy/PowerUserAccess"
+POWER_USER_DOC = {"Version": "2012-10-17", "Statement": [
+    {"Sid": "NotIam", "Effect": "Allow", "NotAction": ["iam:*", "organizations:*", "account:*"], "Resource": "*"},
+    {"Sid": "SomeIam", "Effect": "Allow", "Action": ["iam:CreateServiceLinkedRole", "iam:ListRoles"], "Resource": "*"}]}
+
+
+class TestNamedPolicies:
+    def test_readonly_is_reads_of_the_services_a_build_session_uses(self):
+        [statement] = readonly_statements()
+        assert statement["Effect"] == "Allow" and statement["Resource"] == "*"
+        actions = statement["Action"]
+        assert "s3:Get*" in actions and "ec2:Describe*" in actions and "iam:List*" in actions
+        # No secret values, and no wildcard on the service (IAM refuses `*:Get*`).
+        assert "secretsmanager:Get*" not in actions and all(not a.startswith("*") for a in actions)
+        for action in actions:
+            assert re.fullmatch(r"[a-z0-9-]+:[A-Za-z*]+", action), action
+
+    def test_readonly_leaves_room_for_grants(self):
+        document, _ = compose_inline(named=readonly_statements())
+        assert INLINE_POLICY_MAX_CHARS - len(document) >= 700
+
+    def test_a_managed_policy_is_copied_without_its_sids(self):
+        iam = FakeIam({POWER_USER: POWER_USER_DOC})
+        statements = managed_statements([POWER_USER], iam)
+        assert [s.get("Sid") for s in statements] == [None, None] and statements[0]["NotAction"][0] == "iam:*"
+        assert iam.read == [(POWER_USER, "v3")]  # its default version
+
+    def test_an_unreadable_managed_policy_says_what_is_needed(self):
+        with pytest.raises(PolicyError, match="iam:GetPolicyVersion"):
+            managed_statements(["arn:aws:iam::aws:policy/Mine"], FakeIam({}))
+
+    def test_a_managed_policy_too_large_points_to_readonly(self):
+        huge = {"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Action": [f"svc{i}:Get*" for i in range(300)], "Resource": "*"}]}
+        with pytest.raises(PolicyError, match="ReadOnlyAccess or ViewOnlyAccess can never fit, use readonly"):
+            resolve_policy(PolicySpec(managed=[RO]), ACCOUNT, FakeIam({RO: huge}))
+
+
 class TestInline:
     def test_load_valid_file(self, tmp_path):
         f = tmp_path / "p.json"
@@ -261,24 +323,18 @@ class TestInline:
         with pytest.raises(PolicyError, match="cannot read"):
             load_inline_file(tmp_path / "missing.json")
 
-    def test_compose_without_custom_is_the_deny_alone(self):
-        document, warnings = compose_inline(None)
-        parsed = json.loads(document)
-        assert parsed["Statement"] == [ASSUME_ROLE_DENY]
-        # One wildcard covers AssumeRole and AssumeRoleWithSAML/WebIdentity, not AssumeRoot (the role
-        # template denies it); GetFederationToken cannot be called with role credentials, so it is not listed.
-        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRole*"]
-        assert warnings == []
+    def test_an_empty_session_layer_is_refused(self):
+        with pytest.raises(PolicyError, match="empty"):
+            compose_inline(None)
 
-    def test_compose_appends_the_deny_to_custom_statements(self):
-        document, _ = compose_inline(allow_doc("lambda:*", sid="Custom"))
-        statements = json.loads(document)["Statement"]
-        assert [s.get("Sid") for s in statements] == ["Custom", ASSUME_ROLE_DENY_SID]
-        assert statements[-1]["Effect"] == "Deny"
+    def test_named_then_custom_then_grants(self):
+        grant = {"Sid": "Grant1", "Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}
+        document, _ = compose_inline(allow_doc("lambda:*", sid="Custom"), [grant], [{"Effect": "Allow", "Action": "ec2:Describe*", "Resource": "*"}])
+        assert [s.get("Sid") for s in json.loads(document)["Statement"]] == [None, "Custom", "Grant1"]
 
     def test_single_statement_object_is_accepted(self):
         doc = {"Version": "2012-10-17", "Statement": {"Effect": "Allow", "Action": "s3:*", "Resource": "*"}}
-        assert len(json.loads(compose_inline(doc)[0])["Statement"]) == 2
+        assert len(json.loads(compose_inline(doc)[0])["Statement"]) == 1
 
     def test_size_warning_and_limit(self):
         big = allow_doc(*[f"svc:Action{i:04d}" for i in range(95)])
@@ -286,66 +342,86 @@ class TestInline:
         assert len(document) <= INLINE_POLICY_MAX_CHARS
         assert warnings and "characters" in warnings[0]
 
-        with pytest.raises(PolicyError, match="AssumeRole allows"):
+        with pytest.raises(PolicyError, match="GetScopedCredentials takes 2048"):
             compose_inline(allow_doc(*[f"svc:Action{i:04d}" for i in range(200)]))
 
 
+class TestGuardLayers:
+    def test_allow_everything_then_the_denies(self):
+        [layer] = guard_layers([ASSUME_ROLE_DENY])
+        statements = json.loads(layer)["Statement"]
+        assert statements[0] == {"Sid": "CactusDenyAll", "Effect": "Allow", "Action": "*", "Resource": "*"}
+        assert statements[1] == ASSUME_ROLE_DENY and ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRo*"]
+
+    def test_denies_that_do_not_fit_one_layer_take_a_second(self):
+        denies = [{"Sid": f"CactusDenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(40)],
+                   "Resource": "*"} for i in range(3)]
+        layers = guard_layers(denies)
+        assert len(layers) == 2 and all(len(layer) <= INLINE_POLICY_MAX_CHARS for layer in layers)
+        assert all(json.loads(layer)["Statement"][0]["Sid"] == "CactusDenyAll" for layer in layers)
+
+    def test_more_than_two_guard_layers_is_refused(self):
+        denies = [{"Sid": f"CactusDenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(80)],
+                   "Resource": "*"} for i in range(3)]
+        with pytest.raises(PolicyError, match="lower escalation_guard level"):
+            guard_layers(denies)
+
+
 class TestResolvePolicy:
-    def test_managed_plus_inline(self, tmp_path):
+    def test_named_plus_inline(self, tmp_path):
         f = tmp_path / "extra.json"
-        f.write_text(json.dumps(allow_doc("lambda:InvokeFunction")))
-        iam, _ = stubbed_iam()
-        resolved = resolve_policy(PolicySpec(managed=[RO], inline_file=f), ACCOUNT, iam)
-        assert resolved.managed_arns == [RO]
+        f.write_text(json.dumps(allow_doc("lambda:InvokeFunction", sid="Extra")))
+        resolved = resolve_policy(PolicySpec(managed=["readonly"], inline_file=f), ACCOUNT, None)
+        assert resolved.managed_arns == [READONLY]
         assert resolved.inline_file == str(f)
-        assert json.loads(resolved.inline_document)["Statement"][-1]["Sid"] == ASSUME_ROLE_DENY_SID
-        assert resolved.to_dict()["managed"] == [RO]
+        assert [s.get("Sid") for s in json.loads(resolved.inline_document)["Statement"]] == [None, "Extra"]
+        assert resolved.to_dict()["managed"] == [READONLY]
+        assert [s["Sid"] for s in resolved.to_dict()["guard"][0]["Statement"]] == ["CactusDenyAll", ASSUME_ROLE_DENY_SID]
+        assert len(resolved.layers()) == 2 and resolved.layers()[-1] == resolved.inline_document
 
     def test_inline_only_with_allow_is_fine(self, tmp_path):
         f = tmp_path / "only.json"
         f.write_text(json.dumps(allow_doc("s3:ListAllMyBuckets")))
-        iam, _ = stubbed_iam()
-        assert resolve_policy(PolicySpec(inline_file=f), ACCOUNT, iam).managed_arns == []
+        assert resolve_policy(PolicySpec(inline_file=f), ACCOUNT, None).managed_arns == []
 
     def test_nothing_allowed_fails_closed(self, tmp_path):
         f = tmp_path / "deny.json"
         f.write_text(json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*"}]}))
-        iam, _ = stubbed_iam()
         with pytest.raises(PolicyError, match="no Allow statement"):
-            resolve_policy(PolicySpec(inline_file=f), ACCOUNT, iam)
+            resolve_policy(PolicySpec(inline_file=f), ACCOUNT, None)
 
-    def test_grants_go_between_the_custom_statements_and_the_deny(self, tmp_path):
+    def test_grants_come_after_the_custom_statements(self, tmp_path):
         f = tmp_path / "extra.json"
         f.write_text(json.dumps(allow_doc("lambda:InvokeFunction", sid="Custom")))
         grant = {"Sid": "Grant1", "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::b/*"]}
-        iam, _ = stubbed_iam()
-        resolved = resolve_policy(PolicySpec(managed=[RO], inline_file=f), ACCOUNT, iam, [grant])
+        resolved = resolve_policy(PolicySpec(managed=[POWER_USER], inline_file=f), ACCOUNT,
+                                  FakeIam({POWER_USER: POWER_USER_DOC}), [grant])
         statements = json.loads(resolved.inline_document)["Statement"]
-        assert [s["Sid"] for s in statements] == ["Custom", "Grant1", ASSUME_ROLE_DENY_SID]
+        assert [s.get("Sid") for s in statements] == [None, None, "Custom", "Grant1"]
         assert resolved.grants == [grant] and resolved.custom == allow_doc("lambda:InvokeFunction", sid="Custom")
         assert resolved.to_dict()["grants"] == ["Grant1"]
         assert describe_inline(resolved) == f"{f} + 1 granted statement(s)"
 
         widened = resolved.with_grants([grant, {**grant, "Sid": "Grant2"}])
-        assert [s["Sid"] for s in json.loads(widened.inline_document)["Statement"]] == ["Custom", "Grant1", "Grant2", ASSUME_ROLE_DENY_SID]
+        assert [s.get("Sid") for s in json.loads(widened.inline_document)["Statement"]][-2:] == ["Grant1", "Grant2"]
         assert resolved.grants == [grant]  # the original is untouched
 
-    def test_the_data_perimeter_example_fits_next_to_a_managed_policy(self):
-        """examples/policies/data-perimeter.json, from Session policies: a deny alone, with room left for grants."""
+    def test_the_data_perimeter_example_fits_next_to_readonly(self):
+        """examples/policies/data-perimeter.json, from Session policies: a deny, with room left for grants."""
         from pathlib import Path
 
         from cactus.escalation import inline_deny_statements
 
         example = Path(__file__).resolve().parent.parent / "examples" / "policies" / "data-perimeter.json"
-        resolved = resolve_policy(PolicySpec(managed=[RO], inline_file=example), ACCOUNT, None,
+        resolved = resolve_policy(PolicySpec(managed=["readonly"], inline_file=example), ACCOUNT, None,
                                   deny_statements=inline_deny_statements("high", True))
         [perimeter] = [st for st in json.loads(resolved.inline_document)["Statement"] if st.get("Sid") == "KeepDataInThisAccount"]
         assert perimeter["Condition"] == {"StringNotEquals": {"aws:ResourceAccount": "${aws:PrincipalAccount}"}}
-        assert len(resolved.inline_document) < 1800  # the highest guard level included
+        assert len(resolved.inline_document) < 1800  # the guards are in their own layer
 
-    def test_grants_alone_count_as_an_allow(self):
+    def test_grants_alone_count_as_an_allow(self, tmp_path):
         grant = {"Sid": "Grant1", "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["*"]}
-        resolved = resolve_policy(PolicySpec(managed=["arn:aws:iam::aws:policy/X"]), ACCOUNT, None, [grant])
+        resolved = resolve_policy(PolicySpec(managed=[]), ACCOUNT, None, [grant])
         assert resolved.grants == [grant]
         with pytest.raises(PolicyError, match="no Allow statement"):
             resolve_policy(PolicySpec(managed=[]), ACCOUNT, None, [{**grant, "Effect": "Deny"}])
@@ -380,148 +456,17 @@ class TestGrantsFile:
 
 
 def test_describe_managed():
+    assert describe_managed(READONLY) == "readonly (cactus)"
     assert describe_managed(RO) == "ReadOnlyAccess"
     assert describe_managed(f"arn:aws:iam::{ACCOUNT}:policy/X") == f"arn:aws:iam::{ACCOUNT}:policy/X"
 
 
-class TestEffectiveEscalationActions:
-    """Session policy AND role: both must allow an escalation action for it to count."""
+class TestEscalationActions:
+    """Read from the session layer: the user's own permissions are the ceiling, not read here."""
 
-    ADMIN = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}
-
-    class Iam:
-        def __init__(self, documents, role_allows, role_inline=None, can_list=True):
-            self.documents, self.role_allows, self.simulated = documents, role_allows, []
-            self.role_inline, self.can_list = role_inline or {}, can_list
-
-        def get_policy(self, PolicyArn):
-            return {"Policy": {"DefaultVersionId": "v1"}}
-
-        def get_policy_version(self, PolicyArn, VersionId):
-            return {"PolicyVersion": {"Document": self.documents[PolicyArn]}}
-
-        def simulate_principal_policy(self, PolicySourceArn, ActionNames):
-            # As IAM's: no ResourceArns is "*", which a statement on specific ARNs does not match.
-            self.simulated.append(ActionNames)
-            return {"EvaluationResults": [
-                {"EvalActionName": a, "EvalDecision": "allowed" if a in self.role_allows else "implicitDeny"}
-                for a in ActionNames]}
-
-        def _listing(self):
-            if not self.can_list:
-                raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "ListRolePolicies")
-
-        def list_attached_role_policies(self, RoleName, **_):
-            self._listing()
-            return {"AttachedPolicies": [], "IsTruncated": False}
-
-        def list_role_policies(self, RoleName, **_):
-            self._listing()
-            return {"PolicyNames": list(self.role_inline), "IsTruncated": False}
-
-        def get_role_policy(self, RoleName, PolicyName):
-            return {"PolicyDocument": self.role_inline[PolicyName]}
-
-    PASS_SOME = {"Statement": [{"Effect": "Allow", "Action": "iam:PassRole",
-                                "Resource": "arn:aws:iam::123456789012:role/app-*"}]}
-
-    def policy(self, arn):
-        from cactus.policies import compose_inline, ResolvedPolicy
-        document, _ = compose_inline()
-        return ResolvedPolicy(managed_arns=[arn], inline_document=document)
-
-    def test_admin_session_on_a_role_that_allows_passrole(self):
-        from cactus.policies import effective_escalation_actions
-        arn = "arn:aws:iam::aws:policy/AdministratorAccess"
-        iam = self.Iam({arn: self.ADMIN}, role_allows={"iam:PassRole"})
-        assert effective_escalation_actions(iam, self.policy(arn), "arn:aws:iam::1:role/R") == ["iam:PassRole"]
-
-    def test_a_role_allowed_on_some_roles_only_counts(self):
-        """The simulator says implicitDeny on "*"; the role's own policy allows iam:PassRole on app-*."""
-        from cactus.policies import effective_escalation_actions
-        arn = "arn:aws:iam::aws:policy/AdministratorAccess"
-        iam = self.Iam({arn: self.ADMIN}, role_allows=set(), role_inline={"pass": self.PASS_SOME})
-        assert effective_escalation_actions(iam, self.policy(arn), "arn:aws:iam::1:role/R") == ["iam:PassRole"]
-
-    def test_without_the_reads_the_simulator_stands(self):
-        from cactus.policies import effective_escalation_actions
-        arn = "arn:aws:iam::aws:policy/AdministratorAccess"
-        iam = self.Iam({arn: self.ADMIN}, role_allows=set(), role_inline={"pass": self.PASS_SOME}, can_list=False)
-        assert effective_escalation_actions(iam, self.policy(arn), "arn:aws:iam::1:role/R") == []
-
-    def test_a_read_only_session_is_never_simulated(self):
-        from cactus.policies import effective_escalation_actions
-        arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
-        read_only = {"Statement": [{"Effect": "Allow", "Action": ["iam:Get*", "iam:List*", "s3:Get*"], "Resource": "*"}]}
-        iam = self.Iam({arn: read_only}, role_allows={"iam:PassRole"})
-        assert effective_escalation_actions(iam, self.policy(arn), "arn:aws:iam::1:role/R") == []
-        assert iam.simulated == []
-
-
-class TestRoleSelfDenies:
-    def test_explicit_denies_only(self):
-        from cactus.escalation import ROLE_CHANGE_CHECKED, ROLE_POLICY_CHANGE_CHECKED
-        from cactus.policies import role_self_denies
-        seen = {}
-
-        class Iam:
-            def simulate_principal_policy(self, **kwargs):
-                seen.setdefault("calls", []).append(kwargs)
-                decisions = {"sts:AssumeRole": "explicitDeny", "iam:PutRolePolicy": "explicitDeny",
-                             "iam:DeleteRole": "implicitDeny", "iam:CreatePolicyVersion": "explicitDeny"}
-                return {"EvaluationResults": [{"EvalActionName": a, "EvalDecision": decisions.get(a, "allowed")}
-                                              for a in kwargs["ActionNames"]]}
-
-        role = "arn:aws:iam::123456789012:role/CactusAgentRole"
-        assert role_self_denies(Iam(), role) == {"sts:AssumeRole", "iam:PutRolePolicy", "iam:CreatePolicyVersion"}
-        first, versions, probe = seen["calls"]
-        assert first["PolicySourceArn"] == role and first["ResourceArns"] == [role]
-        assert first["ActionNames"] == ["sts:AssumeRole", *ROLE_CHANGE_CHECKED]
-        # A new version of the role's deny policy would rewrite its denies.
-        assert versions["ActionNames"] == ROLE_POLICY_CHANGE_CHECKED
-        assert versions["ResourceArns"] == ["arn:aws:iam::123456789012:policy/CactusAgentRole-DenyPrivilegeEscalation"]
-        assert probe["ActionNames"] == ["sts:AssumeRole"]
-        assert probe["ResourceArns"] == ["arn:aws:iam::999999999999:role/cactus-probe"]
-
-    def test_assuming_only_the_role_itself_denied_is_not_denied(self):
-        """The session's sts:AssumeRole* deny is dropped for every role: the role's own must cover others too."""
-        from cactus.policies import role_self_denies
-
-        class Iam:
-            def simulate_principal_policy(self, **kwargs):
-                own = kwargs["ResourceArns"] == ["arn:aws:iam::123456789012:role/R"]
-                return {"EvaluationResults": [{"EvalActionName": a, "EvalDecision": "explicitDeny" if own else
-                                               "allowed"} for a in kwargs["ActionNames"]]}
-
-        assert "sts:AssumeRole" not in role_self_denies(Iam(), "arn:aws:iam::123456789012:role/R")
-
-    def test_no_statement_is_no_inline_policy(self):
-        from cactus.policies import compose_inline
-        assert compose_inline(None, [], []) == ("", [])
-
-    def test_the_role_protection_names_its_role_only(self):
-        from cactus.escalation import role_protection_deny
-        deny = role_protection_deny("arn:aws:iam::1:role/R")
-        assert deny["Effect"] == "Deny" and deny["Resource"] == ["arn:aws:iam::1:role/R", "arn:aws:iam::1:policy/R-*"]
-        assert "iam:*PolicyVersion" in deny["Action"]  # its deny policy and ceiling, from the role template
-        assert len(json.dumps(deny, separators=(",", ":"))) < 260
-
-    def test_a_grant_whose_role_protection_does_not_fit_is_refused(self):
-        """Session._protect_role: never the grant without the deny, or the session could drop its own denies."""
-        import pytest
-        from types import SimpleNamespace
-        from cactus.escalation import ROLE_PROTECTION_SID
-        from cactus.policies import PolicyError, ResolvedPolicy
-        from cactus.session import Session
-        grant = {"Effect": "Allow", "Action": ["iam:PutRolePolicy"],
-                 "Resource": [f"arn:aws:iam::123456789012:role/{'r' * 58}{i:02d}" for i in range(20)]}
-        state = SimpleNamespace(name="default", params=SimpleNamespace(role_arn="arn:aws:iam::123456789012:role/R"))
-        me = SimpleNamespace(_role_kept=set())
-        short = ResolvedPolicy(managed_arns=[], inline_document="", deny_statements=[],
-                               grants=[{**grant, "Resource": grant["Resource"][:2]}])
-        protected = Session._protect_role(me, state, short)
-        assert any(d.get("Sid") == ROLE_PROTECTION_SID for d in protected.deny_statements)
-        long = ResolvedPolicy(managed_arns=[], inline_document="", deny_statements=[], grants=[grant])
-        assert long.with_grants([grant]).inline_document  # fits on its own
-        with pytest.raises(PolicyError):
-            Session._protect_role(me, state, long)
+    def test_admin_is_broad_readonly_and_power_user_are_not(self):
+        admin = resolve_policy(PolicySpec(), ACCOUNT, None, [{"Effect": "Allow", "Action": "*", "Resource": "*"}])
+        assert "iam:PassRole" in escalation_actions(admin)
+        assert escalation_actions(resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None)) == []
+        power = resolve_policy(PolicySpec(managed=[POWER_USER]), ACCOUNT, FakeIam({POWER_USER: POWER_USER_DOC}))
+        assert escalation_actions(power) == []

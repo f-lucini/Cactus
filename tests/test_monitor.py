@@ -27,7 +27,7 @@ def event(event_id, name="CreateBucket", minutes=3):
     return {"event_id": event_id, "time": (START + timedelta(minutes=minutes)).isoformat(), "profile": "default",
             "region": "eu-west-1", "source": "s3.amazonaws.com", "name": name, "read_only": False, "error_code": "",
             "error_message": "", "access_key_id": "ASIA1", "resources": [], "request_parameters": "",
-            "user_agent": "", "session_name": "claude-x", "source_identity": "", "is_session_event": True}
+            "user_agent": "", "session_name": "claude-x", "source_identity": ""}
 
 
 class FakeSession:

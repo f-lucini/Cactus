@@ -12,16 +12,14 @@ from types import SimpleNamespace
 
 import boto3
 import pytest
-from botocore.exceptions import ClientError
 from botocore.stub import ANY, Stubber
 
 from cactus import session as session_module
 from cactus.config import (
-    DEFAULT_SESSION_POLICY_ARN,
+    DEFAULT_SESSION_POLICY,
     Config,
     EgressConfig,
     Layout,
-    OwnRole,
     PoliciesConfig,
     PolicyCheckConfig,
     PolicyRule,
@@ -41,12 +39,12 @@ from cactus.gitguard import snapshot_git_state
 from cactus.login import CREDENTIALS_FILE
 from cactus.notify import read_notifications
 from cactus.permissions import EditorError, read_log
-from cactus.escalation import ROLE_PROTECTION_CHECKED
 from cactus.policies import ASSUME_ROLE_DENY_SID
 from cactus.session import (
     Session,
     SessionError,
     SessionMetadata,
+    caller_name,
     format_policy_table,
     generate_session_id,
     list_sessions,
@@ -54,14 +52,11 @@ from cactus.session import (
     save_metadata,
     start_options,
     stop_workspace,
-    source_identity_for,
-    username_from_arn,
 )
 
-from .conftest import assume_role_response, stubbed_sts
+from .conftest import add_scoped_issue, host_credentials, scoped_response, stubbed_sts
 
-RO = DEFAULT_SESSION_POLICY_ARN
-ROLE_SELF_DENIES = {"sts:AssumeRole", *ROLE_PROTECTION_CHECKED}
+RO = DEFAULT_SESSION_POLICY
 
 
 def use_sts(monkeypatch, sts, region="us-east-1"):
@@ -70,13 +65,25 @@ def use_sts(monkeypatch, sts, region="us-east-1"):
 
 
 def use_aws(monkeypatch, clients_for, region="us-east-1"):
-    """`clients_for(profile)` -> {"sts": client, "iam": client}, and optionally the profile's "credentials"."""
+    """
+    `clients_for(profile)` -> {"sts": client, "iam": client}, and optionally the
+    profile's "credentials" (the host's temporary ones by default). A session
+    built from credentials (the next scope layer's) gets the profile None's.
+    """
     def fake_session(profile_name=None, region_name=None):
         clients = clients_for(profile_name)
         return SimpleNamespace(client=lambda svc, **_: clients[svc], region_name=region_name or region,
-                               get_credentials=lambda: clients.get("credentials"))
+                               get_credentials=lambda: clients["credentials"] if "credentials" in clients
+                               else host_credentials())
 
     monkeypatch.setattr(session_module.boto3, "Session", fake_session)
+    # The next layer is scoped from the layer before, on the profile's own (stubbed) STS.
+    monkeypatch.setattr(session_module, "layer_client", lambda state, credentials: state.boto_session.client("sts"))
+
+
+def layers_text(state):
+    """Every policy layer a profile's credentials are scoped down with, as one text."""
+    return "\n".join(state.policy.layers())
 
 
 def make_session(config, workspace, layout, **kwargs):
@@ -94,32 +101,13 @@ class TestHelpers:
     @pytest.mark.parametrize(
         "arn,expected",
         [
-            ("arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe@example.com", "jane.doe@example.com"),
-            ("arn:aws:iam::123456789012:user/john.doe", "john.doe"),
-            ("arn:aws:iam::123456789012:root", "root"),
-            # Returned verbatim: it has to stay comparable with aws:userid.
-            ("arn:aws:sts::1:assumed-role/R/bad name!", "bad name!"),
-            ("arn:aws:sts::1:assumed-role/R/" + "x" * 80, "x" * 80),
+            ("arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe@example.com",
+             "AWSReservedSSO_Admin_abc/jane.doe@example.com"),
+            ("arn:aws:iam::123456789012:user/john.doe", "user/john.doe"),
         ],
     )
-    def test_username_from_arn(self, arn, expected):
-        assert username_from_arn(arn) == expected
-
-    @pytest.mark.parametrize(
-        "arn,expected",
-        [
-            ("arn:aws:sts::1:assumed-role/AWSReservedSSO_Admin_abc/jane.doe@example.com", "jane.doe@example.com"),
-            ("arn:aws:iam::1:user/john.doe", "john.doe"),
-            # Anything STS would not take unchanged is not declared at all: a
-            # rewritten value is not the caller's name, and a trust policy that
-            # binds sts:SourceIdentity to aws:userid would refuse it anyway.
-            ("arn:aws:sts::1:assumed-role/R/bad name!", None),
-            ("arn:aws:sts::1:assumed-role/R/" + "x" * 80, None),
-            ("arn:aws:sts::1:assumed-role/R/a", None),  # STS wants at least 2 characters
-        ],
-    )
-    def test_source_identity_for(self, arn, expected):
-        assert source_identity_for(arn) == expected
+    def test_caller_name(self, arn, expected):
+        assert caller_name(arn) == expected
 
 
 class TestMetadata:
@@ -194,22 +182,15 @@ class TestLifecycle:
         assert meta.access_key_ids == ["ASIAEXAMPLE000000"]
         assert meta.access_keys == {"default": ["ASIAEXAMPLE000000"]}
         assert meta.session_policies["default"]["managed"] == [RO]
-        assert meta.session_policies["default"]["inline"]["Statement"][0]["Sid"] == ASSUME_ROLE_DENY_SID
+        # The guard layer (Allow * and the always-on deny), then the session layer (readonly's reads).
+        guard = meta.session_policies["default"]["guard"]
+        assert [s.get("Sid") for s in guard[0]["Statement"]] == ["CactusDenyAll", ASSUME_ROLE_DENY_SID]
+        assert "s3:Get*" in meta.session_policies["default"]["inline"]["Statement"][0]["Action"]
         assert meta.session_policies["default"]["inline_file"] is None
         assert meta.end_time is None
-        params = session._states[0].params
-        # The RoleSessionName identifies the session and nothing else: it keeps
-        # the claude- prefix the trust policy requires, and carries no user name
-        # (anyone able to assume the role could have put one there). The user
-        # travels as the source identity instead.
-        assert params.session_name == f"session-{session.session_id.removeprefix('cactus-')}"
-        assert "jane.doe" not in params.session_name
-        assert params.source_identity == "jane.doe"
-        assert meta.source_identities == {"default": "jane.doe"}
+        # Whose credentials were scoped down: the user's own session, recorded by the host.
         assert meta.caller_arns == {"default": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"}
-        assert params.policy_arns == [RO]
-        assert ASSUME_ROLE_DENY_SID in params.inline_policy
-        assert "ReadOnlyAccess" in capsys.readouterr().out  # the policy table
+        assert "readonly (cactus)" in capsys.readouterr().out  # the policy table
 
         quiet_host.container_for(str(workspace), "c0ffee000000")
         session.stop()
@@ -251,11 +232,11 @@ class TestLifecycle:
         session = make_session(config, workspace, layout)
         session.start()
         try:
-            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            inline = session._states[0].policy.deny_statements
             assert [s["Sid"] for s in inline] == ["CactusDenyMedium"]
-            assert "iam:PassRole" in inline[0]["Action"] and "sts:AssumeRole*" in inline[0]["Action"]
+            assert "iam:PassRole" in inline[0]["Action"] and "sts:AssumeRo*" in inline[0]["Action"]
             meta = load_metadata(session.session_dir)
-            assert meta.session_policies["default"]["inline"]["Statement"][-1]["Sid"] == "CactusDenyMedium"
+            assert meta.session_policies["default"]["guard"][-1]["Statement"][-1]["Sid"] == "CactusDenyMedium"
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
@@ -269,14 +250,14 @@ class TestLifecycle:
                                options=start_options(str(workspace), exfiltration_guard="org"))
         session.start()
         try:
-            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            inline = session._states[0].policy.deny_statements
             assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole", "CactusDenyExfilWrite",
                                                  "CactusDenyExfilShare", "CactusDenyExfilFn"]
             assert inline[1]["Condition"] == {"StringNotEquals": {"aws:ResourceAccount": "123456789012",
                                                                   "aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
             meta = load_metadata(session.session_dir)
             assert meta.start_options["exfiltration_guard"] == "org"
-            assert meta.session_policies["default"]["inline"]["Statement"][-1]["Sid"] == "CactusDenyExfilFn"
+            assert meta.session_policies["default"]["guard"][-1]["Statement"][-1]["Sid"] == "CactusDenyExfilFn"
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
@@ -284,12 +265,11 @@ class TestLifecycle:
     def test_the_raised_medium_guard_keeps_the_exfiltration_denies(self, monkeypatch, quiet_host, layout, workspace):
         sts, stubber = stubbed_sts()
         use_sts(monkeypatch, sts)
-        monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: ["iam:PassRole"])
-        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        monkeypatch.setattr(session_module, "escalation_actions", lambda policy: ["iam:PassRole"])
         session = make_session(Config(egress=EgressConfig(exfiltration_guard="account")), workspace, layout)
         session.start()
         try:
-            sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            sids = [s["Sid"] for s in session._states[0].policy.deny_statements]
             assert sids == ["CactusDenyMedium", "CactusDenyExfilWrite", "CactusDenyExfilShare", "CactusDenyExfilFn"]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
@@ -303,7 +283,7 @@ class TestLifecycle:
         session.start()
         try:
             state = session._states[0]
-            inline = json.loads(state.params.inline_policy)["Statement"]
+            inline = state.policy.deny_statements
             assert inline[-1] == {"Sid": "CactusDenyOutsideMcp", "Effect": "Deny", "Action": "*", "Resource": "*",
                                   "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false",
                                                                  "aws:IsMcpServiceAction": "false",
@@ -327,7 +307,7 @@ class TestLifecycle:
         session = make_session(perm_config(), workspace, layout)
         session.start()
         try:
-            sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            sids = [s["Sid"] for s in session._states[0].policy.deny_statements]
             assert "CactusDenyOutsideMcp" not in sids
             context = layout.context_dir(session.session_id)
             assert not (context / "managed-mcp.json").exists()
@@ -353,12 +333,11 @@ class TestLifecycle:
     def test_the_raised_medium_guard_keeps_the_mcp_only_deny(self, monkeypatch, quiet_host, layout, workspace):
         sts, stubber = stubbed_sts()
         use_sts(monkeypatch, sts)
-        monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: ["iam:PassRole"])
-        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        monkeypatch.setattr(session_module, "escalation_actions", lambda policy: ["iam:PassRole"])
         session = make_session(Config(mcp_only=True), workspace, layout)
         session.start()
         try:
-            sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            sids = [s["Sid"] for s in session._states[0].policy.deny_statements]
             assert sids == ["CactusDenyMedium", "CactusDenyOutsideMcp"]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
@@ -374,7 +353,7 @@ class TestLifecycle:
         session.extra_deny = {"123456789012": instance_deny_statements()}
         session.start()
         try:
-            sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            sids = [s["Sid"] for s in session._states[0].policy.deny_statements]
             assert {"CactusRemoteHost", "CactusRemoteTag", "CactusRemote"} <= set(sids)
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
@@ -385,7 +364,7 @@ class TestLifecycle:
         use_sts(monkeypatch, sts)
         other.start()
         try:
-            assert "CactusRemoteHost" not in other._states[0].params.inline_policy
+            assert "CactusRemoteHost" not in layers_text(other._states[0])
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             other.stop()
@@ -401,7 +380,7 @@ class TestLifecycle:
         session = make_session(Config(), workspace, layout)
         session.start()
         try:
-            sids = [s["Sid"] for s in json.loads(session._states[0].params.inline_policy)["Statement"]]
+            sids = [s["Sid"] for s in session._states[0].policy.deny_statements]
             assert {"CactusRemoteHost", "CactusRemote"} <= set(sids)
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
@@ -411,13 +390,12 @@ class TestLifecycle:
         """Admin session on an admin role: medium is applied without a terminal (UI, --yes) and recorded."""
         sts, stubber = stubbed_sts()
         use_sts(monkeypatch, sts)
-        monkeypatch.setattr(session_module, "effective_escalation_actions",
-                            lambda iam, policy, role_arn: ["iam:PassRole", "iam:CreateRole"])
-        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        monkeypatch.setattr(session_module, "escalation_actions",
+                            lambda policy: ["iam:PassRole", "iam:CreateRole"])
         session = make_session(Config(), workspace, layout)
         session.start()
         try:
-            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            inline = session._states[0].policy.deny_statements
             assert [s["Sid"] for s in inline] == ["CactusDenyMedium"]
             assert load_metadata(session.session_dir).guard_raised == {"default": ["iam:PassRole", "iam:CreateRole"]}
         finally:
@@ -442,14 +420,13 @@ class TestLifecycle:
         """`-g off`, or the UI's slider: the user was shown the guard before the start and answered."""
         sts, stubber = stubbed_sts()
         use_sts(monkeypatch, sts)
-        monkeypatch.setattr(session_module, "effective_escalation_actions",
-                            lambda iam, policy, role_arn: ["iam:PassRole"])
-        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        monkeypatch.setattr(session_module, "escalation_actions",
+                            lambda policy: ["iam:PassRole"])
         session = make_session(Config(), workspace, layout,
                                options=start_options(str(workspace), escalation_guard="off"))
         session.start()
         try:
-            assert "iam:PassRole" not in session._states[0].params.inline_policy
+            assert "iam:PassRole" not in layers_text(session._states[0])
             assert load_metadata(session.session_dir).guard_raised == {}
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000009")
@@ -458,95 +435,18 @@ class TestLifecycle:
     def test_the_terminal_can_decline_the_medium_guard(self, monkeypatch, quiet_host, layout, workspace):
         sts, stubber = stubbed_sts()
         use_sts(monkeypatch, sts)
-        monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: ["iam:PassRole"])
-        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
+        monkeypatch.setattr(session_module, "escalation_actions", lambda policy: ["iam:PassRole"])
         replies = iter(["n", "y"])  # decline the guard, confirm the policy table
         monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
         session = make_session(Config(), workspace, layout, assume_yes=False)
         session.start()
         try:
-            assert "iam:PassRole" not in session._states[0].params.inline_policy
+            assert "iam:PassRole" not in layers_text(session._states[0])
             assert load_metadata(session.session_dir).guard_raised == {}
-            # Declined or not, the role itself cannot be changed by the session.
-            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
-            assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole", "CactusDenyRoleChange"]
-            assert inline[1]["Resource"] == ["arn:aws:iam::123456789012:role/CactusAgentRole",
-                                             "arn:aws:iam::123456789012:policy/CactusAgentRole-*"]
-            assert "iam:*RolePolicy" in inline[1]["Action"]
+            inline = session._states[0].policy.deny_statements
+            assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole"]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000004")
-            session.stop()
-
-    @pytest.mark.parametrize("self_denies, broad, no_role, sids", [
-        # The role template: it denies AssumeRole and changes to itself; nothing to add.
-        (ROLE_SELF_DENIES, [], False, []),
-        (ROLE_SELF_DENIES, ["iam:PassRole"], False, []),
-        # An older role template: no deny on new versions of its policies.
-        (ROLE_SELF_DENIES - {"iam:CreatePolicyVersion"}, [], False, ["CactusDenyAssumeRole"]),
-        (ROLE_SELF_DENIES - {"iam:CreatePolicyVersion"}, ["iam:PassRole"], False,
-         ["CactusDenyAssumeRole", "CactusDenyRoleChange"]),
-        # A role that denies AssumeRole but can be changed: the session keeps its own deny.
-        ({"sts:AssumeRole"}, [], False, ["CactusDenyAssumeRole"]),
-        ({"sts:AssumeRole"}, ["iam:PassRole"], False, ["CactusDenyAssumeRole", "CactusDenyRoleChange"]),
-        # A profile's own role (no_role) always keeps it.
-        (ROLE_SELF_DENIES, [], True, ["CactusDenyAssumeRole"]),
-        # Nothing could be read: the deny stays.
-        (None, [], False, ["CactusDenyAssumeRole"]),
-    ])
-    def test_the_assume_role_deny_follows_the_role(self, monkeypatch, quiet_host, layout, workspace, capsys,
-                                                    self_denies, broad, no_role, sids):
-        """`-g off` chosen: the session's denies are only what its role does not already deny."""
-        sts, stubber = stubbed_sts()
-        use_sts(monkeypatch, sts)
-        monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: broad)
-        def denies(iam, role_arn):
-            if self_denies is None:
-                raise RuntimeError("AccessDenied: iam:SimulatePrincipalPolicy")
-            return set(self_denies)
-        monkeypatch.setattr(session_module, "role_self_denies", denies)
-        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
-        if no_role:  # a profile with a role_arn
-            monkeypatch.setattr(session_module, "profile_role", lambda p, rule: session_module.ProfileRole(
-                "arn:aws:iam::123456789012:role/OrganizationAccountAccessRole", "src"))
-            monkeypatch.setattr(Session, "_own_credentials", lambda self, profiles: None)
-        config = Config(no_role=[OwnRole("*")] if no_role else [])
-        session = make_session(config, workspace, layout, options=start_options(str(workspace), escalation_guard="off"))
-        session.start()
-        try:
-            inline = session._states[0].params.inline_policy
-            assert [st["Sid"] for st in json.loads(inline)["Statement"]] == sids if sids else inline is None
-            if not sids:
-                assert "(none: the role denies sts:AssumeRole*)" in capsys.readouterr().out
-                assert load_metadata(session.session_dir).session_policies["default"]["inline"] is None
-        finally:
-            quiet_host.container_for(str(workspace), "c0ffee000011")
-            session.stop()
-
-    @pytest.mark.parametrize("self_denies, statement, protected", [
-        (set(), {"Effect": "Allow", "Action": "iam:PutRolePolicy", "Resource": "*"}, True),
-        (set(), {"Effect": "Allow", "Action": "iam:*", "Resource": "*"}, True),
-        (set(), {"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}, False),
-        (ROLE_SELF_DENIES, {"Effect": "Allow", "Action": "iam:PutRolePolicy", "Resource": "*"}, False),
-    ])
-    def test_a_grant_that_can_change_the_role_gets_its_protection(self, monkeypatch, quiet_host, layout, workspace,
-                                                                  self_denies, statement, protected):
-        """The start decided on what the role allowed then; a grant of IAM changes comes later."""
-        sts, _ = stubbed_sts(assume_role_responses=2)
-        use_sts(monkeypatch, sts)
-        monkeypatch.setattr(session_module, "effective_escalation_actions", lambda iam, policy, role_arn: [])
-        monkeypatch.setattr(session_module, "role_self_denies", lambda iam, role_arn: set(self_denies))
-        monkeypatch.setattr(Session, "_iam_client", lambda self, state: object())
-        session = make_session(perm_config(), workspace, layout,
-                               options=start_options(str(workspace), escalation_guard="off"))
-        session.start()
-        try:
-            drop_request(session, "100", {**REQUEST, "statements": [statement]})
-            session.handle_requests(prompt_input=lambda _: "y")
-            assert read_response(session, "100")["status"] == "approved"
-            sids = [st.get("Sid") for st in json.loads(session._states[0].params.inline_policy)["Statement"]]
-            assert ("CactusDenyRoleChange" in sids) is protected
-        finally:
-            quiet_host.container_for(str(workspace), "c0ffee000012")
             session.stop()
 
     def test_default_inline_is_the_assume_role_deny_only(self, monkeypatch, quiet_host, layout, workspace):
@@ -556,9 +456,9 @@ class TestLifecycle:
         session = make_session(Config(), workspace, layout)
         session.start()
         try:
-            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
+            inline = session._states[0].policy.deny_statements
             assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole"]
-            assert "iam:PassRole" not in session._states[0].params.inline_policy
+            assert "iam:PassRole" not in layers_text(session._states[0])
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000002")
             session.stop()
@@ -576,7 +476,7 @@ class TestLifecycle:
         config = Config(
             profiles=["dev-*", "prod-x"],
             policies=PoliciesConfig(rules=[
-                PolicyRule(match=["dev-*"], spec=PolicySpec(managed=[RO, "arn:aws:iam::aws:policy/AWSLambda_FullAccess"], inline_file=inline)),
+                PolicyRule(match=["dev-*"], spec=PolicySpec(managed=[RO], inline_file=inline)),
             ]),
         )
         monkeypatch.setattr(Session, "_available_profiles", staticmethod(lambda: ["dev-a", "prod-x"]))
@@ -592,191 +492,73 @@ class TestLifecycle:
             meta = load_metadata(session.session_dir)
             assert meta.profiles == ["dev-a", "prod-x"]
             assert meta.accounts == ["111111111111", "222222222222"]
-            assert meta.session_policies["dev-a"]["managed"] == [RO, "arn:aws:iam::aws:policy/AWSLambda_FullAccess"]
+            assert meta.session_policies["dev-a"]["managed"] == [RO]
             assert meta.session_policies["dev-a"]["inline_file"] == str(inline)
-            assert [s["Sid"] for s in meta.session_policies["dev-a"]["inline"]["Statement"]] == ["Extra", ASSUME_ROLE_DENY_SID]
+            # The session layer: readonly's statement, then the file's.
+            assert [s.get("Sid") for s in meta.session_policies["dev-a"]["inline"]["Statement"]] == [None, "Extra"]
             assert meta.session_policies["prod-x"]["managed"] == [RO]  # default
-            assert session._states[1].params.role_arn == "arn:aws:iam::222222222222:role/CactusAgentRole"
+            assert meta.caller_arns["prod-x"].startswith("arn:aws:sts::222222222222:assumed-role/")
             assert sorted(meta.access_keys) == ["dev-a", "prod-x"]
         finally:
             session.stop()
 
-    def test_role_per_profile(self, monkeypatch, quiet_host, layout, workspace, capsys):
-        """`roles` picks the IAM role by profile; the table and meta.json show which one."""
-        stubs = {"dev-a": stubbed_sts(account="1" * 12), "prod-x": stubbed_sts(account="2" * 12)}
-        use_aws(monkeypatch, lambda p: {"sts": stubs[p][0]})
-        config = Config(profiles=["dev-a", "prod-x"], role_name="ClaudeDev", roles={"prod-*": "ClaudeReadOnly"})
-        session = make_session(config, workspace, layout)
-        session.start()
-        try:
-            assert session._states[0].params.role_arn == "arn:aws:iam::111111111111:role/ClaudeDev"
-            assert session._states[1].params.role_arn == "arn:aws:iam::222222222222:role/ClaudeReadOnly"
-            meta = load_metadata(session.session_dir)
-            assert meta.roles == {
-                "dev-a": "arn:aws:iam::111111111111:role/ClaudeDev",
-                "prod-x": "arn:aws:iam::222222222222:role/ClaudeReadOnly",
-            }
-            out = capsys.readouterr().out
-            assert "ClaudeDev" in out and "ClaudeReadOnly" in out
-        finally:
-            session.stop()
-
-    def test_profile_own_role(self, monkeypatch, quiet_host, layout, workspace, capsys):
-        """no_role: the profile's role_arn, assumed from its source profile, with the AssumeRole deny even guard off."""
-        role_arn = "arn:aws:iam::333333333333:role/OrganizationAccountAccessRole"
-        sts = boto3.client("sts", region_name="us-east-1")
-        stubber = Stubber(sts)
-        stubber.add_response("get_caller_identity", {"Account": "1" * 12, "UserId": "u",
-                                                     "Arn": "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Admin_abc/jane"})
-        stubber.add_response("assume_role", assume_role_response(), {
-            "RoleArn": role_arn, "RoleSessionName": ANY,
-            "DurationSeconds": 3600, "PolicyArns": [{"arn": RO}], "Policy": ANY,
-            "SourceIdentity": "jane", "ExternalId": "ext-1"})
-        stubber.activate()
-        asked = []
-        use_aws(monkeypatch, lambda p: asked.append(p) or {"sts": sts})
-        monkeypatch.setattr(session_module, "profile_role",
-                            lambda p, rule: session_module.ProfileRole(role_arn, "mgmt-sso", "ext-1"))
-        from cactus.config import EscalationConfig
-        config = Config(profiles=["mgmt-admin"], no_role=[OwnRole("mgmt-*")],
-                        escalation_guard=EscalationConfig.for_session("off"))
-        session = make_session(config, workspace, layout)
-        monkeypatch.setattr(session, "_guard_broad_profiles", lambda: None)
-        session.start()
-        try:
-            state = session._states[0]
-            assert state.params.role_arn == role_arn and state.account_id == "333333333333"
-            assert "mgmt-sso" in asked  # the AssumeRole is made from the source profile
-            inline = json.loads(state.params.inline_policy)["Statement"]
-            assert [s["Sid"] for s in inline] == [ASSUME_ROLE_DENY_SID]
-            assert inline[0]["Action"] == ["sts:AssumeRole*"] and inline[0]["Effect"] == "Deny"
-            assert load_metadata(session.session_dir).roles == {"mgmt-admin": role_arn}
-            assert "no cactus role" in capsys.readouterr().out
-            assert state.host_role is None  # the profile's own credentials are that role
-            stubber.assert_no_pending_responses()
-        finally:
-            session.stop()
-
-    @pytest.mark.parametrize("root_has_role", [True, False])
-    def test_profile_role_from_a_named_source(self, monkeypatch, quiet_host, layout, workspace, capsys, root_has_role):
-        """-p 'acme-*:OrgRole/n@acme-mgmt': the role of each profile's account, assumed from the source; the
-        source, matched by the glob too, is a session profile on its own account's role when it has one, and
-        left out when not; the host's IAM calls go through that role."""
-        sts = boto3.client("sts", region_name="us-east-1")
-        stubber = Stubber(sts)
-        profiles = 2 if root_has_role else 1
-        for _ in range(profiles):  # every profile's identity first, then the AssumeRoles
-            stubber.add_response("get_caller_identity", {"Account": "111111111111", "UserId": "u",
-                                                         "Arn": "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Admin_abc/jane"})
-        for i in range(profiles):
-            stubber.add_response("assume_role", assume_role_response(f"ASIAEXAMPLE{i:06d}"))
-        stubber.activate()
-        asked, looked_up = [], []
-
-        def get_role(RoleName):
-            looked_up.append(RoleName)
-            if not root_has_role:
-                raise ClientError({"Error": {"Code": "NoSuchEntity", "Message": "no"}}, "GetRole")
-            return {"Role": {}}
-        use_aws(monkeypatch, lambda p: asked.append(p) or {"sts": sts, "iam": SimpleNamespace(get_role=get_role)})
-        accounts = {"acme-dev": "222222222222", "acme-mgmt": "111111111111"}
-        monkeypatch.setattr(session_module, "profile_role", lambda p, rule: session_module.ProfileRole(
-            f"arn:aws:iam::{accounts[p]}:role/OrgRole", rule.source, switched=False))
-        hosts = []
-        monkeypatch.setattr(session_module, "role_session",
-                            lambda role, session_id, region: hosts.append(role) or SimpleNamespace(client=lambda svc: svc))
-        monkeypatch.setattr(Session, "_available_profiles", staticmethod(lambda: ["acme-dev", "acme-mgmt"]))
-        config = Config(profiles=["acme-*"], no_role=[OwnRole("acme-*", "OrgRole", "acme-mgmt")])
-        session = make_session(config, workspace, layout)
-        monkeypatch.setattr(session, "_guard_broad_profiles", lambda: None)
-        monkeypatch.setattr(session, "_prune_revocations", lambda state: None)
-        session.start()
-        try:
-            assert looked_up == ["OrgRole"]  # the source's own account only
-            assert [st.name for st in session._states] == (["acme-dev", "acme-mgmt"] if root_has_role else ["acme-dev"])
-            state = session._states[0]
-            assert state.params.role_arn == "arn:aws:iam::222222222222:role/OrgRole" and state.account_id == "222222222222"
-            assert "acme-mgmt" in asked and state.host_role.source == "acme-mgmt"
-            assert session._iam_client(state) == "iam" and hosts == [state.host_role]
-            if root_has_role:
-                root = session._states[1]
-                assert root.params.role_arn == "arn:aws:iam::111111111111:role/OrgRole" and root.host_role.source == "acme-mgmt"
-            out = capsys.readouterr().out
-            assert ("Left out: acme-mgmt" in out) is not root_has_role and "from acme-mgmt" in out
-        finally:
-            session.stop()
-
-    def test_the_source_alone_without_the_role_leaves_no_profile(self, monkeypatch, quiet_host, layout, workspace):
-        def get_role(RoleName):
-            raise ClientError({"Error": {"Code": "NoSuchEntity", "Message": "no"}}, "GetRole")
-        use_aws(monkeypatch, lambda p: {"iam": SimpleNamespace(get_role=get_role)})
-        config = Config(profiles=["acme-mgmt"], no_role=[OwnRole("acme-*", "OrgRole", "acme-mgmt")])
-        session = make_session(config, workspace, layout)
-        with pytest.raises(SessionError, match="no profile left"):
-            session.start()
-        session.stop()
-
-    def test_profile_own_role_needs_a_role_arn(self, monkeypatch, tmp_path):
-        """An Identity Center profile has no role of its own to assume (Session._own_credentials gives it its own credentials first)."""
-        aws_config = tmp_path / "config"
-        aws_config.write_text("[profile sso]\nsso_session = org\nsso_account_id = 111111111111\nsso_role_name = Admin\n"
-                              "[profile switch]\nrole_arn = arn:aws:iam::222222222222:role/OrganizationAccountAccessRole\n"
-                              "source_profile = sso\nexternal_id = x\n"
-                              "[profile mfa]\nrole_arn = arn:aws:iam::2:role/R\nsource_profile = sso\nmfa_serial = arn:aws:iam::1:mfa/u\n"
-                              "[profile instance]\nrole_arn = arn:aws:iam::2:role/R\ncredential_source = Ec2InstanceMetadata\n")
-        monkeypatch.setenv("AWS_CONFIG_FILE", str(aws_config))
-        own = OwnRole("*")
-        assert session_module.profile_role("switch", own) == session_module.ProfileRole(
-            "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole", "sso", "x", switched=True)
-        with pytest.raises(SessionError, match="has no role_arn"):
-            session_module.profile_role("sso", own)
-        for profile in ("mfa", "instance"):
-            with pytest.raises(SessionError, match="not supported"):
-                session_module.profile_role(profile, own)
-
-    def test_profile_role_named_in_the_entry(self, monkeypatch, tmp_path):
-        """A role and a source named by the no_role entry: the account from role_arn or sso_account_id."""
-        aws_config = tmp_path / "config"
-        aws_config.write_text("[profile sso]\nsso_session = org\nsso_account_id = 111111111111\nsso_role_name = Read\n"
-                              "[profile switch]\nrole_arn = arn:aws:iam::222222222222:role/OrganizationAccountAccessRole\n"
-                              "source_profile = sso\nexternal_id = x\n"
-                              "[profile mfa]\nrole_arn = arn:aws:iam::333333333333:role/R\nsource_profile = sso\n"
-                              "mfa_serial = arn:aws:iam::1:mfa/u\n"
-                              "[profile odd]\nsso_session = org\nsso_account_id = 12\nsso_role_name = Read\n")
-        monkeypatch.setenv("AWS_CONFIG_FILE", str(aws_config))
-        role = session_module.profile_role
-        # An Identity Center profile stands for its account.
-        assert role("sso", OwnRole("*", "OrgRole", "mgmt")) == session_module.ProfileRole(
-            "arn:aws:iam::111111111111:role/OrgRole", "mgmt", None, switched=False)
-        with pytest.raises(SessionError, match="has no role_arn"):
-            role("sso", OwnRole("*", source="mgmt"))  # no role named, none to switch to
-        with pytest.raises(SessionError, match="/n@SOURCE"):
-            role("sso", OwnRole("*", "OrgRole"))  # no source named, none in the profile
-        # Another role of a switching profile's account, from its own source: not its external id.
-        assert role("switch", OwnRole("*", "Other")) == session_module.ProfileRole(
-            "arn:aws:iam::222222222222:role/Other", "sso", None, switched=False)
-        # Its own role from another source.
-        assert role("switch", OwnRole("*", source="mgmt")) == session_module.ProfileRole(
-            "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole", "mgmt", "x", switched=False)
-        # The MFA is the profile's own AssumeRole's: a named source does without it.
-        assert role("mfa", OwnRole("*", source="mgmt")).role_arn == "arn:aws:iam::333333333333:role/R"
-        with pytest.raises(SessionError, match="not an AWS account id"):
-            role("odd", OwnRole("*", "OrgRole", "mgmt"))
-
-    def test_missing_role_explains_role_versus_policy(self, monkeypatch, quiet_host, layout, workspace):
-        """`-r PowerUserAccess` names a role that does not exist: say so, and point to -p."""
+    def test_a_refused_scope_names_the_permission_it_needs(self, monkeypatch, quiet_host, layout, workspace):
+        """A permission set (or an SCP) without sts:GetScopedCredentials: say what is missing."""
         sts = boto3.client("sts", region_name="us-east-1")
         stubber = Stubber(sts)
         stubber.add_response("get_caller_identity", {"Account": "1" * 12, "Arn": "arn:aws:iam::111111111111:user/x", "UserId": "u"})
-        stubber.add_client_error("assume_role", "AccessDenied", "User: x is not authorized to perform: sts:AssumeRole")
+        stubber.add_client_error("get_scoped_credentials", "AccessDenied",
+                                 "User: x is not authorized to perform: sts:GetScopedCredentials")
         stubber.activate()
         use_sts(monkeypatch, sts)
-        session = make_session(Config(role_name="PowerUserAccess"), workspace, layout)
-        with pytest.raises(SessionError, match=r"(?s)cannot assume arn:aws:iam::111111111111:role/PowerUserAccess.*not a permission level.*-p PROFILE=POLICY") as info:
+        session = make_session(Config(), workspace, layout)
+        with pytest.raises(SessionError, match=r"(?s)sts:GetScopedCredentials was refused.*permission set") as info:
             session.start()
         assert "AccessDenied" in str(info.value)
         session.stop()
         assert not session.session_dir.exists()
+
+    def test_host_credentials_about_to_expire_ask_for_the_sign_in(self, monkeypatch, quiet_host, layout, workspace):
+        """Scoped credentials cannot outlive the host's: a few minutes left is a sign-in, not a session."""
+        sts, _ = stubbed_sts(issues=0)
+        use_aws(monkeypatch, lambda p: {"sts": sts, "credentials": host_credentials(hours=0.05)})
+        session = make_session(Config(), workspace, layout)
+        with pytest.raises(SessionError, match="aws sso login --profile default"):
+            session.start()
+        session.stop()
+
+    def test_the_lifetime_asked_for_is_cut_to_the_host_credentials(self, monkeypatch, quiet_host, layout, workspace):
+        """DurationSeconds: at most 30 minutes, never past the host credentials' own end (STS would refuse)."""
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        stubber.add_response("get_caller_identity", {"Account": "1" * 12, "UserId": "u",
+                                                     "Arn": "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_A_b/jane"})
+        asked = []
+        stubber.add_response("get_scoped_credentials", scoped_response("ASIALAYER0000000"),
+                             {"Policy": ANY, "DurationSeconds": ANY, "ScopedSessionDescription": ANY})
+        stubber.add_response("get_scoped_credentials", scoped_response(),
+                             {"Policy": ANY, "ScopedSessionDescription": ANY})
+        stubber.activate()
+        original = sts.get_scoped_credentials
+
+        def recording(**kwargs):
+            asked.append(kwargs)
+            return original(**kwargs)
+        sts.get_scoped_credentials = recording
+        use_aws(monkeypatch, lambda p: {"sts": sts, "credentials": host_credentials(hours=0.25)})
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        try:
+            first, second = asked
+            assert 600 < first["DurationSeconds"] <= 15 * 60 - 60  # what the host has left, less a margin
+            assert "DurationSeconds" not in second  # the session layer inherits the guard layer's end
+            assert first["ScopedSessionDescription"] == second["ScopedSessionDescription"] == f"cactus {session.session_id}"
+            assert '"Action":"*"' in first["Policy"] and "CactusDenyAssumeRole" in first["Policy"]
+            assert "s3:Get*" in second["Policy"]
+            stubber.assert_no_pending_responses()
+        finally:
+            quiet_host.container_for(str(workspace), "c0ffee000013")
+            session.stop()
 
     def test_unresolvable_policy_fails_before_any_aws_call(self, monkeypatch, quiet_host, layout, workspace):
         sts = boto3.client("sts", region_name="us-east-1")
@@ -835,20 +617,21 @@ class TestLifecycle:
         with pytest.raises(SessionError, match="--yes"):
             make_session(Config(), workspace, layout, assume_yes=False).start()
 
-    def test_packed_size_warning(self, monkeypatch, quiet_host, layout, workspace, capsys):
+    def test_token_size_warning(self, monkeypatch, quiet_host, layout, workspace, capsys):
         sts = boto3.client("sts", region_name="us-east-1")
         stubber = Stubber(sts)
         stubber.add_response("get_caller_identity", {"Account": "1" * 12, "Arn": "arn:aws:iam::111111111111:user/x", "UserId": "u"})
-        stubber.add_response("assume_role", {**assume_role_response(), "PackedPolicySize": 91})
+        stubber.add_response("get_scoped_credentials", scoped_response("ASIALAYER0000000"))
+        stubber.add_response("get_scoped_credentials", {**scoped_response(), "SessionTokenUtilization": 91})
         stubber.activate()
         use_sts(monkeypatch, sts)
         session = make_session(Config(), workspace, layout)
         session.start()
         session.stop()
-        assert "91% of the packed size limit" in capsys.readouterr().out
+        assert "91% of the session token's size limit" in capsys.readouterr().out
 
     def test_renewal_rewrites_files_and_records_key(self, monkeypatch, quiet_host, layout, workspace):
-        sts, stubber = stubbed_sts(assume_role_responses=2)
+        sts, stubber = stubbed_sts(issues=2)
         use_sts(monkeypatch, sts)
         session = make_session(Config(debug_renewal_seconds=3600), workspace, layout)
         session.start()
@@ -864,14 +647,14 @@ class TestLifecycle:
             session.stop()
 
     def test_renewal_only_touches_profiles_near_expiration(self, monkeypatch, quiet_host, layout, workspace):
-        """One rotation loop, but a profile far from expiry is not re-assumed."""
+        """One rotation loop, but a profile far from expiry is not scoped again."""
         near = boto3.client("sts", region_name="us-east-1")
         near_stub = Stubber(near)
         near_stub.add_response("get_caller_identity", {"Account": "1" * 12, "Arn": "arn:aws:iam::111111111111:user/x", "UserId": "u"})
-        near_stub.add_response("assume_role", assume_role_response("ASIANEAR000000000", minutes=5))
-        near_stub.add_response("assume_role", assume_role_response("ASIANEAR000000001", minutes=60))
+        add_scoped_issue(near_stub, "ASIANEAR000000000", minutes=5)
+        add_scoped_issue(near_stub, "ASIANEAR000000001", minutes=30)
         near_stub.activate()
-        far, far_stub = stubbed_sts(account="2" * 12)  # one assume_role only
+        far, far_stub = stubbed_sts(account="2" * 12)  # one issue only
         use_aws(monkeypatch, lambda p: {"sts": near if p == "dev-a" else far})
 
         session = make_session(Config(profiles=["dev-a", "dev-b"]), workspace, layout)
@@ -891,11 +674,11 @@ class TestLifecycle:
         ok = boto3.client("sts", region_name="us-east-1")
         ok_stub = Stubber(ok)
         ok_stub.add_response("get_caller_identity", {"Account": "1" * 12, "Arn": "arn:aws:iam::111111111111:user/x", "UserId": "u"})
-        ok_stub.add_response("assume_role", assume_role_response("ASIAOK00000000000"))
-        ok_stub.add_response("assume_role", assume_role_response("ASIAOK00000000001"))
+        add_scoped_issue(ok_stub, "ASIAOK00000000000")
+        add_scoped_issue(ok_stub, "ASIAOK00000000001")
         ok_stub.activate()
         failing, failing_stub = stubbed_sts(account="2" * 12)
-        failing_stub.add_client_error("assume_role", service_error_code="AccessDenied")
+        failing_stub.add_client_error("get_scoped_credentials", service_error_code="AccessDenied")
         use_aws(monkeypatch, lambda p: {"sts": ok if p == "dev-a" else failing})
 
         session = make_session(Config(profiles=["dev-a", "dev-b"]), workspace, layout)
@@ -920,7 +703,7 @@ class TestLifecycle:
 
     def test_renewal_failure_keeps_old_credentials(self, monkeypatch, quiet_host, layout, workspace, capsys):
         sts, stubber = stubbed_sts()
-        stubber.add_client_error("assume_role", service_error_code="ExpiredTokenException")
+        stubber.add_client_error("get_scoped_credentials", service_error_code="ExpiredTokenException")
         use_sts(monkeypatch, sts)
         session = make_session(Config(debug_renewal_seconds=3600), workspace, layout)
         session.start()
@@ -1233,8 +1016,8 @@ def invalid_action_finding(statement_index=0, element_index=0):
 class TestPermissionChecks:
     """IAM Access Analyzer on a request, before the user is asked to approve it."""
 
-    def start(self, monkeypatch, layout, workspace, analyzer, config=None, assume_role_responses=2):
-        sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
+    def start(self, monkeypatch, layout, workspace, analyzer, config=None, issues=2):
+        sts, stubber = stubbed_sts(issues=issues)
         use_aws(monkeypatch, lambda profile: {"sts": sts, "accessanalyzer": analyzer})
         config = config or perm_config()
         config.analysis.auto_minutes = 5  # the checks run only with the analysis enabled
@@ -1245,7 +1028,7 @@ class TestPermissionChecks:
     def test_no_checks_unless_the_analysis_is_enabled(self, monkeypatch, quiet_host, layout, workspace, capsys):
         """Off by default: analysis.auto is off, so Access Analyzer is never called."""
         analyzer = FakeAccessAnalyzer([invalid_action_finding()])
-        sts, _ = stubbed_sts(assume_role_responses=1)
+        sts, _ = stubbed_sts(issues=1)
         use_aws(monkeypatch, lambda profile: {"sts": sts, "accessanalyzer": analyzer})
         session = make_session(perm_config(), workspace, layout)
         session.start()
@@ -1314,7 +1097,7 @@ class TestPermissionChecks:
 
             out = capsys.readouterr().out
             assert "Proposed fix:" in out and "Access Analyzer's fix applied." in out
-            granted = json.loads(session._states[0].params.inline_policy)["Statement"][0]
+            granted = session._states[0].policy.grants[0]
             assert granted["Action"] == ["s3:PutObject"]  # the non-existent action is gone
 
             # The agent plans with what was granted, and is told where the
@@ -1337,7 +1120,7 @@ class TestPermissionChecks:
                 "Resource": "arn:aws:s3:::bucket/reports/*",
             }]})
             session.handle_requests(prompt_input=answers("n", "y"))
-            granted = json.loads(session._states[0].params.inline_policy)["Statement"][0]
+            granted = session._states[0].policy.grants[0]
             assert granted["Action"] == ["s3:PutObject", "s3:NoSuchAction"]
         finally:
             session.stop()
@@ -1420,7 +1203,7 @@ class TestPermissionChecks:
             drop_request(session, "908", REQUEST)
             session.handle_requests(prompt_input=answers("y"))
             assert "Apply the fix" not in capsys.readouterr().out
-            granted = json.loads(session._states[0].params.inline_policy)["Statement"][0]
+            granted = session._states[0].policy.grants[0]
             assert granted["Action"] == ["s3:PutObject"]
         finally:
             session.stop()
@@ -1641,7 +1424,7 @@ class TestClaudePerm:
         try:
             text = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
             assert session.session_id in text
-            assert "| `default` | 123456789012 | CactusAgentRole | ReadOnlyAccess |" in text
+            assert "| `default` | 123456789012 | readonly (cactus) |" in text
             assert "AccessDenied" in text and "do not work around it" in text
             assert f"`{PERM_COMMAND} request request.json`" in text  # the instructions say how to ask
             devcontainer = json.loads(session._devcontainer_file().read_text())
@@ -1718,15 +1501,15 @@ class TestSharedLogin:
 class TestPermissionRequests:
     """`cactus-perm` on one side, Y/N/A on the other."""
 
-    def start(self, monkeypatch, layout, workspace, assume_role_responses=2, config=None):
-        sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
+    def start(self, monkeypatch, layout, workspace, issues=2, config=None):
+        sts, stubber = stubbed_sts(issues=issues)
         use_sts(monkeypatch, sts)
         session = make_session(config or perm_config(), workspace, layout)
         session.start()
         return session, stubber
 
     def test_channel_is_prepared_before_the_container_starts(self, monkeypatch, quiet_host, layout, workspace, capsys):
-        session, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             sid = session.session_id
             assert layout.requests_dir(sid).is_dir() and layout.responses_dir(sid).is_dir()
@@ -1758,8 +1541,8 @@ class TestPermissionRequests:
             # New credentials with the widened inline policy, recorded like any rotation.
             creds = json.loads((session.aws_dir / "default.json").read_text())
             assert creds["AccessKeyId"] == "ASIAEXAMPLE000001"
-            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
-            assert [s["Sid"] for s in inline] == ["Grant100", ASSUME_ROLE_DENY_SID]
+            inline = session._states[0].policy.grants
+            assert [s["Sid"] for s in inline] == ["Grant100"]
             assert inline[0]["Action"] == ["s3:PutObject"]
             meta = load_metadata(session.session_dir)
             assert meta.access_key_ids == ["ASIAEXAMPLE000000", "ASIAEXAMPLE000001"]
@@ -1791,8 +1574,8 @@ class TestPermissionRequests:
         again = make_session(Config(), workspace, layout)
         again.start()
         try:
-            inline = json.loads(again._states[0].params.inline_policy)["Statement"]
-            assert [s["Sid"] for s in inline] == ["Grant200", ASSUME_ROLE_DENY_SID]
+            inline = again._states[0].policy.grants
+            assert [s["Sid"] for s in inline] == ["Grant200"]
             assert "1 granted statement(s)" in capsys.readouterr().out
             assert load_metadata(again.session_dir).session_policies["default"]["grants"] == ["Grant200"]
         finally:
@@ -1806,18 +1589,18 @@ class TestPermissionRequests:
         elsewhere = make_session(Config(), other, layout)
         elsewhere.start()
         try:
-            assert [s["Sid"] for s in json.loads(elsewhere._states[0].params.inline_policy)["Statement"]] == [ASSUME_ROLE_DENY_SID]
+            assert elsewhere._states[0].policy.grants == []
         finally:
             elsewhere.stop()
 
     def test_deny(self, monkeypatch, quiet_host, layout, workspace):
-        session, stubber = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, stubber = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             drop_request(session, "300", REQUEST)
             session.handle_requests(prompt_input=lambda _: "n")
             response = read_response(session, "300")
             assert response["status"] == "denied" and "Do not repeat" in response["message"]
-            assert ASSUME_ROLE_DENY_SID in session._states[0].params.inline_policy and "Grant300" not in session._states[0].params.inline_policy
+            assert ASSUME_ROLE_DENY_SID in layers_text(session._states[0]) and "Grant300" not in layers_text(session._states[0])
             assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
             stubber.assert_no_pending_responses()  # no second AssumeRole
         finally:
@@ -1837,8 +1620,8 @@ class TestPermissionRequests:
             assert "approved (this session, changed by the user)" in out
 
             # The policy holds what the user wrote, not what the agent asked.
-            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
-            assert [s["Sid"] for s in inline] == ["Grant800", ASSUME_ROLE_DENY_SID]
+            inline = session._states[0].policy.grants
+            assert [s["Sid"] for s in inline] == ["Grant800"]
             assert inline[0]["Resource"] == ["arn:aws:s3:::bucket/reports/report.json"]
             assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000001"
 
@@ -1882,13 +1665,13 @@ class TestPermissionRequests:
 
             out = capsys.readouterr().out
             assert "Edit not applied (not valid JSON" in out
-            assert "Edit not applied (inline session policy is" in out
+            assert "Edit not applied (the session policy is" in out
             assert out.count("No change.") == 2
             assert out.count("PERMISSION REQUEST 802") == 5
             response = read_response(session, "802")
             assert response["status"] == "approved" and response["edited"] is False and "statements" not in response
             assert "WITH CHANGES" not in response["message"]
-            assert json.loads(session._states[0].params.inline_policy)["Statement"][0]["Resource"] == ["arn:aws:s3:::bucket/reports/*"]
+            assert session._states[0].policy.grants[0]["Resource"] == ["arn:aws:s3:::bucket/reports/*"]
             [entry] = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
             assert "edited" not in entry
             stubber.assert_no_pending_responses()
@@ -1896,7 +1679,7 @@ class TestPermissionRequests:
             session.stop()
 
     def test_edit_then_deny_is_logged_with_the_edit(self, monkeypatch, quiet_host, layout, workspace):
-        session, stubber = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, stubber = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             drop_request(session, "803", REQUEST)
             editor = editor_writing(json.dumps([{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]))
@@ -1912,7 +1695,7 @@ class TestPermissionRequests:
             session.stop()
 
     def test_editor_failure_keeps_the_statements(self, monkeypatch, quiet_host, layout, workspace, capsys):
-        session, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             drop_request(session, "804", REQUEST)
 
@@ -1926,7 +1709,7 @@ class TestPermissionRequests:
             session.stop()
 
     def test_no_terminal_is_a_deny(self, monkeypatch, quiet_host, layout, workspace):
-        session, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             drop_request(session, "301", REQUEST)
 
@@ -1939,7 +1722,7 @@ class TestPermissionRequests:
             session.stop()
 
     def test_malformed_requests_are_rejected_without_asking(self, monkeypatch, quiet_host, layout, workspace):
-        session, stubber = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, stubber = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             (layout.requests_dir(session.session_id) / "req-400.json").write_text("{oops")
             drop_request(session, "401", {**REQUEST, "profile": "prod"})
@@ -1961,19 +1744,19 @@ class TestPermissionRequests:
             session.stop()
 
     def test_too_large_a_policy_is_rejected_before_asking(self, monkeypatch, quiet_host, layout, workspace):
-        session, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             big = {**REQUEST, "statements": [
                 {"Effect": "Allow", "Action": [f"svc:Action{i:04d}" for i in range(200)], "Resource": "*"}]}
             drop_request(session, "500", big)
             session.handle_requests(prompt_input=lambda _: "y")
-            assert "AssumeRole allows 2048" in read_response(session, "500")["message"]
+            assert "GetScopedCredentials takes 2048" in read_response(session, "500")["message"]
         finally:
             session.stop()
 
-    def test_assume_role_failure_keeps_the_previous_policy(self, monkeypatch, quiet_host, layout, workspace):
+    def test_a_failed_scope_keeps_the_previous_policy(self, monkeypatch, quiet_host, layout, workspace):
         sts, stubber = stubbed_sts()
-        stubber.add_client_error("assume_role", "MalformedPolicyDocument", "Syntax errors in policy.")
+        stubber.add_client_error("get_scoped_credentials", "MalformedPolicyDocument", "Syntax errors in policy.")
         use_sts(monkeypatch, sts)
         session = make_session(perm_config(), workspace, layout)
         session.start()
@@ -1982,7 +1765,7 @@ class TestPermissionRequests:
             session.handle_requests(prompt_input=lambda _: "a")
             response = read_response(session, "600")
             assert response["status"] == "rejected" and "MalformedPolicyDocument" in response["message"]
-            assert "Grant600" not in session._states[0].params.inline_policy
+            assert "Grant600" not in layers_text(session._states[0])
             assert session._states[0].policy.grants == []
             assert not layout.workspace_policy_file(session.ws_hash, "default").exists()
             assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
@@ -1990,7 +1773,7 @@ class TestPermissionRequests:
             session.stop()
 
     def test_multi_profile_request_targets_one_profile(self, monkeypatch, quiet_host, layout, workspace):
-        stubs = {"dev-a": stubbed_sts(account="1" * 12, assume_role_responses=2), "prod-x": stubbed_sts(account="2" * 12)}
+        stubs = {"dev-a": stubbed_sts(account="1" * 12, issues=2), "prod-x": stubbed_sts(account="2" * 12)}
         use_aws(monkeypatch, lambda p: {"sts": stubs[p][0]})
         session = make_session(perm_config(profiles=["dev-a", "prod-x"]), workspace, layout)
         session.start()
@@ -1998,8 +1781,8 @@ class TestPermissionRequests:
             drop_request(session, "700", {**REQUEST, "profile": "dev-a"})
             session.handle_requests(prompt_input=lambda _: "y")
             assert read_response(session, "700")["status"] == "approved"
-            assert "Grant700" in session._states[0].params.inline_policy
-            assert "Grant700" not in session._states[1].params.inline_policy
+            assert "Grant700" in layers_text(session._states[0])
+            assert "Grant700" not in layers_text(session._states[1])
             assert json.loads((session.aws_dir / "dev-a.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000001"
             assert json.loads((session.aws_dir / "prod-x.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
             for _, stubber in stubs.values():
@@ -2019,34 +1802,6 @@ class TestPermissionRequests:
             make_session(Config(), workspace, layout).start()
 
 
-class FakeIam:
-    """The host's IAM, for revocation: records the role policy it is given."""
-
-    def __init__(self, fail=None):
-        self.document = None
-        self.fail = fail
-        self.calls = []
-
-    def get_role_policy(self, RoleName, PolicyName):
-        from botocore.exceptions import ClientError
-
-        if self.document is None:
-            raise ClientError({"Error": {"Code": "NoSuchEntity", "Message": "none"}}, "GetRolePolicy")
-        return {"PolicyDocument": json.loads(self.document)}
-
-    def put_role_policy(self, RoleName, PolicyName, PolicyDocument):
-        from botocore.exceptions import ClientError
-
-        if self.fail:
-            raise ClientError({"Error": {"Code": "AccessDenied", "Message": self.fail}}, "PutRolePolicy")
-        self.calls.append((RoleName, PolicyName))
-        self.document = PolicyDocument
-
-    def delete_role_policy(self, RoleName, PolicyName):
-        self.calls.append(("delete", RoleName, PolicyName))
-        self.document = None
-
-
 NETWORK = {"type": "network", "reason": "Task: install the dependencies", "hosts": ["registry.example.com"],
            "expected_calls": ["npm install"]}
 
@@ -2057,7 +1812,7 @@ class TestNetworkRequests:
     def start(self, monkeypatch, layout, workspace, egress="allowlist"):
         from cactus.config import EgressConfig
 
-        sts, _ = stubbed_sts(assume_role_responses=1)
+        sts, _ = stubbed_sts(issues=1)
         use_sts(monkeypatch, sts)
         session = make_session(perm_config(egress=EgressConfig(mode=egress)), workspace, layout)
         session.start()
@@ -2156,7 +1911,7 @@ class TestGitClone:
     def start(self, monkeypatch, layout, workspace):
         from cactus.config import GitConfig
 
-        sts, _ = stubbed_sts(assume_role_responses=1)
+        sts, _ = stubbed_sts(issues=1)
         use_sts(monkeypatch, sts)
         session = make_session(perm_config(git=GitConfig(clone=True)), workspace, layout)
         session.start()
@@ -2223,48 +1978,41 @@ class TestGitClone:
 
 
 class TestRemovingPermissions:
-    """Granted permissions taken back from the UI: new credentials, old ones revoked, container untouched."""
+    """Granted permissions taken back from the UI: new credentials, the container untouched, copies said."""
 
-    def start(self, monkeypatch, layout, workspace, assume_role_responses, iam=None):
-        sts, stubber = stubbed_sts(assume_role_responses=assume_role_responses)
+    def start(self, monkeypatch, layout, workspace, issues):
+        sts, stubber = stubbed_sts(issues=issues)
         use_sts(monkeypatch, sts)
-        iam = iam or FakeIam()
-        monkeypatch.setattr(Session, "_iam_client", lambda self, state: iam)
         session = make_session(perm_config(), workspace, layout)
         session.start()
-        return session, stubber, iam
+        return session, stubber
 
     def test_remove_one_grant(self, monkeypatch, quiet_host, layout, workspace):
-        session, stubber, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=3)
+        session, stubber = self.start(monkeypatch, layout, workspace, issues=3)
         try:
             drop_request(session, "100", {**REQUEST, "profile": "default"})
             session.handle_requests(prompt_input=lambda _: "y")
             [grant] = session.grants
             assert grant.id == "100" and grant.scope == "session" and grant.reason == REQUEST["reason"]
 
-            assert session.remove_grants(["100"]) == []
+            warnings = session.remove_grants(["100"])
             assert session.grants == []
-            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
-            assert [s["Sid"] for s in inline] == [ASSUME_ROLE_DENY_SID]
+            assert "Grant100" not in layers_text(session._states[0])
             assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000002"
             stubber.assert_no_pending_responses()
-
-            # The credentials issued before the removal are denied, for this session only.
-            assert iam.calls == [("CactusAgentRole", "CactusRevokedSessions")]
-            [deny] = json.loads(iam.document)["Statement"]
-            assert deny["Effect"] == "Deny" and deny["Action"] == "*"
-            assert deny["Condition"]["StringLike"]["aws:userid"] == f"*:{session._states[0].params.session_name}"
-            assert "aws:TokenIssueTime" in deny["Condition"]["DateLessThan"]
+            # STS cannot cancel the earlier credentials: the user is told until when a copy keeps the grant.
+            [copies] = warnings
+            assert "a copy of the earlier credentials keeps the permission until" in copies
 
             log = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
-            assert log[-1]["id"] == "100" and log[-1]["status"] == "revoked"
+            assert log[-1]["id"] == "100" and log[-1]["status"] == "revoked" and log[-1]["copies_valid_until"]
             with pytest.raises(SessionError, match="no granted permission"):
                 session.remove_grants(["nope"])
         finally:
             session.stop()
 
     def test_removing_a_saved_grant_removes_it_from_the_workspace(self, monkeypatch, quiet_host, layout, workspace):
-        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=3)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=3)
         try:
             drop_request(session, "200", REQUEST)
             session.handle_requests(prompt_input=lambda _: "a")
@@ -2280,28 +2028,16 @@ class TestRemovingPermissions:
 
         save_grant(layout.workspace_policy_file(workspace_hash(str(workspace)), "default"),
                    [{"Sid": "Old", "Effect": "Allow", "Action": ["s3:GetObject"], "Resource": ["*"]}])
-        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             [grant] = session.grants
             assert grant.id == "saved-default" and grant.scope == "workspace" and grant.statements[0]["Sid"] == "Old"
         finally:
             session.stop()
 
-    def test_a_failed_revocation_is_reported_not_hidden(self, monkeypatch, quiet_host, layout, workspace):
-        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=3,
-                                   iam=FakeIam(fail="not allowed"))
-        try:
-            drop_request(session, "100", REQUEST)
-            session.handle_requests(prompt_input=lambda _: "y")
-            [warning] = session.remove_grants(["100"])
-            assert "could not be revoked" in warning and "not allowed" in warning
-            assert session.grants == []  # removed from the new credentials all the same
-        finally:
-            session.stop()
-
     def test_the_agent_gives_back_an_earlier_grant_with_its_next_request(self, monkeypatch, quiet_host, layout, workspace):
-        """`remove` in a request: approved together with it, revoked like the user's own removal."""
-        session, stubber, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=4)
+        """`remove` in a request: approved together with it, taken back like the user's own removal."""
+        session, stubber = self.start(monkeypatch, layout, workspace, issues=4)
         try:
             drop_request(session, "100", REQUEST)
             session.handle_requests(prompt_input=lambda _: "y")
@@ -2314,11 +2050,10 @@ class TestRemovingPermissions:
             answer = read_response(session, "200")
             assert answer["status"] == "approved" and answer["removed"] == ["100"]
             assert [g.id for g in session.grants] == ["200"]
-            inline = json.loads(session._states[0].params.inline_policy)["Statement"]
-            assert [s["Sid"] for s in inline] == ["Grant200", ASSUME_ROLE_DENY_SID]
-            assert iam.calls  # the credentials issued before were revoked
+            assert [s.get("Sid") for s in session._states[0].policy.grants] == ["Grant200"]
             log = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
             assert any("remove: no granted permission 999" in w for w in log[-1]["warnings"])
+            assert any("keeps the permission until" in w for w in log[-1]["removal_warnings"])
 
             drop_request(session, "300", {"reason": "done with the reports", "remove": ["200"]})
             session.handle_requests(prompt_input=lambda _: "y")
@@ -2328,7 +2063,7 @@ class TestRemovingPermissions:
             session.stop()
 
     def test_a_request_too_large_asks_to_send_it_again_and_suggests_remove(self, monkeypatch, quiet_host, layout, workspace):
-        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             big = {**REQUEST, "statements": [
                 {"Effect": "Allow", "Action": [f"svc:Action{i:04d}" for i in range(200)], "Resource": "*"}]}
@@ -2339,26 +2074,12 @@ class TestRemovingPermissions:
         finally:
             session.stop()
 
-    def test_a_start_tidies_what_earlier_revocations_left(self, monkeypatch, quiet_host, layout, workspace, capsys):
-        from datetime import datetime, timedelta, timezone
-        from cactus.revoke import revoke_statement
-
-        iam = FakeIam()
-        old = revoke_statement("claude-gone", datetime.now(timezone.utc) - timedelta(hours=3))
-        iam.document = json.dumps({"Version": "2012-10-17", "Statement": [old]})
-        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1, iam=iam)
-        try:
-            assert ("delete", "CactusAgentRole", "CactusRevokedSessions") in iam.calls and iam.document is None
-            assert "CactusRevokedSessions on CactusAgentRole: deleted" in capsys.readouterr().out
-        finally:
-            session.stop()
-
     @pytest.mark.parametrize("answer, revoked", [("y", True), ("", False)])
     def test_a_monitor_alert_offers_to_revoke_on_the_terminal(self, monkeypatch, quiet_host, layout, workspace,
                                                               capsys, answer, revoked):
         from cactus.notify import Notification
 
-        session, _, _iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
         session.assume_yes = False
         try:
             session._alerts.put(Notification(session_id=session.session_id, severity="high", kind="monitor",
@@ -2375,7 +2096,7 @@ class TestRemovingPermissions:
                                                  stop):
         from cactus.notify import Notification
 
-        session, _, _iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
         session.assume_yes = False
         asked = []
         try:
@@ -2393,7 +2114,7 @@ class TestRemovingPermissions:
     def test_an_enforced_budget_alert_asks_nothing(self, monkeypatch, quiet_host, layout, workspace, capsys):
         from cactus.notify import Notification
 
-        session, _, _iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
         session.assume_yes = False
         try:
             session._alerts.put(Notification(session_id=session.session_id, severity="high", kind="budget",
@@ -2404,78 +2125,16 @@ class TestRemovingPermissions:
         finally:
             session.stop()
 
-    def sts_clock(self, monkeypatch, issued: datetime, responses: int) -> None:
-        """STS issuing every key at `issued` (by its own clock, whatever the host's says)."""
-        from datetime import timedelta
-
-        sts, stubber = stubbed_sts(assume_role_responses=0)
-        for i in range(responses):
-            response = assume_role_response(f"ASIAEXAMPLE{i:06d}")
-            response["Credentials"]["Expiration"] = issued + timedelta(seconds=3600)
-            stubber.add_response("assume_role", response)
-        use_sts(monkeypatch, sts)
-
-    def test_the_cutoff_of_a_removal_is_the_new_credentials_issue_time_by_sts(self, monkeypatch, quiet_host,
-                                                                                layout, workspace):
-        """The host's clock may be off (WSL2 after a sleep): ahead, it would deny the new credentials too."""
-        issued = datetime(2020, 1, 1, 12, 0, 0, 700_000, tzinfo=timezone.utc)
-        self.sts_clock(monkeypatch, issued, responses=3)
-        iam = FakeIam()
-        monkeypatch.setattr(Session, "_iam_client", lambda self, state: iam)
-        session = make_session(perm_config(), workspace, layout)
-        session.start()
-        try:
-            drop_request(session, "100", {**REQUEST, "profile": "default"})
-            session.handle_requests(prompt_input=lambda _: "y")
-            assert session.remove_grants(["100"]) == []
-            [deny] = json.loads(iam.document)["Statement"]
-            assert deny["Condition"]["DateLessThan"]["aws:TokenIssueTime"] == "2020-01-01T12:00:00Z"
-        finally:
-            session.stop()
-
-    def test_a_full_revocation_reaches_past_the_latest_credentials(self, monkeypatch, quiet_host, layout, workspace):
-        """A host clock behind STS's must not leave the newest credentials valid."""
-        issued = datetime(2099, 1, 1, 12, 0, 0, 700_000, tzinfo=timezone.utc)
-        self.sts_clock(monkeypatch, issued, responses=1)
-        iam = FakeIam()
-        monkeypatch.setattr(Session, "_iam_client", lambda self, state: iam)
-        session = make_session(perm_config(), workspace, layout)
-        session.start()
-        try:
-            session.revoke_credentials()
-            [deny] = json.loads(iam.document)["Statement"]
-            assert deny["Condition"]["DateLessThan"]["aws:TokenIssueTime"] == "2099-01-01T12:00:01Z"
-        finally:
-            session.stop()
-
-    def test_the_role_policy_is_written_under_this_computers_lock(self, monkeypatch, quiet_host, layout, workspace):
-        """Two sessions here must not write CactusRevokedSessions from each other's stale read."""
-        import fcntl
-
-        class LockCheckingIam(FakeIam):
-            def put_role_policy(self, **kwargs):
-                [lock] = (layout.base / "locks").glob("revoke-*.lock")
-                with open(lock, "a") as other:
-                    with pytest.raises(BlockingIOError):
-                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                super().put_role_policy(**kwargs)
-
-        session, _, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1, iam=LockCheckingIam())
-        try:
-            assert all("could not be revoked" not in w for w in session.revoke_credentials())
-            assert iam.calls == [("CactusAgentRole", "CactusRevokedSessions")]
-        finally:
-            session.stop()
-
     def test_revoke_credentials_keeps_the_container(self, monkeypatch, quiet_host, layout, workspace):
-        session, _, iam = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
         tokens = layout.git_dir(session.session_id) / "credentials"
         tokens.write_text("github.com\tx\tghp\t*\n")  # as if git.credentials had named one
         try:
             warnings = session.revoke_credentials()
-            assert len(warnings) == 1 and "git tokens removed" in warnings[0] and not tokens.exists()
+            assert len(warnings) == 2 and "keeps the permission until" in warnings[0]
+            assert "git tokens removed" in warnings[1] and not tokens.exists()
             assert session.credentials_revoked and not (session.aws_dir / "default.json").exists()
-            assert iam.calls and not any(c[0] == "docker" and "rm" in c for c in quiet_host.calls)
+            assert not any(c[0] == "docker" and "rm" in c for c in quiet_host.calls)
             drop_request(session, "300", REQUEST)
             session.handle_requests(prompt_input=answers())
             assert read_response(session, "300")["status"] == "rejected"
@@ -2488,7 +2147,7 @@ class TestRemovingPermissions:
         """The budget's enforce or the phone revoke while the terminal asks; the approval then grants nothing."""
         import threading
 
-        session, _, _ = self.start(monkeypatch, layout, workspace, assume_role_responses=1)
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             def revoke_then_approve(_prompt):
                 revoking = threading.Thread(target=session.revoke_credentials)
@@ -2508,22 +2167,20 @@ class TestRemovingPermissions:
 
 
 def test_format_policy_table():
-    from cactus.credentials import AssumeRoleParams
     from cactus.policies import ResolvedPolicy
     from cactus.session import ProfileState
 
     states = [
-        ProfileState("dev-a", None, "1" * 12, "arn", "us-east-1",
-                     ResolvedPolicy([RO, "arn:aws:iam::111111111111:policy/Mine"], "{}", "/x/extra.json"),
-                     AssumeRoleParams("arn:aws:iam::111111111111:role/ClaudeDev", "s")),
-        ProfileState("prod", None, "2" * 12, "arn", "us-east-1", ResolvedPolicy([RO], "{}"),
-                     AssumeRoleParams("arn:aws:iam::222222222222:role/CactusAgentRole", "s")),
+        ProfileState("dev-a", None, "1" * 12, "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Dev_abc/jane",
+                     "us-east-1", ResolvedPolicy([RO, "arn:aws:iam::111111111111:policy/Mine"], "{}", "/x/extra.json")),
+        ProfileState("prod", None, "2" * 12, "arn:aws:sts::222222222222:assumed-role/AWSReservedSSO_Ro_abc/jane",
+                     "us-east-1", ResolvedPolicy([RO], "{}")),
     ]
     lines = format_policy_table(states)
-    assert lines[0].split() == ["Profile", "Account", "Role", "Session", "policies", "(managed)", "Inline"]
-    assert "ClaudeDev" in lines[2]
-    assert "ReadOnlyAccess, arn:aws:iam::111111111111:policy/Mine" in lines[2] and "/x/extra.json" in lines[2]
-    assert "CactusAgentRole" in lines[3] and "(deny sts:AssumeRole* only)" in lines[3]
+    assert lines[0].split() == ["Profile", "Account", "Scoped", "from", "Session", "policies", "(named)", "Inline"]
+    assert "AWSReservedSSO_Dev_abc/jane" in lines[2]
+    assert "readonly (cactus), arn:aws:iam::111111111111:policy/Mine" in lines[2] and "/x/extra.json" in lines[2]
+    assert "AWSReservedSSO_Ro_abc/jane" in lines[3] and "(deny sts:AssumeRo* only)" in lines[3]
 
 
 class TestStopWorkspace:
@@ -3060,160 +2717,3 @@ def direct_credentials(access_key, minutes=60):
         refresh_using=lambda: None, method="sso")
 
 
-class TestDirectCredentials:
-    """A no_role profile with no role to assume (discouraged): its own credentials reach the container as they are."""
-
-    CALLER = "arn:aws:sts::222222222222:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"
-
-    @pytest.fixture
-    def aws_config(self, monkeypatch, tmp_path):
-        path = tmp_path / "aws-config"
-        path.write_text("[profile sso]\nsso_session = org\nsso_account_id = 111111111111\nsso_role_name = Admin\n"
-                        "[profile switch]\nrole_arn = arn:aws:iam::222222222222:role/R\nsource_profile = sso\n")
-        monkeypatch.setenv("AWS_CONFIG_FILE", str(path))
-
-    def test_only_profiles_with_no_role_to_assume(self, aws_config, layout, workspace):
-        """-n: a role_arn profile assumes its role, an SSO one hands over its credentials, a named role wins."""
-        config = Config(profiles=["sso", "switch", "other"],
-                        no_role=[OwnRole("other", "OrgRole", "sso"), OwnRole("s*")])
-        session = make_session(config, workspace, layout)
-        session._own_credentials(["sso", "switch", "other", "unlisted"])
-        assert config.direct == ["sso"]
-        assert not config.uses_profile_role("sso") and config.uses_profile_role("switch")
-
-    @pytest.mark.parametrize("permissions, policy_files, message", [
-        (["s*=readonly/n"], [], "-p s\\*=readonly/n cannot apply"),
-        (["sso/n"], ["/tmp/p.json"], "--policy-file /tmp/p.json cannot apply"),
-        (["sso/n@mgmt"], [], "name the role 'mgmt' assumes"),
-    ])
-    def test_what_cannot_apply_is_refused(self, aws_config, layout, workspace, permissions, policy_files, message):
-        from cactus.config import permission_roles
-        config = Config(profiles=["sso"], no_role=permission_roles(permissions)[1])
-        session = make_session(config, workspace, layout,
-                               options={"permissions": permissions, "policy_files": policy_files})
-        with pytest.raises(SessionError, match=message):
-            session._own_credentials(["sso"])
-
-    def start(self, monkeypatch, layout, workspace, config, others=None):
-        """Every new boto3 session on the direct profile resolves new credentials (a new GetRoleCredentials)."""
-        sts = boto3.client("sts", region_name="us-east-1")
-        stubber = Stubber(sts)
-        stubber.add_response("get_caller_identity", {"Account": "222222222222", "Arn": self.CALLER, "UserId": "u"})
-        stubber.activate()
-        issued = []
-
-        def clients(profile):
-            if others and profile in others:
-                return others[profile]
-            issued.append(f"ASIADIRECT{len(issued):07d}")
-            return {"sts": sts, "credentials": direct_credentials(issued[-1])}  # no iam: none may be called
-        use_aws(monkeypatch, clients)
-        session = make_session(config, workspace, layout)
-        session.start()
-        return session, stubber, issued
-
-    def test_the_profile_credentials_as_they_are(self, monkeypatch, quiet_host, layout, workspace, capsys):
-        session, stubber, issued = self.start(monkeypatch, layout, workspace,
-                                              perm_config(profiles=["acme-dev"], direct=["acme-*"]))
-        try:
-            creds = json.loads((session.aws_dir / "acme-dev.json").read_text())
-            assert creds["AccessKeyId"] == issued[-1] and creds["SessionToken"] == "t" * 40
-            stubber.assert_no_pending_responses()  # no AssumeRole: the stub would have refused it
-            state = session._states[0]
-            assert state.direct and state.account_id == "222222222222" and state.policy.inline_document == ""
-            out = capsys.readouterr().out
-            assert "OWN CREDENTIALS (discouraged): acme-dev has no role to assume" in out
-            assert "no permission requests" in out and "no revocation" in out
-            assert f"{PERM_COMMAND}: disabled (direct credentials only" in out
-            # No request channel and no managed instructions: nothing could be granted.
-            assert session._channel is None and session.config.ask_access is False
-            assert not (layout.context_dir(session.session_id) / CONTEXT_FILE).exists()
-            meta = load_metadata(session.session_dir)
-            assert meta.direct == ["acme-dev"] and meta.session_policies == {}
-            assert meta.roles == {"acme-dev": self.CALLER} and meta.caller_arns == {"acme-dev": self.CALLER}
-            assert meta.source_identities == {"acme-dev": None} and meta.access_keys == {"acme-dev": [issued[-1]]}
-            assert session_module.permission_summary(meta) == ["acme-dev=direct"]
-        finally:
-            session.stop()
-        assert "Cactus cannot revoke them; a copy stays valid until" in capsys.readouterr().out
-
-    def test_renewed_from_the_profile(self, monkeypatch, quiet_host, layout, workspace):
-        session, _, issued = self.start(monkeypatch, layout, workspace,
-                                        Config(profiles=["acme-dev"], direct=["*"], debug_renewal_seconds=7200))
-        try:
-            first = issued[-1]
-            assert session._renew_credentials() is not None
-            assert issued[-1] != first
-            assert json.loads((session.aws_dir / "acme-dev.json").read_text())["AccessKeyId"] == issued[-1]
-            assert session.metadata.access_keys["acme-dev"] == [first, issued[-1]]
-        finally:
-            session.stop()
-
-    def test_unchanged_credentials_are_not_a_renewal(self, monkeypatch, quiet_host, layout, workspace):
-        session, _, _ = self.start(monkeypatch, layout, workspace,
-                                   Config(profiles=["acme-dev"], direct=["*"], debug_renewal_seconds=7200))
-        try:
-            same = session._states[0].credentials
-            monkeypatch.setattr(session_module, "profile_credentials", lambda _s: same)
-            assert session._renew_credentials() is None
-        finally:
-            session.stop()
-
-    def test_revoking_says_they_stay_valid(self, monkeypatch, quiet_host, layout, workspace):
-        session, _, _ = self.start(monkeypatch, layout, workspace, Config(profiles=["acme-dev"], direct=["*"]))
-        try:
-            [warning] = session.revoke_credentials()
-            assert "direct credentials cannot be revoked: a copy stays valid until" in warning
-            assert not (session.aws_dir / "acme-dev.json").exists()
-        finally:
-            session.stop()
-
-    def test_mcp_only_is_refused(self, monkeypatch, quiet_host, layout, workspace):
-        """mcp_only is a deny in the session policy, which direct credentials do not have."""
-        use_aws(monkeypatch, lambda p: pytest.fail("no AWS call before the refusal"))
-        session = make_session(Config(profiles=["acme-dev"], direct=["*"], mcp_only=True), workspace, layout)
-        try:
-            with pytest.raises(SessionError, match="mcp_only works through the session policy, and acme-dev"):
-                session.start()
-        finally:
-            session.stop()
-
-    def test_long_term_keys_are_refused(self, monkeypatch, quiet_host, layout, workspace):
-        from botocore.credentials import Credentials
-
-        sts = boto3.client("sts", region_name="us-east-1")
-        stubber = Stubber(sts)
-        stubber.add_response("get_caller_identity", {"Account": "222222222222", "UserId": "u",
-                                                     "Arn": "arn:aws:iam::222222222222:user/jane.doe"})
-        stubber.activate()
-        use_aws(monkeypatch, lambda p: {"sts": sts, "credentials": Credentials("AKIAEXAMPLE", "s" * 40)})
-        session = make_session(Config(profiles=["legacy"], direct=["*"]), workspace, layout)
-        try:
-            with pytest.raises(SessionError, match="long-term"):
-                session.start()
-        finally:
-            session.stop()
-
-    def test_next_to_a_cactus_role_profile(self, monkeypatch, quiet_host, layout, workspace, capsys):
-        """The other profile keeps its role, policy and requests; a request for the direct one is refused."""
-        sts, stubber = stubbed_sts()
-        session, _, _ = self.start(monkeypatch, layout, workspace,
-                                   perm_config(profiles=["dev", "acme-dev"], direct=["acme-*"]),
-                                   others={"dev": {"sts": sts}})
-        try:
-            assert [s.direct for s in session._states] == [False, True]
-            assert json.loads((session.aws_dir / "dev.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
-            assert session._channel is not None
-            text = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
-            assert "| `acme-dev` | 222222222222 | the profile's own credentials | none | - |" in text
-            assert "no permission request can be made for it" in text and '{"profile": "dev",' in text
-            drop_request(session, "300", {**REQUEST, "profile": "acme-dev"})
-            session.handle_requests(prompt_input=answers())
-            response = read_response(session, "300")
-            assert response["status"] != "approved" and "runs on its own credentials (direct)" in response["message"]
-            meta = load_metadata(session.session_dir)
-            assert list(meta.session_policies) == ["dev"] and meta.direct == ["acme-dev"]
-            assert session_module.permission_summary(meta) == ["dev=ReadOnlyAccess", "acme-dev=direct"]
-            stubber.assert_no_pending_responses()
-        finally:
-            session.stop()

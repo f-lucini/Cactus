@@ -12,7 +12,8 @@ export interface ProfileInfo {
   name: string;
   account_id?: string | null;
   region?: string | null;
-  role_arn?: string | null;
+  /** Your own session in that account, which the credentials are scoped down from. */
+  caller_arn?: string | null;
 }
 
 export interface CredentialInfo {
@@ -41,8 +42,6 @@ export interface SessionSummary {
   error?: string | null;
   /** profile -> IAM escalation actions it could use: the escalation guard was raised to medium at start. */
   guard_raised?: Record<string, string[]>;
-  /** The profiles whose own credentials reached the container (direct): no session policy, not revocable. */
-  direct?: string[];
   /** A live session's resume: after its usage limit, or an instruction the user scheduled. */
   resume?: ResumeState | null;
 }
@@ -114,8 +113,6 @@ export interface SessionDetail {
   error?: string | null;
   /** As in SessionSummary: profiles whose escalation guard was raised to medium at start. */
   guard_raised?: Record<string, string[]>;
-  /** As in SessionSummary: profiles on their own credentials (direct). */
-  direct?: string[];
   /** The `cactus start` options recorded at start (absent for sessions older than the record). */
   start_options?: Partial<StartSessionOptions> | null;
   /** The session's budget and what it used so far (null without a budget). */
@@ -144,7 +141,6 @@ export interface RemoteConfig {
   profile: string | null;
   region: string | null;
   subnet: string | null;
-  instance_profile: string | null;
   security_group: string | null;
   /** A subnet whose way out is an internet gateway: the instance gets a public address (closed to the internet). */
   public_subnet: boolean;
@@ -158,9 +154,7 @@ export interface RemoteConfig {
   end_with_credentials: boolean;
   /** The folder's branch goes with its history, and the agent's commits come back onto it. */
   git_history: boolean;
-  /** user: the user's temporary credentials; role: the instances' role. */
-  credentials: 'user' | 'role';
-  /** The user's way: renewed by a sign-in on the mobile device (null: when the companion is set up). */
+  /** Renewed by a sign-in on the mobile device (null: when the companion is set up). */
   mobile_signin: boolean;
   /** cactus (the user's own KMS key), account (the account's EBS key), or a key's ARN or alias. */
   disk_key: string;
@@ -287,14 +281,9 @@ export interface StartSessionOptions {
   template?: string | null;
   /** --new-folder: a new folder under remote.folders, made here only when the work comes back. */
   new_folder?: string | null;
-  permissions?: string[];   // PROFILE[:ROLE][=POLICY][/n[@SOURCE]]
+  permissions?: string[];   // PROFILE[=POLICY]
   no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
-  roles?: string[];         // ROLE, every profile's (one profile's: PROFILE:ROLE in permissions)
-  /** -n, without the cactus role: every profile assumes the role it switches to (role_arn), or hands over its own credentials (SSO: no session policy, discouraged). */
-  no_role?: true | null;
-  /** A remote session without the Cactus role: the user confirmed the plan's warnings. */
-  confirm_no_role?: boolean;
   region?: string | null;
   ask_access?: boolean | null;
   escalation_guard?: SessionEscalationLevel | null;
@@ -474,7 +463,6 @@ export interface OrgSummary {
   valid: boolean;
   error: string | null;
   profiles: string[];
-  role_name: string | null;
   analysis_auto: boolean | null;
   /** "athena" when the report queries the logging account, else "cloudtrail". */
   events_backend: string | null;
@@ -575,8 +563,6 @@ export interface GitConfig {
 
 export interface ConfigResponse {
   profiles: string[];
-  role_name: string;
-  roles: Record<string, string>;
   region: string | null;
   ask_access: boolean;
   /** The tools the agent may call (names or globs); null or absent: every tool. */
@@ -621,7 +607,7 @@ export interface ConfigResponse {
     profile: string | null;
     region: string | null;
   };
-  /** The deny set every session's inline policy carries (the deployed role's own level is not in the config). */
+  /** The deny set in every session's guard layer. */
   escalation_guard: { level: SessionEscalationLevel };
   /** The exfiltration guard's level as it applies (egress.exfiltration_guard, or the egress mode's default). */
   exfiltration_guard: ExfiltrationGuard;
@@ -665,7 +651,6 @@ export interface ConfigResponse {
   file_data: Record<string, unknown>;
   defaults: {
     profiles: string[];
-    role_name: string;
     region: string | null;
     ask_access: boolean;
     agent: string;
@@ -696,11 +681,9 @@ export interface ConfigResponse {
     analysis_engines: AnalysisEngine[];
     escalation_levels: SessionEscalationLevel[];
     escalation_costs: Record<SessionEscalationLevel, number>;
-    escalation_budgets: Record<'low' | 'medium' | 'high', number>;
-    /** The exfiltration guard's levels, what each one's statements take of the inline characters, and their budget. */
+    /** The exfiltration guard's levels, and what each one's statements take of the guard layer (as the escalation guard's do). */
     exfiltration_levels: ExfiltrationGuard[];
     exfiltration_costs: Record<ExfiltrationGuard, number>;
-    exfiltration_budget: number;
     inline_policy_max_chars: number;
     auth: AuthConfig;
     auth_modes: AuthMode[];
@@ -712,7 +695,6 @@ export interface ConfigResponse {
     common_policies: PolicyOption[];
     remote: RemoteConfig;
     remote_agent_permissions: string[];
-    remote_credentials: string[];
     model_agents: string[];
     effort_levels: string[];
     /** Models the forms suggest, by agent (any other name is accepted too). */
@@ -751,8 +733,6 @@ export interface DirListing {
 export interface AwsProfile {
   name: string;
   region?: string | null;
-  /** It switches to a role (role_arn): without the Cactus role, that role with the session policy; else its own credentials. */
-  role_arn?: boolean;
 }
 
 export interface WSEvent {
@@ -819,7 +799,7 @@ export interface RemotePlan {
   folder: string[];
   git: boolean;
   profiles: string[];
-  /** Without the Cactus role: what the start needs confirmed (confirm_no_role). */
+  /** What the plan says to watch for, shown with it. */
   warnings?: string[];
 }
 

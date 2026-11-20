@@ -182,16 +182,6 @@ class TestThePlanSaysWhatIsSet:
                           channel={"type": "telegram", "agent_replies": False, "totp": True})
         assert "agent's replies off" in text and "need an authenticator code" in text
 
-    def test_the_role_way_says_the_models_credentials_end(self, tmp_path, monkeypatch):
-        """REMOTE-9: Bedrock's agent_profile goes the user's way, temporary, whatever remote.credentials is."""
-        text = self.lines(tmp_path, monkeypatch, {"subnet": "subnet-0123abcd", "credentials": "role"},
-                          auth={"mode": "bedrock", "agent_profile": "bedrock-agent"})
-        assert "the instances' role" in text and "(no end)" in text
-        assert "your temporary credentials of bedrock-agent, until that profile's session ends" in text
-        assert "Who else could read it while it runs (the sessions of the cactus role, your temporary " \
-               "credentials of bedrock-agent" in text
-
-
 def test_a_session_key_is_made_when_none_is_kept(monkeypatch):
     from cactus import diskkey
 

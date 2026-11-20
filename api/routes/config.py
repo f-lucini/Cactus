@@ -14,7 +14,6 @@ import yaml
 from fastapi import APIRouter, HTTPException, Query, status
 
 import boto3
-import botocore.session
 from botocore.exceptions import BotoCoreError
 
 from cactus.egress import AWS_DENY, AWS_HOSTS, CLAUDE_HOSTS, EDITOR_HOSTS, PACKAGE_HOSTS
@@ -27,7 +26,6 @@ from cactus.config import (
     MODEL_LISTS,
     MODEL_SUGGESTIONS,
     REMOTE_AGENT_PERMISSIONS,
-    REMOTE_CREDENTIALS,
     ChannelConfig,
     RemoteConfig,
     ResumeConfig,
@@ -54,9 +52,8 @@ from cactus.config import (
     DEFAULT_CRITICAL_ACTIONS,
     DEFAULT_MONITOR_MINUTES,
     DEFAULT_ORGS_DIR,
-    DEFAULT_ROLE_NAME,
     DEFAULT_SESSION_ESCALATION,
-    DEFAULT_SESSION_POLICY_ARN,
+    DEFAULT_SESSION_POLICY,
     DEFAULT_SOURCE_PROFILE,
     EGRESS_MODES,
     EGRESS_OPEN,
@@ -74,8 +71,8 @@ from cactus.config import (
 from cactus.agents import AGENTS, AUTH_LOGIN, AUTH_MODES, DEFAULT_AGENT
 from cactus.launcher import DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, attached
 from cactus.credentials import atomic_write
-from cactus.escalation import LEVEL_BUDGETS, level_costs
-from cactus.exfiltration import EXFILTRATION_BUDGET, EXFILTRATION_LEVELS, exfiltration_costs
+from cactus.escalation import level_costs
+from cactus.exfiltration import EXFILTRATION_LEVELS, exfiltration_costs
 from cactus.policies import INLINE_POLICY_MAX_CHARS, PolicyError, validate_inline_document
 
 from ..models import (
@@ -97,34 +94,36 @@ router = APIRouter(prefix="/config", tags=["config"])
 # Where the UI saves policies typed into it, next to the config.
 POLICIES_DIR = Path.home() / BASE_DIR_NAME / "policies"
 
-# Managed policies the session form offers by name (what the CLI's short forms
-# resolve to). Not a dictionary the tool relies on: any name or ARN still works.
+# Named policies the session form offers (what the CLI's short forms resolve
+# to). Not a dictionary the tool relies on: any name or ARN still works, as long
+# as its document fits the session layer's 2,048 characters with the others
+# (measured in November 2026; AWS's ReadOnlyAccess, ViewOnlyAccess and
+# SecurityAudit are tens of thousands, hence `readonly`).
 COMMON_POLICIES: list[dict[str, str]] = [
-    {"value": "ReadOnlyAccess", "label": "ReadOnlyAccess", "group": "Read-only"},
-    {"value": "job-function/ViewOnlyAccess", "label": "ViewOnlyAccess (job function)", "group": "Read-only"},
-    {"value": "SecurityAudit", "label": "SecurityAudit", "group": "Read-only"},
+    {"value": "readonly", "label": "readonly (Cactus's compact read-only)", "group": "Read-only"},
     {"value": "AmazonS3ReadOnlyAccess", "label": "AmazonS3ReadOnlyAccess", "group": "Read-only"},
     {"value": "AmazonEC2ReadOnlyAccess", "label": "AmazonEC2ReadOnlyAccess", "group": "Read-only"},
     {"value": "AWSLambda_ReadOnlyAccess", "label": "AWSLambda_ReadOnlyAccess", "group": "Read-only"},
-    {"value": "CloudWatchReadOnlyAccess", "label": "CloudWatchReadOnlyAccess", "group": "Read-only"},
+    {"value": "AmazonDynamoDBReadOnlyAccess", "label": "AmazonDynamoDBReadOnlyAccess", "group": "Read-only"},
+    {"value": "CloudWatchLogsReadOnlyAccess", "label": "CloudWatchLogsReadOnlyAccess", "group": "Read-only"},
     {"value": "IAMReadOnlyAccess", "label": "IAMReadOnlyAccess", "group": "Read-only"},
     {"value": "PowerUserAccess", "label": "PowerUserAccess", "group": "Development"},
     {"value": "AWSLambda_FullAccess", "label": "AWSLambda_FullAccess", "group": "Development"},
     {"value": "AmazonS3FullAccess", "label": "AmazonS3FullAccess", "group": "Development"},
-    {"value": "AmazonDynamoDBFullAccess", "label": "AmazonDynamoDBFullAccess", "group": "Development"},
     {"value": "AmazonEC2FullAccess", "label": "AmazonEC2FullAccess", "group": "Development"},
+    {"value": "AmazonSQSFullAccess", "label": "AmazonSQSFullAccess", "group": "Development"},
+    {"value": "AmazonSNSFullAccess", "label": "AmazonSNSFullAccess", "group": "Development"},
     {"value": "AWSCloudFormationFullAccess", "label": "AWSCloudFormationFullAccess", "group": "Development"},
     {"value": "AmazonAPIGatewayAdministrator", "label": "AmazonAPIGatewayAdministrator", "group": "Development"},
     # `escalates`: this policy lets a session rewrite IAM (iam:PassRole, role
     # creation, policy versions), which is what raises the escalation guard to
     # medium at start. The UI says so before the session is started; the check
-    # itself runs then, against the role as well (escalation.py).
+    # itself runs then, on the session policy (escalation.py).
     {"value": "AdministratorAccess", "label": "AdministratorAccess", "group": "Admin", "escalates": True},
 ]
 
 DEFAULTS: dict[str, Any] = {
     "profiles": [DEFAULT_SOURCE_PROFILE],
-    "role_name": DEFAULT_ROLE_NAME,
     "region": None,
     "ask_access": True,
     "agent": DEFAULT_AGENT,
@@ -152,7 +151,7 @@ DEFAULTS: dict[str, Any] = {
     # The built-in ones `-<id>` in `extensions` or `tools` leaves out.
     "removable_extensions": list(REMOVABLE_EXTENSIONS),
     "removable_tools": list(REMOVABLE_TOOLS),
-    "policies": {"default": {"managed": [DEFAULT_SESSION_POLICY_ARN], "inline": None}, "rules": []},
+    "policies": {"default": {"managed": [DEFAULT_SESSION_POLICY], "inline": None}, "rules": []},
     "analysis": {
         "auto_minutes": DEFAULT_ANALYSIS_AUTO_MINUTES,
         "level": DEFAULT_ANALYSIS_LEVEL,
@@ -180,14 +179,12 @@ DEFAULTS: dict[str, Any] = {
     "escalation_guard": {"level": DEFAULT_SESSION_ESCALATION},
     "analysis_levels": list(ANALYSIS_LEVELS),
     "analysis_engines": list(ANALYSIS_ENGINES),
-    # What a session policy can carry, and what each level costs of the 2048
-    # inline characters (the deployed role only ever denies sts:AssumeRole*).
+    # The guards' levels and what each costs of the guard layer's 2,048
+    # characters (its own layer: the session policy keeps all of its own).
     "escalation_levels": list(SESSION_ESCALATION_LEVELS),
     "escalation_costs": level_costs(),
-    "escalation_budgets": dict(LEVEL_BUDGETS),
     "exfiltration_levels": list(EXFILTRATION_LEVELS),
     "exfiltration_costs": exfiltration_costs(),
-    "exfiltration_budget": EXFILTRATION_BUDGET,
     "inline_policy_max_chars": INLINE_POLICY_MAX_CHARS,
     "auth": {"mode": AUTH_LOGIN, "agent_profile": None, "region": None, "model": None},
     "auth_modes": list(AUTH_MODES),
@@ -200,7 +197,6 @@ DEFAULTS: dict[str, Any] = {
     "budget": {"agent_tokens": None, "aws_usd": None, "enforce": DEFAULT_BUDGET_ENFORCE, "pricing_profile": None},
     "remote": asdict(RemoteConfig()),
     "remote_agent_permissions": list(REMOTE_AGENT_PERMISSIONS),
-    "remote_credentials": list(REMOTE_CREDENTIALS),
     "models": {},
     "model_agents": list(MODEL_AGENTS),
     "effort_levels": list(EFFORT_LEVELS),
@@ -321,8 +317,6 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
 
     return ConfigResponse(
         profiles=config.profiles,
-        role_name=config.role_name,
-        roles=config.roles,
         region=config.region,
         ask_access=config.ask_access,
         allowed_tools=config.allowed_tools,
@@ -532,7 +526,6 @@ def _org_summary(name: str, orgs_dir: Path, active: Optional[str]) -> OrgSummary
         return summary.model_copy(update={"valid": False, "error": str(e)})
     return summary.model_copy(update={
         "profiles": config.profiles,
-        "role_name": config.role_name,
         "analysis_auto": config.analysis.auto,
         "events_backend": "athena" if config.logging_account.athena_enabled else "cloudtrail",
         "logging_profile": config.logging_account.profile,
@@ -625,9 +618,6 @@ def list_profiles() -> list[dict[str, Any]]:
         try:
             session = boto3.Session(profile_name=name)
             info["region"] = session.region_name
-            # Whether it switches to a role (role_arn): without the cactus role it then assumes that role with
-            # the session policy; else (SSO, credential_process) it hands over its own credentials, with none.
-            info["role_arn"] = bool(botocore.session.Session(profile=name).get_scoped_config().get("role_arn"))
         except BotoCoreError:
             pass
 

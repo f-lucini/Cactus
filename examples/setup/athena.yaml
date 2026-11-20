@@ -1,0 +1,31 @@
+# The Athena table over the organizational trail, in the log archive account:
+# the activity report then runs one query for every account instead of
+# CloudTrail LookupEvents in each. The trail and its bucket must exist already.
+#
+# Nothing else is deployed for Cactus: each session scopes your own credentials
+# down with sts:GetScopedCredentials (docs/aws-setup.md says what your
+# permission set needs).
+#
+#   cactus setup examples/setup/athena.yaml --dry-run    # the plan, deploys nothing
+#   cactus setup examples/setup/athena.yaml              # asks before deploying
+#
+# The same without a file (the organization id is read from the profile):
+#
+#   cactus setup -a org-logging=my-org-cloudtrail-logs --org acme
+
+profile: org-logging          # a host profile on the log archive account (or --profile)
+region: eu-west-1             # where the stack lives
+
+athena:
+  profile: org-logging                      # the log archive account
+  cloudtrail_bucket: my-org-cloudtrail-logs
+  organization_id: o-abcdefghij
+  # cloudtrail_prefix: ""                   # if the trail writes under a prefix
+  # kms_key_arn: arn:aws:kms:...            # if the trail is KMS-encrypted
+
+# Write the matching client settings to ~/.cactus/orgs/acme.yaml (never
+# overwritten once it exists): the logging account. "acme" is only the name of
+# that file, the one you then select in the Web UI's Settings (or pass as
+# --org acme); call it whatever you like.
+client:
+  org: acme

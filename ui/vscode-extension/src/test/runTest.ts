@@ -25,11 +25,9 @@
  * - CACTUS_EXT_EDITOR: instead, the executable of an installed editor built on
  *   VS Code (Cursor, Kiro): the extension installs in them as it is, and this
  *   runs the same tests there, with a profile of their own.
- * - CACTUS_E2E_PROFILE (and CACTUS_E2E_ROLE): an AWS profile with the cactus
- *   role, for the permission-request tests; skipped without it. Its
- *   credentials may come from anywhere (SSO, keys, the instance role).
- * - CACTUS_E2E_AWS_WRITE=1: also the test that changes IAM (taking a grant
- *   back puts an inline policy on the cactus role).
+ * - CACTUS_E2E_PROFILE: an AWS profile, for the permission-request tests;
+ *   skipped without it. Its credentials may come from anywhere (SSO, keys,
+ *   the instance role): the session scopes them down.
  *
  * The sessions use the real ~/.cactus, as tests/e2e do: nothing but HOME
  * moves it, and that would move ~/.aws, ~/.docker and the agents' logins too.

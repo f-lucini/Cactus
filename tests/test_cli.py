@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from cactus import cli
-from cactus.config import DEFAULT_SESSION_POLICY_ARN, OwnRole, PoliciesConfig, PolicyRule, PolicySpec
+from cactus.config import DEFAULT_SESSION_POLICY, PoliciesConfig, PolicyRule, PolicySpec
 from cactus.cli import agent_args, build_parser, main, normalize_argv, resolve_workspace, wants_no_aws
 from cactus.session import SessionError
 
@@ -58,12 +58,12 @@ class TestArgv:
 
     def test_start_options(self):
         args = build_parser().parse_args(
-            ["start", "ws", "-c", "cfg.yaml", "-p", "prof", "-p", "dev-*=poweruser", "-r", "Role", "-r", "prod-*=Other",
+            ["start", "ws", "-c", "cfg.yaml", "-p", "prof", "-p", "dev-*=poweruser",
              "--region", "eu-west-1", "--policy-file", "p.json", "-y", "--ide", "none", "--egress", "allowlist"]
         )
         assert args.egress == ["allowlist"]  # KEY=VALUE items, read by grouped_options
-        assert (str(args.config), args.permission, args.role, args.region, args.ide) == (
-            "cfg.yaml", ["prof", "dev-*=poweruser"], ["Role", "prod-*=Other"], "eu-west-1", ["none"],
+        assert (str(args.config), args.permission, args.region, args.ide) == (
+            "cfg.yaml", ["prof", "dev-*=poweruser"], "eu-west-1", ["none"],
         )
         assert (args.policy_file, args.yes) == (["p.json"], True)
 
@@ -75,6 +75,7 @@ class TestArgv:
                      ["start", "ws", "--git-token", "github.com"], ["start", "ws", "-e", "x.y"], ["start", "ws", "-t", "jq"],
                      ["start", "ws", "--report-after", "5"], ["start", "ws", "--monitor-every", "5"],
                      ["start", "ws", "--no-ide"], ["start", "ws", "--attach", "ssh"], ["start", "ws", "--direct"],
+                     ["start", "ws", "-n"], ["start", "ws", "--no-role"], ["start", "ws", "-r", "R"],
                      ["start", "ws", "-x", "true"], ["start", "ws", "--task-file", "t.md"], ["continue", "r1"],
                      ["resume", "ws"], ["channel", "setup"], ["update"]):
             with pytest.raises(SystemExit):
@@ -84,7 +85,7 @@ class TestArgv:
         with pytest.raises(SystemExit):
             build_parser().parse_args(["start", "--help"])
         out = " ".join(capsys.readouterr().out.split())  # the manual wraps lines
-        assert "-p, --permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]" in out
+        assert "-p, --permission PROFILE[=POLICY]" in out
         assert "-p dev=poweruser -p prod" in out
         assert "permission level" not in out
 
@@ -110,8 +111,8 @@ class TestArgv:
         out = capsys.readouterr().out
         options = out.split("OPTIONS")[1].split("\n\n")[0]
         assert options.index("-y, --yes") < options.index("--agent")
-        assert "    -p, --permission PROFILE[:ROLE][=POLICY][/n[@SOURCE]]\n        host AWS profile" in options  # once
-        assert "-n, --no-role\n" in options and "direct" not in options.split("--no-role")[1].split("\n")[0]
+        assert "    -p, --permission PROFILE[=POLICY]\n        host AWS profile" in options  # once
+        assert "--no-role" not in options and "--role" not in options
 
     def test_a_manual_piped_is_plain_text(self, capsys):
         """Not a terminal (capsys): no pager, no bold, the man page's sections."""
@@ -137,15 +138,6 @@ class TestArgv:
         monkeypatch.setenv("PAGER", "more")
         cli.show_page("\033[1mNAME\033[0m\n" * 30)  # another pager: the bold left out
         assert paged[0][0] == ["more"] and "\033" not in paged[0][1]
-
-    def test_no_role_takes_no_value(self):
-        """-n is a switch: the workspace after it stays the workspace."""
-        parse = lambda argv: build_parser().parse_args(normalize_argv(argv))  # noqa: E731
-        assert (parse(["-n", "~/p"]).workspace, parse(["-n", "~/p"]).no_role) == ("~/p", True)
-        assert parse(["~/p", "--no-role"]).no_role is True
-        assert parse(["~/p"]).no_role is False
-        assert normalize_argv(["stop", "-n"]) == ["stop", "-n"]  # another command's arguments are left alone
-
 
 class TestNoAws:
     """`-p none` (and --no-aws): a session with no AWS credentials at all."""
@@ -362,32 +354,6 @@ class TestCommands:
         assert main(["stop", str(tmp_path / "nope")]) == 1
         assert "does not exist" in capsys.readouterr().err
         assert not (tmp_path / "nope").exists()
-
-    def test_role_flags_reach_the_config(self, monkeypatch, tmp_path):
-        """-r is the IAM role of every profile; -p PROFILE:NAME one profile's, before the file's roles."""
-        configs = []
-
-        class FakeSession:
-            def __init__(self, config, workspace, **kwargs):
-                configs.append(config)
-
-            def start(self):
-                raise SessionError("stop here")
-
-            def stop(self):
-                pass
-
-        monkeypatch.setattr(cli, "Session", FakeSession)
-        cfg = tmp_path / "c.yaml"
-        cfg.write_text("role_name: FileRole\nroles:\n  'prod-*': FileProdRole\n  sandbox: FileSandboxRole\n")
-
-        assert main(["start", str(tmp_path), "-c", str(cfg), "-r", "CliRole", "-p", "prod-*:CliProdRole", "-p", "dev-*:CliDevRole"]) == 1
-        config = configs[0]
-        assert config.role_name == "CliRole"
-        assert config.roles == {"prod-*": "CliProdRole", "dev-*": "CliDevRole", "sandbox": "FileSandboxRole"}
-        assert config.role_for("prod-a") == "CliProdRole"
-        assert config.role_for("sandbox") == "FileSandboxRole"
-        assert config.role_for("other") == "CliRole"
 
     def test_ask_access_and_cli_flags_reach_the_config(self, monkeypatch, tmp_path):
         configs = []
@@ -613,7 +579,7 @@ class TestCommands:
         config = configs[-1]
         assert config.profiles == ["dev-*", "prod-a", "sandbox"]
         assert [(r.match, r.spec.managed) for r in config.policies.rules] == [(["dev-*"], ["PowerUserAccess"]), (["prod-*"], ["FileProd"])]
-        assert config.policies.default == PolicySpec(managed=[DEFAULT_SESSION_POLICY_ARN])
+        assert config.policies.default == PolicySpec(managed=[DEFAULT_SESSION_POLICY])
         assert config.policies.inline_overrides == {}
 
         # --policy-file is laid over whatever the profile gets.
@@ -627,78 +593,6 @@ class TestCommands:
         assert "-p dev=" in capsys.readouterr().err
         assert main(["start", str(tmp_path), "-p", "../evil=readonly"]) == 1
         assert "not a valid profile name" in capsys.readouterr().err
-
-    def test_start_rejects_bad_role_flag(self, monkeypatch, tmp_path, capsys):
-        monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("Session must not be created"))
-        assert main(["start", str(tmp_path), "-r", "bad/role"]) == 1
-        assert "--role" in capsys.readouterr().err
-        assert main(["start", str(tmp_path), "-r", "A", "-r", "B"]) == 1
-        assert "-p PROFILE:NAME" in capsys.readouterr().err
-
-    def test_start_roles_from_p_and_n(self, monkeypatch, tmp_path):
-        """-p PROFILE:ROLE names that profile's role, /n and -n its own role; all recorded for Start again."""
-        seen = []
-
-        class FakeSession:
-            def __init__(self, config, workspace, launch_ide=True, assume_yes=False, config_path=None, options=None):
-                seen.append((config, options))
-
-            def start(self):
-                pass
-
-            def wait(self):
-                pass
-
-            def stop(self):
-                pass
-
-        monkeypatch.setattr(cli, "Session", FakeSession)
-        cfg = tmp_path / "c.yaml"
-        cfg.write_text("roles: {other: FileRole}\n")
-        assert main(["start", str(tmp_path), "-c", str(cfg), "-y", "--ide", "none",
-                     "-p", "dev:TeamRole=readonly", "-p", "mgmt=readonly/n", "-p", "sbx/n", "-r", "Everyone"]) == 0
-        config, options = seen.pop()
-        assert config.profiles == ["dev", "mgmt", "sbx"]
-        assert config.role_name == "Everyone" and config.role_for("dev") == "TeamRole"
-        assert config.role_for("other") == "FileRole"
-        assert config.no_role == [OwnRole("mgmt"), OwnRole("sbx")]
-        assert config.uses_profile_role("mgmt") and not config.uses_profile_role("dev")
-        assert config.policies.rules[0].match == ["dev"] and config.policies.rules[1].match == ["mgmt"]
-        assert options["permissions"] == ["dev:TeamRole=readonly", "mgmt=readonly/n", "sbx/n"]
-
-        assert main(["start", str(tmp_path), "-y", "--ide", "none", "-p", "a", "-p", "b=readonly", "-n"]) == 0
-        config, options = seen.pop()
-        assert config.no_role == [OwnRole("*")] and config.uses_profile_role("b") and options["no_role"] is True
-
-        assert main(["start", str(tmp_path), "-y", "--ide", "none", "-p", "acme-*:OrgRole=readonly/n@acme-mgmt"]) == 0
-        config, options = seen.pop()
-        assert config.own_role("acme-dev") == OwnRole("acme-*", "OrgRole", "acme-mgmt") and config.roles == {}
-        assert options["permissions"] == ["acme-*:OrgRole=readonly/n@acme-mgmt"]
-
-    def test_start_refuses_a_role_with_no_role(self, monkeypatch, tmp_path, capsys):
-        monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("Session must not be created"))
-        assert main(["start", str(tmp_path), "-p", "dev/n@acme-*"]) == 1
-        assert "not a host profile name" in capsys.readouterr().err
-        assert main(["start", str(tmp_path), "-p", "dev", "-r", "Role", "-n"]) == 1
-        assert "every profile on its own role (no_role)" in capsys.readouterr().err
-        assert main(["start", str(tmp_path), "-p", "dev:Role", "-p", "dev:Other"]) == 1
-        assert "two roles" in capsys.readouterr().err
-
-    def test_a_remote_start_without_the_cactus_role_takes_the_word_yes(self, monkeypatch):
-        answers = iter(["y", "yes", "y"])
-        monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
-        assert cli.confirm_plan(["sso: its own credentials"], "Start?", False) is False  # a reflex y is not enough
-        assert cli.confirm_plan(["sso: its own credentials"], "Start?", False) is True
-        assert cli.confirm_plan([], "Start?", False) is True
-        assert cli.confirm_plan(["x"], "Start?", True) is True  # -y
-
-    def test_start_refuses_the_direct_spellings(self, monkeypatch, tmp_path, capsys):
-        """-n direct and -p PROFILE/d are gone: -n works out each profile's own access by itself."""
-        monkeypatch.setattr(cli, "Session", lambda *a, **k: pytest.fail("Session must not be created"))
-        assert main(["start", str(tmp_path), "-p", "dev/d"]) == 1
-        assert "not a valid profile name" in capsys.readouterr().err
-        with pytest.raises(SystemExit):  # `direct` is taken for the workspace, the real one is one too many
-            main(["start", "-n", "direct", str(tmp_path)])
 
     def test_start_reports_session_errors_and_cleans_up(self, monkeypatch, tmp_path, capsys):
         events = []
@@ -815,13 +709,14 @@ class TestCommands:
             active.parent.mkdir(parents=True, exist_ok=True)
             active.write_text(json.dumps({"session_id": f"cactus-{name}", "pid": pid, "workspace": f"/w/{name}"}))
         save_metadata(SessionMetadata("cactus-live", "2030-01-01T09:30:00+00:00", profiles=["dev"],
-                                      agents=["claude-code"], ide="vscode", direct=["dev"]),
+                                      agents=["claude-code"], ide="vscode",
+                                      session_policies={"dev": {"managed": ["readonly"]}}),
                       layout.session_dir("cactus-live"))
         remote.RemoteState(id="r20300101-000000-abcdef", workspace="/w/far", ws_hash="h", profile="sandbox",
                            region="eu-west-1", status="launched", instance_id="i-0123456789abcdef0").save(layout)
         assert main(["status"]) == 0
         out = capsys.readouterr().out
-        assert "cactus-live  started 2030-01-01 09:30  /w/live" in out and "claude-code; vscode; dev=direct" in out
+        assert "cactus-live  started 2030-01-01 09:30  /w/live" in out and "claude-code; vscode; dev=readonly (cactus)" in out
         assert "cactus-dead" not in out
         assert "r20300101-000000-abcdef" in out and "sandbox, eu-west-1; instance i-0123456789abcdef0" in out
 
@@ -962,7 +857,7 @@ class TestContinue:
 
     def test_continue_takes_no_option_of_a_new_session(self, cactus_home, tmp_path, capsys):
         running_local(cactus_home, tmp_path.resolve())
-        for extra in (["-p", "dev"], ["-a", "false"], ["--ide", "none"], ["-n"], ["--egress", "allowlist"]):
+        for extra in (["-p", "dev"], ["-a", "false"], ["--ide", "none"], ["--egress", "allowlist"]):
             assert main(["start", str(tmp_path), "--continue", "--at", "now", *extra]) == 1
             assert "--continue carries a session on as it started" in capsys.readouterr().err
 
@@ -1122,9 +1017,9 @@ class TestSetupChannel:
         assert seen == [("bots", True, False), ("bots", False, True), ("companion", True)]
         assert main(["setup", "channel", "nope", "-c", str(cfg)]) == 1
         assert "the actions are test, companion, bots" in capsys.readouterr().err
-        assert main(["setup", "teams.yaml", "test"]) == 1
+        assert main(["setup", "athena.yaml", "test"]) == 1
         assert "an action follows `setup channel` only" in capsys.readouterr().err
-        assert main(["setup", "-p", "dev=readonly", "--totp"]) == 1
+        assert main(["setup", "-a", "log=trail-bucket", "--totp"]) == 1
         assert "--totp, --totp-starts, --new and --add are for `setup channel`" in capsys.readouterr().err
 
 

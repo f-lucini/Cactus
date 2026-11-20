@@ -1,8 +1,9 @@
 /**
  * The escalation-guard level as a slider: off (grey) → low (yellow) →
- * medium (orange) → high (red). Each level is a compact deny set with a fixed
- * budget of the 2048-character inline policy (256 / 512 / 1024), so every
- * level leaves room for the user's statements and for cactus-perm grants.
+ * medium (orange) → high (red). Each level is a compact deny set in the guard
+ * layer, a layer of its own (2048 characters, shared with the exfiltration
+ * guard) apart from the session policy, so no level takes room from the
+ * user's statements or from cactus-perm grants.
  *
  * The tick labels sit exactly under the thumb's stops: a range input's thumb
  * travels between the track's ends (minus half a thumb), not between the
@@ -21,7 +22,7 @@ export const LEVEL_COLORS: Record<EscalationLevel, string> = {
 };
 
 const DESCRIPTIONS: Record<EscalationLevel, string> = {
-  off: 'Only the always-on deny on assuming other roles (sts:AssumeRole*).',
+  off: 'Only the always-on deny on assuming roles (sts:AssumeRo*): the session cannot step out of its scoped credentials.',
   low: 'Also denies minting IAM users, access keys, login profiles, service credentials and MFA changes, and stopping or deleting CloudTrail / the GuardDuty detector.',
   medium: 'Also denies iam:PassRole, creating roles, rewriting policies, trust and boundaries, group membership and reconfiguring CloudTrail: blocks IaC that creates or passes roles.',
   high: 'Also denies running code as an existing role (Lambda, Glue, SSM/ECS exec, CodeBuild, CloudFormation stacks, EC2 user data) and the detection knobs (CloudTrail selectors, Config, Security Hub, GuardDuty filters, EventBridge rules).',
@@ -42,8 +43,8 @@ export function EscalationSlider({
   onChange: (v: EscalationLevel | null) => void;
   levels: EscalationLevel[];
   defaultLevel: EscalationLevel;
-  costs?: Partial<Record<EscalationLevel, number>>; // characters each level takes of the inline policy
-  extraChars?: number; // what the exfiltration guard takes of the same characters, when it is on
+  costs?: Partial<Record<EscalationLevel, number>>; // characters each level takes of the guard layer
+  extraChars?: number; // what the exfiltration guard takes of the same layer, when it is on
   maxChars?: number;
 }) {
   const id = useId();
@@ -94,7 +95,7 @@ export function EscalationSlider({
       <div style={{ fontSize: 12, color: colors.muted, marginTop: 4, lineHeight: 1.5 }}>
         <span style={{ color, fontWeight: 600 }}>{current}</span>
         {cost != null && (
-          <span style={{ color: colors.faint }}> · {cost}{extraChars ? ` + ${extraChars}` : ''}{maxChars ? ` of ${maxChars}` : ''} inline characters</span>
+          <span style={{ color: colors.faint }}> · {cost}{extraChars ? ` + ${extraChars}` : ''}{maxChars ? ` of ${maxChars}` : ''} guard-layer characters</span>
         )}
         {' — '}
         {DESCRIPTIONS[current]}

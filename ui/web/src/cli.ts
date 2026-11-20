@@ -19,8 +19,6 @@ export function cliCommand(options: Partial<StartSessionOptions>, createWorkspac
   };
   if (options.no_aws) parts.push('-p', 'none');
   else for (const p of options.permissions || []) parts.push('-p', shellQuote(p));
-  for (const r of options.roles || []) parts.push('-r', shellQuote(r));
-  if (options.no_role) parts.push('-n'); // every profile's own access, no cactus role
   if (options.ask_access != null) parts.push('-a', String(options.ask_access));
   if (options.escalation_guard) parts.push('-g', options.escalation_guard);
   // A -s item of a section with an option of its own is shown as that option's item, as src/cli.py reads it.

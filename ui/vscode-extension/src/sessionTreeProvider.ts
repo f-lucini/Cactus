@@ -143,7 +143,7 @@ export function describeAgents(agents?: string[] | null, ide?: string | null): s
   return ide ? `${names} in ${EDITOR_NAMES[ide] || ide}` : names;
 }
 
-/** `dev=PowerUserAccess, prod=ReadOnlyAccess`, or "no AWS access". */
+/** `dev=PowerUserAccess, prod=readonly`, or "no AWS access". */
 export function describePermissions(permissions: string[] | undefined): string {
   return permissions && permissions.length > 0 ? permissions.join(', ') : 'no AWS access';
 }

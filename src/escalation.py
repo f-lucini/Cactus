@@ -1,26 +1,24 @@
 """
 Privilege-escalation guard (Optional O2).
 
-A session lasts at most one hour. These denies stop the agent from turning that
-hour into wider or lasting access. They focus on privilege escalation proper:
+The agent's credentials are the user's own, scoped down (credentials.py) and
+renewed every quarter of an hour. These denies stop the agent from turning
+them into wider or lasting access. They focus on privilege escalation proper:
 turning off the account's security features (CloudTrail, Config, GuardDuty,
 Security Hub) is normally blocked organization-wide by SCPs, so only the two
 cheapest, most fundamental audit actions are kept here.
 
-Where they live:
+Where they live: in the first layer of the scoped credentials, an `Allow *`
+with these denies (and the exfiltration guard's, policies.guard_layers), apart
+from the session policy's layer, so they cost the user's statements and the
+`cactus-perm` grants nothing. A layer cannot be removed by whoever holds the
+credentials, and a deny beats an allow, so nothing here can be granted back
+during the session. The levels are graded by whether an action is *ever*
+legitimately needed:
 
-- the CloudFormation role template (`templates/cactus-agent-role.yaml`) carries
-  the denies no session should ever lift: assuming any role (and AssumeRoot),
-  and changing the role itself or the managed policies its denies live in;
-- the inline session policy carries the levels below (`escalation_guard` in the
-  config, `--escalation-guard` per session). AssumeRole's inline policy is
-  capped at 2048 characters and must also carry the user's inline statements
-  and every `cactus-perm` grant, so each level has a budget (LEVEL_BUDGETS).
-
-A deny beats an allow, so nothing here can be granted back during the session.
-The levels are graded by whether an action is *ever* legitimately needed:
-
-- **off**: only `sts:AssumeRole*` - the session cannot leave its policy behind.
+- **off**: only `sts:AssumeRo*` - the session cannot leave its scope behind
+  by assuming a role (or a member account's root): new role credentials would
+  carry none of its layers.
 - **low**: identities or credentials that outlive the session (IAM users,
   access keys, login profiles, service credentials, uploaded keys, new or
   rewired SAML/OIDC providers), plus stopping or deleting a trail.
@@ -39,8 +37,9 @@ Each level is ONE statement, collapsed with IAM wildcards where every match is
 meant to be denied (`iam:*AccessKey` is Create/Update/DeleteAccessKey,
 `iam:Put*` is every Put*Policy and Put*PermissionsBoundary). A wildcard that
 also catches a read (`iam:*LoginProfile` includes GetLoginProfile) is accepted
-when the read is of no use to a build session. `sts:GetFederationToken` is not
-listed: it cannot be called with role credentials at all.
+when the read is of no use to a build session. `sts:GetFederationToken` and
+`sts:GetSessionToken` are not listed: they cannot be called with a role
+session's credentials, which is what scoped credentials are.
 
 Sources: hackingthe.cloud IAM privilege-escalation notes, Rhino Security Labs'
 21 methods, and Datadog's pathfinding.cloud.
@@ -53,11 +52,6 @@ from typing import Any
 # them and the tool can recognise its own statements.
 DENY_SID_PREFIX = "CactusDeny"
 
-# What each level may add to the 2048-character inline policy (compact JSON of
-# its statements), leaving the rest for the user's statements and the grants.
-LEVEL_BUDGETS = {"low": 256, "medium": 576, "high": 1024}
-
-
 # The session levels, weakest first.
 ESCALATION_LEVELS_ORDER = ("off", "low", "medium", "high")
 
@@ -67,49 +61,13 @@ def _deny(sid: str, actions: list[str]) -> dict[str, Any]:
 
 
 # Always present, at every level and even when the guard is off: the agent must
-# not leave its session policy behind by assuming another role (the wildcard
-# covers AssumeRole, AssumeRoleWithSAML/WebIdentity). It does not match
-# sts:AssumeRoot, a member account's root: only the role template denies that
-# (it needs a principal of an organization's management or delegated account
-# with centralized root access, too rare for the inline policy's budget).
-ASSUME_ROLE_ACTIONS = ["sts:AssumeRole*"]
+# not leave its scope behind by assuming a role, whose credentials would carry
+# none of the session's layers. The wildcard covers AssumeRole,
+# AssumeRoleWithSAML/WebIdentity and AssumeRoot (a member account's root, for
+# a principal of an organization's management or delegated account).
+ASSUME_ROLE_ACTIONS = ["sts:AssumeRo*"]
 ASSUME_ROLE_DENY_SID = f"{DENY_SID_PREFIX}AssumeRole"
 ASSUME_ROLE_DENY = _deny("AssumeRole", ASSUME_ROLE_ACTIONS)
-
-# The role a session runs on, kept as it is: rewriting its policies would drop
-# the role's own denies (sts:AssumeRole* among them) or the revocation entries
-# (CactusRevokedSessions, revoke.py). `iam:*RolePolicy` is Put/Delete/Attach/
-# Detach/GetRolePolicy, the boundary pattern Put/Delete. `iam:*PolicyVersion`
-# (Create/Delete/SetDefault/GetPolicyVersion) on the role template's managed
-# policies, its denies and its ceiling: a new default version rewrites them.
-# Added to a session whose role allows IAM changes (session.py), on that role
-# and its policies only; the role template carries the same deny
-# (templates/cactus-agent-role.yaml).
-ROLE_PROTECTION_ACTIONS = ["iam:*RolePolicy", "iam:*RolePermissionsBoundary", "iam:UpdateAssumeRolePolicy",
-                           "iam:DeleteRole", "iam:*PolicyVersion"]
-ROLE_PROTECTION_SID = f"{DENY_SID_PREFIX}RoleChange"
-# The concrete actions those patterns stand for, as the policy simulator asks them: on the role, and on
-# its deny policy (role_policies_arn).
-ROLE_CHANGE_CHECKED = ["iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy",
-                       "iam:DetachRolePolicy", "iam:PutRolePermissionsBoundary",
-                       "iam:DeleteRolePermissionsBoundary", "iam:UpdateAssumeRolePolicy", "iam:DeleteRole"]
-ROLE_POLICY_CHANGE_CHECKED = ["iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:DeletePolicyVersion"]
-ROLE_PROTECTION_CHECKED = ROLE_CHANGE_CHECKED + ROLE_POLICY_CHANGE_CHECKED
-
-
-def role_policies_arn(role_arn: str, suffix: str = "*") -> str:
-    """
-    The role template's managed policies of a role: `<role name>-DenyPrivilegeEscalation` and
-    `<role name>-Ceiling` (templates/cactus-agent-role.yaml), with the suffix `*` both of them.
-    """
-    head, _, path = role_arn.partition(":role/")
-    return f"{head}:policy/{path.rsplit('/', 1)[-1]}-{suffix}"
-
-
-def role_protection_deny(role_arn: str) -> dict[str, Any]:
-    """The deny on changing the session's own role (ROLE_PROTECTION_ACTIONS), for that role and its policies only."""
-    return {"Sid": ROLE_PROTECTION_SID, "Effect": "Deny", "Action": list(ROLE_PROTECTION_ACTIONS),
-            "Resource": [role_arn, role_policies_arn(role_arn)]}
 
 
 # --- level low --------------------------------------------------------------
@@ -175,7 +133,7 @@ _LEVEL_STATEMENTS: dict[str, list[dict[str, Any]]] = {
 
 
 def deny_chars(statements: list[dict[str, Any]]) -> int:
-    """What the statements cost in the inline policy (compact JSON, as sent to AssumeRole)."""
+    """What the statements cost in a policy layer (compact JSON, as sent to GetScopedCredentials)."""
     return len(json.dumps(statements, separators=(",", ":")))
 
 
@@ -186,7 +144,7 @@ def level_costs() -> dict[str, int]:
 
 def inline_deny_statements(level: str, enabled: bool) -> list[dict[str, Any]]:
     """
-    The deny statements to append to a session's inline policy.
+    The deny statements of the session's guard layer.
 
     When the guard is off (`enabled` false), only the always-on role-assumption
     deny is added. When it is on, the level's single merged statement (which
@@ -204,8 +162,9 @@ def reserved_sid(sid: Any) -> bool:
 
 # --- effective IAM privileges ------------------------------------------------
 # What makes a session "broad" for the automatic medium guard: the actions that
-# turn IAM write access into any other permission. Granted by AdministratorAccess
-# and IAMFullAccess, not by PowerUserAccess or ReadOnlyAccess.
+# turn IAM write access into any other permission, read from the session policy
+# (the user's own permissions are its ceiling). Granted by AdministratorAccess
+# and IAMFullAccess, not by PowerUserAccess or `readonly`.
 ESCALATION_ACTIONS = (
     "iam:PassRole", "iam:CreateRole", "iam:AttachRolePolicy", "iam:PutRolePolicy",
     "iam:CreatePolicyVersion", "iam:UpdateAssumeRolePolicy",

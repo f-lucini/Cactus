@@ -2,29 +2,13 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "AssumeCactusRoles",
+      "Sid": "ScopeOwnCredentialsForTheAgent",
       "Effect": "Allow",
-      "Action": [
-        "sts:AssumeRole",
-        "sts:SetSourceIdentity"
-      ],
-      "Resource": "arn:aws:iam::*:role/Cactus*"
+      "Action": "sts:GetScopedCredentials",
+      "Resource": "*"
     },
     {
-      "Sid": "RevokeAndSimulateOnCactusRoles",
-      "Effect": "Allow",
-      "Action": [
-        "iam:GetRolePolicy",
-        "iam:PutRolePolicy",
-        "iam:DeleteRolePolicy",
-        "iam:SimulatePrincipalPolicy",
-        "iam:ListAttachedRolePolicies",
-        "iam:ListRolePolicies"
-      ],
-      "Resource": "arn:aws:iam::*:role/Cactus*"
-    },
-    {
-      "Sid": "ResolvePolicyNamesAndCheckRequests",
+      "Sid": "ReadNamedPoliciesAndCheckRequests",
       "Effect": "Allow",
       "Action": [
         "iam:GetPolicy",

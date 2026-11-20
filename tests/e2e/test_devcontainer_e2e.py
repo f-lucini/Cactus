@@ -7,7 +7,7 @@ bring the generated devcontainer.json up exactly as VS Code would. Every check
 then runs through `docker exec`.
 
 AWS usage is limited to what a session needs: `sts:GetCallerIdentity` and
-`sts:AssumeRole` with the ReadOnlyAccess session policy (plus one denied
+`sts:GetScopedCredentials` with the `readonly` session policy (plus one denied
 `sts:AssumeRole` attempt from inside the container). No resource is created
 or modified. Permission requests are enabled, but every request is denied
 (the session has no terminal), so the policy never widens.
@@ -32,7 +32,7 @@ from cactus.devcontainer import REQUESTS_MOUNT, RESPONSES_MOUNT, network_name
 from cactus.login import CREDENTIALS_FILE
 from cactus.session import load_metadata
 
-from .conftest import ALLOWED_CAPABILITIES, PROFILE, ROLE_NAME, new_workspace, run, running_session, wait_for
+from .conftest import ALLOWED_CAPABILITIES, PROFILE, new_workspace, run, running_session, wait_for
 
 pytestmark = [pytest.mark.e2e, pytest.mark.aws]
 
@@ -48,7 +48,7 @@ def session(aws_env, tmp_path_factory):
     # The checks call `aws` without --profile: a profile not named `default` is
     # made the container's [default] as well.
     default = "" if PROFILE == "default" else f"default_profile: {PROFILE}\n"
-    config = (f"profiles: [{PROFILE}]\n{default}role_name: {ROLE_NAME}\n"
+    config = (f"profiles: [{PROFILE}]\n{default}"
               "debug_renewal_seconds: 3590\nanalysis:\n  auto_minutes: 0\n")
     with running_session(aws_env, workspace, config) as state:
         assert (state["aws_dir"] / f"{PROFILE}.json").exists()
@@ -56,35 +56,35 @@ def session(aws_env, tmp_path_factory):
 
 
 class TestCredentialsInsideContainer:
-    def test_identity_is_the_session_role(self, session):
+    def test_identity_is_the_users_own_session(self, session):
+        """Scoped credentials keep the identity of the session they come from: only their key differs."""
         identity = json.loads(session["container"].sh("aws sts get-caller-identity --output json").stdout)
-        session_hex = session["session_id"].removeprefix("cactus-")  # the role session is session-<hex>
-        assert identity["Account"] == session["host_identity"]["Account"]
-        assert f":assumed-role/{ROLE_NAME}/session-" in identity["Arn"]
-        assert identity["Arn"].endswith(f"-{session_hex}"), identity["Arn"]
+        assert identity["Arn"] == session["host_identity"]["Arn"]
+        inside = json.loads(session["container"].sh(f"cat {AWS_MOUNT}/{PROFILE}.json").stdout)
+        assert inside["AccessKeyId"] in load_metadata(session["layout"].session_dir(session["session_id"])).access_key_ids
 
     def test_metadata_records_the_resolved_policy(self, session):
         meta = load_metadata(session["layout"].session_dir(session["session_id"]))
         policy = meta.session_policies[PROFILE]
-        assert policy["managed"] == ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
-        # A role that denies sts:AssumeRole* itself (the template's) gets no repeat of it in the session
-        # policy; an older role keeps the session's own deny. An account that runs remote instances adds the
-        # denies that keep the agent off them; without either, there may be no inline part at all.
-        inline = policy["inline"]
-        sids = [s.get("Sid") for s in inline["Statement"]] if inline else []
-        assert not sids or set(sids) <= {"CactusDenyAssumeRole", "CactusRemoteHost", "CactusRemoteTag",
-                                         "CactusRemote"}, inline
+        assert policy["managed"] == ["readonly"]
+        # The guard layer: Allow * and the always-on deny; an account that runs remote instances adds the
+        # denies that keep the agent off them.
+        sids = {s.get("Sid") for layer in policy["guard"] for s in layer["Statement"]}
+        assert {"CactusDenyAll", "CactusDenyAssumeRole"} <= sids <= {
+            "CactusDenyAll", "CactusDenyAssumeRole", "CactusRemoteHost", "CactusRemoteTag", "CactusRemote"}, sids
+        assert "s3:Get*" in policy["inline"]["Statement"][0]["Action"]
         assert meta.access_keys[PROFILE][0] == meta.access_key_ids[0]
 
     def test_role_assumption_is_denied_inside(self, session):
-        """The inline session deny (I4) and the role deny both block sts:AssumeRole."""
+        """The guard layer's deny blocks sts:AssumeRole: new role credentials would carry none of the layers."""
         account = session["host_identity"]["Account"]
         result = session["container"].sh(
-            f"aws sts assume-role --role-arn arn:aws:iam::{account}:role/{ROLE_NAME} --role-session-name session-hop",
+            f"aws sts assume-role --role-arn arn:aws:iam::{account}:role/cactus-e2e-hop --role-session-name hop",
             check=False,
         )
         assert result.returncode != 0
-        assert "AccessDenied" in result.stderr
+        # `readonly` does not allow it either, so STS names no explicit deny: denied is what matters here.
+        assert "AccessDenied" in result.stderr, result.stderr
 
     def test_only_the_session_profile_is_visible(self, session):
         profiles = session["container"].sh("aws configure list-profiles").stdout.split()
@@ -138,7 +138,7 @@ class TestCredentialsInsideContainer:
         inside = json.loads(session["container"].sh(f"cat {AWS_MOUNT}/{PROFILE}.json").stdout)
         assert inside["AccessKeyId"] == latest
         identity = json.loads(session["container"].sh("aws sts get-caller-identity --output json").stdout)
-        assert f":assumed-role/{ROLE_NAME}/" in identity["Arn"]
+        assert identity["Arn"] == session["host_identity"]["Arn"]
 
 
 class TestConfinement:
@@ -289,4 +289,4 @@ class TestStop:
         meta = load_metadata(layout.session_dir(session["session_id"]))
         assert meta.end_time is not None
         assert len(meta.access_key_ids) >= 2
-        assert meta.roles == {PROFILE: f"arn:aws:iam::{session['host_identity']['Account']}:role/{ROLE_NAME}"}
+        assert meta.caller_arns == {PROFILE: session["host_identity"]["Arn"]}

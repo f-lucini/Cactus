@@ -405,9 +405,6 @@ function SessionCard({
         <Pill tone={state.tone} live={state.live}>{session.status}</Pill>
         {session.has_pending_permissions && <Pill tone="warning">permission request</Pill>}
         <GuardRaisedBadge guardRaised={session.guard_raised} />
-        {(session.direct || []).length > 0 && (
-          <Pill tone="warning" title={`Own credentials on ${session.direct!.join(', ')}: no session policy, not revocable`}>direct</Pill>
-        )}
       </div>
       <div style={{ ...s.hint, marginTop: 4, ...(session.status === 'error' ? { color: colors.danger } : {}) }}>{state.line}</div>
       <PermissionChips permissions={session.permissions} />
@@ -577,8 +574,13 @@ function SessionDetailView({
                   )}
                 </div>
                 <div style={{ ...s.muted, ...s.mono }}>
-                  {p.account_id} · {p.region} · {p.role_arn}
+                  {p.account_id} · {p.region}
                 </div>
+                {p.caller_arn && (
+                  <div style={{ ...s.muted, ...s.mono, wordBreak: 'break-all' }} title="Your own session in this account: the credentials are scoped down from it">
+                    scoped from {p.caller_arn}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -594,21 +596,11 @@ function SessionDetailView({
         </>
       )}
 
-      {(detail.direct || []).length > 0 && (
-        <>
-          <h4 style={s.h4}>⚠️ Direct credentials</h4>
-          <p style={{ fontSize: 13 }}>
-            <span style={s.mono}>{detail.direct!.join(', ')}</span>: the profile's own credentials, with no session
-            policy, no permission requests and no revocation. A copy stays valid until it expires, even after the stop.
-          </p>
-        </>
-      )}
-
       {detail.guard_raised && Object.keys(detail.guard_raised).length > 0 && (
         <>
           <h4 style={s.h4}>⚠️ Escalation guard raised to medium</h4>
           <p style={{ fontSize: 13 }}>
-            These profiles could escalate their own privileges (the session policy and the role both allow the
+            These profiles could escalate their own privileges (your own permissions and the session policy both allow the
             actions below), so the session denies <code>iam:PassRole</code>, role creation and IAM policy rewrites
             on them.
           </p>

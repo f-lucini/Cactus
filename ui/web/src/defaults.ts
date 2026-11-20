@@ -95,10 +95,10 @@ const EXFILTRATION_DESCRIPTIONS: Record<ExfiltrationGuard, string> = {
   account: "Data written only to the profile's own account; nothing shared or made public.",
 };
 
-/** What a level does, in a few words, and what its statements take of the inline policy. */
+/** What a level does, in a few words, and what its statements take of the guard layer (a layer of its own). */
 export function exfiltrationHint(level: ExfiltrationGuard, defaults: Defaults | undefined): string {
   const chars = level !== 'off' ? defaults?.exfiltration_costs?.[level] : undefined;
-  return EXFILTRATION_DESCRIPTIONS[level] + (chars && defaults ? ` ${chars} of ${defaults.inline_policy_max_chars} inline characters.` : '');
+  return EXFILTRATION_DESCRIPTIONS[level] + (chars && defaults ? ` ${chars} of ${defaults.inline_policy_max_chars} guard-layer characters.` : '');
 }
 
 export const LEAVE_OUT_TITLE = 'leaves it out (a -<id> entry)';

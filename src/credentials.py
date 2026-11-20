@@ -1,27 +1,50 @@
-"""AssumeRole, credential_process files and background rotation."""
+"""
+Scoped credentials (sts:GetScopedCredentials), credential_process files and
+background rotation.
+
+The container's credentials are the user's own profile's, scoped down on the
+host: GetScopedCredentials takes the temporary credentials a host profile
+resolves to (an IAM Identity Center permission set's, a role profile's) and
+returns new ones for the same session, narrowed by a policy and a shorter
+lifetime. Each call adds its policy as a layer the next cannot remove (at most
+three per session): the first carries Cactus's own denies, the second the
+session policy, so neither eats into the other's 2,048 characters.
+
+STS cannot cancel credentials it issued, and scoped credentials share the
+calling session's issue time, so they cannot be revoked apart from it either.
+Their lifetime is therefore kept short (SCOPED_DURATION): a copy taken away
+from the container (a grant removed, a revocation, the stop) stays valid at
+most that long.
+"""
 
 import json
 import os
-import re
 import stat
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Optional
-
-if TYPE_CHECKING:  # only for the type hint: botocore stays out of this module's imports
-    from botocore.exceptions import ClientError
+from typing import Any, Callable, Optional
 
 
-# Renew when this many seconds remain before expiration: with the one-hour
-# credentials of role chaining, every 45 minutes.
+# How long scoped credentials live: what a copy kept after a revocation is worth.
+# Renewed when DEFAULT_RENEWAL_THRESHOLD remains, so every 15 minutes, and the
+# file always holds credentials the SDKs need not refresh at once (botocore
+# starts refreshing 15 minutes before an expiration).
+SCOPED_DURATION = 30 * 60
 DEFAULT_RENEWAL_THRESHOLD = 15 * 60
 
-# Maximum duration for role chaining.
-MAX_ROLE_CHAIN_DURATION = 3600
+# GetScopedCredentials: at most three policy layers per session (STS refuses a fourth).
+MAX_SCOPE_LAYERS = 3
+# A scoped session cannot outlive the one it comes from: what is asked is cut to
+# the calling credentials' remaining lifetime, less this margin for clock skew.
+LIFETIME_MARGIN = 60
+# Below this the host's own credentials are about to be refreshed (botocore does
+# so 15 minutes ahead, the SSO login allowing): issuing now would only make
+# credentials the rotation must replace at once.
+MIN_DURATION = 5 * 60
 
 # Where the session's aws/ directory is mounted inside the container: the AWS
 # CLI and SDK default location, read-only, so no AWS_CONFIG_FILE is needed and
@@ -31,18 +54,16 @@ AWS_MOUNT = "/home/vscode/.aws"
 
 @dataclass
 class SessionCredentials:
-    """Temporary credentials returned by AssumeRole."""
+    """Temporary credentials: a host profile's own, or scoped from them for the container."""
 
     access_key_id: str
     secret_access_key: str
     session_token: str
     expiration: datetime
-    # Percentage of the session policy size limit used (managed + inline, packed).
-    packed_policy_size: Optional[int] = None
-    # The source identity STS attached to the session, echoed back by AssumeRole.
-    # Set when the request carried one, or when the calling session already had
-    # one and STS propagated it. None means the session has no source identity.
-    source_identity: Optional[str] = None
+    # Scoped ones: the percentage of the maximum session token size used (SessionTokenUtilization).
+    token_utilization: Optional[int] = None
+    # Scoped ones: the keys of the intermediate layers, used only on the host to scope further.
+    layer_keys: tuple[str, ...] = ()
 
     def to_credential_process_json(self) -> dict[str, Any]:
         return {
@@ -54,85 +75,65 @@ class SessionCredentials:
         }
 
 
-@dataclass
-class AssumeRoleParams:
-    role_arn: str
-    session_name: str
-    policy_arns: list[str] = field(default_factory=list)
-    inline_policy: Optional[str] = None
-    duration_seconds: int = MAX_ROLE_CHAIN_DURATION
-    # Who the session is really for. Unlike RoleSessionName - which the caller
-    # picks freely and which CloudTrail therefore cannot be trusted to identify
-    # anyone - a source identity can only be set by a principal the role's trust
-    # policy allows to set it, and STS then stamps it on every event and carries
-    # it through further role assumptions. None asks for no source identity,
-    # which is also what a session gets when SetSourceIdentity is refused.
-    source_identity: Optional[str] = None
-    # The profile's external_id, when the session assumes a profile's own role (config `no_role`).
-    external_id: Optional[str] = None
+class ScopeError(Exception):
+    """The host's credentials cannot give scoped ones right now (too close to their own expiration)."""
 
 
-# STS's own constraints on SourceIdentity: 2-64 characters of a restricted set,
-# and the `aws:` prefix is reserved.
-SOURCE_IDENTITY_PATTERN = re.compile(r"^[\w+=,.@-]{2,64}$")
-
-
-def sanitise_source_identity(value: str) -> Optional[str]:
+def scoped_duration(parent: SessionCredentials, wanted: int = SCOPED_DURATION,
+                    now: Optional[datetime] = None) -> int:
     """
-    `value` reduced to something STS accepts as a SourceIdentity, or None if
-    nothing usable is left. The reserved `aws:` prefix is stripped.
-    """
-    cleaned = re.sub(r"[^\w+=,.@-]", "-", (value or "").strip())
-    cleaned = re.sub(r"^(?:aws:)+", "", cleaned, flags=re.IGNORECASE).strip("-")[:64]
-    return cleaned if SOURCE_IDENTITY_PATTERN.match(cleaned) else None
-
-
-def is_source_identity_denied(error: "ClientError") -> bool:
-    """
-    True when AssumeRole was refused specifically because the caller may not set
-    a source identity, as opposed to not being allowed to assume the role at all.
-
-    IAM Identity Center does not set a source identity of its own, and many
-    permission sets cannot set one either (the trust policy must allow
-    sts:SetSourceIdentity for that exact principal), so this is the common case
-    rather than an exceptional one: the caller drops the parameter and retries.
-    """
-    response = getattr(error, "response", None) or {}
-    info = response.get("Error", {})
-    return info.get("Code") == "AccessDenied" and "sts:SetSourceIdentity" in str(info.get("Message", ""))
-
-
-def assume_role(sts_client: Any, params: AssumeRoleParams) -> SessionCredentials:
-    """
-    Call sts:AssumeRole with the session policy.
+    The DurationSeconds to ask for: `wanted`, cut to what the calling
+    credentials have left. GetScopedCredentials refuses more
+    (InsufficientSessionLifetime), and with none at all it would inherit the
+    caller's whole lifetime, up to the permission set's twelve hours.
 
     Raises:
-        botocore.exceptions.ClientError: if AssumeRole fails.
+        ScopeError: less than MIN_DURATION would be left.
     """
-    kwargs: dict[str, Any] = {
-        "RoleArn": params.role_arn,
-        "RoleSessionName": params.session_name,
-        "DurationSeconds": params.duration_seconds,
-    }
-    if params.policy_arns:
-        kwargs["PolicyArns"] = [{"arn": arn} for arn in params.policy_arns]
-    if params.inline_policy:
-        kwargs["Policy"] = params.inline_policy
-    if params.source_identity:
-        kwargs["SourceIdentity"] = params.source_identity
-    if params.external_id:
-        kwargs["ExternalId"] = params.external_id
+    remaining = int((parent.expiration - (now or datetime.now(timezone.utc))).total_seconds()) - LIFETIME_MARGIN
+    if remaining < MIN_DURATION:
+        raise ScopeError(f"the host profile's credentials expire in {max(0, remaining + LIFETIME_MARGIN)} s; "
+                         f"they are renewed with the AWS sign-in")
+    return min(wanted, remaining)
 
-    response = sts_client.assume_role(**kwargs)
-    creds = response["Credentials"]
-    return SessionCredentials(
-        access_key_id=creds["AccessKeyId"],
-        secret_access_key=creds["SecretAccessKey"],
-        session_token=creds["SessionToken"],
-        expiration=creds["Expiration"],
-        packed_policy_size=response.get("PackedPolicySize"),
-        source_identity=response.get("SourceIdentity") or params.source_identity,
-    )
+
+def scoped_credentials(sts_client: Any, layers: list[str], duration: int, description: str,
+                       next_client: Callable[["SessionCredentials"], Any]) -> SessionCredentials:
+    """
+    sts:GetScopedCredentials once per layer: the first call on the host
+    profile's own credentials (`sts_client`, a regional endpoint: the global one
+    refuses the call) with the lifetime, each further one on the credentials
+    the previous returned (`next_client` builds its STS client), inheriting
+    that lifetime. The permissions are the intersection of the caller's and
+    every layer's; none can be removed or widened later, by the host or by
+    whoever holds the result.
+
+    Raises:
+        ValueError: no layer, or more than STS allows.
+        botocore.exceptions.ClientError: a call failed.
+    """
+    if not layers or len(layers) > MAX_SCOPE_LAYERS:
+        raise ValueError(f"scoped credentials take 1 to {MAX_SCOPE_LAYERS} policy layers, not {len(layers)}")
+    client, credentials, keys = sts_client, None, []
+    for index, layer in enumerate(layers):
+        kwargs: dict[str, Any] = {"Policy": layer, "ScopedSessionDescription": description}
+        if index == 0:
+            kwargs["DurationSeconds"] = duration
+        response = client.get_scoped_credentials(**kwargs)
+        issued = response["Credentials"]
+        if credentials is not None:
+            keys.append(credentials.access_key_id)
+        credentials = SessionCredentials(
+            access_key_id=issued["AccessKeyId"], secret_access_key=issued["SecretAccessKey"],
+            session_token=issued["SessionToken"], expiration=issued["Expiration"],
+            token_utilization=response.get("SessionTokenUtilization"),
+        )
+        if index + 1 < len(layers):
+            client = next_client(credentials)
+    if credentials is None:  # unreachable: at least one layer was checked above
+        raise ValueError("no layer was scoped")
+    credentials.layer_keys = tuple(keys)
+    return credentials
 
 
 def same_file(before: os.stat_result, after: os.stat_result) -> bool:

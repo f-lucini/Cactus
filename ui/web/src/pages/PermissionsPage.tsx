@@ -4,8 +4,9 @@
  *
  * A granted permission can be taken back (the trash icon), all of them at once,
  * or the session's AWS credentials revoked altogether while its container keeps
- * running. Each of those re-assumes the role (or deletes the credential files)
- * and revokes the credentials issued before, so a copy of them stops working too.
+ * running. Each of those scopes the credentials down again without them (or
+ * deletes the credential files). Scoped credentials cannot be revoked: a copy
+ * issued before stays valid until it expires (30 minutes at most).
  */
 
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
@@ -169,7 +170,7 @@ export function PermissionsPage() {
           onRemove={(grant) => revoke(
             `${d.session_id}:${grant.id}`,
             `Take back permission ${grant.id} (${grant.profile}) from ${baseName(d.workspace)}?\n\n`
-              + 'The role is assumed again without it and the credentials issued before are revoked.'
+              + 'The credentials are scoped down again without it. Copies issued before stay valid until they expire (30 minutes at most).'
               + (grant.scope === 'workspace' ? '\nIt is also removed from the workspace, so later sessions do not get it.' : ''),
             () => api.removeGrant(d.session_id, grant.id),
           )}
@@ -177,14 +178,14 @@ export function PermissionsPage() {
             `${d.session_id}:all`,
             `Take back every additional permission from ${baseName(d.workspace)}?\n\n`
               + 'The session keeps only the policies it was started with; saved workspace grants are removed too. '
-              + 'The credentials issued before are revoked.',
+              + 'Credentials issued before stay valid until they expire (30 minutes at most).',
             () => api.removeAllGrants(d.session_id),
           )}
           onRevoke={() => revoke(
             `${d.session_id}:revoke`,
             `Revoke all AWS credentials of ${baseName(d.workspace)}?\n\n`
               + 'The container and the editor keep running, but with no AWS access: renewal stops, the credential files '
-              + 'are deleted, further requests are refused and every credential issued so far is revoked. '
+              + 'are deleted and further requests are refused. Credentials already issued stay valid until they expire (30 minutes at most). '
               + 'Start a new session to get AWS access again.',
             () => api.revokeCredentials(d.session_id),
           )}
@@ -196,8 +197,8 @@ export function PermissionsPage() {
         <p style={{ ...s.muted, margin: 0 }}>
           When the agent needs AWS permissions beyond the session policy, it asks with <code style={s.mono}>cactus-perm</code>.
           Approve for this session, approve for the workspace (saved for later sessions), edit the statements first, or deny.
-          Taking a permission back revokes the credentials issued before it in AWS (a deny on the role for this session's older
-          credentials), so it does not live on in a copy of them.
+          Taking a permission back scopes the credentials down again without it. Scoped credentials cannot be revoked:
+          a copy issued before keeps the permission until it expires (30 minutes at most; the credentials are renewed every 15).
         </p>
       </div>
       </>}
@@ -263,7 +264,7 @@ function GrantedList({ detail, busy, onRemove, onRemoveAll, onRevoke }: {
               type="button"
               onClick={() => onRemove(grant)}
               disabled={disabled}
-              title="Take this permission back (revokes the credentials issued before it)"
+              title="Take this permission back (earlier copies of the credentials stay valid until they expire)"
               aria-label={`Remove permission ${grant.id}`}
               style={{ ...trashButton, opacity: disabled ? 0.5 : 1, cursor: disabled ? 'not-allowed' : 'pointer' }}
             >

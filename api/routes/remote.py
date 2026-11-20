@@ -215,7 +215,7 @@ def schedule_start(request: ScheduleStartRequest) -> dict[str, Any]:
     from cactus.limits import hhmm, parse_when
     from cactus.schedule import add_start_job
 
-    from .sessions import refuse_unconfirmed_no_role, session_config
+    from .sessions import session_config
 
     start = request.start
     try:
@@ -224,7 +224,6 @@ def schedule_start(request: ScheduleStartRequest) -> dict[str, Any]:
         workspace, config, _options, _path = session_config(start)
         task = (start.task or "").strip()
         if start.remote:
-            refuse_unconfirmed_no_role(config, start)  # confirmed now: nobody is asked when it starts
             chosen = config.remote.template_named(start.template)
             if not task and not (chosen and chosen.task):
                 raise ValueError("a remote session needs the agent's first instruction (task)")

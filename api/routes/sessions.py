@@ -20,7 +20,6 @@ from cactus.config import (
     apply_cli_policies,
     parse_permission_args,
     read_active_org,
-    session_roles,
 )
 from cactus import timeline
 from cactus.session import SessionError, SessionMetadata, option_settings, start_options
@@ -79,14 +78,13 @@ def start_session(request: StartSessionRequest) -> dict:
     return _start(request)
 
 
-def _start(request: StartSessionRequest, unconfirmed: str = "") -> dict:
+def _start(request: StartSessionRequest) -> dict:
     """The same steps as `cmd_start` in the CLI, with the same parsers."""
     manager = get_session_manager()
     try:
         workspace, config, options, config_path = session_config(request)
         if request.remote:
             from .remote import launch_job
-            refuse_unconfirmed_no_role(config, request, unconfirmed)
             return launch_job(config, workspace, options, request.task or "", request.continue_session,
                               template=request.template, new_folder=bool(request.new_folder))
         if request.task or request.continue_session or request.template or request.new_folder:
@@ -103,22 +101,6 @@ def _start(request: StartSessionRequest, unconfirmed: str = "") -> dict:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-
-
-def refuse_unconfirmed_no_role(config: Config, request: StartSessionRequest, instead: str = "") -> None:
-    """
-    A remote session without the cactus role starts only once the user
-    confirmed the plan's warnings (`confirm_no_role`), as the terminal asks:
-    the instance runs alone, with no boundary but each role's own. `instead`:
-    where to confirm them, for a start (Start again, Carry on remotely) that
-    shows no plan.
-
-    Raises:
-        ValueError: not confirmed.
-    """
-    if config.no_role and config.profiles and not request.confirm_no_role:
-        raise ValueError(instead or "a remote session without the cactus role needs your confirmation: check what "
-                         "is sent, read its warnings, then confirm them (confirm_no_role)")
 
 
 def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str, Any], Optional[Path]]:
@@ -145,8 +127,6 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     # `cactus start` without --org, so the UI and the terminal start the same session.
     org = read_active_org() if request.org is None else (request.org or None)
     profiles, permissions = parse_permission_args([] if no_aws else request.permissions)
-    role_name, roles, no_role = session_roles(request.roles, [] if no_aws else request.permissions,
-                                              request.no_role is True)
     config_path = Path(request.config_path) if request.config_path else None
     config = Config.load(
         config_path=config_path,
@@ -155,7 +135,6 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
-            "role_name": role_name, "roles": roles or None, "no_role": no_role,
             "region": request.region, "ask_access": request.ask_access,
             "escalation_guard": request.escalation_guard, "exfiltration_guard": request.exfiltration_guard,
             "egress": request.egress,
@@ -170,8 +149,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
 
     options = start_options(
         str(workspace), permissions=request.permissions, no_aws=no_aws or None,
-        policy_files=request.policy_files,
-        roles=request.roles, no_role=request.no_role or None, region=request.region,
+        policy_files=request.policy_files, region=request.region,
         ask_access=request.ask_access,
         escalation_guard=request.escalation_guard, exfiltration_guard=request.exfiltration_guard,
         extensions=request.extensions, tools=request.tools,
@@ -243,12 +221,11 @@ def restart_session(session_id: str, request: Optional[RestartSessionRequest] = 
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Session {session_id} has no workspace recorded")
     options["create_workspace"] = bool(request and request.create_workspace)
     try:
-        start_request = StartSessionRequest(**options)
+        # Options of an older Cactus that this one no longer has (a role to assume) are left out.
+        start_request = StartSessionRequest(**{k: v for k, v in options.items() if k in StartSessionRequest.model_fields})
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}") from e
-    return {**_start(start_request, "a remote session without the cactus role starts once you confirm what it "
-                                    "sends and its warnings: use Modify options and start, which shows them"),
-            "restarted_from": session_id}
+    return {**_start(start_request), "restarted_from": session_id}
 
 
 @router.post(
@@ -273,10 +250,7 @@ def continue_remote(session_id: str, request: ContinueRemoteRequest) -> dict:
         start_request = StartSessionRequest(**{k: v for k, v in options.items() if k in StartSessionRequest.model_fields})
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}") from e
-    return {**_start(start_request, "a remote session without the cactus role starts once you confirm what it "
-                                    "sends and its warnings, which this page does not show: carry it on from "
-                                    "the terminal, with cactus start --remote --continue"),
-            "continued_from": session_id}
+    return {**_start(start_request), "continued_from": session_id}
 
 
 class ResumeRequest(BaseModel):

@@ -20,29 +20,29 @@ def write(path, data):
 class TestOrgFiles:
     def test_an_org_file_is_laid_over_the_base_config(self, tmp_path):
         """Shared settings stay in one file; the org file only says what differs."""
-        base = write(tmp_path / "cactus.yaml", {"role_name": "SharedRole", "region": "eu-west-1"})
+        base = write(tmp_path / "cactus.yaml", {"ask_access": False, "region": "eu-west-1"})
         write(tmp_path / "orgs" / "acme.yaml", {"region": "us-east-1"})
         config = Config.load(config_path=base, org="acme", orgs_dir=tmp_path / "orgs")
         assert config.region == "us-east-1"   # the org's
-        assert config.role_name == "SharedRole"  # the base's
+        assert config.ask_access is False  # the base's
         assert config.org == "acme"
 
     def test_sections_are_merged_key_by_key(self, tmp_path):
-        """An org that only turns the analysis on keeps the base's level; lists and roles are replaced whole."""
+        """An org that only turns the analysis on keeps the base's level; lists are replaced whole."""
         base = write(tmp_path / "cactus.yaml", {
             "analysis": {"level": "low", "auto_minutes": 9},
             "logging_account": {"profile": "log", "athena": {"database": "db1"}},
-            "roles": {"dev-*": "DevRole", "*": "Other"}, "profiles": ["a", "b"],
+            "profiles": ["a", "b"],
         })
         write(tmp_path / "orgs" / "acme.yaml", {
             "analysis": {"auto_minutes": 20}, "logging_account": {"athena": {"enabled": True}},
-            "roles": {"acme-*": "AcmeRole"}, "profiles": ["acme-dev"],
+            "profiles": ["acme-dev"],
         })
         config = Config.load(config_path=base, org="acme", orgs_dir=tmp_path / "orgs")
         assert config.analysis.auto_minutes == 20 and config.analysis.level == "low"
         assert config.logging_account.profile == "log"
         assert config.logging_account.athena.enabled and config.logging_account.athena.database == "db1"
-        assert config.roles == {"acme-*": "AcmeRole"} and config.profiles == ["acme-dev"]
+        assert config.profiles == ["acme-dev"]
 
     def test_cli_overrides_still_win_over_the_org_file(self, tmp_path):
         base = write(tmp_path / "cactus.yaml", {"region": "eu-west-1"})
@@ -77,10 +77,10 @@ class TestOrgFiles:
     def test_orgs_dir_can_be_moved_from_the_base_config(self, tmp_path):
         """A team can point it at a shared, synced folder."""
         shared = tmp_path / "shared-settings"
-        write(shared / "acme.yaml", {"role_name": "AcmeRole"})
+        write(shared / "acme.yaml", {"region": "ap-south-1"})
         base = write(tmp_path / "cactus.yaml", {"orgs_dir": str(shared)})
         config = Config.load(config_path=base, org="acme")
-        assert config.role_name == "AcmeRole"
+        assert config.region == "ap-south-1"
         assert config.orgs_dir == shared
 
 

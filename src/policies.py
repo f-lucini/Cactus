@@ -1,8 +1,24 @@
 """
-Session policy resolution (Improve I1, I3, I4).
+Session policy resolution.
 
     profile ──rules──▶ PolicySpec ──account──▶ ResolvedPolicy
-                       (names, file)          (ARNs, inline document)
+                       (names, file)          (policy layers for GetScopedCredentials)
+
+A session's credentials are the user's own, scoped down (credentials.py) by
+policy layers whose intersection is what the agent may do:
+
+    guard layer(s): Allow * with Cactus's denies (escalation and exfiltration
+                    guards, mcp_only, the remote instances' accounts)
+    session layer:  the named policies' statements, the inline file, the grants
+
+GetScopedCredentials takes inline policies only, 2,048 characters each, and
+no managed policy ARNs: a named policy is fetched (iam:GetPolicyVersion, on
+the host) and its statements are copied into the session layer. AWS's
+ReadOnlyAccess and ViewOnlyAccess are far too large for that, and a policy
+cannot name every service's reads with one wildcard (`*:Get*` is refused), so
+`readonly` is Cactus's own compact read-only policy (READONLY_SERVICES):
+reads of the services a build session uses most; anything else is asked for
+with `cactus-perm`.
 
 Everything here fails closed: a profile that cannot be given a policy raises
 PolicyError, and the session does not start.
@@ -18,31 +34,29 @@ from typing import Any, Optional
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import MAX_MANAGED_POLICIES, PROFILE_PATTERN, PoliciesConfig, PolicySpec
-from .credentials import atomic_write
+from .credentials import MAX_SCOPE_LAYERS, atomic_write
 from .escalation import (ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, DENY_SID_PREFIX, ESCALATION_ACTIONS,
-                         ROLE_CHANGE_CHECKED, ROLE_POLICY_CHANGE_CHECKED, ROLE_PROTECTION_SID, broad_iam_actions, guard_level,
-                         reserved_sid, role_policies_arn)
+                         broad_iam_actions, guard_level, reserved_sid)
 from .exfiltration import EXFILTRATION_OFF, exfiltration_level
 
 
-# The inline `Policy` parameter's plaintext (inline + managed ARNs combined)
-# still can't exceed 2048 characters, even though STS now assembles the whole
-# session token under a single 4096-byte limit (managed policies, inline policy
-# and session tags together, reported as SessionTokenUtilization / the deprecated
-# PackedPolicySize). See docs/session-policies.md.
+# GetScopedCredentials' Policy parameter: at most 2,048 characters per layer.
+# The session token that carries every layer has a size limit of its own,
+# reported as SessionTokenUtilization (a percentage).
 INLINE_POLICY_MAX_CHARS = 2048
 INLINE_POLICY_WARN_CHARS = int(INLINE_POLICY_MAX_CHARS * 0.8)
-# AssumeRole reports PackedPolicySize (now == SessionTokenUtilization) as a
-# percentage of the allowed session-token size.
-PACKED_SIZE_WARN_PERCENT = 80
+TOKEN_UTILIZATION_WARN_PERCENT = 80
+# The session layer is the last; the guards may take the others.
+MAX_GUARD_LAYERS = MAX_SCOPE_LAYERS - 1
 
 AWS_MANAGED_PREFIX = "arn:aws:iam::aws:policy/"
 
-# I4 / O2: the always-on role-assumption deny (plus, when the escalation guard is
-# applied inline, the richer level sets). ASSUME_ROLE_DENY and its Sid come from
-# escalation.py and are re-exported here for the modules and tests that import
-# them from this module. PowerUserAccess does not exclude STS, so without at least
-# this deny the agent could hop to any role that trusts the account.
+# The guard layer's own allow: a layer must allow what passes through it, and
+# this one only takes away (its denies); the session layer says what is allowed.
+GUARD_ALLOW = {"Sid": f"{DENY_SID_PREFIX}All", "Effect": "Allow", "Action": "*", "Resource": "*"}
+
+# The always-on role-assumption deny (plus, when the escalation guard is on,
+# the richer level sets), from escalation.py.
 DEFAULT_DENY_STATEMENTS = [ASSUME_ROLE_DENY]
 
 # `mcp_only`: AWS only through an AWS managed MCP server. The server marks every
@@ -62,17 +76,69 @@ MCP_ONLY_DENY = {"Sid": MCP_ONLY_SID, "Effect": "Deny", "Action": "*", "Resource
                  "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false", "aws:IsMcpServiceAction": "false",
                                                 "aws:ViaAWSService": "false"}}}
 
+# `readonly`: Cactus's compact read-only policy, in place of AWS's
+# ReadOnlyAccess (tens of thousands of characters). Service -> the read verbs
+# it has; reads that return secrets' values are left out (Secrets Manager's),
+# as ReadOnlyAccess does. Other services, and their writes, are asked for.
+READONLY = "readonly"
+READONLY_SERVICES: dict[str, tuple[str, ...]] = {
+    "ec2": ("Describe*", "Get*"),
+    "s3": ("Get*", "List*"),
+    "lambda": ("Get*", "List*"),
+    "logs": ("Describe*", "Get*", "List*", "FilterLogEvents"),
+    "cloudwatch": ("Describe*", "Get*", "List*"),
+    "dynamodb": ("Describe*", "Get*", "List*", "Query", "Scan"),
+    "rds": ("Describe*", "List*"),
+    "ecs": ("Describe*", "List*"),
+    "ecr": ("Describe*", "Get*", "List*"),
+    "eks": ("Describe*", "List*"),
+    "sns": ("Get*", "List*"),
+    "sqs": ("Get*", "List*"),
+    "cloudformation": ("Describe*", "Get*", "List*"),
+    "iam": ("Get*", "List*"),
+    "kms": ("Describe*", "Get*", "List*"),
+    "ssm": ("Describe*", "Get*", "List*"),
+    "apigateway": ("GET",),
+    "events": ("Describe*", "List*"),
+    "states": ("Describe*", "List*"),
+    "route53": ("Get*", "List*"),
+    "elasticloadbalancing": ("Describe*",),
+    "autoscaling": ("Describe*",),
+    "cloudfront": ("Get*", "List*"),
+    "acm": ("Describe*", "List*"),
+    "secretsmanager": ("Describe*", "List*"),
+    "cloudtrail": ("Describe*", "Get*", "LookupEvents"),
+    "athena": ("Get*", "List*"),
+    "glue": ("Get*",),
+    "elasticache": ("Describe*",),
+    "codebuild": ("BatchGet*", "List*"),
+    "bedrock": ("Get*", "List*"),
+    "organizations": ("Describe*", "List*"),
+    "tag": ("Get*",),
+}
+
+
+def readonly_statements() -> list[dict[str, Any]]:
+    """The `readonly` policy: one Allow of every service's read verbs."""
+    actions = [f"{service}:{verb}" for service, verbs in READONLY_SERVICES.items() for verb in verbs]
+    return [{"Effect": "Allow", "Action": actions, "Resource": "*"}]
+
 
 class PolicyError(Exception):
     """A session policy could not be resolved. The session must not start."""
 
 
+def _document(statements: list[dict[str, Any]]) -> str:
+    return json.dumps({"Version": "2012-10-17", "Statement": statements}, separators=(",", ":"))
+
+
 @dataclass
 class ResolvedPolicy:
-    """What is passed to AssumeRole for one profile."""
+    """What GetScopedCredentials is given for one profile: the guard layers, then the session layer."""
 
+    # The named policies, as given or resolved (`readonly`, AWS managed or customer managed ARNs).
     managed_arns: list[str]
-    inline_document: str  # compact JSON ending with the tool's deny statements; "" when there is none
+    inline_document: str  # the session layer, compact JSON; "" before it is composed
     inline_file: Optional[str] = None
     warnings: list[str] = field(default_factory=list)
     # The parsed inline file, kept so the document can be recomposed when a
@@ -81,10 +147,10 @@ class ResolvedPolicy:
     # Allow statements granted through permission requests: the workspace's
     # persistent grants first, then the ones approved in this session.
     grants: list[dict[str, Any]] = field(default_factory=list)
-    # The tool's own deny statements appended after everything else: the
-    # role-assumption deny alone, or the fuller escalation-guard set when it is
-    # applied inline (Optional O2). Kept so with_grants recomposes identically.
+    # The tool's own deny statements, in the guard layer(s).
     deny_statements: list[dict[str, Any]] = field(default_factory=lambda: list(DEFAULT_DENY_STATEMENTS))
+    # The named policies' statements, copied into the session layer.
+    managed_statements: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """For meta.json."""
@@ -93,11 +159,20 @@ class ResolvedPolicy:
             "inline": json.loads(self.inline_document) if self.inline_document else None,
             "inline_file": self.inline_file,
             "grants": [s.get("Sid", "") for s in self.grants],
+            "guard": [json.loads(layer) for layer in self.guard_layers()],
         }
+
+    def guard_layers(self) -> list[str]:
+        """The layers that carry the tool's denies (raises PolicyError when they do not fit)."""
+        return guard_layers(self.deny_statements)
+
+    def layers(self) -> list[str]:
+        """Every layer, in the order GetScopedCredentials is called with them."""
+        return [*self.guard_layers(), self.inline_document]
 
     def with_grants(self, grants: list[dict[str, Any]]) -> "ResolvedPolicy":
         """The same policy with `grants` in place of the current ones (raises PolicyError if too large)."""
-        document, warnings = compose_inline(self.custom, grants, self.deny_statements)
+        document, warnings = compose_inline(self.custom, grants, self.managed_statements)
         return replace(self, inline_document=document, warnings=warnings, grants=list(grants))
 
 
@@ -150,25 +225,31 @@ def select_spec(profile: str, policies: PoliciesConfig) -> PolicySpec:
     return spec
 
 
-# --- managed policies -------------------------------------------------------
+# --- named policies ---------------------------------------------------------
+
+
+def is_readonly(ref: str) -> bool:
+    """Whether a policy name stands for Cactus's own `readonly`."""
+    return normalize_policy_name(ref) == READONLY
 
 
 def resolve_managed(refs: list[str], account_id: str, iam_client: Optional[Any]) -> list[str]:
     """
-    Names to ARNs. A full ARN is kept. A name is looked up as an AWS managed
-    policy first, then as a customer managed policy in `account_id`, with
-    iam:GetPolicy (read-only) on the host profile. When neither exists under
-    that exact name, the short form is tried: `readonly` or `PowerUser` are
-    matched case-insensitively against the account's policy names, with
-    "Access" appended when needed (`readonly` -> ReadOnlyAccess), through
-    iam:ListPolicies. `iam_client` may be None when every ref is already an ARN.
+    Names to ARNs, `readonly` kept as it is (Cactus's own). A full ARN is
+    kept. A name is looked up as an AWS managed policy first, then as a
+    customer managed policy in `account_id`, with iam:GetPolicy (read-only) on
+    the host profile. When neither exists under that exact name, the short
+    form is tried: `PowerUser` is matched case-insensitively against the
+    account's policy names, with "Access" appended when needed
+    (`poweruser` -> PowerUserAccess), through iam:ListPolicies. `iam_client`
+    may be None when every ref is `readonly` or an ARN.
     """
     arns: list[str] = []
     catalog: Optional[PolicyCatalog] = None
     for ref in refs:
         ref = SHORT_FORM_ALIASES.get(normalize_policy_name(ref), ref)
-        if ref.startswith("arn:"):
-            arns.append(ref)
+        if ref.startswith("arn:") or is_readonly(ref):
+            arns.append(READONLY if is_readonly(ref) else ref)
             continue
         if iam_client is None:
             raise PolicyError(f"managed policy {ref!r} needs an IAM lookup but no IAM client was given")
@@ -182,8 +263,38 @@ def resolve_managed(refs: list[str], account_id: str, iam_client: Optional[Any])
             arns.append(catalog.match(ref, account_id))
     arns = list(dict.fromkeys(arns))
     if len(arns) > MAX_MANAGED_POLICIES:
-        raise PolicyError(f"at most {MAX_MANAGED_POLICIES} managed policies per session, got {len(arns)}")
+        raise PolicyError(f"at most {MAX_MANAGED_POLICIES} named policies per session, got {len(arns)}")
     return arns
+
+
+def managed_statements(arns: list[str], iam_client: Optional[Any]) -> list[dict[str, Any]]:
+    """
+    The statements of the named policies, to copy into the session layer:
+    `readonly`'s, or each policy's default version read with
+    iam:GetPolicy/GetPolicyVersion on the host. Their Sids are dropped: they
+    cost characters, and two policies may use the same one.
+
+    Raises:
+        PolicyError: a policy cannot be read.
+    """
+    statements: list[dict[str, Any]] = []
+    for arn in arns:
+        if arn == READONLY:
+            statements += readonly_statements()
+            continue
+        if iam_client is None:
+            raise PolicyError(f"managed policy {arn} must be read from IAM but no IAM client was given")
+        try:
+            document = _managed_document(iam_client, arn)
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code")
+            raise PolicyError(f"cannot read managed policy {arn}: {code} (the host profile needs iam:GetPolicy and "
+                              f"iam:GetPolicyVersion; or copy its statements into an inline file)") from e
+        except BotoCoreError as e:
+            raise PolicyError(f"cannot read managed policy {arn}: {e}") from e
+        for statement in _statements(document):
+            statements.append({k: v for k, v in statement.items() if k != "Sid"})
+    return statements
 
 
 # Short forms that "Access" appended does not reach, as `cactus setup` reads them.
@@ -236,7 +347,7 @@ class PolicyCatalog:
                     raise PolicyError(f"managed policy {ref!r} is ambiguous: {', '.join(sorted(found))}. Use the exact name or the ARN.")
         raise PolicyError(
             f"managed policy {ref!r} is neither an AWS managed policy nor a customer managed policy "
-            f"in account {account_id}, also not as a short form (readonly -> ReadOnlyAccess). "
+            f"in account {account_id}, also not as a short form (poweruser -> PowerUserAccess). "
             f"Use the full ARN if it lives elsewhere."
         )
 
@@ -269,7 +380,7 @@ def _policy_exists(arn: str, iam_client: Any, ref: str) -> bool:
             return False
         raise PolicyError(
             f"cannot resolve managed policy {ref!r}: iam:GetPolicy on {arn} failed ({code}). "
-            f"Give the full ARN instead, which needs no lookup."
+            f"Give the full ARN instead."
         ) from e
     except BotoCoreError as e:
         raise PolicyError(f"cannot resolve managed policy {ref!r}: {e}") from e
@@ -342,37 +453,60 @@ def _statements(document: dict[str, Any]) -> list[dict[str, Any]]:
 def compose_inline(
     custom: Optional[dict[str, Any]] = None,
     grants: Optional[list[dict[str, Any]]] = None,
-    deny_statements: Optional[list[dict[str, Any]]] = None,
+    named: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, list[str]]:
     """
-    The inline session policy: the custom statements (if any), the granted
-    statements (if any) and the tool's deny statements, in that order. Returns
-    the compact JSON and any size warnings.
+    The session layer: the named policies' statements, the custom statements
+    (if any) and the granted statements (if any), in that order. Returns the
+    compact JSON and any size warnings.
 
-    `deny_statements` defaults to the role-assumption deny alone; the escalation
-    guard passes a fuller set when it is applied inline (Optional O2).
+    Raises:
+        PolicyError: nothing in it, or more than one layer takes.
     """
-    deny = deny_statements if deny_statements is not None else DEFAULT_DENY_STATEMENTS
-    statements: list[dict[str, Any]] = []
+    statements: list[dict[str, Any]] = [*(named or [])]
     if custom:
         statements.extend(_statements(custom))
     statements.extend(grants or [])
-    statements.extend(deny)
-    if not statements:  # nothing to add to the managed policies: AssumeRole gets no Policy at all
-        return "", []
-    document = json.dumps({"Version": "2012-10-17", "Statement": statements}, separators=(",", ":"))
+    if not statements:
+        raise PolicyError("the session policy is empty: name a policy (readonly) or an inline file")
+    document = _document(statements)
 
     warnings = []
     if len(document) > INLINE_POLICY_MAX_CHARS:
-        deny_chars = len(json.dumps({"Version": "2012-10-17", "Statement": deny}, separators=(",", ":")))
+        named_chars = len(_document(named)) if named else 0
         raise PolicyError(
-            f"inline session policy is {len(document)} characters; AssumeRole allows {INLINE_POLICY_MAX_CHARS} "
-            f"(the tool's own deny statements are ~{deny_chars} of them; a lower escalation_guard level, "
-            f"egress.exfiltration_guard account or off, or fewer managed policies leaves more room)"
+            f"the session policy is {len(document)} characters; GetScopedCredentials takes {INLINE_POLICY_MAX_CHARS}"
+            + (f" (the named policies are ~{named_chars} of them: AWS's ReadOnlyAccess or ViewOnlyAccess can never "
+               f"fit, use readonly; or copy only the statements you need into an inline file)" if named_chars else "")
         )
     if len(document) > INLINE_POLICY_WARN_CHARS:
-        warnings.append(f"inline session policy is {len(document)}/{INLINE_POLICY_MAX_CHARS} characters")
+        warnings.append(f"session policy is {len(document)}/{INLINE_POLICY_MAX_CHARS} characters")
     return document, warnings
+
+
+def guard_layers(deny_statements: list[dict[str, Any]]) -> list[str]:
+    """
+    The guard layers: `Allow *` with the tool's denies, packed in order into
+    as few layers as fit (at most MAX_GUARD_LAYERS, the session layer being
+    the last one STS allows). A deny in any layer denies for the whole
+    session, so splitting them changes nothing but the size.
+
+    Raises:
+        PolicyError: the denies do not fit.
+    """
+    layers: list[list[dict[str, Any]]] = [[GUARD_ALLOW]]
+    for statement in deny_statements:
+        if len(_document([*layers[-1], statement])) > INLINE_POLICY_MAX_CHARS:
+            if len(layers[-1]) == 1:
+                raise PolicyError(f"deny statement {statement.get('Sid')!r} alone is over "
+                                  f"{INLINE_POLICY_MAX_CHARS} characters")
+            layers.append([GUARD_ALLOW])
+        layers[-1].append(statement)
+    if len(layers) > MAX_GUARD_LAYERS:
+        raise PolicyError(f"the session's denies need {len(layers)} layers of {INLINE_POLICY_MAX_CHARS} characters, "
+                          f"and only {MAX_GUARD_LAYERS} are left beside the session policy: a lower escalation_guard "
+                          f"level, or egress.exfiltration_guard off")
+    return [_document(layer) for layer in layers]
 
 
 # --- everything together ----------------------------------------------------
@@ -384,16 +518,18 @@ def resolve_policy(
 ) -> ResolvedPolicy:
     """
     Raises:
-        PolicyError: a name cannot be resolved, the inline file is bad, or the
-            result is too large.
+        PolicyError: a name cannot be resolved or read, the inline file is
+            bad, a layer is too large, or nothing is allowed.
     """
     deny = list(deny_statements) if deny_statements is not None else list(DEFAULT_DENY_STATEMENTS)
     custom = load_inline_file(spec.inline_file) if spec.inline_file else None
     grants = list(grants or [])
-    inline_document, warnings = compose_inline(custom, grants, deny)
     managed_arns = resolve_managed(spec.managed, account_id, iam_client)
-    if not managed_arns and not (custom and _has_allow(custom)) and not any(s.get("Effect") == "Allow" for s in grants):
+    named = managed_statements(managed_arns, iam_client)
+    if not any(s.get("Effect") == "Allow" for s in [*named, *(_statements(custom) if custom else []), *grants]):
         raise PolicyError("the session policy contains no Allow statement: nothing would be permitted")
+    inline_document, warnings = compose_inline(custom, grants, named)
+    guard_layers(deny)  # fails before anything is issued
     return ResolvedPolicy(
         managed_arns=managed_arns,
         inline_document=inline_document,
@@ -402,15 +538,12 @@ def resolve_policy(
         custom=custom,
         grants=grants,
         deny_statements=deny,
+        managed_statements=named,
     )
 
 
-def _has_allow(document: dict[str, Any]) -> bool:
-    return any(s.get("Effect") == "Allow" for s in _statements(document))
-
-
 def describe_inline(policy: ResolvedPolicy) -> str:
-    """The inline column of the policy table: the file, the granted statements, the escalation guard."""
+    """The inline column of the policy table: the file, the granted statements, the guards."""
     parts = []
     if policy.inline_file:
         parts.append(policy.inline_file)
@@ -422,53 +555,24 @@ def describe_inline(policy: ResolvedPolicy) -> str:
     exfiltration = exfiltration_level(policy.deny_statements)
     if exfiltration != EXFILTRATION_OFF:
         parts.append(f"exfiltration guard {exfiltration}")
-    if any(s.get("Sid") == ROLE_PROTECTION_SID for s in policy.deny_statements):
-        parts.append("no change to its role")
     if any(s.get("Sid") == MCP_ONLY_SID for s in policy.deny_statements):
         parts.append("AWS through MCP only")
     if parts:
         return " + ".join(parts)
     if any(s.get("Sid") == ASSUME_ROLE_DENY_SID for s in policy.deny_statements):
-        return "(deny sts:AssumeRole* only)"
-    return "(none: the role denies sts:AssumeRole*)"
+        return "(deny sts:AssumeRo* only)"
+    return "-"
 
 
-def effective_escalation_actions(iam_client: Any, policy: ResolvedPolicy, role_arn: str) -> list[str]:
+def escalation_actions(policy: ResolvedPolicy) -> list[str]:
     """
-    The IAM escalation actions (escalation.ESCALATION_ACTIONS) a session would
-    really have: allowed by its session policy AND by the role's own policy.
-
-    The session side is read from the documents (managed policies fetched with
-    iam:GetPolicy/GetPolicyVersion, plus the inline document); the role side is
-    asked of IAM's policy simulator (iam:SimulatePrincipalPolicy), which knows
-    the role's attached and inline policies and its boundary. Only the actions
-    the session side allows are simulated, so an ordinary read-only session
-    costs a couple of reads and no simulation. Host credentials only.
-
-    The simulator, given no resource, asks about "*": a role allowed
-    iam:PassRole on `role/app-*` only comes back implicitDeny, yet it can
-    escalate through those roles. Such actions are looked up in the role's
-    own policies, read as the session side is (erring towards "allowed");
-    without the permission to read them, the simulator's answer stands.
-
-    Raises:
-        ClientError / BotoCoreError: an IAM call failed.
+    The IAM escalation actions (escalation.ESCALATION_ACTIONS) the session
+    layer allows. The user's own permissions are the ceiling, and they are
+    not read here: a session policy that allows IAM escalation is taken to
+    mean what it says.
     """
-    documents = [json.loads(policy.inline_document)] if policy.inline_document else []
-    for arn in policy.managed_arns:
-        documents.append(_managed_document(iam_client, arn))
-    wanted = broad_iam_actions(documents, ESCALATION_ACTIONS)
-    if not wanted:
-        return []
-    results = iam_client.simulate_principal_policy(PolicySourceArn=role_arn, ActionNames=wanted)["EvaluationResults"]
-    allowed = {r["EvalActionName"] for r in results if r.get("EvalDecision") == "allowed"}
-    unsure = tuple(r["EvalActionName"] for r in results if r.get("EvalDecision") == "implicitDeny")
-    if unsure:
-        try:
-            allowed.update(broad_iam_actions(_role_documents(iam_client, role_arn), unsure))
-        except (ClientError, BotoCoreError):
-            pass  # no iam:ListAttachedRolePolicies/ListRolePolicies/GetRolePolicy here: the simulator's word
-    return [a for a in wanted if a in allowed]
+    return broad_iam_actions([json.loads(policy.inline_document)] if policy.inline_document else [],
+                             ESCALATION_ACTIONS)
 
 
 def _managed_document(iam_client: Any, arn: str) -> dict[str, Any]:
@@ -477,63 +581,8 @@ def _managed_document(iam_client: Any, arn: str) -> dict[str, Any]:
     return json.loads(document) if isinstance(document, str) else document
 
 
-def _role_documents(iam_client: Any, role_arn: str) -> list[dict[str, Any]]:
-    """The role's attached and inline policies, as documents."""
-    name = role_arn.rsplit("/", 1)[-1]
-    documents: list[dict[str, Any]] = []
-    for list_call, key in ((iam_client.list_attached_role_policies, "AttachedPolicies"),
-                           (iam_client.list_role_policies, "PolicyNames")):
-        marker: Optional[str] = None
-        while True:
-            page = list_call(RoleName=name, **({"Marker": marker} if marker else {}))
-            for item in page.get(key, []):
-                if key == "AttachedPolicies":
-                    documents.append(_managed_document(iam_client, item["PolicyArn"]))
-                else:
-                    document = iam_client.get_role_policy(RoleName=name, PolicyName=item)["PolicyDocument"]
-                    documents.append(json.loads(document) if isinstance(document, str) else document)
-            marker = page.get("Marker")
-            if not page.get("IsTruncated") or not marker:
-                break
-    return documents
-
-
-# An account id for a role that is not the session's own (role_self_denies).
-PROBE_ACCOUNT = "999999999999"
-
-
-def role_self_denies(iam_client: Any, role_arn: str) -> set[str]:
-    """
-    Which of sts:AssumeRole and the changes to the role itself
-    (escalation.ROLE_PROTECTION_CHECKED: on the role, and new versions of its
-    deny policy) the role's own policies deny, as IAM's policy simulator
-    evaluates them: an explicit deny, so no session policy can grant them
-    back. Host credentials only.
-
-    Raises:
-        ClientError / BotoCoreError: an IAM call failed.
-    """
-    results = iam_client.simulate_principal_policy(
-        PolicySourceArn=role_arn, ActionNames=["sts:AssumeRole", *ROLE_CHANGE_CHECKED], ResourceArns=[role_arn],
-    )["EvaluationResults"]
-    results += iam_client.simulate_principal_policy(
-        PolicySourceArn=role_arn, ActionNames=list(ROLE_POLICY_CHANGE_CHECKED),
-        ResourceArns=[role_policies_arn(role_arn, "DenyPrivilegeEscalation")],
-    )["EvaluationResults"]
-    denied = {r["EvalActionName"] for r in results if r.get("EvalDecision") == "explicitDeny"}
-    if "sts:AssumeRole" in denied:
-        # Denied on the role itself is not denied on every role: the session's sts:AssumeRole* deny is
-        # dropped for all of them, so a role in another account (one that cannot exist) must be denied too.
-        partition = role_arn.split(":")[1] if role_arn.count(":") >= 5 else "aws"
-        probe = iam_client.simulate_principal_policy(
-            PolicySourceArn=role_arn, ActionNames=["sts:AssumeRole"],
-            ResourceArns=[f"arn:{partition}:iam::{PROBE_ACCOUNT}:role/cactus-probe"],
-        )["EvaluationResults"]
-        if not any(r.get("EvalDecision") == "explicitDeny" for r in probe):
-            denied.discard("sts:AssumeRole")
-    return denied
-
-
 def describe_managed(arn: str) -> str:
-    """Short form for tables: AWS managed by name, everything else as the ARN."""
+    """Short form for tables: `readonly` and AWS managed by name, everything else as the ARN."""
+    if arn == READONLY:
+        return "readonly (cactus)"
     return arn[len(AWS_MANAGED_PREFIX):] if arn.startswith(AWS_MANAGED_PREFIX) else arn

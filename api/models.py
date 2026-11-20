@@ -81,24 +81,14 @@ class StartSessionRequest(BaseModel):
     workspace: str = Field(..., description="Absolute path to the workspace directory")
     permissions: list[str] = Field(
         default_factory=list,
-        description="-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]: host profiles (name or glob) to include, each with an optional "
-                    "role to assume, managed policy (readonly, poweruser, a name or an ARN) and /n for a "
-                    "role of the profile's account without the cactus role (its role_arn, or ROLE; @SOURCE: "
-                    "the host profile that assumes it); repeat a profile for several policies",
+        description="-p PROFILE[=POLICY]: host profiles (name or glob) to include, each with an optional "
+                    "session policy (readonly, poweruser, admin, a managed policy's name or ARN) its own "
+                    "credentials are scoped down to; repeat a profile for several policies",
     )
     policy_files: list[str] = Field(
         default_factory=list,
         description="--policy-file [PROFILE=]PATH: inline JSON policy file for the matching profiles (all without PROFILE=)",
     )
-    roles: list[str] = Field(
-        default_factory=list,
-        description="--role ROLE: IAM role name to assume in every profile (one profile's: PROFILE:ROLE in permissions)",
-    )
-    no_role: Optional[bool] = Field(
-        None,
-        description="-n, without the cactus role: every profile assumes the role it switches to (role_arn from "
-                    "source_profile) with the session policy; one with no role_arn (SSO) hands over its own "
-                    "credentials (discouraged): no session policy, no permission requests, no revocation")
     region: Optional[str] = Field(None, description="--region")
     ask_access: Optional[bool] = Field(None, description="--ask-access: the agent's managed instructions and cactus-perm (default from config)")
     agent: Optional[Union[str, list[str]]] = Field(
@@ -107,7 +97,7 @@ class StartSessionRequest(BaseModel):
     ide: Optional[str] = Field(None, description="--ide vscode|cursor|kiro: the editor that opens on the container (default from config)")
     attach: Optional[str] = Field(None, description="--ide NAME,attach=ssh|dev-container: how the editor attaches (default from config)")
     escalation_guard: Optional[str] = Field(
-        None, description="-g, --escalation-guard off|low|medium|high: denies added to this session's inline policy (default from config)",
+        None, description="-g, --escalation-guard off|low|medium|high: denies added to this session's guard layer (default from config)",
     )
     exfiltration_guard: Optional[Literal["off", "org", "account"]] = Field(
         None, description="--egress exfiltration=off|org|account: denies against moving data out of the account "
@@ -174,7 +164,7 @@ class StartSessionRequest(BaseModel):
     # Optional: clients send null for "not set" (and the recorded start options
     # leave it out), which must mean false rather than a validation error.
     no_aws: Optional[bool] = Field(
-        None, description="-p none: no AWS credentials in this session; no role is assumed and ~/.aws "
+        None, description="-p none: no AWS credentials in this session; nothing is scoped and ~/.aws "
                           "is not mounted. Cannot be combined with permissions",
     )
     launch_ide: bool = Field(True, description="Open the editor on the container (--ide none when false)")
@@ -188,9 +178,6 @@ class StartSessionRequest(BaseModel):
         None, description="--remote: run the session on an EC2 instance (remote:), with no editor; the agent "
                           "works on `task`")
     task: Optional[str] = Field(None, max_length=20000, description="--task: a remote session's first instruction")
-    confirm_no_role: bool = Field(
-        False, description="A remote session without the cactus role (no_role, -n, /n): the user's confirmation "
-                           "of the plan's warnings, as the terminal asks for it; refused without it")
     continue_session: Optional[str] = Field(
         None, description="A local session to carry on remotely: stopped if it runs, its conversation resumed "
                           "on the instance")
@@ -216,19 +203,11 @@ class StartSessionRequest(BaseModel):
             raise ValueError("new_folder: a name, or an absolute path")
         return validate_workspace_path(v)
 
-    @field_validator("permissions", "policy_files", "roles", "extensions", "tools", "settings", "egress_allow",
+    @field_validator("permissions", "policy_files", "extensions", "tools", "settings", "egress_allow",
                      "egress_deny", "egress_undeny", "git_host_config", "git_credentials", "git_push_branches", mode="before")
     @classmethod
     def validate_lists(cls, v: Any, info) -> Any:
         return _string_list(v, info.field_name) if v is not None else v
-
-    @field_validator("no_role", mode="before")
-    @classmethod
-    def validate_no_role(cls, v: Any) -> Any:
-        """true, false or null exactly: a string such as "yes" must not pass as true."""
-        if v is not None and not isinstance(v, bool):
-            raise ValueError("no_role must be true, false or null")
-        return v
 
     @field_validator("org")
     @classmethod
@@ -354,7 +333,8 @@ class ProfileInfo(BaseModel):
     name: str
     account_id: Optional[str] = None
     region: Optional[str] = None
-    role_arn: Optional[str] = None
+    # Whose credentials the session scopes down: the user's own session in that account (its ARN).
+    caller_arn: Optional[str] = None
 
 
 class CredentialInfo(BaseModel):
@@ -386,8 +366,6 @@ class SessionSummary(BaseModel):
     # profile -> IAM escalation actions its effective permissions allowed, for
     # the profiles whose escalation guard was raised to medium at start.
     guard_raised: dict[str, list[str]] = {}
-    # The profiles whose own credentials reached the container (`direct`): no session policy, not revocable.
-    direct: list[str] = []
     # A live session's resume (resume.json, src/limits.py): a usage limit's, or an instruction the user scheduled.
     resume: Optional[dict[str, Any]] = None
 
@@ -450,7 +428,6 @@ class SessionDetail(BaseModel):
     attach: Optional[str] = None
     error: Optional[str] = None
     guard_raised: dict[str, list[str]] = {}  # as in SessionSummary
-    direct: list[str] = []  # as in SessionSummary
     # The `cactus start` options recorded at start (None for sessions older
     # than the record); what "start again" posts to /sessions/{id}/restart.
     start_options: Optional[dict[str, Any]] = None
@@ -540,8 +517,6 @@ class ReportContent(BaseModel):
 class ConfigResponse(BaseModel):
     """The effective configuration (file plus defaults), and the file itself."""
     profiles: list[str]
-    role_name: str
-    roles: dict[str, str]
     region: Optional[str]
     ask_access: bool
     # The tools the agent may call (names or globs); None: every tool.
@@ -634,7 +609,6 @@ class OrgSummary(BaseModel):
     valid: bool = True
     error: Optional[str] = None
     profiles: list[str] = []
-    role_name: Optional[str] = None
     analysis_auto: Optional[bool] = None
     events_backend: Optional[str] = Field(
         None, description='"athena" when the report queries the logging account, else "cloudtrail"')

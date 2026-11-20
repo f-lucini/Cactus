@@ -13,7 +13,7 @@
  * bar shows Codex's model, an allowlist chosen in the Guardrails bar its hosts.
  */
 
-import { createContext, useContext, useId, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useContext, useId, type CSSProperties, type ReactNode } from 'react';
 import type { AnalysisEngine, ExfiltrationGuard, GitCredential, PolicyRule, PolicySpec, RemoteTemplate } from '../types';
 import { Button, DefaultSelect, Field, colors, s } from '../ui';
 import { changedUnder, useConfig } from '../configStore';
@@ -32,8 +32,6 @@ const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
 const IAM_ACTION = /^[a-zA-Z0-9-]{1,64}:[a-zA-Z0-9]{1,128}$/;
 // git.push_branches: a branch name or glob (config.py, PUSH_BRANCH_PATTERN).
 const BRANCH_GLOB = /^[A-Za-z0-9._*?][A-Za-z0-9._/*?-]{0,199}$/;
-// A host profile name or glob, as src/config.py's PROFILE_GLOB_PATTERN.
-const PROFILE_GLOB = /^[A-Za-z0-9*?[\]!][A-Za-z0-9._@*?[\]!-]{0,63}$/;
 // allowed_tools: a tool name as the agents' hooks give it, or a glob (config.py, AGENT_TOOL_PATTERN).
 const TOOL_NAME = /^[A-Za-z0-9_.:*?[\]-]{1,128}$/;
 // What switching the list on starts from: Claude Code's file and shell tools.
@@ -47,7 +45,7 @@ export type SectionId = 'aws' | 'policies' | 'requests' | 'agents' | 'network' |
 /** Each section: its title, the guide page that explains it, the keys it edits (for its unsaved mark) and its page. */
 export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: string[][]; page: string }> = {
   aws: { title: 'AWS access', doc: 'cli#working-with-several-accounts', page: '#/settings/aws',
-    paths: [['profiles'], ['role_name'], ['default_profile'], ['region'], ['roles'], ['no_role']] },
+    paths: [['profiles'], ['default_profile'], ['region']] },
   policies: { title: 'Session policies', doc: 'session-policies', page: '#/permissions/configure',
     paths: [['policies'], ['escalation_guard'], ['mcp_only']] },
   requests: { title: 'Permission requests', doc: 'permission-requests', page: '#/permissions/configure',
@@ -75,8 +73,7 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
 
 // What each key is, in plain English, before the key itself (which stays the field's label).
 export const KEY_TITLES: Record<string, string> = {
-  role_name: 'Role assumed', default_profile: 'Default profile', region: 'Region',
-  roles: 'Role per profile', no_role: 'Profiles without the Cactus role',
+  default_profile: 'Default profile', region: 'Region',
   'policies.default': 'Default session policy', 'policies.rules': 'Policy rules',
   escalation_guard: 'Escalation guard', mcp_only: 'AWS through MCP only',
   ask_access: 'Permission requests', editor: 'Editor for requests',
@@ -103,8 +100,8 @@ export const KEY_TITLES: Record<string, string> = {
   assistant_code: 'Help assistant reads the source', update_check: 'Check for updates',
   debug_renewal_seconds: 'Renewal threshold (testing)',
   allowed_tools: "Agent's allowed tools",
-  'remote.profile': 'Account', 'remote.subnet': 'Subnet', 'remote.credentials': 'Credentials', 'remote.mobile_signin': 'Sign in on the phone',
-  'remote.instance_profile': "Instances' role", 'remote.idle_minutes': 'Stop when idle (minutes)', 'remote.max_hours': 'Longest run (hours)',
+  'remote.profile': 'Account', 'remote.subnet': 'Subnet', 'remote.mobile_signin': 'Sign in on the phone',
+  'remote.idle_minutes': 'Stop when idle (minutes)', 'remote.max_hours': 'Longest run (hours)',
   'remote.agent_permissions': 'The agent may', 'remote.region': 'Region', 'remote.instance_type': 'Instance type', 'remote.spot': 'Spot',
   'remote.security_group': 'Security group', 'remote.public_subnet': 'Public subnet', 'remote.volume_gb': 'Disk (GB)',
   'remote.end_with_credentials': 'End with the credentials', 'remote.disk_key': 'Disk key', 'remote.folders': 'Folders brought back',
@@ -196,8 +193,6 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
   const setPolicies = (patch: Record<string, unknown>) => set(['policies'], { ...policies, ...patch });
   const setRules = (next: PolicyRule[]) =>
     setPolicies({ rules: next.map((r) => ({ match: r.match, managed: r.managed, ...(r.inline ? { inline: r.inline } : {}) })) });
-  // What the remote section shows depends on the way the session's credentials come.
-  const credentials = String(getPath(data, ['remote', 'credentials']) ?? config.remote.credentials ?? 'user');
   const onRemoteNetwork = (subnet: string, isPublic: boolean) => {
     // Set up wrote them to the main config: read it again, or, with changes not saved, keep them in the form.
     if (!dirty && !org) { void reload(); return; }
@@ -251,20 +246,11 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
           <KeyField label="default_profile" hint="Also the container's [default].">
             {text(['default_profile'], config.default_profile || 'none')}
           </KeyField>
-          <KeyField label="role_name" hint="Assumed in every account.">{text(['role_name'], config.role_name)}</KeyField>
+          <KeyField label="region" hint="Empty: each profile's.">{text(['region'], config.region || 'from profile')}</KeyField>
         </div>
-        <More>
-          <div style={GRID}>
-            <KeyField label="region" hint="Empty: each profile's.">{text(['region'], config.region || 'from profile')}</KeyField>
-          </div>
-          <KeyField label="roles" hint="Profile glob → role name; first match wins.">
-            <KeyValueEditor value={asRecord(data.roles) as Record<string, string>} keyLabel="Profile glob" keyPlaceholder="net-*"
-              valueLabel="Role name" valuePlaceholder="CactusNetworkAdmin" onChange={(v) => set(['roles'], v)} />
-          </KeyField>
-          <KeyField label="no_role">
-            {(id) => <NoRoleEditor id={id} value={data.no_role} onChange={(v) => set(['no_role'], v)} />}
-          </KeyField>
-        </More>
+        <div style={s.hint}>
+          The agent gets your own permissions for each profile, scoped down: your permissions are the ceiling.
+        </div>
       </Section>
 
       <Section id="policies">
@@ -569,23 +555,9 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
           <KeyField label="remote.subnet" hint="With a NAT gateway (or a public subnet). Empty: Set up's.">
             {text(['remote', 'subnet'], config.remote.subnet || 'subnet-…', { mono: true })}
           </KeyField>
-          <KeyField label="remote.credentials">
-            {(id) => (
-              <DefaultSelect id={id} value={String(getPath(data, ['remote', 'credentials']) ?? '')}
-                onChange={(v) => set(['remote', 'credentials'], v || undefined)} configValue="user" defaultTag="default"
-                options={[{ value: 'user', label: 'Yours, until they end' }, { value: 'role', label: "The instances' role" }]} />
-            )}
+          <KeyField label="remote.mobile_signin" hint="Renews your credentials on the instance from the companion (Mobile).">
+            {bool(['remote', 'mobile_signin'], config.remote.mobile_signin)}
           </KeyField>
-          {credentials === 'user' && (
-            <KeyField label="remote.mobile_signin" hint="Renews them from the companion (Mobile).">
-              {bool(['remote', 'mobile_signin'], config.remote.mobile_signin)}
-            </KeyField>
-          )}
-          {credentials === 'role' && (
-            <KeyField label="remote.instance_profile" hint="Empty: cactus setup remote's.">
-              {text(['remote', 'instance_profile'], config.remote.instance_profile || 'name or ARN', { mono: true })}
-            </KeyField>
-          )}
         </div>
         {!remoteBar && <Sub title="Each session">
           <div style={GRID}>
@@ -847,122 +819,11 @@ function SpecEditor({ value, placeholderManaged, onChange }: { value: PolicySpec
     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
       <div>
         <label htmlFor={`${id}managed`} style={s.label}>managed (one per line)</label>
-        <textarea id={`${id}managed`} style={{ ...s.input, ...s.mono, minHeight: 60 }} value={value.managed.join('\n')} placeholder={placeholderManaged || 'ReadOnlyAccess'} onChange={(e) => onChange({ ...value, managed: parseList(e.target.value) })} />
+        <textarea id={`${id}managed`} style={{ ...s.input, ...s.mono, minHeight: 60 }} value={value.managed.join('\n')} placeholder={placeholderManaged || 'readonly'} onChange={(e) => onChange({ ...value, managed: parseList(e.target.value) })} />
       </div>
       <div>
         <label htmlFor={`${id}inline`} style={s.label}>inline (JSON policy file)</label>
         <InlinePolicyInput id={`${id}inline`} value={value.inline || ''} onChange={(v) => onChange({ ...value, inline: v || null })} title="Inline policy file" />
-      </div>
-    </div>
-  );
-}
-
-/** A `no_role` row: a profile glob on its own access, with a role and its source profile (both optional). */
-interface NoRoleRow { profile: string; role: string; source: string }
-
-/** The file's `no_role` list as rows: a glob or {profile, role?, source?}. */
-function noRoleRows(value: unknown): NoRoleRow[] {
-  const list = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
-  return list.flatMap((v): NoRoleRow[] => {
-    if (typeof v === 'string') return [{ profile: v, role: '', source: '' }];
-    const rec = asRecord(v);
-    if (typeof rec.profile !== 'string') return [];
-    return [{ profile: rec.profile, role: typeof rec.role === 'string' ? rec.role : '',
-      source: typeof rec.source === 'string' ? rec.source : '' }];
-  });
-}
-
-/** A row as the file writes it: the glob alone when it says nothing else. */
-function noRoleEntry(r: NoRoleRow): unknown {
-  return r.role || r.source ? { profile: r.profile, ...(r.role ? { role: r.role } : {}), ...(r.source ? { source: r.source } : {}) } : r.profile;
-}
-
-const NO_ROLE_EVERY = [{ value: 'cactus', label: 'Cactus role' }, { value: 'own', label: 'Own access' }];
-
-/**
- * `no_role`: every profile (the Cactus role, or each one's own access), or
- * the profiles that differ, one row each.
- */
-function NoRoleEditor({ id, value, onChange }: { id: string; value: unknown; onChange: (v: unknown) => void }) {
-  const every = value === true ? 'own' : '';
-  const rows = noRoleRows(value);
-  const empty: NoRoleRow = { profile: '', role: '', source: '' };
-  const [draft, setDraft] = useState(empty);
-  const write = (next: NoRoleRow[]) => onChange(next.length ? next.map(noRoleEntry) : undefined);
-  const change = (i: number, patch: Partial<NoRoleRow>) => write(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const commit = () => {
-    if (!draft.profile.trim()) return;
-    write([...rows, { ...draft, profile: draft.profile.trim(), role: draft.role.trim(), source: draft.source.trim() }]);
-    setDraft(empty);
-  };
-  const roleInputs = (r: NoRoleRow, label: string, set: (patch: Partial<NoRoleRow>) => void, onEnter?: () => void) => <>
-    <input style={s.input} value={r.role} placeholder="role (default: role_arn)" aria-label={`Role${label}`} onChange={(e) => set({ role: e.target.value })} />
-    <input style={{ ...s.input, ...s.mono }} value={r.source} placeholder="source profile" aria-label={`Source profile${label}`}
-      onChange={(e) => set({ source: e.target.value })}
-      onKeyDown={onEnter ? (e) => { if (e.key === 'Enter') { e.preventDefault(); onEnter(); } } : undefined} />
-  </>;
-  const anyOwn = every === 'own' || rows.length > 0;
-  return (
-    <div>
-      <div style={{ ...s.row, marginBottom: 8 }}>
-        <label htmlFor={id} style={{ fontSize: 13, whiteSpace: 'nowrap' }}>Every profile</label>
-        <DefaultSelect id={id} style={{ ...s.input, maxWidth: 220 }} value={every} configValue="cactus" defaultTag="default" options={NO_ROLE_EVERY}
-          onChange={(v) => onChange(v === 'own' ? true : rows.length ? rows.map(noRoleEntry) : undefined)} />
-      </div>
-      {every === '' && <>
-        {rows.map((r, i) => (
-          <div key={`${r.profile}-${i}`} style={{ ...s.row, marginBottom: 6 }}>
-            <input style={{ ...s.input, ...s.mono }} value={r.profile} readOnly aria-label="Profile glob" />
-            {roleInputs(r, ` for ${r.profile}`, (patch) => change(i, patch))}
-            <Button small kind="danger" aria-label={`Remove ${r.profile}`} onClick={() => write(rows.filter((_, j) => j !== i))}>✕</Button>
-          </div>
-        ))}
-        <div style={s.row}>
-          <input style={{ ...s.input, ...s.mono }} value={draft.profile} placeholder="acme-*" aria-label="New profile glob"
-            onChange={(e) => setDraft({ ...draft, profile: e.target.value })}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
-          {roleInputs(draft, ' (new)', (patch) => setDraft({ ...draft, ...patch }), commit)}
-          <Button small onClick={commit} disabled={!PROFILE_GLOB.test(draft.profile.trim())}>Add</Button>
-        </div>
-      </>}
-      {anyOwn && <div style={{ ...s.hint, color: colors.warning }}>
-        No Cactus role: a role_arn or named role, with the session policy; else (SSO) the profile's own credentials,
-        no policy or revocation.
-      </div>}
-    </div>
-  );
-}
-
-/** Pairs as rows of two inputs, with no column headings: each input says what it holds. */
-function KeyValueEditor({ value, keyLabel, keyPlaceholder, valueLabel, valuePlaceholder, onChange }: {
-  value: Record<string, string>;
-  keyLabel: string;
-  keyPlaceholder: string;
-  valueLabel: string;
-  valuePlaceholder: string;
-  onChange: (v: Record<string, string>) => void;
-}) {
-  const entries = Object.entries(value);
-  const [draft, setDraft] = useState<[string, string]>(['', '']);
-  const commit = () => {
-    if (!draft[0].trim() || !draft[1].trim()) return;
-    onChange({ ...value, [draft[0].trim()]: draft[1].trim() });
-    setDraft(['', '']);
-  };
-  return (
-    <div>
-      {entries.map(([k, v]) => (
-        <div key={k} style={{ ...s.row, marginBottom: 6 }}>
-          <input style={{ ...s.input, ...s.mono }} value={k} readOnly aria-label={keyLabel} />
-          <input style={s.input} value={v} aria-label={`${valueLabel} for ${k}`} onChange={(e) => onChange({ ...value, [k]: e.target.value })} />
-          <Button small kind="danger" aria-label={`Remove ${k}`} onClick={() => { const next = { ...value }; delete next[k]; onChange(next); }}>✕</Button>
-        </div>
-      ))}
-      <div style={s.row}>
-        <input style={{ ...s.input, ...s.mono }} value={draft[0]} placeholder={keyPlaceholder} aria-label={`New ${keyLabel.toLowerCase()}`}
-          onChange={(e) => setDraft([e.target.value, draft[1]])} />
-        <input style={s.input} value={draft[1]} placeholder={valuePlaceholder} aria-label={`New ${valueLabel.toLowerCase()}`} onChange={(e) => setDraft([draft[0], e.target.value])} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
-        <Button small onClick={commit} disabled={!draft[0].trim() || !draft[1].trim()}>Add</Button>
       </div>
     </div>
   );

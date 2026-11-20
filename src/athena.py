@@ -30,7 +30,6 @@ from .identity import session_name_from_arn
 # What may be interpolated into the query. Anything else is a bug or an attack.
 ACCESS_KEY_PATTERN = re.compile(r"^[A-Z0-9]{16,128}$")
 ACCOUNT_PATTERN = re.compile(r"^\d{12}$")
-SESSION_NAME_PATTERN = re.compile(r"^[A-Za-z0-9=,.@_-]{1,64}$")
 IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 
 POLL_INTERVAL = 2.0
@@ -95,24 +94,18 @@ def build_query(
     access_keys: Iterable[str],
     start: datetime,
     end: datetime,
-    session_name: Optional[str] = None,
     include_read: bool = False,
     limit: int = MAX_ROWS,
 ) -> str:
     """
-    The session's events.
-
-    Matched on the access keys the session was issued, which is exact. The
-    RoleSessionName is added as a second way in, so a key the host failed to
-    record is still covered; it identifies the session, never the user.
+    The session's events, matched on the access keys the session was issued:
+    the only way to tell them from the user's own work, which carries the same
+    principal (the credentials are the user's own, scoped down).
     """
     database = _safe(athena.database, IDENTIFIER_PATTERN, "athena.database")
     table = _safe(athena.table, IDENTIFIER_PATTERN, "athena.table")
     keys_sql = _quoted_list(access_keys, ACCESS_KEY_PATTERN, "access key id")
     who = [f"useridentity.accesskeyid IN ({keys_sql})"]
-    if session_name:
-        name = _safe(session_name, SESSION_NAME_PATTERN, "role session name")
-        who.append(f"useridentity.arn LIKE '%/{name}'")
     read_clause = "" if include_read else "\n      AND (readonly IS NULL OR lower(readonly) <> 'true')"
     return (
         f"SELECT eventid, eventtime, eventsource, eventname, awsregion,\n"  # every value is checked by _safe first  # nosec B608
@@ -132,37 +125,34 @@ def build_query(
     )
 
 
-def build_assume_role_query(
+def build_issue_query(
     athena: AthenaConfig,
     accounts: Iterable[str],
+    access_keys: Iterable[str],
     start: datetime,
     end: datetime,
-    session_name: str,
-    limit: int = 100,
+    limit: int = 1000,
 ) -> str:
     """
-    The AssumeRole events that issued this session's credentials - the report's
-    fallback proof of who the session belonged to (identity.py).
-
-    The response's access key is inside `responseelements`, a JSON string in
-    this table, so the match is on the requested RoleSessionName and the rows
-    are filtered again in Python.
+    The GetScopedCredentials events that issued this session's credentials -
+    the report's proof of who the session belonged to (identity.py). The
+    issued key is inside `responseelements`, a JSON string in this table, and
+    is matched there exactly.
     """
     database = _safe(athena.database, IDENTIFIER_PATTERN, "athena.database")
     table = _safe(athena.table, IDENTIFIER_PATTERN, "athena.table")
-    name = _safe(session_name, SESSION_NAME_PATTERN, "role session name")
+    keys_sql = _quoted_list(access_keys, ACCESS_KEY_PATTERN, "access key id")
     return (
         f"SELECT eventid, eventtime, eventsource, eventname, awsregion,\n"  # every value is checked by _safe first  # nosec B608
         f"       errorcode, errormessage, requestparameters, responseelements, useragent, readonly,\n"
         f"       recipientaccountid, useridentity.arn AS useridentity_arn,\n"
-        f"       useridentity.principalid AS principal_id,\n"
-        f"       COALESCE(useridentity.sessioncontext.sourceidentity, useridentity.sourceidentity) AS source_identity\n"
+        f"       useridentity.principalid AS principal_id\n"
         f'  FROM "{database}"."{table}"\n'
         f" WHERE {partition_filter(accounts, start, end)}\n"
-        f"      AND eventname = 'AssumeRole' AND eventsource = 'sts.amazonaws.com'\n"
+        f"      AND eventname = 'GetScopedCredentials' AND eventsource = 'sts.amazonaws.com'\n"
         f"      AND from_iso8601_timestamp(eventtime) BETWEEN"
         f" from_iso8601_timestamp('{_iso(start)}') AND from_iso8601_timestamp('{_iso(end)}')\n"
-        f"      AND requestparameters LIKE '%{name}%'\n"
+        f"      AND json_extract_scalar(responseelements, '$.credentials.accessKeyId') IN ({keys_sql})\n"
         f" ORDER BY eventtime\n"
         f" LIMIT {int(limit)}"
     )
@@ -319,7 +309,6 @@ def rows_to_events(rows: list[dict[str, str]], profile: str, clip: Callable[[str
             "user_agent": clip(row.get("useragent", ""), 120),
             "session_name": session_name,
             "source_identity": row.get("source_identity", "") or "",
-            "is_session_event": True,  # the query already selected this session's rows
             "account": account,
         })
     return events

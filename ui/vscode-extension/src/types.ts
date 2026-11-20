@@ -73,7 +73,7 @@ export interface SessionDetail {
   session_id: string;
   workspace?: string | null;
   status: SessionStatus;
-  profiles: Array<{ name: string; account_id?: string | null; region?: string | null; role_arn?: string | null }>;
+  profiles: Array<{ name: string; account_id?: string | null; region?: string | null; caller_arn?: string | null }>;
   permissions: string[];
   credentials: Record<string, { status: CredentialStatus; expires_in_seconds?: number | null }>;
   start_time?: string | null;
@@ -91,11 +91,9 @@ export interface SessionDetail {
 /** The options of `cactus start`, spelled as on the command line. */
 export interface StartSessionOptions {
   workspace: string;
-  permissions?: string[];   // PROFILE[:ROLE][=POLICY][/n[@SOURCE]]
+  permissions?: string[];   // PROFILE[=POLICY]
   no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
-  roles?: string[];         // ROLE, every profile's
-  no_role?: boolean | null; // -n: every profile's own access (its role_arn, else its own credentials), no cactus role
   region?: string | null;
   ask_access?: boolean | null;
   agent?: string | string[] | null; // --agent claude-code|codex, or both (a list)
@@ -131,7 +129,6 @@ export type ReportLevel = 'critical' | 'medium' | 'low';
 
 export interface ConfigInfo {
   profiles: string[];
-  role_name: string;
   region: string | null;
   ask_access: boolean;
   /** The coding agents (`agent` the first) and the editor sessions get unless the start says otherwise. */

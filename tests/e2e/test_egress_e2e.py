@@ -19,7 +19,7 @@ import pytest
 from cactus.devcontainer import network_name
 from cactus.egress import outbound_network, proxy_name
 
-from .conftest import PROFILE, ROLE_NAME, new_workspace, run, running_session, stop
+from .conftest import PROFILE, new_workspace, run, running_session, stop
 
 pytestmark = [pytest.mark.e2e, pytest.mark.network]
 
@@ -141,7 +141,7 @@ class TestAwsThroughTheProxy:
     def aws_session(self, aws_env, tmp_path_factory):
         workspace = new_workspace(tmp_path_factory, "e2e-egress-aws")
         default = "" if PROFILE == "default" else f"default_profile: {PROFILE}\n"
-        config = (f"profiles: [{PROFILE}]\n{default}role_name: {ROLE_NAME}\nanalysis:\n  auto_minutes: 0\n"
+        config = (f"profiles: [{PROFILE}]\n{default}analysis:\n  auto_minutes: 0\n"
                   "egress: allowlist\n")
         with running_session(aws_env, workspace, config) as state:
             yield state

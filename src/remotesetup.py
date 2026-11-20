@@ -789,7 +789,7 @@ def describe(layout: Layout, config: Config, region: str) -> dict[str, Any]:
         # No network is made unless the user opens the advanced part and asks for one; the companion's page is
         # preselected when the mobile sign-in is on.
         "defaults": {"network": "config", "agents": agents, "tools": list(config.tools or []),
-                     "companion": bool(config.remote.mobile_signin and config.remote.credentials == "user")},
+                     "companion": bool(config.remote.mobile_signin)},
         "suggested_network": "public" if config.remote.public_subnet else "private",
     }
 

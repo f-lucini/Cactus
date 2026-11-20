@@ -1,10 +1,10 @@
 /**
  * Permission requests end to end: a session with AWS access on
- * CACTUS_E2E_PROFILE (the cactus role deployed there, as tests/e2e need it),
+ * CACTUS_E2E_PROFILE (its credentials scoped down),
  * `cactus-perm request` run in its container as the agent would, the request
  * in the Permissions view with a notification, approved and denied from the
  * view, the container reading the answers with `cactus-perm wait`, and the
- * grant taken back (that one changes IAM: only with CACTUS_E2E_AWS_WRITE=1).
+ * grant taken back.
  * A request can only be prepared against a profile's session policy, so
  * without AWS there is nothing to show: skipped.
  */
@@ -59,7 +59,7 @@ describe('Permission requests (AWS)', function () {
   before(async function () {
     if (!host.awsProfile) {
       // Any credentials the profile resolves to will do (SSO, keys, an instance role): `aws sts get-caller-identity --profile` must work.
-      console.log('    skipped: set CACTUS_E2E_PROFILE to an AWS profile with the cactus role');
+      console.log('    skipped: set CACTUS_E2E_PROFILE to an AWS profile');
       this.skip();
     }
     const reason = await dockerUnavailable();
@@ -69,7 +69,7 @@ describe('Permission requests (AWS)', function () {
     }
     workspace = await newWorkspace('permissions');
     session = await startSession(workspace, {
-      permissions: [host.awsProfile], roles: host.awsRole ? [host.awsRole] : [], ask_access: true,
+      permissions: [host.awsProfile], ask_access: true,
     });
     await waitForStatus(session.sessionId, ['running'], 20 * 60_000);
     containerId = await devcontainerUp(session);
@@ -115,11 +115,6 @@ describe('Permission requests (AWS)', function () {
   });
 
   it('takes the grant back after the confirmation', async function () {
-    if (!host.awsWrite) {
-      // Taking a grant back writes the revocation Deny (an inline policy) on the cactus role.
-      console.log('    skipped: changes IAM in the account (an inline policy on the cactus role): set CACTUS_E2E_AWS_WRITE=1');
-      this.skip();
-    }
     const api = await activated();
     const grant = (await api.permissionProvider.getChildren(await grantedRow())).find((g) => g.grant?.id === approvedId);
     assert.ok(grant, `no grant #${approvedId} to take back`);

@@ -26,7 +26,7 @@ classifiers = [
     "Topic :: Software Development :: Build Tools",
 ]
 dependencies = [
-    "boto3>=1.28.0",
+    "boto3>=1.44.7",  # sts:GetScopedCredentials (November 2026)
     "pyyaml>=6.0",
 ]
 

@@ -1,6 +1,5 @@
 """Configuration file and host directory layout."""
 
-import fnmatch
 import re
 import sys
 from dataclasses import dataclass, field
@@ -23,15 +22,15 @@ DEFAULT_CONFIG_PATH = Path.home() / BASE_DIR_NAME / "cactus.yaml"
 # base path is configurable so a team can point it at a shared, synced folder.
 DEFAULT_ORGS_DIR = Path.home() / BASE_DIR_NAME / "orgs"
 ORG_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-DEFAULT_ROLE_NAME = "CactusAgentRole"
 DEFAULT_SOURCE_PROFILE = "default"
 # The analysis sandbox image: built locally from src/sandbox/Dockerfile (a
 # slim Node base with only the pinned Claude CLI), never pulled by name, so it
 # is not a setting.
 ANALYZER_IMAGE = "cactus-analyzer"
 ANALYZER_CODEX_IMAGE = "cactus-analyzer-codex"
-# Stored as a full ARN so the default needs no iam:GetPolicy lookup.
-DEFAULT_SESSION_POLICY_ARN = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+# Cactus's own compact read-only policy (policies.READONLY_SERVICES): AWS's
+# ReadOnlyAccess is far over the 2,048 characters GetScopedCredentials takes.
+DEFAULT_SESSION_POLICY = "readonly"
 # Optional token for the analysis sandbox; without it the shared Claude login is used.
 ANALYZER_TOKEN_FILE = Path.home() / BASE_DIR_NAME / "analyzer-token"
 
@@ -81,10 +80,6 @@ DEFAULT_ASSISTANT_CODE = True
 # `remote:` - sessions on an EC2 instance of an account of their own (remote.py,
 # remotehost.py), for work that goes on while the user's computer is off. Off
 # until `remote.profile` names the profile whose account runs the instances.
-# The stack `cactus setup remote` deploys, which supplies what the config leaves out.
-DEFAULT_REMOTE_STACK = "cactus-remote"
-# Its role and instance profile, unless `cactus setup --remote PROFILE=ROLE` names them.
-DEFAULT_REMOTE_ROLE = "CactusRemoteHost"
 DEFAULT_REMOTE_INSTANCE_TYPE = "t3.large"
 DEFAULT_REMOTE_VOLUME_GB = 40
 MIN_REMOTE_VOLUME_GB = 20
@@ -101,16 +96,13 @@ MAX_REMOTE_IDLE_MINUTES = 24 * 60
 # the host's allowed_tools stay the limits). Unset: `ask` with a channel,
 # `edits` without.
 REMOTE_AGENT_PERMISSIONS = ("edits", "ask", "all")
-# Where a remote session's AWS credentials come from: `user`, the user's own
-# temporary credentials sent from the computer (they end with their profile's
-# session, unless `mobile_signin` renews them: an IAM Identity Center sign-in
-# the user makes on a mobile device, in the Telegram companion, companion.py);
-# `role`, the instances' role, trusted by the cactus role of the sessions'
-# accounts (cactus setup --remote), with no end and no sign-in.
-REMOTE_CREDENTIALS = ("user", "role")
+# A remote session's AWS credentials are the user's own temporary ones, sent
+# from the computer and scoped down on the instance as a local session does:
+# they end with their profile's session, unless `mobile_signin` renews them (an
+# IAM Identity Center sign-in the user makes on a mobile device, in the
+# Telegram companion, companion.py).
 INSTANCE_TYPE_PATTERN = re.compile(r"^[a-z][a-z0-9-]*\.[a-z0-9]+$")
 SUBNET_PATTERN = re.compile(r"^subnet-[0-9a-f]{8,17}$")
-INSTANCE_PROFILE_PATTERN = re.compile(r"^(arn:aws[a-z-]*:iam::\d{12}:instance-profile/)?[\w+=,.@/-]{1,128}$")
 SECURITY_GROUP_PATTERN = re.compile(r"^sg-[0-9a-f]{8,17}$")
 # What encrypts a remote instance's disk (diskkey.py): `cactus`, a KMS key of the user's own that only they
 # may use; `account`, the account's default EBS key (anyone allowed EBS there can read the disk); or a key's
@@ -187,17 +179,15 @@ CHANNEL_TYPES = tuple(CHANNEL_TITLES)
 # a release may fix a security issue; installing it is always the user's step.
 DEFAULT_UPDATE_CHECK = True
 
-# Privilege-escalation guard (Optional O2): the deny set added to every session's
-# inline policy. `off` (the default) adds only the always-on sts:AssumeRole* deny;
-# `low`/`medium`/`high` add that level's compact deny set (see escalation.py:
-# at most 256/512/1024 of the 2048 inline characters). The deployed role has its
-# own level, a CloudFormation parameter, not a config setting.
+# Privilege-escalation guard (Optional O2): the deny set in every session's
+# guard layer. `off` (the default) adds only the always-on sts:AssumeRo* deny;
+# `low`/`medium`/`high` add that level's compact deny set (see escalation.py).
 DEFAULT_ESCALATION_LEVEL = "low"
 ESCALATION_LEVELS = ("low", "medium", "high")
 SESSION_ESCALATION_LEVELS = ("off", *ESCALATION_LEVELS)
 DEFAULT_SESSION_ESCALATION = "off"
 # Exfiltration guard (`egress.exfiltration_guard`): denies against moving data
-# out of the account through AWS APIs, added to every session's inline policy
+# out of the account through AWS APIs, added to every session's guard layer
 # (exfiltration.py): `off`, `org` or `account`. Unset, it follows the network:
 # `account` with the allowlist, whose way out it closes inside AWS, `off`
 # without (it also blocks bucket policies and other sharing that IaC writes).
@@ -251,16 +241,15 @@ ANALYSIS_ENGINE_CODEX = "codex"
 ANALYSIS_ENGINE_BEDROCK = "bedrock"
 ANALYSIS_ENGINES = (ANALYSIS_ENGINE_CLAUDE, ANALYSIS_ENGINE_CODEX, ANALYSIS_ENGINE_BEDROCK)
 
-# The profile name becomes a filename and an AWS config section; the role name
-# becomes part of an ARN. Both are rejected unless they are plain identifiers, so
-# neither can escape its directory nor inject extra config lines.
+# The profile name becomes a filename and an AWS config section: it is rejected
+# unless it is a plain identifier, so it can neither escape its directory nor
+# inject extra config lines.
 PROFILE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 # A profile *pattern* may also carry glob characters; matches are re-checked
 # against PROFILE_PATTERN after expansion.
 PROFILE_GLOB_PATTERN = re.compile(r"^[A-Za-z0-9*?\[\]!][A-Za-z0-9._@*?\[\]!-]{0,63}$")
-ROLE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+=,.@_-]{0,63}$")
 REGION_PATTERN = re.compile(r"^[a-z0-9-]{1,32}$")
-# Managed policy: a name (optionally with a path, e.g. job-function/ViewOnlyAccess) or a full ARN.
+# A named policy: `readonly`, or a managed policy's name (optionally with a path) or full ARN.
 POLICY_REF_PATTERN = re.compile(r"^(arn:aws[a-z-]*:iam::(aws|\d{12}):policy/)?[A-Za-z0-9+=,.@_/-]{1,128}$")
 # A VS Code extension id: publisher.name (both segments 1-64 of the allowed set).
 EXTENSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
@@ -268,7 +257,7 @@ EXTENSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}\.[A-Za-z0-9][A-Z
 TOOL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9+.-]{1,63}$")
 
 # `-p none` (and its synonyms) and `profiles: []` mean the session gets no AWS
-# credentials at all: no role is assumed, no credential file is written and
+# credentials at all: nothing is scoped, no credential file is written and
 # ~/.aws is not mounted into the container. Useful for a workspace that only
 # needs the sandbox, not the cloud.
 NO_AWS_TOKENS = ("none", "null", "no", "off", "-")
@@ -323,7 +312,7 @@ AWS_DENY = (
     "*.appsync-api.*.amazonaws.com", "*.es.amazonaws.com",
 )
 
-MAX_MANAGED_POLICIES = 10  # AssumeRole PolicyArns limit
+MAX_MANAGED_POLICIES = 10  # named policies per profile (their statements share the session layer's 2,048 characters)
 MAX_EXTENSIONS = 30
 MAX_TOOLS = 30
 
@@ -367,7 +356,7 @@ def session_extensions(agents: Sequence[Agent], editor: Optional[Editor], extens
                                *added(extensions)]))
 
 KNOWN_KEYS = {
-    "source_profile", "profiles", "role_name", "roles", "no_role", "region", "debug_renewal_seconds", "policies",
+    "source_profile", "profiles", "region", "debug_renewal_seconds", "policies",
     "analysis",
     "ask_access", "agent_cli", "escalation_guard", "editor", "extensions", "tools",
     "default_profile",
@@ -380,9 +369,9 @@ KNOWN_KEYS = {
 @dataclass
 class PolicySpec:
     """
-    An unresolved session policy: managed policy names or ARNs plus an
-    optional inline JSON file. Resolution to ARNs and documents happens in
-    `policies.py`, after the account is known.
+    An unresolved session policy: named policies (`readonly`, managed policy
+    names or ARNs) plus an optional inline JSON file. Resolution to documents
+    happens in `policies.py`, after the account is known.
     """
 
     managed: list[str] = field(default_factory=list)
@@ -402,7 +391,7 @@ class PolicyRule:
 class PoliciesConfig:
     """`policies:` section. `default` None means: a profile matching no rule gets no credentials."""
 
-    default: Optional[PolicySpec] = field(default_factory=lambda: PolicySpec(managed=[DEFAULT_SESSION_POLICY_ARN]))
+    default: Optional[PolicySpec] = field(default_factory=lambda: PolicySpec(managed=[DEFAULT_SESSION_POLICY]))
     rules: list[PolicyRule] = field(default_factory=list)
     # --policy-file: profile glob -> inline file, laid over whatever rule or
     # default the profile gets ("*" is the bare form). First match wins.
@@ -497,22 +486,19 @@ class RemoteConfig:
     them, `subnet` a private subnet with a way out (its NAT), or a public one
     with `public_subnet` (a public address, closed to the internet); the security
     group and the VPC's EC2 Instance Connect Endpoint are made at the first
-    start when there are none. `instance_profile` is only for the role way
-    (`cactus setup remote` deploys one). `disk_key` encrypts the instance's
-    disk, by default with a KMS key only the user may use.
+    start when there are none. The instance gets no role. `disk_key` encrypts
+    the instance's disk, by default with a KMS key only the user may use.
 
     The session ends when the agent has had no new input for `idle_minutes`
     after its last turn, or after `max_hours`; with `end_with_credentials`,
-    also when the session's source credentials end (otherwise the agent goes
-    on without AWS). `credentials` picks where they come from (the user's,
-    or the instances' trusted role); with the user's, `mobile_signin` renews
-    them by a sign-in on the mobile device (off unless set).
+    also when the session's source credentials (the user's own, sent from the
+    computer) end (otherwise the agent goes on without AWS); `mobile_signin`
+    renews them by a sign-in on the mobile device (off unless set).
     """
 
     profile: Optional[str] = None
     region: Optional[str] = None
     subnet: Optional[str] = None
-    instance_profile: Optional[str] = None
     security_group: Optional[str] = None
     public_subnet: bool = False
     instance_type: str = DEFAULT_REMOTE_INSTANCE_TYPE
@@ -525,7 +511,6 @@ class RemoteConfig:
     # The folder's current branch goes with its history, and the agent's commits come back onto it (off: the
     # files only). Off by default: the history holds whatever was ever committed, secrets included.
     git_history: bool = False
-    credentials: str = "user"
     mobile_signin: bool = False
     disk_key: str = "cactus"
     # Named templates (RemoteTemplate) and the one a start uses when it names none.
@@ -841,13 +826,11 @@ class EgressConfig:
 class EscalationConfig:
     """
     `escalation_guard:` (Optional O2): the deny set carried by every session's
-    inline policy, `off` | `low` | `medium` | `high`.
+    guard layer, `off` | `low` | `medium` | `high`.
 
-    `inline` false is `off`: only the always-on sts:AssumeRole* deny. With
+    `inline` false is `off`: only the always-on sts:AssumeRo* deny. With
     `inline` true the `level`'s compact deny set (see escalation.py) is added
-    too, within a budget that leaves room for grants. The role deployed from the
-    CloudFormation template has its own level (`EscalationGuardLevel`), chosen at
-    deploy time; the config never changes a deployed role.
+    too.
     """
 
     level: str = DEFAULT_ESCALATION_LEVEL
@@ -868,40 +851,6 @@ class EscalationConfig:
 _FROM_DATA = object()
 
 
-@dataclass(frozen=True)
-class OwnRole:
-    """
-    One `no_role` entry: profiles (a glob) whose session uses their own
-    access instead of the cactus role.
-
-    By default that is the role the profile switches to (its `role_arn`,
-    assumed from its `source_profile`, with the session policy); a profile
-    with no role to switch to (IAM Identity Center, credential_process) hands
-    over its own credentials, with no session policy (the session decides,
-    `Session._own_credentials`). `role` names another role in the
-    profile's account and `source` the host profile that makes the AssumeRole
-    (the management account's, typically), so an Identity Center profile, with
-    no role_arn, can stand for its account: the session is then what a
-    profile `role_arn = <its account>:role/<role>`, `source_profile = <source>`
-    would give.
-    """
-
-    profile: str
-    role: Optional[str] = None
-    source: Optional[str] = None
-
-    def to_data(self) -> Union[str, dict[str, str]]:
-        """The entry as the configuration file writes it: the glob alone when nothing else is set."""
-        if self.role is None and self.source is None:
-            return self.profile
-        return {"profile": self.profile, **({"role": self.role} if self.role else {}),
-                **({"source": self.source} if self.source else {})}
-
-
-# `no_role: true`: every profile, on the role it switches to.
-EVERY_OWN_ROLE = OwnRole("*")
-
-
 @dataclass
 class Config:
     """Settings for a session. Precedence: CLI flag > config file > default."""
@@ -909,20 +858,6 @@ class Config:
     # Host profiles (names or globs). `source_profile` is the Main-group single
     # profile and is used only when `profiles` is not set.
     profiles: list[str] = field(default_factory=lambda: [DEFAULT_SOURCE_PROFILE])
-    # The IAM role assumed in every account, unless `roles` maps the profile
-    # to another one (profile glob -> role name, first match wins).
-    role_name: str = DEFAULT_ROLE_NAME
-    roles: dict[str, str] = field(default_factory=dict)
-    # Profiles whose session uses their own access instead of the cactus role
-    # (`no_role`, `-n`, `/n`): the role the profile switches to (or the one the
-    # entry names), with the session policy and no boundary but that role's
-    # own; else the profile's own credentials. First match wins.
-    no_role: list[OwnRole] = field(default_factory=list)
-    # The `no_role` profiles that turned out to have no role to assume, so
-    # their own credentials reach the container as they are: no session
-    # policy, no permission requests, no revocation. Never read from a file
-    # or a flag: the session fills it in from ~/.aws/config at start.
-    direct: list[str] = field(default_factory=list)
     region: Optional[str] = None
     # Renew when fewer than this many seconds remain (debug aid for testing rotation).
     debug_renewal_seconds: Optional[int] = None
@@ -1051,25 +986,6 @@ class Config:
         """The first profile (for backward compatibility), or None with no_aws."""
         return self.profiles[0] if self.profiles else None
 
-    def role_for(self, profile: str) -> str:
-        """The IAM role name to assume for a (concrete) host profile."""
-        for pattern, role in self.roles.items():
-            if fnmatch.fnmatchcase(profile, pattern):
-                return role
-        return self.role_name
-
-    def own_role(self, profile: str) -> Optional[OwnRole]:
-        """The `no_role` entry of a (concrete) host profile, or None when it assumes the cactus role."""
-        return next((rule for rule in self.no_role if fnmatch.fnmatchcase(profile, rule.profile)), None)
-
-    def uses_profile_role(self, profile: str) -> bool:
-        """True when the (concrete) host profile assumes its own role instead of the cactus role (`no_role`)."""
-        return not self.is_direct(profile) and self.own_role(profile) is not None
-
-    def is_direct(self, profile: str) -> bool:
-        """True when the (concrete) host profile's own credentials reach the container as they are."""
-        return any(fnmatch.fnmatchcase(profile, pattern) for pattern in self.direct)
-
     def keep_git_tokens(self, hosts: Iterable[str]) -> None:
         """
         Give this session only the tokens of `git.credentials` for `hosts`
@@ -1105,9 +1021,8 @@ class Config:
         `--set` settings over both, then apply non-None CLI overrides on top.
 
         A missing default file is fine; a missing file given explicitly - or a
-        named org with no file - is an error. Three keys merge rather than
-        replace: `roles` (the CLI's entries are checked before the file's),
-        `extensions` and `tools` (the CLI's are added to the file's).
+        named org with no file - is an error. Two keys merge rather than
+        replace: `extensions` and `tools` (the CLI's are added to the file's).
 
         Args:
             org: name of a file under `orgs_dir` (without the .yaml suffix)
@@ -1138,16 +1053,6 @@ class Config:
         for key, value in (cli_overrides or {}).items():
             if value is None:
                 continue
-            if key == "roles" and isinstance(value, dict) and isinstance(data.get("roles"), dict):
-                value = {**value, **{k: v for k, v in data["roles"].items() if k not in value}}
-            if key == "no_role" and isinstance(value, list):
-                # -p PROFILE/n comes before the file's entries (first match wins); -n's
-                # bare "*" after them, so it leaves the file's role and source.
-                given = _parse_no_role(value)
-                every = [r for r in given if r == EVERY_OWN_ROLE]
-                own = list(dict.fromkeys([*(r for r in given if r != EVERY_OWN_ROLE),
-                                          *_parse_no_role(data.get("no_role")), *every]))
-                value = [r.to_data() for r in own]
             if key == "egress" and isinstance(value, str) and isinstance(data.get("egress"), dict):
                 value = {**data["egress"], "mode": value}  # --egress sets the mode, the file keeps its hosts
             if key == "exfiltration_guard":
@@ -1202,18 +1107,6 @@ class Config:
 
         if "profiles" in data:  # wins over source_profile
             config.profiles = _parse_profiles(data["profiles"])
-
-        if "role_name" in data:
-            value = data["role_name"]
-            if not isinstance(value, str) or not ROLE_NAME_PATTERN.match(value):
-                raise ValueError("role_name must be 1-64 characters valid in an IAM role name")
-            config.role_name = value
-
-        if "roles" in data:
-            config.roles = _parse_roles(data["roles"])
-
-        if "no_role" in data:
-            config.no_role = _parse_no_role(data["no_role"])
 
         if "region" in data:
             value = data["region"]
@@ -1384,74 +1277,13 @@ def _parse_profiles(value: Any) -> list[str]:
     return list(dict.fromkeys(value))  # keep order, drop duplicates
 
 
-def _parse_roles(value: Any) -> dict[str, str]:
-    """`roles:` - profile glob -> IAM role name, in order of precedence."""
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise ValueError("roles must be a mapping of profile name or glob -> IAM role name")
-    roles: dict[str, str] = {}
-    for pattern, role in value.items():
-        if not isinstance(pattern, str) or not PROFILE_GLOB_PATTERN.match(pattern):
-            raise ValueError(f"roles: {pattern!r} is not a valid profile name or glob")
-        if not isinstance(role, str) or not ROLE_NAME_PATTERN.match(role):
-            raise ValueError(f"roles: {role!r} for {pattern!r} is not a valid IAM role name")
-        roles[pattern] = role
-    return roles
-
-
-def _parse_no_role(value: Any) -> list[OwnRole]:
-    """
-    `no_role:` -> its entries: true (every profile), false, or a list whose
-    entries are a profile glob or {profile: GLOB, role: ROLE, source: PROFILE}
-    (role and source optional).
-    """
-    if value is None or value is False:
-        return []
-    if value is True:
-        return [EVERY_OWN_ROLE]
-    if value == "direct":  # no profile is named `direct` alone: the spelling before -n chose by itself
-        raise ValueError("no_role: direct is no longer a value: no_role: true gives a profile with no role_arn "
-                         "(IAM Identity Center) its own credentials, and one with a role_arn that role")
-    if isinstance(value, (str, dict, OwnRole)):
-        value = [value]
-    if not isinstance(value, list):
-        raise ValueError("no_role must be true, false, or a list of profile names or globs")
-    return list(dict.fromkeys(_parse_own_role(entry) for entry in value))
-
-
-def _parse_own_role(entry: Any) -> OwnRole:
-    if isinstance(entry, OwnRole):
-        return entry
-    if isinstance(entry, str):
-        entry = {"profile": entry}
-    if not isinstance(entry, dict) or not isinstance(entry.get("profile"), str) \
-            or not PROFILE_GLOB_PATTERN.match(entry["profile"]):
-        raise ValueError("no_role: each entry is a profile name or glob, or {profile: GLOB, role: ROLE, "
-                         "source: PROFILE}")
-    if "direct" in entry:
-        raise ValueError(f"no_role: direct for {entry['profile']!r} is no longer needed: a profile with no "
-                         f"role_arn (IAM Identity Center) gets its own credentials; leave direct out")
-    unknown = set(entry) - {"profile", "role", "source"}
-    if unknown:
-        raise ValueError(f"no_role: unknown key {sorted(unknown)[0]!r} for {entry['profile']!r} "
-                         f"(profile, role, source)")
-    role, source = entry.get("role"), entry.get("source")
-    if role is not None and not (isinstance(role, str) and ROLE_NAME_PATTERN.match(role)):
-        raise ValueError(f"no_role: {role!r} for {entry['profile']!r} is not a valid IAM role name")
-    if source is not None and not (isinstance(source, str) and PROFILE_PATTERN.match(source)):
-        raise ValueError(f"no_role: source {source!r} for {entry['profile']!r} is not a host profile name "
-                         f"(a name, not a glob)")
-    return OwnRole(entry["profile"], role or None, source or None)
-
-
 def split_profile_prefix(value: str) -> tuple[Optional[str], str]:
     """
     `PROFILE=VALUE` -> (profile glob, value); a bare VALUE -> (None, value).
 
-    Used by --policy-file (and by --role, to refuse a profile there). The prefix is only taken as a
-    profile when it is a valid profile name or glob, so a value that happens
-    to contain '=' (IAM allows it in policy and role names) is left alone.
+    Used by --policy-file. The prefix is only taken as a profile when it is a
+    valid profile name or glob, so a value that happens to contain '=' (IAM
+    allows it in policy names) is left alone.
     """
     prefix, sep, rest = value.partition("=")
     if sep and rest and PROFILE_GLOB_PATTERN.match(prefix):
@@ -1459,80 +1291,34 @@ def split_profile_prefix(value: str) -> tuple[Optional[str], str]:
     return None, value
 
 
-def parse_role_args(values: list[str]) -> Optional[str]:
-    """`--role NAME` -> the role of every profile; one profile's is `-p PROFILE:NAME`."""
-    role_name: Optional[str] = None
-    for value in values:
-        profile, role = split_profile_prefix(value)
-        if profile is not None:
-            raise ValueError(f"--role {value!r}: -r names the role of every profile; for one profile, "
-                             f"-p {profile}:{role}")
-        if not ROLE_NAME_PATTERN.match(role):
-            raise ValueError(f"--role: {role!r} is not a valid IAM role name")
-        if role_name is not None and role_name != role:
-            raise ValueError(f"--role: {role_name!r} and {role!r} both given for every profile; "
-                             f"use -p PROFILE:NAME for one profile")
-        role_name = role
-    return role_name
-
-
-# `-p PROFILE/n[@SOURCE]`: the profile's own access, not the cactus role (a
-# role of its own account, else its own credentials); @SOURCE names the host
-# profile that makes the AssumeRole.
-# Taken off the end before anything else, and SOURCE holds no '/': so a '@' or
-# a '/n' inside a policy (IAM allows '@' in names, '/' in paths) stays in the
-# policy, and only the last "/n" counts. '/' is in no profile or role name.
-NO_ROLE_SUFFIX = "/n"
-NO_ROLE_SUFFIX_PATTERN = re.compile(r"/n(?:@(?P<source>[^/]*))?$")
-
-
 @dataclass
 class PermissionArg:
-    """One `-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]`."""
+    """One `-p PROFILE[=POLICY]`."""
 
     profile: str
-    role: Optional[str] = None
     policy: Optional[str] = None
-    no_role: bool = False
-    source: Optional[str] = None
 
 
 def parse_permission_arg(value: str) -> PermissionArg:
     """
-    `-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]` -> its parts.
-
-    ROLE is the IAM role to assume for that profile instead of `role_name`;
-    `/n` (at the very end) uses the profile's own access without the cactus
-    role (no_role): ROLE if given, else the profile's role_arn, from SOURCE
-    if given, else from the profile's source_profile; a profile with neither
-    hands over its own credentials. The profile part ends at the first '=',
-    so a policy may hold ':' and '=' (ARNs, IAM names).
+    `-p PROFILE[=POLICY]` -> its parts. The profile part ends at the first
+    '=', so a policy may hold ':' and '=' (ARNs, IAM names).
 
     Raises:
-        ValueError: a part that is not a valid profile glob, role name or
-            source profile name.
+        ValueError: a profile part that is not a valid profile glob, or an
+            empty policy.
     """
-    suffix = NO_ROLE_SUFFIX_PATTERN.search(value)
-    no_role, source = suffix is not None, suffix and suffix.group("source")
-    rest = value[:suffix.start()] if suffix else value
-    if source is not None and not PROFILE_PATTERN.match(source):
-        raise ValueError(f"-p {value!r}: {source!r} after {NO_ROLE_SUFFIX}@ is not a host profile name "
-                         f"(the profile that assumes the role: a name, not a glob)")
-    head, sep, policy = rest.partition("=")
+    profile, sep, policy = value.partition("=")
     if sep and not policy:
         raise ValueError(f"-p {value!r}: the policy after '=' is empty")
-    profile, colon, role = head.partition(":")
     if not PROFILE_GLOB_PATTERN.match(profile):
         raise ValueError(f"-p {value!r}: {profile!r} is not a valid profile name or glob")
-    if colon and not ROLE_NAME_PATTERN.match(role):
-        raise ValueError(f"-p {value!r}: {role!r} is not a valid IAM role name")
-    return PermissionArg(profile, role or None, policy or None, no_role, source or None)
+    return PermissionArg(profile, policy or None)
 
 
 def parse_permission_args(values: list[str]) -> tuple[list[str], dict[str, list[str]]]:
     """
-    `-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]` (repeated) -> (profiles in order, profile
-    -> managed policies). The roles and /n are read by `permission_roles`.
+    `-p PROFILE[=POLICY]` (repeated) -> (profiles in order, profile -> named policies).
 
     A profile given without a policy is included with whatever the config maps
     to it; one given with several policies (repeated `-p`) gets all of them.
@@ -1547,74 +1333,6 @@ def parse_permission_args(values: list[str]) -> tuple[list[str], dict[str, list[
     return profiles, managed
 
 
-def permission_roles(values: list[str]) -> tuple[dict[str, str], list[OwnRole]]:
-    """
-    The roles of `-p PROFILE:ROLE` (profile -> cactus role name) and the
-    entries of `-p PROFILE[:ROLE]/n[@SOURCE]` (no_role), in order.
-
-    Raises:
-        ValueError: two different roles, or sources, for one profile.
-    """
-    roles: dict[str, str] = {}
-    own: dict[str, OwnRole] = {}
-    for arg in map(parse_permission_arg, values):
-        if arg.no_role:
-            rule = OwnRole(arg.profile, arg.role, arg.source)
-            if own.get(arg.profile, rule) != rule:
-                raise ValueError(f"-p {arg.profile}: two different {NO_ROLE_SUFFIX} given, "
-                                 f"{_own_role_arg(own[arg.profile])!r} and {_own_role_arg(rule)!r}")
-            own[arg.profile] = rule
-        elif arg.role:
-            if roles.get(arg.profile, arg.role) != arg.role:
-                raise ValueError(f"-p {arg.profile}: two roles given, {roles[arg.profile]!r} and {arg.role!r}")
-            roles[arg.profile] = arg.role
-    return roles, list(own.values())
-
-
-def _own_role_arg(rule: OwnRole) -> str:
-    """An entry as `-p` writes it, for messages."""
-    return (f"{rule.profile}{':' + rule.role if rule.role else ''}{NO_ROLE_SUFFIX}"
-            f"{'@' + rule.source if rule.source else ''}")
-
-
-def session_roles(role_values: list[str], permission_values: list[str], no_role: bool = False,
-                  ) -> tuple[Optional[str], dict[str, str], Optional[list[OwnRole]]]:
-    """
-    The role overrides of one start: (role_name, roles, no_role) from
-    `-r`, the `:ROLE` and `/n` of `-p`, and `no_role` (every profile on its
-    own role, after the `-p` entries); no_role is None when nothing asks for
-    it, so the config's stays.
-
-    Raises:
-        ValueError: a cactus role named together with every profile's own
-            role, or an invalid one.
-    """
-    role_name = parse_role_args(role_values)
-    named, own = permission_roles(permission_values)
-    if no_role and (role_name or named):
-        raise ValueError("every profile on its own role (no_role): a role named with -r or -p PROFILE:ROLE "
-                         "does not apply; give one or the other (or -p PROFILE:ROLE/n, a role of that "
-                         "profile's account without the cactus role)")
-    return role_name, named, ([*own, EVERY_OWN_ROLE] if no_role else own) or None
-
-
-def chosen_policies(profile: str, permission_values: list[str], policy_files: list[str]) -> list[str]:
-    """
-    The session policies the start itself names for a (concrete) profile:
-    the `=POLICY` of a matching `-p` and the matching `--policy-file` (one
-    without a profile matches every profile), as written. A profile that turns
-    out to hand over its own credentials refuses them (Session._own_credentials)
-    rather than leaving them out without a word.
-    """
-    named = [f"-p {value}" for value in permission_values
-             if (arg := parse_permission_arg(value)).policy and fnmatch.fnmatchcase(profile, arg.profile)]
-    for value in policy_files:
-        pattern, _ = split_profile_prefix(value)
-        if fnmatch.fnmatchcase(profile, pattern or "*"):
-            named.append(f"--policy-file {value}")
-    return named
-
-
 def apply_cli_policies(
     policies: PoliciesConfig, managed: dict[str, list[str]], inline_files: list[str],
 ) -> PoliciesConfig:
@@ -1626,7 +1344,7 @@ def apply_cli_policies(
     file; a profile without one falls through to the file's rules and default.
     Inline files are laid over the policy a profile ends up with (the bare form
     over every profile), replacing the file's `inline` for it if there was one.
-    The role stays the boundary either way.
+    The user's own permissions stay the ceiling either way.
     """
     rules = [
         PolicyRule(match=[profile], spec=parse_policy_spec({"managed": refs}, f"-p {profile}="))
@@ -2439,9 +2157,9 @@ def parse_remote(value: Any) -> RemoteConfig:
         return RemoteConfig()
     if not isinstance(value, dict):
         raise ValueError("remote must be a mapping")
-    known = {"profile", "region", "subnet", "instance_profile", "security_group", "instance_type", "spot",
+    known = {"profile", "region", "subnet", "security_group", "instance_type", "spot",
              "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials",
-             "credentials", "mobile_signin", "disk_key", "public_subnet", "templates", "template", "folders",
+             "mobile_signin", "disk_key", "public_subnet", "templates", "template", "folders",
              "git_history"}
     unknown = sorted(set(value) - known)
     if unknown:
@@ -2458,7 +2176,6 @@ def parse_remote(value: Any) -> RemoteConfig:
     remote.region = text("region", REGION_PATTERN, "an AWS region name")
     remote.subnet = text("subnet", SUBNET_PATTERN, "the id of a private subnet (subnet-...)")
     remote.public_subnet = _bool_key(value, "public_subnet", "remote", False)
-    remote.instance_profile = text("instance_profile", INSTANCE_PROFILE_PATTERN, "an instance profile's name or ARN")
     remote.security_group = text("security_group", SECURITY_GROUP_PATTERN, "a security group id (sg-...)")
     remote.instance_type = text("instance_type", INSTANCE_TYPE_PATTERN, "an EC2 instance type (t3.large)") \
         or DEFAULT_REMOTE_INSTANCE_TYPE
@@ -2474,10 +2191,6 @@ def parse_remote(value: Any) -> RemoteConfig:
         remote.agent_permissions = value["agent_permissions"]
     remote.end_with_credentials = _bool_key(value, "end_with_credentials", "remote", False)
     remote.git_history = _bool_key(value, "git_history", "remote", False)
-    if value.get("credentials") is not None:
-        if value["credentials"] not in REMOTE_CREDENTIALS:
-            raise ValueError(f"remote.credentials must be one of {', '.join(REMOTE_CREDENTIALS)}")
-        remote.credentials = value["credentials"]
     remote.disk_key = text("disk_key", DISK_KEY_PATTERN, "cactus, account, or a KMS key's ARN or alias") or "cactus"
     if value.get("mobile_signin") is not None:
         remote.mobile_signin = _bool_key(value, "mobile_signin", "remote", False)
@@ -2758,8 +2471,6 @@ class Layout:
         analyzer-token                         Claude token for the analysis sandbox, mode 0600
         ca-certificates.pem                    extra CAs the images trust (a TLS-inspecting proxy's), optional
         update-check.json                      the last check for a new release (updates.py), host only
-        locks/                                 file locks: one per role, so this computer's sessions revise its
-                                               revocation policy in turn (revoke.py)
 
     Credentials are per session, so two sessions on the same project can run
     with different policies; agent state is per workspace, so a project keeps

@@ -6,7 +6,7 @@ import pytest
 
 from cactus.athena import (
     AthenaError,
-    build_assume_role_query,
+    build_issue_query,
     build_query,
     partition_filter,
     rows_to_events,
@@ -63,9 +63,9 @@ class TestSqlSafety:
         with pytest.raises(AthenaError, match="access key id"):
             build_query(config(), ACCOUNTS, ["ASIA'; DROP TABLE x--"], START, END)
 
-    def test_an_injected_session_name_is_refused(self):
-        with pytest.raises(AthenaError, match="role session name"):
-            build_query(config(), ACCOUNTS, KEYS, START, END, session_name="claude-x' OR '1'='1")
+    def test_an_injected_key_in_the_issue_query_is_refused(self):
+        with pytest.raises(AthenaError, match="access key id"):
+            build_issue_query(config(), ACCOUNTS, ["ASIA') OR ('1'='1"], START, END)
 
     def test_an_injected_table_name_is_refused(self):
         with pytest.raises(AthenaError, match="athena.table"):
@@ -78,9 +78,12 @@ class TestBuildQuery:
         assert "useridentity.accesskeyid IN ('ASIASESSION00000')" in sql
         assert 'FROM "cactus_cloudtrail_db"."cloudtrail_logs"' in sql
 
-    def test_the_session_name_is_a_second_way_in(self):
-        sql = build_query(config(), ACCOUNTS, KEYS, START, END, session_name="claude-abc123")
-        assert "useridentity.arn LIKE '%/claude-abc123'" in sql
+    def test_the_issue_query_finds_the_keys_in_the_response(self):
+        """Who the session was for: the GetScopedCredentials events whose response holds its keys."""
+        sql = build_issue_query(config(), ACCOUNTS, KEYS, START, END)
+        assert "eventname = 'GetScopedCredentials'" in sql
+        assert "json_extract_scalar(responseelements, '$.credentials.accessKeyId') IN ('ASIASESSION00000')" in sql
+        assert "useridentity.principalid AS principal_id" in sql
 
     def test_read_events_are_excluded_unless_asked_for(self):
         assert "lower(readonly) <> 'true'" in build_query(config(), ACCOUNTS, KEYS, START, END)
@@ -91,13 +94,6 @@ class TestBuildQuery:
         sql = build_query(config(), ACCOUNTS, KEYS, START, END)
         assert "useridentity.sessioncontext.sourceidentity" in sql
         assert "useridentity.sourceidentity" in sql
-
-    def test_the_assume_role_query_looks_for_this_session_name(self):
-        sql = build_assume_role_query(config(), ACCOUNTS, START, END, "claude-abc123")
-        assert "eventname = 'AssumeRole'" in sql
-        assert "requestparameters LIKE '%claude-abc123%'" in sql
-        assert "responseelements" in sql  # the issued key is matched in Python
-
 
 class FakeAthena:
     def __init__(self, states, rows=None, columns=None):
@@ -166,17 +162,16 @@ class TestRowsToEvents:
             "eventname": "CreateBucket", "awsregion": "eu-west-1", "errorcode": "", "errormessage": "",
             "requestparameters": '{"bucketName":"b"}', "useragent": "aws-cli/2",
             "readonly": "false", "recipientaccountid": "123456789012",
-            "useridentity_arn": "arn:aws:sts::1:assumed-role/CactusAgentRole/claude-abc123",
+            "useridentity_arn": "arn:aws:sts::1:assumed-role/AWSReservedSSO_Dev_0123456789abcdef/jane.doe",
             "source_identity": "jane.doe", "access_key_id": "ASIASESSION00000",
             "resource_arns": "arn:aws:s3:::b, arn:aws:s3:::b/*",
         }]
         [event] = rows_to_events(rows, "logging", clip, 800, 400)
         assert event["name"] == "CreateBucket" and event["read_only"] is False
-        assert event["session_name"] == "claude-abc123"
+        assert event["session_name"] == "jane.doe"
         assert event["source_identity"] == "jane.doe"
         assert event["resources"] == ["arn:aws:s3:::b", "arn:aws:s3:::b/*"]
         assert event["account"] == "123456789012"
-        assert event["is_session_event"] is True
 
     def test_an_event_is_attributed_to_the_session_profile_that_reached_its_account(self):
         """
@@ -209,68 +204,12 @@ class TestCollectAthena:
             profiles=["dev"], accounts=["123456789012"],
             regions={"dev": "eu-west-1"},
             access_key_ids=["ASIASESSION00000"], access_keys={"dev": ["ASIASESSION00000"]},
-            role_session_name="session-0123456789abcdef",
         )
 
     def logging_account(self):
         from cactus.config import LoggingAccountConfig
 
         return LoggingAccountConfig(profile="org-logging", region="eu-west-1", athena=config())
-
-    def test_events_and_assume_role_records_come_back_from_the_two_queries(self):
-        from cactus.report import collect_athena
-
-        event_row = {
-            "eventid": "e1", "eventtime": "2026-09-22T01:00:00Z", "eventsource": "s3.amazonaws.com",
-            "eventname": "CreateBucket", "awsregion": "eu-west-1", "readonly": "false",
-            "recipientaccountid": "123456789012", "source_identity": "jane.doe",
-            "useridentity_arn": "arn:aws:sts::123456789012:assumed-role/CactusAgentRole/session-0123456789abcdef",
-        }
-        assume_row = {
-            "eventtime": "2026-09-22T00:59:00Z",
-            "useridentity_arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_x/jane.doe",
-            "principal_id": "AROA1:jane.doe",
-            "requestparameters": '{"roleSessionName": "session-0123456789abcdef"}',
-            "responseelements": '{"credentials": {"accessKeyId": "ASIASESSION00000"}}',
-            "source_identity": "jane.doe",
-        }
-        columns = sorted({*event_row, *assume_row})
-        client = FakeAthena(["SUCCEEDED"] * 2, rows=[event_row, assume_row], columns=columns)
-
-        events, warnings, window, records = collect_athena(
-            self.meta(), self.logging_account(), client_factory=lambda cfg, svc: client)
-
-        # The event is attributed to the session profile, not to the logging one.
-        assert [(e["name"], e["profile"]) for e in events if e["name"]] == [("CreateBucket", "dev")]
-        assert any("Athena:" in w for w in warnings)
-        assert "start" in window and "end" in window
-        assert [r.caller_arn for r in records if r.caller_arn] == [
-            "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_x/jane.doe"]
-
-    def test_the_assume_role_rows_source_identity_comes_from_request_parameters(self):
-        """
-        The AssumeRole event records it there, so the selected
-        `source_identity` column is empty for those rows; reading only that
-        column loses the strongest evidence the report has.
-        """
-        from cactus.report import _assume_role_records_from_rows
-
-        row = {
-            "eventtime": "2026-09-22T00:59:00Z",
-            "useridentity_arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_x/jane.doe",
-            "principal_id": "AROA1:jane.doe",
-            "errorcode": "",
-            "source_identity": "",
-            "requestparameters": '{"roleSessionName": "claude-abc", "sourceIdentity": "jane.doe"}',
-            "responseelements": '{"credentials": {"accessKeyId": "ASIASESSION00000"}}',
-        }
-        [record] = _assume_role_records_from_rows([row], {"ASIASESSION00000"}, "claude-abc")
-        assert record.source_identity == "jane.doe"
-
-        # A refused attempt proves nothing.
-        [record] = _assume_role_records_from_rows([{**row, "errorcode": "AccessDenied"}],
-                                                 {"ASIASESSION00000"}, "claude-abc")
-        assert record.source_identity is None
 
     def test_a_failed_query_is_a_warning_the_caller_can_fall_back_on(self):
         from cactus.report import collect_athena

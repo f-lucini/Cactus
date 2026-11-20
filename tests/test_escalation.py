@@ -8,7 +8,6 @@ from cactus.escalation import (
     ASSUME_ROLE_DENY,
     ASSUME_ROLE_DENY_SID,
     DENY_SID_PREFIX,
-    LEVEL_BUDGETS,
     deny_chars,
     inline_deny_statements,
     level_costs,
@@ -30,14 +29,14 @@ class TestInlineDenyStatements:
         """Off: only the role-assumption deny, whatever the level says."""
         for level in ("low", "medium", "high"):
             assert inline_deny_statements(level, enabled=False) == [ASSUME_ROLE_DENY]
-        # AssumeRole, WithSAML, WithWebIdentity; not AssumeRoot, which only the role template denies.
-        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRole*"]
+        # AssumeRole, WithSAML, WithWebIdentity, and AssumeRoot: new role credentials carry none of the layers.
+        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRo*"]
 
     def test_each_level_is_one_statement_that_includes_assume_role(self):
         for level in ("low", "medium", "high"):
             statements = inline_deny_statements(level, enabled=True)
             assert sids(statements) == [f"{DENY_SID_PREFIX}{level.capitalize()}"]
-            assert "sts:AssumeRole*" in statements[0]["Action"]
+            assert "sts:AssumeRo*" in statements[0]["Action"]
             assert statements[0]["Effect"] == "Deny" and statements[0]["Resource"] == "*"
 
     def test_low_is_minting_and_audit_but_not_passrole_or_policy_edits(self):
@@ -73,27 +72,24 @@ class TestInlineDenyStatements:
         assert "iam:PassRole" not in actions("low", enabled=False)
 
 
-class TestBudgets:
-    """Each level must leave most of AssumeRole's 2048 inline characters to the user's statements and grants."""
+class TestCosts:
+    """The levels live in the guard layer, apart from the user's statements and grants."""
 
     @pytest.mark.parametrize("level", ["low", "medium", "high"])
-    def test_level_fits_its_budget(self, level):
+    def test_level_fits_the_guard_layer(self, level):
+        from cactus.policies import guard_layers
         statements = inline_deny_statements(level, enabled=True)
-        cost = deny_chars(statements)
-        assert cost <= LEVEL_BUDGETS[level], f"{level}: {cost} > {LEVEL_BUDGETS[level]}"
-        # What is measured is exactly what compose_inline sends (compact JSON)
-        assert cost == len(json.dumps(statements, separators=(",", ":")))
-
-    def test_budgets_are_at_most_half_of_the_limit(self):
-        assert LEVEL_BUDGETS == {"low": 256, "medium": 576, "high": 1024}
+        assert len(guard_layers(statements)) == 1
+        # What is measured is exactly what is sent (compact JSON)
+        assert deny_chars(statements) == len(json.dumps(statements, separators=(",", ":")))
 
     def test_costs_are_reported(self):
         costs = level_costs()
         assert set(costs) == {"off", "low", "medium", "high"}
         assert costs["off"] < costs["low"] < costs["medium"] < costs["high"] <= 1024
 
-    def test_high_leaves_room_for_grants(self):
-        """high plus a realistic custom document plus several grants still fits."""
+    def test_the_guard_costs_the_session_policy_nothing(self):
+        """The session layer holds the custom document and the grants alone, whatever the level."""
         custom = {"Version": "2012-10-17", "Statement": [
             {"Sid": "Custom", "Effect": "Allow", "Action": ["s3:GetObject", "s3:ListBucket"], "Resource": ["arn:aws:s3:::my-bucket", "arn:aws:s3:::my-bucket/*"]},
         ]}
@@ -101,9 +97,9 @@ class TestBudgets:
             {"Sid": f"Grant{i}", "Effect": "Allow", "Action": ["lambda:InvokeFunction"], "Resource": [f"arn:aws:lambda:eu-west-1:123456789012:function:fn-{i}"]}
             for i in range(4)
         ]
-        document, _ = compose_inline(custom, grants, inline_deny_statements("high", enabled=True))
+        document, _ = compose_inline(custom, grants)
         assert len(document) <= 2048
-        assert sids(json.loads(document)["Statement"])[-1] == f"{DENY_SID_PREFIX}High"
+        assert sids(json.loads(document)["Statement"]) == ["Custom", "Grant0", "Grant1", "Grant2", "Grant3"]
 
 
 class TestReservedSid:

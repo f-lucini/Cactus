@@ -84,7 +84,7 @@ export function PermissionRequestCard({
       {request.remove.length > 0 && (
         <div style={{ fontSize: 13, marginBottom: 10 }}>
           <strong>Given back by the agent</strong>
-          <span style={s.muted}> · taken away when you approve, older credentials revoked</span>
+          <span style={s.muted}> · taken away when you approve; earlier copies of the credentials keep it until they expire</span>
           <ul style={{ margin: '4px 0 0 20px' }}>
             {request.remove.map((g) => (
               <li key={g.id} style={s.mono}>#{g.id} ({g.scope === 'workspace' ? 'saved for the workspace' : 'this session'}): {g.statements.map(describeStatement).join('; ')}</li>

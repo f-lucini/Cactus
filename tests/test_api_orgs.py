@@ -51,12 +51,12 @@ class TestOrgs:
         assert body["orgs_dir"].endswith("orgs")
 
     def test_each_org_is_summarised_for_the_switcher(self, client, home):
-        write_org(home, "acme", {"role_name": "AcmeRole", "profiles": ["acme-dev"],
+        write_org(home, "acme", {"region": "eu-west-1", "profiles": ["acme-dev"],
                                  "analysis": {"auto_minutes": 5}})
-        write_org(home, "beta", {"role_name": "BetaRole"})
+        write_org(home, "beta", {"region": "us-east-1"})
         orgs = {o["name"]: o for o in client.get("/api/config/orgs").json()["orgs"]}
         assert set(orgs) == {"acme", "beta"}
-        assert orgs["acme"]["role_name"] == "AcmeRole"
+        assert "role_name" not in orgs["acme"]
         assert orgs["acme"]["profiles"] == ["acme-dev"]
         assert orgs["acme"]["analysis_auto"] is True
         assert orgs["acme"]["events_backend"] == "cloudtrail"
@@ -69,12 +69,12 @@ class TestOrgs:
 
     def test_a_broken_file_is_listed_as_invalid_not_hidden(self, client, home):
         """The switcher must show it, or the user cannot find what to fix."""
-        write_org(home, "broken", {"role_name": "not a valid role name!"})
+        write_org(home, "broken", {"region": "not a region!"})
         [org] = client.get("/api/config/orgs").json()["orgs"]
-        assert org["valid"] is False and "role_name" in org["error"]
+        assert org["valid"] is False and "region" in org["error"]
 
     def test_selecting_an_org_is_remembered(self, client, home):
-        write_org(home, "acme", {"role_name": "AcmeRole"})
+        write_org(home, "acme", {"region": "eu-west-1"})
         body = client.put("/api/config/orgs/active", json={"name": "acme"}).json()
         assert body["active"] == "acme"
         assert [o["active"] for o in body["orgs"]] == [True]
@@ -108,10 +108,10 @@ class TestOrgs:
         assert not (home / "orgs" / "escaped.yaml").exists()
 
     def test_reading_and_writing_an_org_file(self, client, home):
-        content = "role_name: AcmeRole\nregion: eu-west-1\n"
+        content = "ask_access: false\nregion: eu-west-1\n"
         body = client.put("/api/config/file?org=acme", json={"content": content}).json()
         assert body["exists"] is True and body["content"] == content
-        assert yaml.safe_load((home / "orgs" / "acme.yaml").read_text())["role_name"] == "AcmeRole"
+        assert yaml.safe_load((home / "orgs" / "acme.yaml").read_text())["region"] == "eu-west-1"
         assert client.get("/api/config/file?org=acme").json()["content"] == content
         assert not (home / "cactus.yaml").exists()  # the main config is untouched
 
@@ -132,7 +132,7 @@ class TestOrgs:
         assert client.get("/api/config?org=acme").json()["config_exists"] is False
 
     def test_invalid_yaml_is_refused_before_it_is_written(self, client, home):
-        response = client.put("/api/config/file?org=acme", json={"content": "role_name: [unclosed"})
+        response = client.put("/api/config/file?org=acme", json={"content": "region: [unclosed"})
         assert response.status_code == 400 and "not valid YAML" in response.json()["detail"]
         assert not (home / "orgs" / "acme.yaml").exists()
 

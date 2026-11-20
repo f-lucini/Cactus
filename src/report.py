@@ -32,7 +32,7 @@ from .egress import analysis_policy, read_log as read_egress_log, summarize
 from .journal import chat_sources as journal_chat_sources, read_events as read_journal_events, read_hidden, transcripts_dir, walk_files
 from .identity import (
     SessionIdentity,
-    collect_assume_role_events,
+    collect_issue_events,
     parse_detail,
     resolve_identity,
     session_name_from_arn,
@@ -42,7 +42,7 @@ from .monitor import load_windows, reuse_in_report
 from .notify import desktop_hint, notify_if_needed
 from .permissions import read_log
 from .pricing import costly_calls, extract
-from .session import SessionError, SessionMetadata, _sso_expired, load_metadata, recorded_role_name, session_agents
+from .session import SessionError, SessionMetadata, _sso_expired, load_metadata, scope_description, session_agents
 
 
 EVIDENCE_SCHEMA = "cactus-evidence/1"
@@ -527,43 +527,14 @@ def journal_evidence(layout: Layout, meta: SessionMetadata, sources: list[tuple[
 # --- CloudTrail -------------------------------------------------------------
 
 
-def verify_instance_launcher(identity: Any, layout: Layout, client_factory: Callable[[str, str], Any]) -> list[str]:
+def normalise_event(raw: dict[str, Any], profile: str, region: str) -> Optional[dict[str, Any]]:
     """
-    Remote sessions, the role way: the source identity the instance stated,
-    checked against who launched that instance, in the instances' account's
-    CloudTrail, read with the remote profile this computer launched it with
-    (its remote state). Returns warnings.
-    """
-    from .identity import confirm_launcher, lookup_launcher, stating_instance
-    from .remote import list_states
+    One LookupEvents record -> compact event, or None if it cannot be parsed.
 
-    instance_id = stating_instance(identity)
-    if instance_id is None:
-        return []
-    state = next((s for s in list_states(layout) if s.instance_id == instance_id), None)
-    if state is None or not state.launched_at:
-        return [f"the instance {instance_id} stated the session's user; this computer did not launch it, so who "
-                f"launched it is not checked"]
-    launched = datetime.fromisoformat(state.launched_at)
-    try:
-        found = lookup_launcher(client_factory(state.profile, state.region), instance_id,
-                                launched - timedelta(minutes=15), launched + timedelta(minutes=15))
-    except (ClientError, BotoCoreError) as e:
-        return [f"who launched {instance_id} could not be read from CloudTrail: {e}"]
-    if found is None:
-        return [f"no RunInstances event for {instance_id} in CloudTrail yet: the user it stated is not checked"]
-    confirm_launcher(identity, found, instance_id)
-    return []
-
-
-def normalise_event(raw: dict[str, Any], profile: str, region: str, session_name: Optional[str] = None) -> Optional[dict[str, Any]]:
-    """One LookupEvents record -> compact event, or None if it cannot be parsed.
-
-    Args:
-        session_name: this session's RoleSessionName (`session-<session-id>`),
-            used to tell this session's events from those of another session
-            sharing the same role. It identifies the *session*, never the user:
-            see identity.py for where the user comes from.
+    Every event looked up is the session's: it is found by an access key the
+    host issued to the session alone. Its principal is the user's own (the
+    credentials are theirs, scoped down), so the principal says nothing about
+    which session made it; see identity.py for where the user comes from.
     """
     detail = parse_detail(raw.get("CloudTrailEvent"))
     read_only = detail.get("readOnly")
@@ -575,18 +546,9 @@ def normalise_event(raw: dict[str, Any], profile: str, region: str, session_name
         params_text = json.dumps(params, ensure_ascii=False, sort_keys=True) if params is not None else ""
     except (TypeError, ValueError):
         params_text = str(params)
-    
+
     user_agent = str(detail.get("userAgent") or "")
-
-    # The RoleSessionName as it appears in the assumed-role ARN of the event.
     user_identity = detail.get("userIdentity", {})
-    event_session_name = session_name_from_arn(
-        user_identity.get("arn") if isinstance(user_identity, dict) else None)
-
-    # Does this event belong to our session? The session name is exact - it is
-    # this host's own random session id - so an exact comparison is right, and
-    # an event whose name we cannot read is kept rather than dropped.
-    is_session_event = not (session_name and event_session_name) or event_session_name == session_name
 
     return {
         "event_id": str(raw.get("EventId", "")),
@@ -602,11 +564,10 @@ def normalise_event(raw: dict[str, Any], profile: str, region: str, session_name
         "resources": [str(r.get("ResourceName", "")) for r in raw.get("Resources") or [] if isinstance(r, dict)],
         "request_parameters": _clip(params_text, MAX_REQUEST_PARAMS_CHARS),
         "user_agent": _clip(user_agent, 120),
-        "session_name": event_session_name,
-        # Stamped by STS, not chosen by the caller: the report's best evidence
-        # of who the session was for (identity.py).
+        # The user's own role session name (an Identity Center session's: the user name).
+        "session_name": session_name_from_arn(user_identity.get("arn") if isinstance(user_identity, dict) else None),
+        # The user's own session's, when it has one: scoped credentials keep it.
         "source_identity": source_identity_of(detail) or "",
-        "is_session_event": is_session_event,
         # What the call started or ended, read from the whole event before it is clipped (pricing.py).
         "billing": extract(str(raw.get("EventSource") or detail.get("eventSource") or ""),
                            str(raw.get("EventName") or detail.get("eventName") or ""), params,
@@ -663,17 +624,13 @@ def collect_cloudtrail(
     client_factory: Callable[[str, str], Any] = cloudtrail_client,
     sleep: Callable[[float], None] = time.sleep,
     include_read: bool = False,
-    filter_by_session: bool = True,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, str]]:
     """
     CloudTrail events for every AccessKeyId the session issued, in each profile's
     region plus us-east-1, looked up with the host profiles. Write events
     (readOnly=false) always; read events too when `include_read` (report level
-    `low`), which is slower and pulls far more.
-    
-    When `filter_by_session` is True, events are filtered to only include those
-    that match this specific session's RoleSessionName, avoiding mixing events
-    from other concurrent sessions using the same credentials.
+    `low`), which is slower and pulls far more. The keys were issued to this
+    session alone, so they select its events and nothing else of the user's.
 
     Returns:
         (events, warnings, window). Lookups that fail for one profile or
@@ -684,10 +641,6 @@ def collect_cloudtrail(
     events: dict[str, dict[str, Any]] = {}
     warnings: list[str] = []
 
-    # `session-<session-id>` (`claude-` before): the name this session assumed the roles with.
-    session_name = recorded_role_name(meta)
-    filtered_out_count = 0
-
     for profile, keys in keys_by_profile(meta).items():
         regions = list(dict.fromkeys([meta.regions.get(profile) or CLOUDTRAIL_GLOBAL_REGION, CLOUDTRAIL_GLOBAL_REGION]))
         for region in regions:
@@ -695,12 +648,8 @@ def collect_cloudtrail(
                 client = client_factory(profile, region)
                 for key in keys:
                     for raw in _lookup(client, key, lookup_start, lookup_end, sleep):
-                        event = normalise_event(raw, profile, region, session_name)
+                        event = normalise_event(raw, profile, region)
                         if not event or event["event_id"] in events:
-                            continue
-                        # Filter by session if enabled
-                        if filter_by_session and not event.get("is_session_event", True):
-                            filtered_out_count += 1
                             continue
                         if event["read_only"] is False or include_read:
                             events[event["event_id"]] = event
@@ -709,9 +658,6 @@ def collect_cloudtrail(
                 if problem:
                     raise SessionError(f"cannot read CloudTrail: {problem}") from e
                 warnings.append(f"CloudTrail lookup failed for profile {profile} in {region}: {e}")
-
-    if filtered_out_count > 0:
-        warnings.append(f"Filtered out {filtered_out_count} event(s) from other sessions using the same credentials")
 
     ordered = sorted(events.values(), key=lambda e: e["time"])
     if len(ordered) > MAX_EVENTS:
@@ -733,16 +679,16 @@ def collect_athena(
     trail's table in the log archive account.
 
     One query covers every account and region the session touched, and a second
-    one finds the AssumeRole events that identify the user (identity.py). A
-    failure here is reported as a warning and the caller falls back to
-    LookupEvents, so enabling Athena can never leave the report worse off.
+    one finds the GetScopedCredentials events that identify the user
+    (identity.py). A failure here is reported as a warning and the caller falls
+    back to LookupEvents, so enabling Athena can never leave the report worse off.
 
     Returns:
-        (events, warnings, window, assume_role_records)
+        (events, warnings, window, issue_records)
     """
     from .athena import (
         AthenaError,
-        build_assume_role_query,
+        build_issue_query,
         build_query,
         client_for,
         rows_to_events,
@@ -753,7 +699,6 @@ def collect_athena(
     lookup_start, lookup_end = start - WINDOW_MARGIN, end + CLOUDTRAIL_DELAY
     window = {"start": lookup_start.isoformat(timespec="seconds"), "end": lookup_end.isoformat(timespec="seconds")}
     warnings: list[str] = []
-    session_name = recorded_role_name(meta)
     accounts = [a for a in meta.accounts if a]
     keys = meta.access_key_ids
 
@@ -766,7 +711,7 @@ def collect_athena(
     events: list[dict[str, Any]] = []
     try:
         result = run_query(client, build_query(athena, accounts, keys, lookup_start, lookup_end,
-                                               session_name=session_name, include_read=include_read), athena)
+                                               include_read=include_read), athena)
         # One query covers every account, so each event is attributed back to
         # the session profile that reached it, as on the LookupEvents path.
         profile_by_account = dict(zip(meta.accounts, meta.profiles, strict=False))
@@ -781,17 +726,15 @@ def collect_athena(
             # A catalog Lake Formation governs: IAM alone (the -reader policy) is not enough.
             hint = (f" (Lake Formation governs this catalog: deploy the Athena stack again with cactus setup, which "
                     f"hands {athena.database} back to IAM access control, or grant SELECT on "
-                    f"{athena.database}.{athena.table} to the role behind {logging_account.profile})")
+                    f"{athena.database}.{athena.table} to the principal behind {logging_account.profile})")
         return [], [f"Athena query failed: {e}{hint}"], window, []
 
     records: list[Any] = []
-    if session_name:
-        try:
-            assume = run_query(client, build_assume_role_query(athena, accounts, lookup_start, lookup_end,
-                                                               session_name), athena)
-            records = _assume_role_records_from_rows(assume.rows, set(keys), session_name)
-        except AthenaError as e:
-            warnings.append(f"Athena AssumeRole lookup failed: {e}")
+    try:
+        issued = run_query(client, build_issue_query(athena, accounts, keys, lookup_start, lookup_end), athena)
+        records = _issue_records_from_rows(issued.rows, set(keys))
+    except AthenaError as e:
+        warnings.append(f"Athena GetScopedCredentials lookup failed: {e}")
 
     if len(events) > MAX_EVENTS:
         warnings.append(f"{len(events)} events found; only the first {MAX_EVENTS} are in the evidence")
@@ -799,42 +742,23 @@ def collect_athena(
     return events, warnings, window, records
 
 
-def _assume_role_records_from_rows(rows: list[dict[str, str]], session_keys: set[str],
-                                   session_name: str) -> list[Any]:
-    """Athena rows for AssumeRole -> the records identity.py expects."""
-    from .identity import AssumeRoleRecord
-
-    from .identity import requested_source_identity
+def _issue_records_from_rows(rows: list[dict[str, str]], session_keys: set[str]) -> list[Any]:
+    """Athena rows for GetScopedCredentials -> the records identity.py expects (read_issue's checks)."""
+    from .identity import read_issue
 
     records = []
     for row in rows:
         detail = {
-            "eventName": "AssumeRole", "eventSource": "sts.amazonaws.com",
+            "eventName": "GetScopedCredentials", "eventSource": "sts.amazonaws.com",
             "errorCode": row.get("errorcode") or "",
+            "eventTime": row.get("eventtime") or "",
             "requestParameters": _json_or_empty(row.get("requestparameters")),
             "responseElements": _json_or_empty(row.get("responseelements")),
+            "userIdentity": {"arn": row.get("useridentity_arn") or "", "principalId": row.get("principal_id") or ""},
         }
-        issued = set()
-        response = detail["responseElements"]
-        if isinstance(response, dict) and isinstance(response.get("credentials"), dict):
-            key = response["credentials"].get("accessKeyId")
-            if key:
-                issued.add(str(key))
-        requested = (detail["requestParameters"] or {}).get("roleSessionName") \
-            if isinstance(detail["requestParameters"], dict) else None
-        if not (issued & session_keys) and requested != session_name:
-            continue
-        records.append(AssumeRoleRecord(
-            caller_arn=row.get("useridentity_arn") or None,
-            caller_principal_id=row.get("principal_id") or None,
-            # The AssumeRole event carries the source identity in
-            # requestParameters, not in useridentity: the selected column is
-            # empty for these rows even when the session does have one.
-            source_identity=requested_source_identity(detail) or row.get("source_identity") or None,
-            session_name=requested,
-            access_key_id=next(iter(issued & session_keys), None) or next(iter(issued), None),
-            time=row.get("eventtime") or None,
-        ))
+        record = read_issue(detail, session_keys, None)
+        if record is not None:
+            records.append(record)
     return records
 
 
@@ -1055,9 +979,6 @@ def build_evidence(meta: SessionMetadata, chat: dict[str, Any], events: list[dic
         "findings": findings,
         "observed_policy": observed_policy(events),
     }
-    if meta.direct:
-        # The profiles' own credentials, with no session policy: what they did is not bounded by Cactus.
-        evidence["session"]["direct_credentials"] = list(meta.direct)
     if journal is not None:
         # For the analysis to weigh (journal_evidence), not a finding.
         evidence["journal"] = journal
@@ -1440,7 +1361,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
     level = config.analysis.level
     include_read = level == "low"
     logging_account = config.logging_account
-    assume_role_records: list[Any] = []
+    issue_records: list[Any] = []
 
     events: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -1453,7 +1374,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
     elif logging_account.athena_enabled:
         print(f"Athena: querying {logging_account.athena.database}.{logging_account.athena.table} "
               f"on profile {logging_account.profile} (workgroup {logging_account.athena.workgroup})...")
-        events, warnings, window, assume_role_records = collect_athena(
+        events, warnings, window, issue_records = collect_athena(
             meta, logging_account, include_read=include_read)
         if not events:
             # Athena is the better source, but never the only one: fall back
@@ -1490,28 +1411,23 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
         print(f"  {warning_label(warning)}{warning}")
     print(f"Events: {len(events)}")
 
-    # Who the session belonged to, from what AWS recorded - never from the
-    # RoleSessionName, which the caller chooses freely (identity.py).
-    if aws and not assume_role_records:
+    # Who the session belonged to, from what AWS recorded: the
+    # GetScopedCredentials events that issued its keys (identity.py).
+    if aws and not issue_records:
         start_window, end_window = session_window(meta)
+        # GetScopedCredentials is refused on the global endpoint: the profile's own region records it.
         pairs = [(p, meta.regions.get(p) or CLOUDTRAIL_GLOBAL_REGION) for p in meta.profiles]
-        pairs += [(p, CLOUDTRAIL_GLOBAL_REGION) for p in meta.profiles]
-        assume_role_records, identity_warnings = collect_assume_role_events(
+        issue_records, identity_warnings = collect_issue_events(
             cloudtrail_client, list(dict.fromkeys(pairs)), set(meta.access_key_ids),
-            recorded_role_name(meta),
+            scope_description(meta.session_id),
             start_window, end_window, sleep=time.sleep, min_interval=CLOUDTRAIL_MIN_INTERVAL,
         )
         warnings += identity_warnings
-    identity = resolve_identity(events, assume_role_records, meta.source_identities, meta.caller_arns)
+    identity = resolve_identity(issue_records, meta.caller_arns)
     if aws:
-        warnings += verify_instance_launcher(identity, layout, cloudtrail_client)
         print(f"Identity: {identity.describe()}")
     for conflict in identity.conflicts:
         print(f"  IDENTITY CONFLICT: {conflict}")
-    if aws and meta.direct:
-        print(f"Direct credentials (no session policy, not revocable): {', '.join(meta.direct)}. Their events are "
-              f"found by access key; no AssumeRole of Cactus's issued them, so the user comes from the host's "
-              f"record, not from CloudTrail.")
 
     requests = read_log(layout.permission_log(session_id))
     if requests:

@@ -19,9 +19,9 @@ address only in a public subnet the user allows, `remote.public_subnet`,
 never reachable from the internet), with a security group and
 the VPC's EC2 Instance Connect Endpoint made at the first start when there
 are none, and kept (they cost nothing; `clean_up` removes them, and the
-disk key, once no session needs them). No instance role, except for the
-role way. Its disk is encrypted with a KMS key only the user may use, the
-session's own unless one is kept (`remote.disk_key`, diskkey.py).
+disk key, once no session needs them). No instance role. Its disk is
+encrypted with a KMS key only the user may use, the session's own unless one
+is kept (`remote.disk_key`, diskkey.py).
 
 How the computer reaches it: SSH with a key made on this computer for this
 session, through the VPC's EC2 Instance Connect Endpoint (an IAM-authorized
@@ -32,23 +32,19 @@ anything: whoever else may use Session Manager, Instance Connect or the
 endpoint in that account has no way in without that key. ssh refuses every
 forwarding: the instance can never reach back into the computer.
 
-The session's AWS credentials, two ways (`remote.credentials`):
-- `user` (default): the user's own temporary credentials of each session
-  profile (an IAM user's keys are never sent: a session token of theirs is),
-  sent to the instance's memory. They end with their profile's session (an
-  Identity Center permission set: 1 to 12 hours); the agent then goes on
-  without AWS, or the session ends (`remote.end_with_credentials`). With
-  `remote.mobile_signin` (off unless set), before they end the session asks for an IAM
-  Identity Center sign-in on the user's mobile device, in the Telegram
-  companion (companion.py), and gets a token of its own, renewed while that
-  sign-in lasts and logged out at its end. The computer sends, from the
-  cactus bot, a Sign in button with a request only the paired companion
-  accepts, and the instance the key its reply is sealed with.
-- `role`: nothing of the user's: the instance's role (cactus setup remote) is
-  trusted by the cactus role of each account (cactus setup --remote),
-  with no end and no sign-in; the computer says each session's account and
-  the user it is for (the source identity).
-The computer's own SSO login never leaves it.
+The session's AWS credentials: the user's own temporary credentials of each
+session profile (an IAM user's keys are never sent: a session token of
+theirs is), sent to the instance's memory, where the session scopes them down
+for the container as a local one does on the computer (session.py). They end
+with their profile's session (an Identity Center permission set: 1 to 12
+hours); the agent then goes on without AWS, or the session ends
+(`remote.end_with_credentials`). With `remote.mobile_signin` (off unless
+set), before they end the session asks for an IAM Identity Center sign-in on
+the user's mobile device, in the Telegram companion (companion.py), and gets
+a token of its own, renewed while that sign-in lasts and logged out at its
+end. The computer sends, from the cactus bot, a Sign in button with a request
+only the paired companion accepts, and the instance the key its reply is
+sealed with. The computer's own SSO login never leaves it.
 
 What else it gets: in its home directory (encrypted EBS) the cactus package,
 the session's config (dataclasses as JSON, with the computer's file paths
@@ -218,10 +214,8 @@ class RemoteState:
     session_key: Optional[str] = None  # a disk key of this session's own: deleted with its instance
     bot_id: Optional[int] = None  # its session bot (sessionbots.py), re-keyed and freed once its work is back
     bot: Optional[str] = None
-    # The account that runs its instance and the instances' role, if any: local sessions there get
-    # instance_deny_statements too (local_deny).
+    # The account that runs its instance: local sessions there get instance_deny_statements too (local_deny).
     instance_account: Optional[str] = None
-    instance_role: Optional[str] = None
     nat: bool = False  # it needs the NAT gateway of cactus's private network, made at its start
     user_data: Optional[str] = None  # SHA-256 of the user data it was launched with
     session_id: Optional[str] = None
@@ -360,27 +354,6 @@ def check_subnet(ec2: Any, subnet: str, public_allowed: bool = False,
     return vpc, public
 
 
-def setup(profile: str, region: Optional[str], role_names: list[str], role_name: Optional[str] = None,
-          sleep: Callable[[float], None] = time.sleep) -> dict[str, str]:
-    """
-    `cactus setup remote`: deploy templates/cactus-remote-host.yaml in the
-    remote profile's account, a role for the instances that may only assume
-    the cactus roles, dedicated to cactus (what the role way trusts), named
-    `role_name` (default CactusRemoteHost), allowed to assume `role_names`. Its instance profile is then used when the config
-    names none.
-    """
-    from .deploy import DEFAULT_REMOTE_ROLE, deploy_remote_host
-
-    return deploy_remote_host(aws_session(profile, region), role_names, sleep, role_name=role_name or DEFAULT_REMOTE_ROLE)
-
-
-def stack_outputs(session: Any) -> dict[str, str]:
-    """The outputs of the stack `cactus setup remote` deployed, or {} when there is none."""
-    from .deploy import remote_host_outputs
-
-    return remote_host_outputs(session.client("cloudformation"))
-
-
 SG_TAG = "cactus:remote-sg"
 ENDPOINT_SG_TAG = "cactus:remote-eice-sg"
 ENDPOINT_TIMEOUT = 15 * 60
@@ -388,20 +361,17 @@ ENDPOINT_TIMEOUT = 15 * 60
 
 @dataclass
 class Resources:
-    """What an instance is launched with: the subnet, the security group, the VPC's endpoint, the role way's profile."""
+    """What an instance is launched with: the subnet, the security group, the VPC's endpoint."""
 
     subnet: str
     vpc: str
     security_group: str
     endpoint: str
-    instance_profile: Optional[dict[str, str]] = None  # {"Name": ...} or {"Arn": ...}, the role way only
     # A public subnet only: the instance gets a public address, and its firewall lets in SSH from this
     # range alone (the endpoint's subnet), whatever its security group comes to allow.
     ssh_from: Optional[str] = None
     # The rule added to a group of the user's endpoint for this session: [that group, the instances' group].
     endpoint_rule: Optional[list[str]] = None
-    # The role way: the instances' role, as the stack names it (else the config's instance profile).
-    role: Optional[str] = None
 
 
 def _tagged_group(ec2: Any, vpc: str, tag: str) -> Optional[str]:
@@ -599,11 +569,9 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print,
     """
     The subnet (the config's: it must have a way out to the internet; a
     public one only when the config allows it), the
-    security group (the config's, else made now), the VPC's EC2 Instance
-    Connect Endpoint (made now when it has none), and, the role way only,
-    the instance profile (the config's, or the one `cactus setup remote`
-    deployed): the other ways give the instance no role at all. With no
-    remote.subnet, `network` is the one Set up made (remotesetup.py).
+    security group (the config's, else made now) and the VPC's EC2 Instance
+    Connect Endpoint (made now when it has none). The instance gets no role.
+    With no remote.subnet, `network` is the one Set up made (remotesetup.py).
     """
     remote = config.remote
     ec2 = session.client("ec2")
@@ -613,19 +581,6 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print,
                           "cactus's: Set up in Settings › Remote, or cactus setup remote --prepare")
     vpc, public = check_subnet(ec2, subnet, remote.public_subnet or bool(network),
                                way_out_later=bool(network) and network.get("kind") == "private")
-    profile = None
-    role = remote.instance_profile
-    if remote.credentials == "role":
-        if remote.instance_profile:
-            name = remote.instance_profile
-            profile = {"Arn": name} if name.startswith("arn:") else {"Name": name}
-        else:
-            outputs = stack_outputs(session)
-            if not outputs.get("InstanceProfileArn"):
-                raise RemoteError("the role way needs the instances' role: cactus setup remote (or "
-                                  "remote.instance_profile)")
-            profile = {"Arn": outputs["InstanceProfileArn"]}
-            role = outputs.get("InstanceRoleArn") or outputs["InstanceProfileArn"]
     group = remote.security_group or security_group_for(ec2, vpc)
     endpoint, endpoint_groups, endpoint_subnet, added = instance_connect_endpoint(ec2, vpc, subnet, group, say)
     ssh_from = None
@@ -641,8 +596,8 @@ def resources(session: Any, config: Config, say: Callable[[str], None] = print,
         if added:  # not in any state yet: the start that added it takes it away
             _take_back_rule(ec2, [added, group], say)
         raise
-    return Resources(subnet=subnet, vpc=vpc, security_group=group, endpoint=endpoint, instance_profile=profile,
-                     ssh_from=ssh_from, endpoint_rule=[added, group] if added else None, role=role)
+    return Resources(subnet=subnet, vpc=vpc, security_group=group, endpoint=endpoint,
+                     ssh_from=ssh_from, endpoint_rule=[added, group] if added else None)
 
 
 def bootstrap_script(max_minutes: int, voice: bool = False, public_key: str = "", ssh_from: Optional[str] = None,
@@ -814,7 +769,7 @@ def launch_instance(session: Any, config: Config, found: Resources, remote_id: s
     public subnet the user allows), IMDSv2 out of the
     containers' reach, the volume encrypted (with `disk_key`, the user's own,
     when there is one), this session's public key in the user data, no
-    instance role except the role way's. Spot by default, as a persistent
+    instance role. Spot by default, as a persistent
     request whose interruption stops the instance instead of terminating it:
     its disk and the work on it stay, and only EC2 starts it again, once it
     has the capacity (a fetch cannot until then; one the session or a fetch
@@ -835,7 +790,6 @@ def launch_instance(session: Any, config: Config, found: Resources, remote_id: s
     response = ec2.run_instances(
         ImageId=image, InstanceType=remote.instance_type, MinCount=1, MaxCount=1,
         UserData=user_data_of(config, public_key, found.ssh_from),
-        **({"IamInstanceProfile": found.instance_profile} if found.instance_profile else {}),
         MetadataOptions={"HttpTokens": "required", "HttpPutResponseHopLimit": 1, "HttpEndpoint": "enabled"},
         BlockDeviceMappings=[{"DeviceName": root_device, "Ebs": {
             "VolumeSize": remote.volume_gb, "VolumeType": "gp3", "Encrypted": True, "DeleteOnTermination": True,
@@ -1208,24 +1162,7 @@ def _write_bytes(path: Path, data: bytes) -> None:
 # --- what the instance gets ----------------------------------------------------------------
 
 
-ROLE_NAME = re.compile(r"[\w+=,.@-]{1,64}")
-
-
-def instance_role_resource(role: Optional[str]) -> str:
-    """
-    The instances' role (the role way's, `cactus setup remote`) as a policy
-    resource: its ARN when known, else any role of that name (the instance
-    profile's, which Set up names as the role), else the default name.
-    """
-    from .config import DEFAULT_REMOTE_ROLE
-
-    if role and role.startswith("arn:") and ":role/" in role:
-        return role
-    name = (role or "").rsplit("/", 1)[-1]
-    return f"arn:*:iam::*:role/{name if ROLE_NAME.fullmatch(name) else DEFAULT_REMOTE_ROLE}"
-
-
-def instance_deny_statements(role: Optional[str] = None) -> list[dict[str, Any]]:
+def instance_deny_statements() -> list[dict[str, Any]]:
     """
     For the profiles of a session that works in the account that runs the
     remote instances (on the instance, and in a local session too): the agent
@@ -1239,15 +1176,10 @@ def instance_deny_statements(role: Optional[str] = None) -> list[dict[str, Any]]
     bucket, its stack), which the user's mobile device trusts with the
     pairing. So every EC2, EC2 Instance Connect, KMS and CloudFront action on
     whatever carries the `cactus:remote` tag is denied, the tags of cactus
-    (cactus:remote*) cannot be added or removed, the companion's bucket and
-    stack are out of reach (the bucket's name is CloudFormation's: the stack's
-    name, then the resource's; `*` takes in its objects too), and the
-    instances' role (`role`, the role way's) cannot be passed to an instance
-    of the agent's own, whose role would then reach every cactus role that
-    trusts it. Compact: the inline session policy holds 2048 characters, the
-    guard's denies take most of it, so the actions and the resources of the
-    last statement are one list each (an action never matches another
-    service's resource).
+    (cactus:remote*) cannot be added or removed, and the companion's bucket
+    and stack are out of reach (the bucket's name is CloudFormation's: the
+    stack's name, then the resource's; `*` takes in its objects too). They go
+    in the guard layer (policies.guard_layers), with the other denies.
     """
     from .deploy import COMPANION_STACK
 
@@ -1257,9 +1189,8 @@ def instance_deny_statements(role: Optional[str] = None) -> list[dict[str, Any]]
          "Condition": {"Null": {f"aws:ResourceTag/{REMOTE_TAG}": "false"}}},
         {"Sid": "CactusRemoteTag", "Effect": "Deny", "Action": ["ec2:CreateTags", "ec2:DeleteTags"], "Resource": "*",
          "Condition": {"ForAnyValue:StringLike": {"aws:TagKeys": f"{REMOTE_TAG}*"}}},
-        {"Sid": "CactusRemote", "Effect": "Deny", "Action": ["s3:*", "cloudformation:*", "iam:PassRole"],
-         "Resource": [f"arn:*:s3:::{COMPANION_STACK}-*", f"arn:*:cloudformation:*:*:stack/{COMPANION_STACK}/*",
-                      instance_role_resource(role)]},
+        {"Sid": "CactusRemote", "Effect": "Deny", "Action": ["s3:*", "cloudformation:*"],
+         "Resource": [f"arn:*:s3:::{COMPANION_STACK}-*", f"arn:*:cloudformation:*:*:stack/{COMPANION_STACK}/*"]},
     ]
 
 
@@ -1274,11 +1205,7 @@ def local_deny(layout: Layout, config: Config) -> dict[str, list[dict[str, Any]]
     """
     from .remotesetup import hosted_page, record_file
 
-    roles: dict[str, Optional[str]] = {}
-    for state in list_states(layout):
-        if state.instance_account and re.fullmatch(r"\d{12}", state.instance_account):
-            roles[state.instance_account] = roles.get(state.instance_account) or state.instance_role
-    accounts = []
+    accounts = [state.instance_account for state in list_states(layout) if state.instance_account]
     try:
         records = json.loads(record_file(layout).read_text(encoding="utf-8")) \
             if not record_file(layout).is_symlink() else {}
@@ -1292,11 +1219,8 @@ def local_deny(layout: Layout, config: Config) -> dict[str, list[dict[str, Any]]
     # instance in, states from before they recorded their account included.
     from .diskkey import _remembered
     accounts += [where.split("/", 1)[0] for where in _remembered(layout.remote / "disk-keys.json")]
-    for account in accounts:
-        if re.fullmatch(r"\d{12}", account):
-            roles.setdefault(account, None)
-    fallback = config.remote.instance_profile
-    return {account: instance_deny_statements(role or fallback) for account, role in roles.items()}
+    return {account: instance_deny_statements() for account in dict.fromkeys(accounts)
+            if re.fullmatch(r"\d{12}", str(account))}
 
 
 def export_credentials(profile: str, hours: int, session_factory: Optional[Callable[..., Any]] = None) -> dict[str, Any]:
@@ -1330,8 +1254,7 @@ def profile_identities(profiles: list[str],
                        session_factory: Optional[Callable[..., Any]] = None) -> dict[str, tuple[str, str]]:
     """
     (account, caller ARN) of each session profile, one GetCallerIdentity each:
-    which share the instance's account, and, the role way, the account each
-    session works in and the user it is for.
+    which share the instance's account.
     """
     if session_factory is None:
         from .ssologin import profile_session
@@ -1366,27 +1289,21 @@ READ_ONLY_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,254}$")
 
 
 def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id: str,
-                  own: Optional["OwnAccess"] = None, read_only: Sequence[str] = ()) -> Config:
+                  read_only: Sequence[str] = ()) -> Config:
     """
     The session's config as the instance uses it: the profiles already
     expanded, the computer's file paths replaced by the copies sent, and what
     belongs to the computer (the editor, the automatic scan, the Athena
-    reporting, the clone mode, the analysis on Bedrock) left out. `no_role`
-    becomes the profiles own_access found, by name: their role and source are
-    in the instance's AWS config already. `read_only`: the names of the
-    read-only folders' copies sent (none of this computer's paths go).
+    reporting, the clone mode, the analysis on Bedrock) left out.
+    `read_only`: the names of the read-only folders' copies sent (none of this
+    computer's paths go).
     """
     from copy import deepcopy
 
-    from .config import OwnRole
     from .gitaccess import host_identity
 
-    own = own or OwnAccess()
-    if config.no_role and config.remote.credentials == "role":
-        raise RemoteError("without the cactus role (-n, /n), a remote session needs remote.credentials: user")
     remote = deepcopy(config)
     remote.profiles = list(profiles)
-    remote.no_role = [OwnRole(p) for p in [*own.roles, *own.direct]]
     remote.egress.exfiltration_guard = config.exfiltration_guard  # resolved here, as this computer showed it
     remote.agent_cli = True  # the agent runs from its CLI
     remote.ide = "vscode"
@@ -1459,22 +1376,19 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
                    full_config: Optional[dict[str, Any]] = None, instance_account: Optional[str] = None,
                    identities: Optional[dict[str, tuple[str, str]]] = None,
                    handoff: Optional["Handoff"] = None, channel_lease: Any = None, aws: Any = None,
-                   say: Callable[[str], None] = print, instance_role: Optional[str] = None,
-                   template: Any = None, new_folder: bool = False, own: Optional["OwnAccess"] = None,
+                   say: Callable[[str], None] = print,
+                   template: Any = None, new_folder: bool = False,
                    read_only: Sequence[str] = ()) -> Bundle:
     """
     Everything the instance gets, in two staging directories. `channel_lease`:
     the session's own bot (sessionbots.Lease), whose files are all of the
     channel the instance gets, with the authenticator's seed. `aws`: the
-    session of remote.profile, where the companion's page is hosted. `own`:
-    the profiles on a role of their own account, which go as their source
-    profile's credentials, and the instance assumes the role (own_access).
+    session of remote.profile, where the companion's page is hosted.
     `read_only`: the names of the read-only folders' copies, pushed to the
     instance's read-only.git as ro-0, ro-1... in this order.
     """
     from .agents import AUTH_LOGIN
     from .channel import TOTP_SEED_FILE, ChannelStore
-    from .session import source_identity_for
     from .login import has_login, refresh_shared_login
 
     bundle = Bundle(public=staging / "public", secret=staging / "secret")
@@ -1483,11 +1397,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     remote = config.remote
     secrets_dir = f"{SECRETS_ROOT}/{remote_id}"
 
-    role_way = remote.credentials == "role"
-    own = own or OwnAccess()
-    # The role way sends none of the session profiles' credentials: the instance's role is trusted instead.
-    # A profile on a role of its own account goes as its source's credentials: the instance assumes the role.
-    exported = [] if role_way else list(dict.fromkeys([*(p for p in profiles if p not in own.roles), *own.sources]))
+    # Each session profile goes as its own temporary credentials: the instance's session scopes them down.
+    exported = list(dict.fromkeys(profiles))
     if config.auth.bedrock and config.auth.agent_profile:
         exported.append(config.auth.agent_profile)
     aws_dir = bundle.secret / "aws"
@@ -1557,8 +1468,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
     ends_by = started + timedelta(hours=remote.max_hours)
     signin = None
     if profiles and mobile_signin_on(config, layout):
-        # What signs in is what was exported: a role's source, not the profile on the role.
-        signs_in = [p for p in exported if p in profiles or p in own.sources]
+        signs_in = list(profiles)
         missing = [p for p in signs_in if p not in identities]
         known = {**identities, **(profile_identities(missing) if missing else {})}
         signin, key = mobile_signin_request(config, layout, signs_in, full_config, known, ends_by,
@@ -1566,10 +1476,9 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         _write_bytes(bundle.secret / "signin-key", b64u(key).encode())
     guarded = sorted(p for p, (account, _arn) in identities.items() if account == instance_account)
     if guarded:
-        bundle.notes.append(f"{', '.join(guarded)}: in the account that runs the instance; the session policy "
-                            f"denies every way into the instance (by its tag {REMOTE_TAG}), the companion's page "
-                            f"and passing the instances' role")
-    session_config = remote_config(config, profiles, bundle, remote_id, own, read_only)
+        bundle.notes.append(f"{', '.join(guarded)}: in the account that runs the instance; the session's denies "
+                            f"cover every way into the instance (by its tag {REMOTE_TAG}) and the companion's page")
+    session_config = remote_config(config, profiles, bundle, remote_id, read_only)
     bundle.data = {
         "version": 1,
         "id": remote_id,
@@ -1582,15 +1491,6 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         # As the Web UI's start takes them (`remote` a flag), so Start again of its record starts a remote session.
         "options": {**options, "remote": True, "remote_id": remote_id},
         "profiles": list(dict.fromkeys([*profiles, *exported])),
-        "credentials": remote.credentials,
-        # Without the cactus role: the role each such profile assumes, and the exported profile it is assumed
-        # from (remotehost writes them as role_arn and source_profile).
-        "own_roles": {p: {"role_arn": r.role_arn, "source": r.source, "external_id": r.external_id}
-                      for p, r in own.roles.items()},
-        # The role way: the account of each session profile and the user it is for (the source identity),
-        # which the instance's role cannot tell.
-        "role_accounts": {p: a for p, (a, _arn) in identities.items()} if role_way else {},
-        "role_identities": {p: source_identity_for(arn) for p, (_a, arn) in identities.items()} if role_way else {},
         # The mobile device's sign-in: where its Sign in button is, its request, and what the sign-in must give.
         "signin": signin,
         "regions": regions,
@@ -1598,10 +1498,8 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "ends_by": ends_by.isoformat(),
         # The checks on permission requests, as here: analysis.auto_minutes turns them on.
         "checks": config.analysis.auto,
-        # The account that runs the instance: its profiles get instance_deny_statements, with the
-        # instances' role (the role way's) as the one they may not pass.
+        # The account that runs the instance: its profiles get instance_deny_statements.
         "instance_account": instance_account,
-        "instance_role": instance_role,
         # A local session's conversation, carried on: the agent's transcript and its id.
         "handoff": ({"agent": handoff.agent, "thread_id": handoff.thread_id,
                      "files": [rel for rel, _ in handoff.files]} if handoff else None),
@@ -1670,14 +1568,14 @@ def mobile_signin_on(config: Config, layout: Layout) -> bool:
     """
     `remote.mobile_signin`: off unless set, the safer default: a session
     that ends with the credentials it was given carries no token that
-    reaches every account of the user's Identity Center. The user way only;
-    set, it needs Telegram and the companion, hosted and paired.
+    reaches every account of the user's Identity Center. Set, it needs
+    Telegram and the companion, hosted and paired.
     """
     from .companion import Pairing
     from .remotesetup import hosted_page
 
     remote = config.remote
-    if remote.credentials != "user" or not remote.mobile_signin or config.no_aws:
+    if not remote.mobile_signin or config.no_aws:
         return False
     if not (config.channel.enabled and hosted_page(layout) and Pairing.load(layout.channel) is not None):
         raise RemoteError("remote.mobile_signin needs the companion: pair it (Settings › Mobile, or cactus setup "
@@ -1951,83 +1849,6 @@ def remote_agent(config: Config) -> str:
 
 
 @dataclass
-class OwnAccess:
-    """
-    What the profiles of a remote session get without the cactus role (`-n`,
-    `/n`), worked out on this computer: the role each one assumes (with the
-    host profile it is assumed from), or its own credentials.
-    """
-
-    roles: dict[str, Any] = field(default_factory=dict)  # profile -> session.ProfileRole
-    direct: list[str] = field(default_factory=list)
-    left_out: list[str] = field(default_factory=list)  # sources of the others' role, assumed from themselves
-
-    @property
-    def sources(self) -> list[str]:
-        return list(dict.fromkeys(role.source for role in self.roles.values()))
-
-    def warnings(self) -> list[str]:
-        """What the user confirms: no boundary, on an instance that runs alone."""
-        lines = [f"{p}: no cactus role, {role.role_arn.rsplit('/', 1)[-1]} assumed from {role.source} (its "
-                 f"credentials go to the instance); no boundary but that role's" for p, role in self.roles.items()]
-        lines += [f"{p}: its own credentials, with no session policy, requests or revocation" for p in self.direct]
-        return lines
-
-
-def own_access(config: Config, profiles: list[str], options: Optional[dict[str, Any]] = None) -> OwnAccess:
-    """
-    `-n` and `/n` on a remote session, as Session._own_credentials and
-    profile_role decide them on a local one, but here, before anything is
-    sent: the instance gets the source profile's credentials and assumes the
-    role itself, with the session policy; a profile with no role to assume
-    goes as its own credentials. The user way only: the role way's instance
-    has no credential of the user's to assume another role from.
-
-    Raises:
-        RemoteError: the role way; what a local start refuses (a policy for a
-            profile on its own credentials, a source with no role named, a
-            role_arn profile with MFA or no source_profile).
-    """
-    import botocore.session
-
-    from .config import chosen_policies
-    from .session import SessionError, profile_role
-
-    found = OwnAccess()
-    own = [p for p in profiles if config.own_role(p) is not None]
-    if not own:
-        return found
-    if config.remote.credentials == "role":
-        raise RemoteError("without the cactus role (-n, /n), a remote session needs remote.credentials: user: the "
-                          "instances' role is trusted by the cactus roles only")
-    options = options or {}
-    for profile in own:
-        rule = config.own_role(profile)
-        scoped = botocore.session.Session(profile=profile).get_scoped_config()
-        if not rule.role and not scoped.get("role_arn"):
-            if rule.source:
-                raise RemoteError(f"profile {profile!r} has no role_arn: name the role {rule.source!r} assumes in its "
-                                  f"account (-p {profile}:ROLE/n@{rule.source})")
-            named = chosen_policies(profile, list(options.get("permissions") or []),
-                                    list(options.get("policy_files") or []))
-            if named:
-                raise RemoteError(f"profile {profile!r} has no role to assume, so it goes as its own credentials, "
-                                  f"with no session policy: {', '.join(named)} cannot apply")
-            found.direct.append(profile)
-            continue
-        try:
-            role = profile_role(profile, rule)
-        except SessionError as e:
-            raise RemoteError(str(e)) from e
-        if role.source == profile:
-            # A profile cannot be its own source_profile on the instance: it only assumes the role for the others.
-            found.left_out.append(profile)
-            continue
-        found.roles[profile] = role
-    return found
-
-
-@dataclass
 class Plan:
     """What a remote start will do, worked out before anything leaves: shown to the user, who confirms it."""
 
@@ -2040,8 +1861,7 @@ class Plan:
     git: bool
     snapshot: Any = None
     agent: str = ""
-    own: OwnAccess = field(default_factory=OwnAccess)
-    # What the start needs confirmed beyond the plan: no cactus role on an instance that runs alone.
+    # What the start needs confirmed beyond the plan, with the word itself.
     warnings: list[str] = field(default_factory=list)
     history: Any = None  # shadow.FolderBranch: the branch that goes with its history (remote.git_history)
     # read_only_folders: (the folder here, its copy's name on the instance), sent as files and never brought back.
@@ -2141,7 +1961,6 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
     approvals = "need an authenticator code" if channel.totp_on(store_has_seed) else "cannot be approved from it"
     ends = ("the session ends with them" if remote.end_with_credentials
             else "then the agent goes on without AWS")
-    # Sent the user's way whatever remote.credentials says (prepare_bundle): the role way's are the instance's.
     bedrock_profile = bool(config.auth.bedrock and config.auth.agent_profile)
     lines = [f"Instances: profile {remote.profile}{f' ({region})' if region else ''}, {remote.instance_type} "
              f"{'spot' if remote.spot else 'on demand'}, {remote.volume_gb} GB disk, at most {remote.max_hours} h, "
@@ -2162,19 +1981,16 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
              "Network out of the container: " + (f"allowlist ({len(config.egress.allow)} hosts of yours, and the "
                                                   f"built-in ones)" if config.egress.mode == "allowlist" else "open")
              + f"; exfiltration guard {config.exfiltration_guard}",
-             "AWS credentials: " + ("the instances' role, trusted by the cactus role of each account (no end)"
-                                    if remote.credentials == "role" else
-                                    "yours, temporary; before they end, a sign-in on your mobile device renews them"
-                                    if mobile else f"yours, temporary, until your profiles' sessions end: {ends}")
+             "AWS credentials: " + ("yours, temporary, scoped down on the instance for the agent; before they end, "
+                                    "a sign-in on your mobile device renews them"
+                                    if mobile else f"yours, temporary, scoped down on the instance for the agent, "
+                                                   f"until your profiles' sessions end: {ends}")
              + (f"; the agent's model (Bedrock): your temporary credentials of {config.auth.agent_profile}, until "
                 f"that profile's session ends (the agent then has no model"
                 + (", and the session ends" if remote.end_with_credentials else "") + ")" if bedrock_profile else ""),
              "Who else could read it while it runs ("
-             + ("the sessions of the cactus role" if remote.credentials == "role" else
-                "your temporary credentials, then your sign-in, good for every account of your Identity Center"
-                if mobile else "your temporary credentials")
-             + (f", your temporary credentials of {config.auth.agent_profile}"
-                if bedrock_profile and remote.credentials == "role" else "")
+             + ("your temporary credentials, then your sign-in, good for every account of your Identity Center"
+                if mobile else "your temporary credentials, not scoped down")
              + f", your folder, the agent's login): only who can change the instance or its key in the account of "
              f"{remote.profile} (stopping it clears its memory); best an account only you can reach"]
     return lines
@@ -2246,8 +2062,7 @@ def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, 
          options: Optional[dict[str, Any]] = None) -> Plan:
     """
     The checks a remote start makes, and what it would send (the folder's
-    files, minus what is left out). `options`: the start's, for the policies
-    it names (own_access).
+    files, minus what is left out). `options`: the start's.
     """
     from .devcontainer import workspace_hash
     from .policies import PolicyError, expand_profiles
@@ -2275,14 +2090,12 @@ def plan(config: Config, layout: Layout, workspace: Path, template: Any = None, 
     lines = plan_lines(config, layout, native.title if native else config.agents[0], permissions, mobile, bool(native),
                        template=template)
     lines += template_lines(template)
-    own = own_access(config, profiles, options)
-    profiles = [p for p in profiles if p not in own.left_out]
-    lines += profile_lines(config, profiles, own)
+    lines += profile_lines(config, profiles)
     shadow = ShadowRepo(layout.shadow_repo(ws_hash), workspace)
     if not new_folder or config.read_only_folders:
         shadow.ensure()
     read_only, read_only_lines = read_only_plan(config, layout, workspace, shadow)
-    extra = dict(own=own, warnings=own.warnings(), read_only=read_only)
+    extra = dict(read_only=read_only)
     if new_folder:
         repos = template.repos if template else []
         folder = [f"A new folder: none of this computer's files go for it. The work comes back to {workspace} when "
@@ -2372,21 +2185,15 @@ def say_warnings(the_plan: Plan, say: Say) -> None:
             say(f"    ! {line}")
 
 
-def profile_lines(config: Config, profiles: list[str], own: OwnAccess) -> list[str]:
-    """One line per session profile: its session policy, and the role it is on when not the cactus role."""
+def profile_lines(config: Config, profiles: list[str]) -> list[str]:
+    """One line per session profile: its session policy."""
     from .policies import select_spec
 
-    lines = [f"Left out: {p}, which assumes the others' role from itself (not possible on the instance)"
-             for p in own.left_out]
+    lines = []
     for profile in profiles:
-        if profile in own.direct:
-            lines.append(f"Profile {profile}: its own credentials, no session policy")
-            continue
         spec = select_spec(profile, config.policies)
         inline = f", inline {spec.inline_file}" if spec.inline_file else ""
-        role = own.roles.get(profile)
-        on = f", on {role.role_arn} from {role.source}" if role else ""
-        lines.append(f"Profile {profile}: {', '.join(spec.managed) or 'no managed policy'}{inline}{on}")
+        lines.append(f"Profile {profile}: {', '.join(spec.managed) or 'no named policy'}{inline}")
     return lines
 
 
@@ -2500,14 +2307,14 @@ def launch(config: Config, layout: Layout, workspace: Path, task: str, options: 
         public_key = session_key(layout.remote_dir(remote_id))
         state.user_data = digest(user_data_of(config, public_key, found.ssh_from))
         instance_account = session.client("sts").get_caller_identity()["Account"]
-        state.instance_account, state.instance_role = instance_account, found.role
+        state.instance_account = instance_account
         state.save(layout)
         identities = profile_identities(profiles)
         channel_lease = lease_bot(config, layout, state, say)
         bundle = prepare_bundle(config, layout, workspace, ws_hash, remote_id, task, options, profiles, staging,
                                 instance_account=instance_account, identities=identities, handoff=handoff,
-                                channel_lease=channel_lease, aws=session, say=say, instance_role=found.role,
-                                template=chosen, new_folder=new_folder, own=the_plan.own, read_only=state.read_only)
+                                channel_lease=channel_lease, aws=session, say=say,
+                                template=chosen, new_folder=new_folder, read_only=state.read_only)
         if history is not None:
             bundle.data["history"] = {"branch": history.branch, "head": history.head, "remotes": history.remotes}
             atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
@@ -2654,11 +2461,9 @@ def continue_plan(config: Config, layout: Layout, state: RemoteState) -> Plan:
                        existing=True)
     lines = [f"Continues on its instance {state.instance_id} (run {state.runs + 1}), its folder and the agent's "
              f"conversation as the last run left them"] + lines[1:2] + lines[4:]
-    own = own_access(config, profiles)
-    profiles = [p for p in profiles if p not in own.left_out]
-    lines += profile_lines(config, profiles, own)
+    lines += profile_lines(config, profiles)
     return Plan(remote_id=state.id, workspace=Path(state.workspace), ws_hash=state.ws_hash, profiles=profiles,
-                lines=lines, folder=[], git=False, agent=agent, own=own, warnings=own.warnings())
+                lines=lines, folder=[], git=False, agent=agent)
 
 
 def continue_session(config: Config, layout: Layout, remote_id: str, task: str = "",
@@ -2758,8 +2563,8 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
         bundle = prepare_bundle(config, layout, Path(state.workspace), state.ws_hash, remote_id, task.strip(),
                                 {"remote": True, "remote_id": remote_id}, the_plan.profiles, staging,
                                 instance_account=instance_account, identities=identities,
-                                channel_lease=channel_lease, aws=session, say=say, instance_role=state.instance_role,
-                                template=template, own=the_plan.own, read_only=state.read_only)
+                                channel_lease=channel_lease, aws=session, say=say,
+                                template=template, read_only=state.read_only)
         bundle.data.update({"continued": True, "thread_id": thread_id, "runs": runs, "setup": None})
         atomic_write(bundle.public / "bundle.json", json.dumps(bundle.data, indent=2) + "\n", 0o600)
         for note in bundle.notes:

@@ -27,7 +27,7 @@ import json
 
 import pytest
 
-from cactus.session import load_metadata, session_role_name
+from cactus.session import load_metadata
 
 from .api_server import (
     ALLOCATE_ADDRESS,
@@ -43,7 +43,7 @@ from .api_server import (
     granted,
     request_for,
 )
-from .conftest import PROFILE, ROLE_NAME, new_workspace, wait_for
+from .conftest import PROFILE, new_workspace, wait_for
 
 pytestmark = [pytest.mark.e2e, pytest.mark.aws]
 
@@ -64,7 +64,7 @@ def session(aws_env, server, tmp_path_factory):
     """
     workspace = new_workspace(tmp_path_factory, "e2e-api")
     config = workspace.parent / "e2e-api.yaml"
-    config.write_text(f"role_name: {ROLE_NAME}\nanalysis:\n  auto_minutes: 0\n")
+    config.write_text("analysis:\n  auto_minutes: 0\n")
     with api_session(server, aws_env, workspace) as session:
         session.start(permissions=[f"{PROFILE}={READ_ONLY}"], escalation_guard="low", ask_access=True,
                       config_path=str(config))
@@ -77,7 +77,7 @@ class TestStartedThroughTheApi:
         assert detail["status"] == "running"
         assert detail["permissions"] == [f"{PROFILE}=ReadOnlyAccess"]
         assert [p["name"] for p in detail["profiles"]] == [PROFILE]
-        assert detail["profiles"][0]["role_arn"].endswith(f":role/{ROLE_NAME}")
+        assert detail["profiles"][0]["caller_arn"].startswith("arn:aws")
         assert detail["credentials"][PROFILE]["status"] == "active"
         assert detail["start_options"]["escalation_guard"] == "low"
         assert detail["pending_permissions"] == [] and detail["granted_permissions"] == []
@@ -86,7 +86,7 @@ class TestStartedThroughTheApi:
 
     def test_identity_is_the_session_role(self, session):
         identity = session.identity(PROFILE)
-        assert identity["Arn"].endswith(f":assumed-role/{ROLE_NAME}/{session_role_name(session.session_id)}")
+        assert identity["Arn"] == session.detail()["profiles"][0]["caller_arn"]  # the user's own session
 
     def test_a_call_outside_the_policy_is_refused(self, session):
         assert session.dry_run(PROFILE, CREATE_VPC) == "refused"
@@ -220,4 +220,4 @@ class TestAlwaysAndRestart:
         session.server.call("DELETE", f"/sessions/{session_id}", expect=(404,))  # nothing left to stop
         meta = load_metadata(session.layout.session_dir(session_id))
         assert meta.end_time is not None
-        assert meta.roles[PROFILE].endswith(f":role/{ROLE_NAME}")
+        assert meta.caller_arns[PROFILE].startswith("arn:aws")

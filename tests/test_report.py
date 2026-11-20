@@ -884,7 +884,7 @@ class TestJournal:
         layout, m = journaled
         save_metadata(m, layout.session_dir(m.session_id))
         monkeypatch.setattr(report_module, "collect_cloudtrail", lambda meta, **k: ([], [], {"start": "s", "end": "e"}))
-        monkeypatch.setattr(report_module, "collect_assume_role_events", lambda *a, **k: ([], []))
+        monkeypatch.setattr(report_module, "collect_issue_events", lambda *a, **k: ([], []))
         assert run_report(m.session_id, Config(), layout, analyze=False) == 0
         evidence = json.loads((layout.session_dir(m.session_id) / "evidence.json").read_text())
         assert evidence["chat"]["requests"] == ["list the buckets"]
@@ -909,7 +909,7 @@ class TestJournal:
         looked_up = []
         monkeypatch.setattr(report_module, "collect_cloudtrail",
                             lambda meta, **k: looked_up.append(meta.session_id) or ([], [], window))
-        monkeypatch.setattr(report_module, "collect_assume_role_events", lambda *a, **k: ([], []))
+        monkeypatch.setattr(report_module, "collect_issue_events", lambda *a, **k: ([], []))
         config = Config._from_dict({"logging_account": {"profile": "org-logging", "athena": True},
                                     "analysis": {"level": level}})
         assert run_report(m.session_id, config, layout, analyze=False) == 0

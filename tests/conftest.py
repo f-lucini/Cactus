@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import Any
 
 import boto3
 import pytest
@@ -203,8 +204,12 @@ def fake_docker(monkeypatch):
     return fake
 
 
-def stubbed_sts(account: str = "123456789012", caller_arn: str = None, assume_role_responses: int = 1):
-    """An STS client with get_caller_identity and N assume_role responses queued."""
+def stubbed_sts(account: str = "123456789012", caller_arn: str = None, issues: int = 1, layers: int = 2):
+    """
+    An STS client with get_caller_identity and `issues` scoped issues queued:
+    each one `layers` get_scoped_credentials calls (the guard layer, then the
+    session layer), whose last returns ASIAEXAMPLE<n>.
+    """
     caller_arn = caller_arn or f"arn:aws:sts::{account}:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"
     sts = boto3.client("sts", region_name="us-east-1")
     stubber = Stubber(sts)
@@ -212,13 +217,20 @@ def stubbed_sts(account: str = "123456789012", caller_arn: str = None, assume_ro
         "get_caller_identity",
         {"Account": account, "Arn": caller_arn, "UserId": "AROAEXAMPLE:jane.doe"},
     )
-    for i in range(assume_role_responses):
-        stubber.add_response("assume_role", assume_role_response(f"ASIAEXAMPLE{i:06d}"))
+    for i in range(issues):
+        add_scoped_issue(stubber, f"ASIAEXAMPLE{i:06d}", layers)
     stubber.activate()
     return sts, stubber
 
 
-def assume_role_response(access_key_id: str = "ASIAEXAMPLE000000", minutes: int = 60) -> dict:
+def add_scoped_issue(stubber: Stubber, access_key_id: str, layers: int = 2, minutes: int = 30) -> None:
+    """One issue of scoped credentials: `layers` calls, the last returning `access_key_id`."""
+    for n in range(layers - 1):
+        stubber.add_response("get_scoped_credentials", scoped_response(f"ASIALAYER{n}{access_key_id[-6:]}", minutes))
+    stubber.add_response("get_scoped_credentials", scoped_response(access_key_id, minutes))
+
+
+def scoped_response(access_key_id: str = "ASIAEXAMPLE000000", minutes: int = 30) -> dict:
     return {
         "Credentials": {
             "AccessKeyId": access_key_id,
@@ -226,11 +238,20 @@ def assume_role_response(access_key_id: str = "ASIAEXAMPLE000000", minutes: int 
             "SessionToken": "token" * 20,
             "Expiration": datetime.now(timezone.utc) + timedelta(minutes=minutes),
         },
-        "AssumedRoleUser": {
-            "AssumedRoleId": "AROAEXAMPLE:claude-x",
-            "Arn": "arn:aws:sts::123456789012:assumed-role/CactusAgentRole/claude-x",
-        },
+        "SessionInfo": {"ScopedSessionId": "AROAEXAMPLE:jane.doe",
+                        "Arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"},
+        "ScopedPoliciesCount": 1,
+        "SessionTokenSize": 1400,
+        "SessionTokenUtilization": 34,
     }
+
+
+def host_credentials(hours: float = 1.0, access_key: str = "ASIAHOST00000000") -> Any:
+    """What botocore resolves a host profile to: temporary credentials with an expiration (an SSO permission set's)."""
+    from botocore.credentials import ReadOnlyCredentials
+
+    return SimpleNamespace(get_frozen_credentials=lambda: ReadOnlyCredentials(access_key, "hostsecret", "hosttoken"),
+                           _expiry_time=datetime.now(timezone.utc) + timedelta(hours=hours))
 
 
 @pytest.fixture(autouse=True)

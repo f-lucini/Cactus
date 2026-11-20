@@ -31,7 +31,6 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import (
     ANALYSIS_ENGINES,
-    DEFAULT_ROLE_NAME,
     EGRESS_MODES,
     NO_AWS_TOKENS,
     SESSION_ESCALATION_LEVELS,
@@ -40,7 +39,6 @@ from .config import (
     apply_cli_policies,
     parse_permission_args,
     read_active_org,
-    session_roles,
 )
 from .agents import AGENTS, NO_AGENT
 from .devcontainer import WorkspaceSafetyError
@@ -53,7 +51,7 @@ from .session import Session, SessionError, list_sessions, option_settings, star
 COMMANDS = ("start", "stop", "status", "shell", "schedule", "scan", "setup", "settings")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
-    "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
+    "--permission", "-p", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
     "--with", "-w", "--set", "-s", "--config", "-c", "--agent", "--ide", "--egress", "--git", "--scan",
     "--policy-file", "--region", "--org", "--at", "--task", "--template",
 )
@@ -67,7 +65,7 @@ COMMAND_HELP = {
     "shell": ("<workspace> [command]", "a shell, or the agent's CLI, in a running session's container"),
     "schedule": ("[list|run|cancel]", "what is scheduled; run: keep running the schedule and phone commands"),
     "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
-    "setup": ("[<file>|remote|channel]", "deploy the cactus role; remote sessions; Telegram on your phone"),
+    "setup": ("[<file>|remote|channel]", "the Athena table over your trail; remote sessions; Telegram on your phone"),
     "settings": ("[KEY[=VALUE]]", "show or change the configuration (~/.cactus/cactus.yaml)"),
 }
 
@@ -93,7 +91,7 @@ ITEM_PATTERN = re.compile(r"^([a-z_]+)(\+?=)(.*)$", re.S)
 IDENTITY_PATTERN = re.compile(r"^(.+?)\s*<([^<>\s]+)>$")
 NO_IDE = "none"
 # The `start` options that shape a new session: --continue (without --remote) carries one on as it is.
-SHAPING_OPTIONS = (("-p", "permission"), ("-r", "role"), ("-n", "no_role"), ("-a", "ask_access"),
+SHAPING_OPTIONS = (("-p", "permission"), ("-a", "ask_access"),
                    ("-g", "escalation_guard"), ("-b", "budget"), ("-w", "with_items"), ("-s", "settings"),
                    ("--agent", "agent"), ("--ide", "ide"), ("--egress", "egress"), ("--git", "git"),
                    ("--scan", "scan"), ("--policy-file", "policy_file"), ("--region", "region"),
@@ -116,20 +114,12 @@ BANNER = r"""
 # The epilogs are the man page's last sections: a heading in capitals, its lines indented by two.
 START_EPILOG = f"""\
 PERMISSIONS
-  POLICY is readonly, poweruser, viewonly, admin, securityaudit, a managed
-  policy name or an ARN, always within the role's own (cactus setup -p).
-  Without =POLICY, the configuration's (ReadOnlyAccess by default). Repeat -p
-  for several profiles or policies; -p {NO_AWS_TOKENS[0]} starts without any AWS access.
-  :ROLE assumes that role instead of {DEFAULT_ROLE_NAME} in this profile (-r: every
-  profile). /n at the end uses the profile's own access, with no cactus role
-  (-n: every profile). A profile with a role_arn assumes that role from its
-  source_profile, with the session policy: no boundary but that role's. With
-  :ROLE, that role of the profile's account instead; /n@SOURCE, the host
-  profile that assumes it (an SSO profile then stands for its account):
-    -p 'acme-*:OrganizationAccountAccessRole=readonly/n@acme-management'
-  A profile with no role_arn and no :ROLE (SSO, credential_process) hands
-  over its own credentials, with no session policy, permission requests or
-  revocation: discouraged, the plan says so. Prefer a deployed cactus role.
+  The agent gets the profile's own credentials, scoped down on this computer
+  (sts:GetScopedCredentials) to POLICY: readonly (Cactus's compact read-only
+  policy), poweruser, admin, or a managed policy whose document fits in
+  2,048 characters, by name or ARN; never more than the profile itself may do.
+  Without =POLICY, the configuration's (readonly by default). Repeat -p for
+  several profiles or policies; -p {NO_AWS_TOKENS[0]} starts without any AWS access.
 
 CONTINUING A SESSION
   --continue resumes or continues the session <workspace> names, as it is:
@@ -158,7 +148,7 @@ NO EDITOR
 
 EXAMPLES
   cactus ~/proj -p dev=poweruser -p prod
-  cactus ~/proj -p dev:TeamRole=readonly -p mgmt=readonly/n
+  cactus ~/proj -p 'acme-*=readonly' --policy-file acme-dev=./deploy.json
   cactus ~/proj --agent codex --egress allowlist,allow=example.com,exfiltration=org
   cactus ~/proj -b tokens=500000,aws=5 --scan after=5,every=15
   cactus ~/proj --ide none
@@ -170,20 +160,18 @@ SEE ALSO
   cactus <workspace> is short for cactus start <workspace>. docs/cli.md"""
 
 SETUP_EPILOG = """\
-BOUNDARIES
-  The POLICY after = becomes the role's own managed policy, the most any
-  session in that account can ever do: readonly, poweruser, viewonly, admin,
-  a managed policy name, an ARN, or a JSON file. It is never optional.
-  Who may assume the role (-t), the region and the organization id are read
-  from the deploying profile and shown before anything is deployed.
+NOTHING TO DEPLOY FOR A SESSION
+  Sessions scope your own credentials down (sts:GetScopedCredentials): no
+  role is deployed or trusted. setup only adds what is optional: the Athena
+  table over the organization trail (-a), read by the reports instead of
+  CloudTrail's LookupEvents. The region and the organization id are read from
+  the profile and shown before anything is deployed.
 
 REMOTE SESSIONS
   cactus setup remote --prepare [--network public|private] [--image]
       what remote sessions need, made once in remote.profile's account
   cactus setup remote --cleanup
       what cactus keeps there, and what no session needs removed
-  cactus setup -p my-sandbox=poweruser --remote my-ec2=CactusRemoteHost
-      the role way: the instances' role in my-ec2's account, then the role trusting it
 
 TELEGRAM (setup channel)
   (no action)  pair your bot with your chat; --totp: an authenticator app too,
@@ -196,10 +184,8 @@ TELEGRAM (setup channel)
                unused ones, then delete them in @BotFather
 
 EXAMPLES
-  cactus setup -p my-sandbox=poweruser
-  cactus setup -m org-management -o ou-abcd-dev00000=poweruser \\
-               -o ou-abcd-prod0000=readonly -a org-logging=my-org-trail
-  cactus setup examples/setup/teams.yaml
+  cactus setup -a org-logging=my-org-trail --org acme
+  cactus setup examples/setup/athena.yaml
   cactus setup channel --totp
 
 SEE ALSO
@@ -396,14 +382,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     start.add_argument("workspace", help="the project directory (asks before creating a missing one); with "
                                          "--continue, a session's or a remote session's id works too")
-    start.add_argument("-p", "--permission", action="append", metavar="PROFILE[:ROLE][=POLICY][/n[@SOURCE]]",
-                       help="host AWS profile (name or glob), its role and session policy; none: no AWS")
-    start.add_argument("-r", "--role", action="append", metavar="ROLE",
-                       help=f"IAM role to assume in every profile (default {DEFAULT_ROLE_NAME})")
-    start.add_argument("-n", "--no-role", action="store_true",
-                       help="no cactus role: each profile assumes the role it switches to (role_arn), with the "
-                            "session policy; one with no role_arn (SSO) hands over its own credentials, with no "
-                            "session policy, permission requests or revocation (discouraged). /n: one profile")
+    start.add_argument("-p", "--permission", action="append", metavar="PROFILE[=POLICY]",
+                       help="host AWS profile (name or glob) and its session policy; none: no AWS")
     start.add_argument("-a", "--ask-access", type=parse_bool, metavar="true|false", default=None,
                        help="the agent may ask you for more AWS access (on by default)")
     start.add_argument("-g", "--escalation-guard", choices=SESSION_ESCALATION_LEVELS, metavar="LEVEL", default=None,
@@ -531,13 +511,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = _command(
         sub, "setup",
-        usage="cactus setup [options] [<file>]\n"
-              "       cactus setup remote [--prepare | --cleanup | --remote PROFILE[=ROLE]] [options]\n"
+        usage="cactus setup -a PROFILE=BUCKET [options] | <file>\n"
+              "       cactus setup remote [--prepare | --cleanup] [options]\n"
               "       cactus setup channel [test | companion | bots] [--totp] [--totp-starts] [--new] [--cleanup]",
-        description="Deploy the IAM role the agent assumes (templates/cactus-agent-role.yaml): a CloudFormation\n"
-                    "stack in one account (-p), or StackSets on organizational units (-m and -o), and\n"
-                    "optionally the Athena table over the organization trail (-a). A setup file says the\n"
-                    "same and more (several roles, single accounts of an OU, source identity).\n"
+        description="Sessions need nothing deployed: each scopes your own credentials down. setup deploys the\n"
+                    "optional Athena table over the organization trail (-a, templates/cactus-athena-audit.yaml),\n"
+                    "which the reports read instead of CloudTrail's LookupEvents; a setup file says the same.\n"
                     "\n"
                     "setup remote: what remote sessions need in remote.profile's account.\n"
                     "setup channel: Telegram on your mobile device (channel:): local sessions' notifications,\n"
@@ -549,18 +528,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="a setup file (YAML), instead of the options; or remote, or channel")
     setup.add_argument("action", nargs="?", metavar="action",
                        help="setup channel: test, companion or bots (none: pair your bot)")
-    setup.add_argument("-p", "--permission", metavar="PROFILE[:ROLE]=POLICY",
-                       help="deploy in this profile's account; POLICY is the role's boundary")
-    setup.add_argument("-m", "--management", metavar="PROFILE",
-                       help="StackSets from the management or delegated admin account")
-    setup.add_argument("-o", "--ou", action="append", metavar="OU=POLICY",
-                       help="organizational unit (ou-..., or the root r-...) and its boundary")
-    setup.add_argument("-a", "--athena", metavar="[PROFILE=]BUCKET",
-                       help="the Athena table over the trail's bucket (log archive account)")
-    setup.add_argument("-t", "--trust", dest="trust", metavar="PERMISSION_SET|ARN",
-                       help="who may assume the role (* matches in an ARN)")
-    setup.add_argument("-r", "--role", metavar="NAME",
-                       help=f"the role's name (default {DEFAULT_ROLE_NAME}, the config's role_name)")
+    setup.add_argument("-a", "--athena", metavar="PROFILE=BUCKET",
+                       help="the Athena table over the trail's bucket, in the log archive account of PROFILE")
     setup.add_argument("-y", "--yes", action="store_true", help="do not ask to confirm the plan")
     _config_option(setup)
     setup.add_argument("--region", metavar="REGION", help="the stacks' region (default: the deploying profile's)")
@@ -568,9 +537,6 @@ def build_parser() -> argparse.ArgumentParser:
                        help="write the client settings to ~/.cactus/orgs/NAME.yaml")
     setup.add_argument("--profile", metavar="PROFILE", help="the profile that deploys (overrides a setup file's)")
     setup.add_argument("--dry-run", action="store_true", help="show the plan and the client settings, deploy nothing")
-    setup.add_argument("--remote", metavar="PROFILE[=ROLE]|ROLE_ARN",
-                       help="remote sessions, the role way: deploy the instances' role ROLE (default CactusRemoteHost) "
-                            "in that profile's account first, or name one deployed before, and have the roles trust it")
     setup.add_argument("--prepare", action="store_true",
                        help="setup remote: make once what remote sessions need in the remote profile's account (the "
                             "network with --network, the endpoint; with --keep-nat, --keep-disk-key, --image what "
@@ -590,9 +556,6 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--image-template", metavar="NAME",
                        help="setup remote --prepare --image: build it for this template of remote.templates (its "
                             "base image and tools), kept apart from the general image")
-    setup.add_argument("--roles-in", action="append", metavar="PROFILE",
-                       help="setup remote: also update the cactus roles that profile deployed (stacks, StackSets) "
-                            "to trust the instances' role; the remote profile's own are always looked for")
     setup.add_argument("--cleanup", action="store_true",
                        help="setup remote: list what cactus keeps for remote sessions in the remote profile's account "
                             "(endpoint, security groups, disk key, leftovers) and remove what no session needs; "
@@ -664,7 +627,6 @@ def cmd_start(args: argparse.Namespace) -> int:
     agents = agent_args(args.agent)
     permission_values = [] if no_aws else (args.permission or [])
     profiles, permissions = parse_permission_args(permission_values)
-    role_name, roles, no_role = session_roles(args.role or [], permission_values, args.no_role)
     launch_ide = grouped.get("launch_ide", True)
     attach = grouped.get("attach")  # with no editor, the session attaches the SSH way itself
     if org:
@@ -678,7 +640,6 @@ def cmd_start(args: argparse.Namespace) -> int:
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
-            "role_name": role_name, "roles": roles or None, "no_role": no_role,
             "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
             "exfiltration_guard": grouped.get("exfiltration_guard"),
@@ -700,8 +661,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     updates.check_in_background(config)
     options = start_options(
         str(workspace), permissions=args.permission, no_aws=no_aws or None,
-        policy_files=args.policy_file, roles=args.role,
-        no_role=True if args.no_role else None,
+        policy_files=args.policy_file,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
         exfiltration_guard=grouped.get("exfiltration_guard"),
         extensions=grouped.get("extensions"), tools=grouped.get("tools"), egress=grouped.get("egress"),
@@ -720,7 +680,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         if not task.strip() and not (template and template.task):
             raise ValueError("--remote needs the agent's first instruction: --task TEXT or --task @FILE")
     if scheduled:
-        return schedule_start(args, workspace, options, task, without_role=bool(config.no_role and config.profiles))
+        return schedule_start(args, workspace, options, task)
     if args.remote:
         return start_remote(args, config, workspace, options, task)
     session = Session(
@@ -733,7 +693,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             print(container_shell_box(session))
         tag_host_prompts(session)
         session.wait()
-    except (ClientError, BotoCoreError) as e:  # e.g. ProfileNotFound, AccessDenied on AssumeRole
+    except (ClientError, BotoCoreError) as e:  # e.g. ProfileNotFound, AccessDenied on GetScopedCredentials
         print(f"AWS error: {e}", file=sys.stderr)
         return 1
     finally:
@@ -766,35 +726,26 @@ def start_remote(args: argparse.Namespace, config: Config, workspace: Path, opti
 
 def confirm_plan(warnings: list[str], question: str, assume_yes: bool) -> bool:
     """
-    A remote start's yes (`-y`: given). With warnings (no cactus role on the
-    instance, printed with the plan), the word itself: a reflex `y` is not enough.
+    A remote start's yes (`-y`: given). With warnings (printed with the plan),
+    the word itself: a reflex `y` is not enough.
     """
     if assume_yes:
         return True
     if warnings:
-        return input(f"{question} Without the cactus role: type yes to confirm: ").strip().lower() == "yes"
+        return input(f"{question} Type yes to confirm: ").strip().lower() == "yes"
     return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
 
 
-def schedule_start(args: argparse.Namespace, workspace: Path, options: dict[str, Any], task: str,
-                   without_role: bool = False) -> int:
+def schedule_start(args: argparse.Namespace, workspace: Path, options: dict[str, Any], task: str) -> int:
     """
     `start --at TIME` without --continue: a new session started then, as the
     Web UI's Schedule > New schedules one (schedule.py). Its options are the
     start's record, which is what the Web UI's form sends: they are checked
-    again, on the settings of then, when it starts. A remote one without the
-    cactus role (`without_role`) is confirmed now: nobody is asked when it starts.
+    again, on the settings of then, when it starts.
     """
     from .limits import hhmm, parse_when
     from .schedule import add_start_job
 
-    if args.remote and without_role:
-        print("WITHOUT THE CACTUS ROLE, on an instance that runs alone (discouraged): each profile's own role, with "
-              "no boundary but that role's, its source's credentials on the instance; an SSO profile's own credentials, "
-              "with no session policy, requests or revocation.")
-        if not confirm_plan(["no cactus role"], "Schedule it?", args.yes):
-            print("Not scheduled.")
-            return 1
     where = "remote" if args.remote else "local"
     job_options = {**options, "remote": args.remote or None}
     job = add_start_job(Layout(), parse_when(args.at), where, job_options,
@@ -1394,8 +1345,7 @@ def _bool(value: str) -> bool:
 
 
 # `setup` flags that describe a deployment on their own; a setup file says all of it already.
-SETUP_PLAN_OPTIONS = (("-p", "permission"), ("-m", "management"), ("-o", "ou"), ("-a", "athena"),
-                      ("-t", "trust"), ("--region", "region"), ("-r", "role"), ("--remote", "remote"))
+SETUP_PLAN_OPTIONS = (("-a", "athena"), ("--region", "region"))
 
 
 def agent_args(values: Optional[list[str]]) -> Optional[list[str]]:
@@ -1442,16 +1392,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
             plan.client_org = org_name(args.org) or plan.client_org  # --org wins over the file's client.org
         else:
             plan, notes = plan_from_flags(
-                boto3.Session, permission=args.permission, management=args.management, ous=args.ou,
-                athena=args.athena, region=args.region, trust=args.trust,
-                role=args.role, org=args.org, remote=args.remote,
+                boto3.Session, athena=args.athena, region=args.region, org=args.org,
                 ask=None if args.yes else input,  # a profile with no region is asked about, not given one
             )
     except SetupError as e:
         raise ValueError(str(e)) from e
     loaded = Config.load(config_path=args.config)
-    if plan.remote and not plan.remote.region and plan.remote.profile == loaded.remote.profile:
-        plan.remote.region = loaded.remote.region  # where remote sessions look for the instances' stack
     for note in notes:
         print(note)
     print(("\n" if notes else "") + "\n".join(describe_plan(plan)))
@@ -1491,88 +1437,24 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 def setup_remote(args: argparse.Namespace) -> int:
     """
-    `cactus setup remote`, optional: a role for the remote instances, dedicated
-    to cactus, then the cactus roles already deployed (by the remote profile,
-    and by each --roles-in profile) updated to trust it, each one confirmed.
+    `cactus setup remote`: --prepare makes once what remote sessions need in
+    remote.profile's account, --cleanup lists what cactus keeps there and
+    removes what no session needs. The instances get no role.
     """
-    from .deploy import SetupError, find_roles, remote_host_outputs, remote_of, trust_remote
-    from .remote import RemoteError, aws_session, setup
-
     loaded = Config.load(config_path=args.config, org=selected_org(args))
     remote = loaded.remote
-    try:
-        spec, arn = remote_of(args.remote or args.profile or remote.profile, "--remote")
-    except SetupError as e:
-        print(f"Error: {e}", file=sys.stderr)
+    profile = args.profile or remote.profile
+    if not profile:
+        print("Error: name the account that runs the instances: remote.profile, or --profile PROFILE",
+              file=sys.stderr)
         return 1
-    if spec is None:
-        print("Error: name the account that runs the instances, and optionally their role: --remote PROFILE[=ROLE] "
-              "(default remote.profile)" + (f"; {arn} is a role deployed already" if arn else ""), file=sys.stderr)
-        return 1
-    profile = spec.profile
     region = args.region or (remote.region if profile == remote.profile else None)
     if args.cleanup:
         return setup_cleanup(profile, region, assume_yes=args.yes)
     if args.prepare:
         return setup_prepare(loaded, args)
-    try:
-        session = aws_session(profile, region)
-        sessions = {profile: session}
-        for other in args.roles_in or []:
-            sessions.setdefault(other, aws_session(other, None) if other != profile else session)
-        found = []
-        for name, each in sessions.items():
-            roles, notes = find_roles(each, name)
-            found += roles
-            for note in notes:
-                print(f"Note: {note}")
-        current = remote_host_outputs(session.client("cloudformation")).get("InstanceRoleArn", "")
-    except (RemoteError, SetupError) as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-    except (ClientError, BotoCoreError) as e:
-        print(f"AWS error: {e}", file=sys.stderr)
-        return 1
-
-    names = sorted({role.role for role in found} | {args.role or loaded.role_name})
-    print(f"Profile {profile} ({session.region_name}): {'update' if current else 'create'} role {spec.role} for the "
-          f"remote instances (the role way), dedicated to cactus, that may assume {', '.join(names)} and nothing else.")
-    if not args.yes and input("Deploy? [y/N] ").strip().lower() not in ("y", "yes"):
-        print("Nothing deployed.")
-        return 1
-    try:
-        outputs = setup(profile, region, names, spec.role)
-    except (RemoteError, SetupError) as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return 1
-    except (ClientError, BotoCoreError) as e:
-        print(f"AWS error: {e}", file=sys.stderr)
-        return 1
-    arn = outputs.get("InstanceRoleArn", "")
-    print(f"Ready: {outputs.get('InstanceProfileArn')} (used when remote.instance_profile is empty).")
-
-    failed = False
-    pending = [role for role in found if role.remote_trust != arn]
-    for role in found:
-        if role.remote_trust == arn:
-            print(f"{role.describe()}: already trusts it.")
-    if pending:
-        print("\nThe role way: these cactus roles can trust the instances' role, for sessions named session-* that "
-              "carry a source identity (the computer's user).")
-    for role in pending:
-        replaced = f"; it trusts {role.remote_trust} now, which this replaces" if role.remote_trust else ""
-        question = f"Update {role.describe()}{replaced}? [y/N] "
-        if not args.yes and input(question).strip().lower() not in ("y", "yes"):
-            print(f"{role.name}: left as it is.")
-            continue
-        try:
-            trust_remote(sessions[role.profile], role, arn)
-        except (SetupError, ClientError, BotoCoreError) as e:
-            print(f"Error: {e}", file=sys.stderr)
-            failed = True
-    print(f"\nRoles deployed elsewhere: cactus setup remote --roles-in <the profile that deployed them>, or, "
-          f"when deploying them, cactus setup ... --remote {arn}. Then set remote.credentials: role.")
-    return 1 if failed else 0
+    print("Error: setup remote needs --prepare or --cleanup", file=sys.stderr)
+    return 1
 
 
 def setup_prepare(loaded: Config, args: argparse.Namespace) -> int:

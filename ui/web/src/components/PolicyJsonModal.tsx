@@ -83,7 +83,7 @@ export function PolicyJsonModal({ title, onSaved, onClose }: { title: string; on
         onChange={(e) => setContent(e.target.value)}
       />
       <div style={s.hint}>
-        Saved as <code style={s.mono}>~/.cactus/policies/&lt;name&gt;.json</code> and passed as <code style={s.mono}>--policy-file</code>. Allow and Deny statements; the tool appends its own denies and the whole inline policy must fit 2048 characters.
+        Saved as <code style={s.mono}>~/.cactus/policies/&lt;name&gt;.json</code> and passed as <code style={s.mono}>--policy-file</code>. Allow and Deny statements; the tool's own denies go in a separate guard layer, and the session policy layer (the named policies, this file and grants) must fit 2048 characters.
       </div>
       {error && <div style={{ ...s.error, marginTop: 8 }}>{error}</div>}
       <div style={{ ...s.row, justifyContent: 'flex-end', marginTop: 12 }}>

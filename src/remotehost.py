@@ -95,11 +95,8 @@ MAX_CODE_FAILURES = 5
 VOICE_CONFIRM_SECONDS = 15 * 60
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 ACCOUNT_ID = re.compile(r"^\d{12}$")
+# The mobile sign-in's Identity Center role (its permission set's), as written into the instance's AWS config.
 ROLE_NAME = re.compile(r"^[\w+=,.@-]{1,64}$")
-# A role a profile assumes without the cactus role (remote.own_access), as written into the instance's AWS config.
-# \Z, not $: a value ending in a newline would add a line to that config.
-ROLE_ARN = re.compile(r"^arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]{1,512}\Z")
-EXTERNAL_ID = re.compile(r"^[\w+=,.@:/-]{2,1224}\Z")
 
 # remote.agent_permissions: ask. The tools not asked about: they read, edit the folder's files (what `edits`
 # lets through anyway; EDIT_TOOLS below for the files that are asked about), plan or follow a subagent, whose
@@ -563,7 +560,7 @@ class RemoteHost:
         self.heard: Optional[tuple[str, float]] = None
         # The mobile device's sign-in (companion.py): the token's store, whether it works (checked once a
         # minute), and when it was last asked for.
-        self.mobile = data.get("credentials", "user") == "user" and bool(data.get("signin"))
+        self.mobile = bool(data.get("signin"))
         self.signed_in = False
         self.tokens: Any = None
         if self.mobile:
@@ -677,34 +674,22 @@ class RemoteHost:
     def write_aws_config(self) -> None:
         """
         The instance's own profiles: credential_process on the memory-only
-        copies; a profile on a role of its own account (no cactus role) as
-        that role, assumed from its source's copy, as the profile did on the
-        computer: the session then assumes it with the session policy.
+        copies of the user's temporary credentials, which the session scopes
+        down for the container as it does on the computer.
         """
         lines = []
-        own_roles = self.data.get("own_roles") or {}
         for profile in self.data["profiles"]:
             if not PROFILE_NAME.match(profile):
                 continue
             lines.append(f"[profile {profile}]")
             sso = (self.data.get("signin") or {}).get("profiles", {}).get(profile) if self.mobile else None
-            role = own_roles.get(profile)
-            if isinstance(role, dict):
-                external_id = role.get("external_id")
-                if not (ROLE_ARN.match(str(role.get("role_arn"))) and PROFILE_NAME.match(str(role.get("source")))
-                        and role.get("source") != profile and (external_id is None or EXTERNAL_ID.match(str(external_id)))):
-                    raise ValueError(f"profile {profile}: its role without the cactus role is malformed")
-                lines += [f"role_arn = {role['role_arn']}", f"source_profile = {role['source']}"]
-                if external_id:
-                    lines.append(f"external_id = {external_id}")
-            elif (self.secrets / "aws" / f"{profile}.json").is_file():
+            if (self.secrets / "aws" / f"{profile}.json").is_file():
                 command = (f"/usr/bin/env PYTHONPATH={PACKAGE_DIR} {PYTHON} -m cactus.remotehost credentials "
                            f"--dir {self.secrets / 'aws'} {profile}")
                 if sso and ACCOUNT_ID.match(str(sso.get("account"))) and ROLE_NAME.match(str(sso.get("role"))):
                     # Once signed in on the mobile device, its token's role credentials; the computer's until then.
                     command += f" --sso {self.secrets / 'sso'} {sso['account']} {sso['role']}"
                 lines.append(f"credential_process = {command}")
-            # Otherwise (the role way) the instance's own role, from its metadata service, renewed by botocore.
             region = (self.data.get("regions") or {}).get(profile)
             if region:
                 lines.append(f"region = {region}")
@@ -1032,13 +1017,9 @@ class RemoteHost:
         if self.permissions == "ask":
             session.tool_gate = self.tool_gate
         session.extra_context = self.reply_context()
-        if self.data.get("credentials") == "role":
-            session.profile_accounts = dict(self.data.get("role_accounts") or {})
-            session.profile_identities = dict(self.data.get("role_identities") or {})
         if self.data.get("instance_account"):
             from .remote import instance_deny_statements
-            session.extra_deny = {str(self.data["instance_account"]):
-                                  instance_deny_statements(self.data.get("instance_role"))}
+            session.extra_deny = {str(self.data["instance_account"]): instance_deny_statements()}
         self.session = session
         session.start()
         if not self.native:

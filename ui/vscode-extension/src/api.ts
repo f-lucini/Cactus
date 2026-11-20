@@ -183,8 +183,8 @@ export class ApiClient {
     });
   }
 
-  // Taking permissions back: the host re-assumes the role without them and
-  // revokes the credentials issued before; the container keeps running.
+  // Taking permissions back: the host scopes the credentials down again without
+  // them; copies issued before stay valid until they expire. The container keeps running.
   async removeGrant(sessionId: string, grantId: string): Promise<{ warnings: string[] }> {
     return this.fetch(`/sessions/${sessionId}/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
   }

@@ -31,7 +31,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
                    aws_mcp: bool = False) -> str:
     """
     Args:
-        states: the session's ProfileState objects (name, account_id, params.role_arn, policy).
+        states: the session's ProfileState objects (name, account_id, policy).
         default_profile: the profile also written as `[default]` in the
             container's AWS config, if any (`default_profile` in the config).
             None means every profile has to be named explicitly, which is what
@@ -54,24 +54,19 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "# Sandbox session (cactus)",
         "",
         f"This devcontainer was started by `cactus` (session `{session_id}`). It holds temporary AWS "
-        "credentials (one hour, renewed automatically by the host) restricted by a session policy per profile. "
-        "The restrictions below are enforced by AWS on the credentials themselves, not by this file.",
+        "credentials (half an hour, renewed automatically by the host): the user's own, scoped down by a session "
+        "policy per profile. The restrictions below are enforced by AWS on the credentials themselves, not by "
+        "this file.",
         "",
         "## AWS access",
         "",
-        "| Profile | Account | Role | Session policies (managed) | Inline |",
-        "|---|---|---|---|---|",
+        "| Profile | Account | Session policies (named) | Inline |",
+        "|---|---|---|---|",
     ]
     for state in states:
-        if getattr(state, "direct", False):
-            lines.append(f"| `{state.name}` | {state.account_id} | the profile's own credentials | none | - |")
-            continue
-        role = state.params.role_arn.rsplit("/", 1)[-1]
         managed = ", ".join(describe_managed(a) for a in state.policy.managed_arns) or "-"
-        lines.append(f"| `{state.name}` | {state.account_id} | {role} | {managed} | {describe_inline(state.policy)} |")
-    direct = [s.name for s in states if getattr(s, "direct", False)]
-    requestable = [s for s in states if not getattr(s, "direct", False)]
-    first = requestable[0].name if requestable else states[0].name if states else "default"
+        lines.append(f"| `{state.name}` | {state.account_id} | {managed} | {describe_inline(state.policy)} |")
+    first = states[0].name if states else "default"
     names = ", ".join(f"`{s.name}`" for s in states) or f"`{first}`"
     if default_profile:
         selection = (
@@ -90,19 +85,13 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
             f"\n- `{agent_profile}`, also in `~/.aws/config`, is {agent_title}'s own access to its model on Amazon "
             "Bedrock, not part of this session's AWS access: never use it for AWS work."
         )
-    if direct:
-        selection += (
-            f"\n- {', '.join(f'`{n}`' for n in direct)}: the profile's own credentials, with no session policy, "
-            f"so no permission request can be made for {'it' if len(direct) == 1 else 'them'}. The rules below "
-            "apply all the same: do only what the task needs."
-        )
     lines += [
         "",
         selection,
-        "- Effective permissions = the role's own policy in that account, intersected with the session policies "
-        "above, minus explicit denies: role assumption always, plus the escalation guard shown in the Inline "
-        "column (low: standalone credentials and identities; medium: also iam:PassRole, role creation and IAM "
-        "policy edits; high: also running code as existing roles). An explicit deny cannot be granted back.",
+        "- Effective permissions = the user's own permissions in that account, intersected with the session "
+        "policies above, minus explicit denies: role assumption always, plus the escalation guard shown in the "
+        "Inline column (low: standalone credentials and identities; medium: also iam:PassRole, role creation and "
+        "IAM policy edits; high: also running code as existing roles). An explicit deny cannot be granted back.",
     ] + (aws_mcp_lines([s.name for s in states]) if aws_mcp else [
         "- The AWS CLI (`aws`) and every AWS SDK pick the credentials up from `~/.aws/config` automatically; "
         "MCP servers must run inside this container to use them.",

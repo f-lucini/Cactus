@@ -1,4 +1,4 @@
-"""AssumeRole, credential files and rotation."""
+"""GetScopedCredentials, credential files and rotation."""
 
 import json
 import os
@@ -11,58 +11,62 @@ from botocore.stub import Stubber
 
 from cactus.credentials import (
     AWS_MOUNT,
-    AssumeRoleParams,
+    MAX_SCOPE_LAYERS,
     CredentialRotator,
+    ScopeError,
     SessionCredentials,
-    assume_role,
     atomic_write,
     delete_credential_files,
+    scoped_credentials,
+    scoped_duration,
     write_aws_config,
     write_credential_file,
     write_in_place,
 )
 
-from .conftest import assume_role_response
+from .conftest import scoped_response
 
 EXPIRATION = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 CREDS = SessionCredentials("AKIATEST", "testsecret", "testtoken", EXPIRATION)
 
 
-class TestAssumeRole:
-    def _stubbed(self, expected_params: dict):
-        sts = boto3.client("sts", region_name="us-east-1")
-        stubber = Stubber(sts)
-        stubber.add_response("assume_role", assume_role_response("ASIATEMPABC12345"), expected_params)
-        return sts, stubber
+class TestScopedCredentials:
+    GUARD = json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]})
+    SESSION = json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:Get*",
+                                                                  "Resource": "*"}]})
 
-    def test_managed_policy_arns(self):
-        sts, stubber = self._stubbed({
-            "RoleArn": "arn:aws:iam::123456789012:role/CactusAgentRole",
-            "RoleSessionName": "cactus-test123",
-            "DurationSeconds": 3600,
-            "PolicyArns": [{"arn": "arn:aws:iam::aws:policy/ReadOnlyAccess"}],
-        })
-        params = AssumeRoleParams(
-            role_arn="arn:aws:iam::123456789012:role/CactusAgentRole",
-            session_name="cactus-test123",
-            policy_arns=["arn:aws:iam::aws:policy/ReadOnlyAccess"],
-        )
-        with stubber:
-            creds = assume_role(sts, params)
-        assert creds.access_key_id == "ASIATEMPABC12345"
+    def test_one_call_per_layer_each_on_the_credentials_before(self):
+        host = boto3.client("sts", region_name="eu-west-1")
+        layer = boto3.client("sts", region_name="eu-west-1")
+        host_stub, layer_stub = Stubber(host), Stubber(layer)
+        host_stub.add_response("get_scoped_credentials", scoped_response("ASIALAYER0000001"),
+                               {"Policy": self.GUARD, "DurationSeconds": 900, "ScopedSessionDescription": "cactus x"})
+        # The session layer inherits the guard layer's end: no DurationSeconds.
+        layer_stub.add_response("get_scoped_credentials", {**scoped_response("ASIASESSION00001"),
+                                                           "SessionTokenUtilization": 61},
+                                {"Policy": self.SESSION, "ScopedSessionDescription": "cactus x"})
+        given = []
+        with host_stub, layer_stub:
+            creds = scoped_credentials(host, [self.GUARD, self.SESSION], 900, "cactus x",
+                                       lambda c: given.append(c.access_key_id) or layer)
+        assert creds.access_key_id == "ASIASESSION00001" and creds.token_utilization == 61
+        assert creds.layer_keys == ("ASIALAYER0000001",) and given == ["ASIALAYER0000001"]
         assert creds.expiration.tzinfo is not None
 
-    def test_inline_policy(self):
-        inline = json.dumps({"Version": "2012-10-17", "Statement": []})
-        sts, stubber = self._stubbed({
-            "RoleArn": "arn:aws:iam::123456789012:role/R",
-            "RoleSessionName": "claude-x",
-            "DurationSeconds": 3600,
-            "Policy": inline,
-        })
-        with stubber:
-            assume_role(sts, AssumeRoleParams("arn:aws:iam::123456789012:role/R", "claude-x", inline_policy=inline))
+    @pytest.mark.parametrize("layers", [0, MAX_SCOPE_LAYERS + 1])
+    def test_one_to_three_layers(self, layers):
+        with pytest.raises(ValueError, match="1 to 3"):
+            scoped_credentials(None, [self.GUARD] * layers, 900, "cactus x", lambda c: None)
 
+    def test_the_lifetime_is_cut_to_the_callers(self):
+        now = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
+        parent = SessionCredentials("ASIA", "s", "t", now + timedelta(hours=12))
+        assert scoped_duration(parent, 1800, now) == 1800
+        parent.expiration = now + timedelta(minutes=20)
+        assert scoped_duration(parent, 1800, now) == 20 * 60 - 60  # never past the caller's end
+        parent.expiration = now + timedelta(minutes=3)
+        with pytest.raises(ScopeError, match="sign-in"):
+            scoped_duration(parent, 1800, now)
 
 class TestAtomicWrite:
     def test_writes_content_and_mode(self, tmp_path):

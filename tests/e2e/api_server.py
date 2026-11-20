@@ -45,8 +45,6 @@ from cactus.config import Layout  # noqa: E402 (after the importorskip above)
 from cactus.credentials import AWS_MOUNT  # noqa: E402 (after the importorskip above)
 from cactus.devcontainer import network_name, workspace_hash  # noqa: E402 (after the importorskip above)
 from cactus.egress import outbound_network, proxy_name  # noqa: E402 (after the importorskip above)
-from cactus.revoke import REVOKE_POLICY_NAME, statement_id  # noqa: E402 (after the importorskip above)
-from cactus.session import session_role_name  # noqa: E402 (after the importorskip above)
 
 from .conftest import CONTAINER_USER, PROFILE, Container, run, wait_for  # noqa: E402 (after the importorskip above)
 
@@ -68,15 +66,11 @@ AWS_WRITE = os.environ.get("CACTUS_E2E_AWS_WRITE") == "1"
 
 def aws_write(test: Callable) -> Callable:
     """
-    For the scenarios that change IAM: taking a grant back and revoking a
-    session's credentials put an inline policy, CactusRevokedSessions, on the
-    cactus role (revoke.py). The AWS scenarios otherwise only call STS and
-    read-only APIs, so these run only with CACTUS_E2E_AWS_WRITE=1, and the
-    entries they cause are removed afterwards (forget_revocations).
+    Kept for the scenarios that take access back: they change nothing in IAM
+    any more (scoped credentials are not revoked in AWS, they expire), so
+    they run with the other AWS scenarios.
     """
-    skip = pytest.mark.skipif(not AWS_WRITE, reason="changes IAM (an inline policy on the cactus role): "
-                                                    "set CACTUS_E2E_AWS_WRITE=1")
-    return pytest.mark.aws_write(skip(test))
+    return test
 
 
 def server_log(lines: int = 40) -> str:
@@ -224,10 +218,7 @@ class ApiSession:
         self.session_id: Optional[str] = None
         self.container: Optional[Container] = None
         self.regions: dict[str, str] = {}
-        self.roles: dict[str, str] = {}  # profile -> role name
-        # Set by the aws_write scenarios before they act: the teardown then
-        # removes what they left on the role.
-        self.wrote_iam = False
+        self.wrote_iam = False  # kept for the scenarios that set it
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -247,7 +238,6 @@ class ApiSession:
         detail = wait_for(self._running, timeout=1800, interval=2,
                           what=f"session {self.session_id} to run (the first start builds the images)")
         self.regions = {p["name"]: p["region"] for p in detail["profiles"]}
-        self.roles = {p["name"]: p["role_arn"].rsplit("/", 1)[-1] for p in detail["profiles"]}
         self.container = devcontainer_up(self.env, self.workspace)
         return answer
 
@@ -286,12 +276,6 @@ class ApiSession:
             except Exception as e:  # the cleanup below still runs; the server's own stop is the last resort
                 print(f"cleanup: session {session_id}: {e!r}")
         end_scheduled_scans(self.session_ids)
-        if self.wrote_iam:
-            for profile, role in self.roles.items():
-                try:
-                    forget_revocations(profile, role, self.session_ids)
-                except Exception as e:  # said loudly: the role keeps entries that expire within the hour
-                    print(f"cleanup: could not remove this run's entries from {REVOKE_POLICY_NAME} on {role}: {e!r}")
         found = run(["docker", "ps", "-aq", "--filter", f"label=devcontainer.local_folder={self.workspace}"],
                     check=False).stdout.split()
         for container_id in found:
@@ -430,39 +414,6 @@ def end_scheduled_scans(session_ids: list[str]) -> None:
                 os.kill(int(pid), signal.SIGTERM)
             except OSError:
                 pass
-
-
-def forget_revocations(profile: str, role_name: str, session_ids: list[str]) -> None:
-    """
-    Take these sessions' entries out of the role's CactusRevokedSessions, and
-    the policy itself when nothing else is left. The product keeps an entry
-    until it can no longer match (an hour) and the next start prunes it; a
-    test run should not leave its mark on a shared role for that long. Host
-    credentials, as the product uses (revoke.py); other entries are kept.
-    """
-    import boto3
-    from botocore.exceptions import ClientError
-
-    iam = boto3.Session(profile_name=profile).client("iam")
-    ours = {statement_id(session_role_name(session_id)) for session_id in session_ids}
-    try:
-        document = iam.get_role_policy(RoleName=role_name, PolicyName=REVOKE_POLICY_NAME)["PolicyDocument"]
-    except ClientError as e:
-        if e.response.get("Error", {}).get("Code") == "NoSuchEntity":
-            return
-        raise
-    if isinstance(document, str):
-        document = json.loads(document)
-    statements = document.get("Statement") or []
-    statements = [statements] if isinstance(statements, dict) else statements
-    kept = [s for s in statements if s.get("Sid") not in ours]
-    if len(kept) == len(statements):
-        return
-    if kept:
-        iam.put_role_policy(RoleName=role_name, PolicyName=REVOKE_POLICY_NAME,
-                            PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": kept}, separators=(",", ":")))
-    else:
-        iam.delete_role_policy(RoleName=role_name, PolicyName=REVOKE_POLICY_NAME)
 
 
 def profile_copy(directory: Path, new_name: str) -> dict[str, str]:

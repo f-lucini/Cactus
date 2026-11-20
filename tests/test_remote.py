@@ -15,7 +15,7 @@ import pytest
 from botocore.stub import Stubber
 
 from cactus import remote as remote_module
-from cactus.config import Config, ChannelConfig, Layout, OwnRole, RemoteConfig, parse_channel, parse_remote
+from cactus.config import Config, ChannelConfig, Layout, RemoteConfig, parse_channel, parse_remote
 from cactus.remote import (
     OPEN_STATUSES,
     STATUS_LAUNCHED,
@@ -43,22 +43,22 @@ class TestSettings:
     def test_off_by_default(self):
         config = Config._from_dict({})
         assert not config.remote.enabled and not config.channel.enabled
-        assert (config.remote.max_hours, config.remote.idle_minutes, config.remote.credentials) == (8, 15, "user")
+        assert (config.remote.max_hours, config.remote.idle_minutes) == (8, 15)
         assert config.remote.agent_permissions is None and config.remote.spot is True  # ask with a channel
         assert config.remote.end_with_credentials is False and config.remote.public_subnet is False
 
     def test_parsed(self):
         config = Config._from_dict({
             "remote": {"profile": "sandbox", "region": "eu-west-1", "instance_type": "t4g.large", "max_hours": 12,
-                       "idle_minutes": 30, "agent_permissions": "all", "credentials": "role", "subnet": "subnet-0123abcd",
-                       "instance_profile": "SSMInstanceProfile", "security_group": "sg-0123abcd", "spot": False,
+                       "idle_minutes": 30, "agent_permissions": "all", "subnet": "subnet-0123abcd",
+                       "security_group": "sg-0123abcd", "spot": False,
                        "end_with_credentials": True, "public_subnet": True},
             "channel": {"type": "telegram", "agent_replies": False, "totp": True, "voice": True},
         })
         assert config.remote == RemoteConfig(profile="sandbox", region="eu-west-1", instance_type="t4g.large",
-                                             subnet="subnet-0123abcd", instance_profile="SSMInstanceProfile",
+                                             subnet="subnet-0123abcd",
                                              security_group="sg-0123abcd", spot=False, max_hours=12, idle_minutes=30,
-                                             agent_permissions="all", end_with_credentials=True, credentials="role",
+                                             agent_permissions="all", end_with_credentials=True,
                                              public_subnet=True)
         assert config.channel == ChannelConfig(type="telegram", notify=True, agent_replies=False, totp=True,
                                                 voice=True)
@@ -69,14 +69,14 @@ class TestSettings:
         ({"max_hours": 37}, "remote.max_hours"),
         ({"idle_minutes": True}, "remote.idle_minutes"),
         ({"agent_permissions": "root"}, "remote.agent_permissions"),
-        ({"credentials": "both"}, "remote.credentials"),
+        ({"credentials": "role"}, "unknown keys"),
         ({"renew": True}, "unknown keys"),
         ({"subnet": "vpc-1"}, "remote.subnet"),
         ({"instance_type": "large"}, "remote.instance_type"),
         ({"token": "x"}, "unknown keys"),
         ({"stack": "x"}, "unknown keys"),
         ({"security_group": "default"}, "remote.security_group"),
-        ({"instance_profile": "bad name!"}, "remote.instance_profile"),
+        ({"instance_profile": "Mine"}, "unknown keys"),  # the instances get no role
     ])
     def test_remote_refused(self, value, message):
         with pytest.raises(ValueError, match=message):
@@ -92,14 +92,13 @@ class TestSettings:
 class TestConfigAsJson:
     def test_round_trip(self, tmp_path):
         config = Config._from_dict({
-            "profiles": ["dev", "prod"], "roles": {"prod": "Other"},
+            "profiles": ["dev", "prod"],
             "policies": {"default": {"managed": ["ReadOnlyAccess"]},
                          "rules": [{"match": ["prod"], "managed": ["ViewOnlyAccess"]}]},
             "egress": {"mode": "allowlist", "allow": ["example.com"]},
             "budget": {"agent_tokens": 1000},
             "remote": {"profile": "sandbox"}, "channel": {"type": "telegram"},
         })
-        config.no_role = [OwnRole(profile="x", role="R", source="s")]
         again = decode(Config, json.loads(json.dumps(encode(config))))
         assert again == config
 
@@ -165,57 +164,6 @@ class TestRemoteConfig:
         result = remote_config(config, ["dev"], Bundle(public=tmp_path, secret=tmp_path), "r1")
         assert result.egress.exfiltration_guard == "account" and config.egress.exfiltration_guard is None
         assert decode(Config, encode(result)).exfiltration_guard == "account"
-
-    def test_no_role_the_role_way_is_refused(self, tmp_path):
-        config = Config._from_dict({"no_role": ["*"], "remote": {"profile": "sandbox", "credentials": "role"}})
-        with pytest.raises(RemoteError, match="remote.credentials: user"):
-            remote_config(config, ["dev"], Bundle(public=tmp_path, secret=tmp_path), "r1")
-
-    def test_no_role_goes_by_name(self, tmp_path):
-        """The instance's no_role: the profiles own_access found, their role and source in its AWS config."""
-        from cactus.remote import OwnAccess
-        from cactus.session import ProfileRole
-
-        config = Config._from_dict({"no_role": [{"profile": "acme-*", "role": "Org", "source": "mgmt"}, "sso"]})
-        own = OwnAccess(roles={"acme-dev": ProfileRole("arn:aws:iam::222222222222:role/Org", "mgmt")}, direct=["sso"])
-        result = remote_config(config, ["acme-dev", "sso"], Bundle(public=tmp_path, secret=tmp_path), "r1", own)
-        assert result.no_role == [OwnRole("acme-dev"), OwnRole("sso")]
-
-
-class TestOwnAccess:
-    """-n and /n on a remote session, worked out on this computer before anything is sent."""
-
-    @pytest.fixture(autouse=True)
-    def aws_config(self, monkeypatch, tmp_path):
-        path = tmp_path / "aws-config"
-        path.write_text("[profile sso]\nsso_session = org\nsso_account_id = 111111111111\nsso_role_name = Admin\n"
-                        "[profile switch]\nrole_arn = arn:aws:iam::222222222222:role/R\nsource_profile = sso\n"
-                        "[profile mgmt]\nsso_session = org\nsso_account_id = 333333333333\nsso_role_name = Admin\n")
-        monkeypatch.setenv("AWS_CONFIG_FILE", str(path))
-
-    def test_roles_sources_and_own_credentials(self):
-        from cactus.remote import own_access
-
-        config = Config._from_dict({"no_role": [{"profile": "*", "role": "Org", "source": "mgmt"}]})
-        config.no_role = [OwnRole("switch"), OwnRole("sso"), *config.no_role]
-        found = own_access(config, ["switch", "sso", "mgmt"])
-        assert found.roles["switch"].role_arn == "arn:aws:iam::222222222222:role/R" and found.roles["switch"].source == "sso"
-        assert found.direct == ["sso"] and found.left_out == ["mgmt"]  # mgmt assumes Org from itself
-        assert found.sources == ["sso"]
-        assert any("sso: its own credentials" in w for w in found.warnings())
-        assert own_access(Config._from_dict({}), ["sso"]).warnings() == []
-
-    @pytest.mark.parametrize("data, options, message", [
-        ({"no_role": True, "remote": {"credentials": "role"}}, {}, "remote.credentials: user"),
-        ({"no_role": True}, {"permissions": ["sso=readonly"]}, "-p sso=readonly cannot apply"),
-        ({"no_role": [{"profile": "sso", "source": "mgmt"}]}, {}, "name the role 'mgmt' assumes"),
-    ])
-    def test_what_cannot_apply_is_refused(self, data, options, message):
-        from cactus.remote import own_access
-
-        with pytest.raises(RemoteError, match=message):
-            own_access(Config._from_dict({**data, "remote": {"profile": "x", **data.get("remote", {})}}), ["sso"],
-                       options)
 
 
 class TestInstance:
@@ -500,8 +448,7 @@ class TestResources:
 
     def test_the_group_and_the_endpoint_are_made_at_the_first_start(self):
         ec2 = self.ec2()
-        config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd",
-                                               "instance_profile": "Ignored"}})
+        config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd"}})
         stub = Stubber(ec2)
         self.subnet_answers(stub)
         stub.add_response("describe_security_groups", {"SecurityGroups": []})
@@ -518,7 +465,6 @@ class TestResources:
         stub.assert_no_pending_responses()
         assert (found.subnet, found.security_group, found.endpoint) == (
             "subnet-0123abcd", "sg-0123456789abcdef0", "eice-0123456789abcdef0")
-        assert found.instance_profile is None  # the user way: no role at all
 
     def endpoint_lets_out(self, stub, egress=None):
         """The user's endpoint's group: by default AWS's own way out, everything to everywhere."""
@@ -645,27 +591,6 @@ class TestResources:
         stub.assert_no_pending_responses()
         assert found.ssh_from == "10.0.9.0/24" and any("public address" in line for line in said)
 
-    def test_the_role_way_takes_the_stacks_instance_profile(self):
-        ec2 = self.ec2()
-        outputs = {"InstanceProfileArn": "arn:aws:iam::123456789012:instance-profile/cactus",
-                   "InstanceRoleArn": "arn:aws:iam::123456789012:role/cactus"}
-        config = Config._from_dict({"remote": {"profile": "sandbox", "subnet": "subnet-0123abcd", "credentials": "role"}})
-        stub = Stubber(ec2)
-        self.subnet_answers(stub)
-        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0bbb2222"}]})  # by its tag
-        existing = {"InstanceConnectEndpoints": [{"InstanceConnectEndpointId": "eice-0123456789abcdef0",
-                                                  "State": "create-complete", "SecurityGroupIds": ["sg-0eee1111"]}]}
-        stub.add_response("describe_instance_connect_endpoints", existing)
-        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0eee1111"}]})  # cactus's
-        stub.add_response("authorize_security_group_egress", {"Return": True})
-        stub.add_response("describe_instance_connect_endpoints", existing)
-        stub.add_response("describe_security_groups", {"SecurityGroups": [{"GroupId": "sg-0bbb2222", "IpPermissions": [
-            {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "UserIdGroupPairs": [{"GroupId": "sg-0eee1111"}]}]}]})
-        with stub:
-            found = remote_module.resources(self.session(ec2, outputs), config, say=lambda _: None)
-        assert found.instance_profile == {"Arn": outputs["InstanceProfileArn"]} and found.security_group == "sg-0bbb2222"
-
-
 def test_destroy_cancels_the_spot_request_first(layout):
     state = RemoteState(id="r20300101-000000-abcdef", workspace="/w/proj", ws_hash="h", profile="sandbox",
                         region="eu-west-1", status=STATUS_LAUNCHED, instance_id="i-0123456789abcdef0")
@@ -737,13 +662,8 @@ class TestSecurityFixes:
         assert tags["Condition"] == {"ForAnyValue:StringLike": {"aws:TagKeys": "cactus:remote*"}}
         assert all(fnmatch.fnmatchcase(tag, "cactus:remote*") for tag in (REMOTE_TAG, SG_TAG, ENDPOINT_SG_TAG))
         assert not any(a.startswith("ssm:") for s in (host, tags, names) for a in s["Action"])
-        # nothing there for Systems Manager: the agent's other work is not hit
-        assert "iam:PassRole" in names["Action"] and names["Resource"][-1] == "arn:*:iam::*:role/CactusRemoteHost"
-        arn = "arn:aws:iam::123456789012:role/MyHost"
-        assert instance_deny_statements(arn)[2]["Resource"][-1] == arn
-        assert instance_deny_statements("arn:aws:iam::123456789012:instance-profile/Other")[2]["Resource"][-1] == \
-            "arn:*:iam::*:role/Other"
-        assert instance_deny_statements("bad name*")[2]["Resource"][-1] == "arn:*:iam::*:role/CactusRemoteHost"
+        # nothing there for Systems Manager: the agent's other work is not hit; the instances have no role to pass
+        assert names["Action"] == ["s3:*", "cloudformation:*"]
 
     def test_the_companions_bucket_and_stack_are_denied_by_the_names_cloudformation_gives(self):
         """COMP-1: the bucket has no name of its own: CloudFormation's is <stack>-<logical id>-<random>, lowercased."""
@@ -762,28 +682,27 @@ class TestSecurityFixes:
                     f"arn:aws:cloudformation:eu-west-1:123456789012:stack/{COMPANION_STACK}/0a1b2c3d-1111"):
             assert any(fnmatch.fnmatchcase(arn, pattern) for pattern in resources), arn
 
-    def test_the_denies_fit_with_the_highest_guard(self):
-        """The inline session policy holds 2048 characters: guard high and these together leave room for grants."""
+    def test_the_denies_fit_with_the_highest_guards(self):
+        """In the guard layer, beside guard high and the exfiltration guard: two layers at most."""
         from cactus.escalation import inline_deny_statements
-        from cactus.policies import compose_inline
+        from cactus.exfiltration import exfiltration_deny
+        from cactus.policies import guard_layers
         from cactus.remote import instance_deny_statements
 
-        deny = inline_deny_statements("high", enabled=True) + instance_deny_statements(
-            "arn:aws-us-gov:iam::123456789012:role/" + "R" * 64)
-        document, _ = compose_inline(None, [], deny)
-        assert len(document) <= 2048 - 400, len(document)
+        deny = (inline_deny_statements("high", enabled=True) + exfiltration_deny("123456789012", "org")
+                + instance_deny_statements())
+        assert 1 <= len(guard_layers(deny)) <= 2
         # R4: 709 characters before the statements were merged, with no EC2 Instance Connect in them
         assert len(json.dumps(instance_deny_statements(), separators=(",", ":"))) <= 600
 
     def test_a_local_session_gets_them_in_the_accounts_this_computer_knows(self, layout):
         """COMP-1, RHOST-1: no AWS call: the remote sessions' states, Set up's record, the companion's address, the disk keys."""
-        from cactus.remote import local_deny
+        from cactus.remote import instance_deny_statements, local_deny
         from cactus.remotesetup import PAGE_FILE, record_file
 
         assert local_deny(layout, Config()) == {}
         RemoteState(id="r20260101-100000-aaaaaa", workspace="/w", ws_hash="h", profile="sandbox", region="eu-west-1",
-                    status="destroyed", instance_account="111111111111",
-                    instance_role="arn:aws:iam::111111111111:role/CactusRemoteHost").save(layout)
+                    status="destroyed", instance_account="111111111111").save(layout)
         record_file(layout).write_text(json.dumps({"other/eu-west-1": {"account": "222222222222"},
                                                    "bad/eu-west-1": {"account": "../x"}}))
         layout.channel.mkdir(parents=True, exist_ok=True)
@@ -791,10 +710,9 @@ class TestSecurityFixes:
                                                             "account": "333333333333"}))
         (layout.remote / "disk-keys.json").write_text(json.dumps(
             {"444444444444/eu-west-1/alias/cactus-remote/jane-doe": "arn:aws:kms:eu-west-1:444444444444:key/k"}))
-        found = local_deny(layout, Config._from_dict({"remote": {"profile": "sandbox", "instance_profile": "Mine"}}))
+        found = local_deny(layout, Config._from_dict({"remote": {"profile": "sandbox"}}))
         assert set(found) == {"111111111111", "222222222222", "333333333333", "444444444444"}
-        assert found["111111111111"][2]["Resource"][-1] == "arn:aws:iam::111111111111:role/CactusRemoteHost"
-        assert found["222222222222"][2]["Resource"][-1] == "arn:*:iam::*:role/Mine"
+        assert all(statements == instance_deny_statements() for statements in found.values())
 
     def test_the_bootstrap_makes_the_secrets_directory_and_holds_the_limits_at_every_boot(self):
         script = bootstrap_script(120)
@@ -865,34 +783,6 @@ class TestModels:
                 assert parse_models({agent: {"effort": level}})[agent].effort == level
 
 
-class TestRoleWay:
-    """remote.credentials: role: nothing of the user's leaves; the instance's role is trusted instead."""
-
-    def test_the_bundle_carries_accounts_and_identities_not_credentials(self, layout, tmp_path, monkeypatch):
-        import boto3 as boto3_module
-
-        from cactus.agents import CLAUDE_CODE
-        auth = layout.agent_auth(CLAUDE_CODE)
-        auth.mkdir(parents=True, exist_ok=True)
-        (auth / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
-            "accessToken": "x", "refreshToken": "y", "expiresAt": 4102444800000}}))
-        monkeypatch.setattr(remote_module, "export_credentials", lambda *a, **k: pytest.fail("credentials exported"))
-        monkeypatch.setattr(boto3_module, "Session", lambda profile_name=None, **k: SimpleNamespace(region_name="eu-west-1"))
-        config = Config._from_dict({"profiles": ["dev"], "remote": {"profile": "sandbox", "credentials": "role"}})
-        identities = {"dev": ("111111111111", "arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Dev_x/jane.doe")}
-        workspace = tmp_path / "ws"
-        workspace.mkdir()
-        bundle = remote_module.prepare_bundle(config, layout, workspace, "h", "r20300101-000000-abcdef", "task", {},
-                                              ["dev"], tmp_path / "staging", full_config={},
-                                              instance_account="222222222222", identities=identities)
-        data = bundle.data
-        assert data["credentials"] == "role" and data["role_accounts"] == {"dev": "111111111111"}
-        assert data["role_identities"] == {"dev": "jane.doe"}
-        assert not list((bundle.secret / "aws").iterdir())
-        # As the Web UI's start takes them, so Start again of the record is a remote start
-        assert data["options"] == {"remote": True, "remote_id": "r20300101-000000-abcdef"}
-
-
 class TestMobileSignIn:
     """remote.mobile_signin: the user way's credentials, then a sign-in on the mobile device renews them."""
 
@@ -952,7 +842,7 @@ class TestMobileSignIn:
         assert self.bundle(layout, tmp_path, monkeypatch, name="s0").data["signin"] is None  # off unless set
         bundle = self.bundle(layout, tmp_path, monkeypatch, mobile=True)
         signin = bundle.data["signin"]
-        assert bundle.data["credentials"] == "user" and (bundle.secret / "aws" / "dev.json").is_file()
+        assert (bundle.secret / "aws" / "dev.json").is_file()
         # The page is checked (and sent again if not this release's) before any button opens it; never made here.
         assert bundle.checked == [(False, "the remote account")]
         assert signin["page"] == self.PAGE and signin["chat_bot"] == "acme_bot"

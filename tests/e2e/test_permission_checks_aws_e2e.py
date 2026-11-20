@@ -32,7 +32,7 @@ from cactus.credentials import AWS_MOUNT
 from cactus.session import load_metadata
 
 from .api_server import READ_ONLY, allow, api_server, api_session, aws_write, granted, request_for
-from .conftest import PROFILE, ROLE_NAME, new_workspace, wait_for
+from .conftest import PROFILE, new_workspace, wait_for
 
 pytestmark = [pytest.mark.e2e, pytest.mark.aws]
 
@@ -41,7 +41,6 @@ pytestmark = [pytest.mark.e2e, pytest.mark.aws]
 NO_SUCH_USER = f"cactus-e2e-nonexistent-{secrets.token_hex(4)}"
 
 CONFIG = """\
-role_name: {role}
 analysis:
   auto_minutes: 240
   engine: bedrock
@@ -64,7 +63,7 @@ def server(aws_env):
 def session(aws_env, server, tmp_path_factory):
     workspace = new_workspace(tmp_path_factory, "e2e-checks")
     config = workspace.parent / "e2e-checks.yaml"
-    config.write_text(CONFIG.format(role=ROLE_NAME))
+    config.write_text(CONFIG)
     with api_session(server, aws_env, workspace) as session:
         session.start(permissions=[f"{PROFILE}={READ_ONLY}"], escalation_guard="low", ask_access=True,
                       config_path=str(config))

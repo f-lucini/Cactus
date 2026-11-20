@@ -67,9 +67,9 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0, open = false
   };
 
   // The same action as Permissions → Revoke AWS session: renewal stops, the
-  // credential files go, the credentials issued so far are denied in AWS.
+  // credential files go; copies issued so far stay valid until they expire.
   const revoke = async (sessionId: string) => {
-    if (!window.confirm(`Revoke the AWS credentials of ${sessionId}? The container keeps running without AWS access.`)) return;
+    if (!window.confirm(`Revoke the AWS credentials of ${sessionId}? The container keeps running without AWS access. Copies already issued stay valid until they expire (30 minutes at most).`)) return;
     try {
       const result = await api.revokeCredentials(sessionId);
       setRevoked({ ...revoked, [sessionId]: result.warnings.length ? `Revoked, with warnings: ${result.warnings.join('; ')}` : 'Revoked.' });

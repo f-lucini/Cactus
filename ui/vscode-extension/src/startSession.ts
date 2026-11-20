@@ -4,10 +4,10 @@
  * 1. Host profiles (-p): a multi-select over ~/.aws; a glob typed in the
  *    filter box (dev-*) is offered as a pattern entry.
  * 2. Session policy (-p PROFILE=POLICY): the choices of the Web UI (from
- *    config, ReadOnlyAccess, PowerUserAccess, custom names/ARNs), for every
+ *    config, readonly, PowerUserAccess, custom names/ARNs), for every
  *    selected profile or one by one.
  * Then "Start" (workspace: the open folder, everything else from the config)
- * or "Customize…" (workspace, --git clone=, -r, --region, -a, --agent (one or
+ * or "Customize…" (workspace, --git clone=, --region, -a, --agent (one or
  * both), --ide (the editor, how it attaches, or none), --policy-file, -c).
  */
 
@@ -20,7 +20,7 @@ type PolicyChoice = { label: string; description?: string; value: string | null 
 
 const POLICY_CHOICES: PolicyChoice[] = [
   { label: "Each profile's policy (config default)", description: 'what the config maps to each profile', value: null },
-  { label: 'ReadOnlyAccess', value: 'readonly' },
+  { label: 'readonly', description: "Cactus's compact read-only policy", value: 'readonly' },
   { label: 'PowerUserAccess', value: 'poweruser' },
   { label: 'Custom…', description: 'managed policy names or ARNs (several: comma separated)', value: 'custom' },
 ];
@@ -33,7 +33,7 @@ interface ProfileItem extends vscode.QuickPickItem {
 /** `-p none`: the sandbox without any credentials, offered first in the profile list. */
 const NO_AWS_ITEM: ProfileItem = {
   label: '$(circle-slash) No AWS access',
-  description: '-p none: no role assumed; ~/.aws holds at most the agent\'s own Bedrock profile',
+  description: '-p none: no AWS credentials; ~/.aws holds at most the agent\'s own Bedrock profile',
   noAws: true,
   alwaysShow: true,
 };
@@ -116,7 +116,7 @@ async function withPolicy(profiles: string[], policy: PolicyChoice): Promise<str
     const custom = await vscode.window.showInputBox({
       title: `Managed policies for ${profiles.join(', ')}`,
       prompt: 'Names or ARNs, comma separated',
-      placeHolder: 'ReadOnlyAccess, arn:aws:iam::123456789012:policy/Mine',
+      placeHolder: 'readonly, arn:aws:iam::123456789012:policy/Mine',
     });
     if (custom === undefined) {
       return undefined;
@@ -191,7 +191,6 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
     permissions,
     no_aws: noAws,
     policy_files: [],
-    roles: [],
     region: null,
     ask_access: null,
     launch_ide: true,
@@ -202,7 +201,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   const finalPick = await vscode.window.showQuickPick(
     [
       { label: '$(play) Start', description: currentFolder ? `workspace: ${currentFolder}` : 'choose the workspace folder', value: 'start' },
-      { label: '$(settings-gear) Customize…', description: 'workspace, clone mode, role, region, permission requests, agent, editor, policy file, config file', value: 'custom' },
+      { label: '$(settings-gear) Customize…', description: 'workspace, clone mode, region, permission requests, agent, editor, policy file, config file', value: 'custom' },
     ],
     { title: 'Start session', placeHolder: describeOptions(options) }
   );
@@ -233,7 +232,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   for (const ws of recent.filter((w) => w !== currentFolder)) {
     workspaceItems.push({ label: `$(history) ${workspaceName(ws) || ws}`, description: ws });
   }
-  const wsPick = await vscode.window.showQuickPick(workspaceItems, { title: 'Customize (1/8): workspace', placeHolder: 'Workspace directory' });
+  const wsPick = await vscode.window.showQuickPick(workspaceItems, { title: 'Customize (1/7): workspace', placeHolder: 'Workspace directory' });
   if (!wsPick) {
     return undefined;
   }
@@ -259,27 +258,16 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
       { label: 'In the workspace', description: 'the container edits the folder itself', value: false },
       { label: 'On a copy (clone mode)', description: 'a copy of the repository; its branches come back only when you approve them', value: true },
     ].map((o) => (o.value === (config?.git?.clone ?? false) ? { ...o, label: `${o.label} (config default)`, value: null } : o)),
-    { title: 'Customize (2/8): where the agent works (--git clone=)' }
+    { title: 'Customize (2/7): where the agent works (--git clone=)' }
   );
   if (!clonePick) {
     return undefined;
   }
   options.git_clone = clonePick.value;
 
-  // Role
-  const role = await vscode.window.showInputBox({
-    title: 'Customize (3/8): IAM role (-r)',
-    prompt: ROLE_PROMPT(config?.role_name),
-    placeHolder: config?.role_name || 'CactusAgentRole',
-  });
-  if (role === undefined) {
-    return undefined;
-  }
-  setRole(options, role);
-
   // Region
   const region = await vscode.window.showInputBox({
-    title: 'Customize (4/8): region (--region)',
+    title: 'Customize (3/7): region (--region)',
     prompt: "Empty keeps the config's or the profile's own region",
     placeHolder: config?.region || 'from profile',
   });
@@ -295,7 +283,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
       { label: 'On', description: "the agent's managed instructions and cactus-perm: it can ask for extra AWS access", value: true },
       { label: 'Off', description: 'neither is mounted', value: false },
     ].map((o) => (o.value === (config?.ask_access ?? true) ? { ...o, label: `${o.label} (config default)`, value: null } : o)),
-    { title: 'Customize (5/8): permission requests (-a)' }
+    { title: 'Customize (4/7): permission requests (-a)' }
   );
   if (!askPick) {
     return undefined;
@@ -303,7 +291,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   options.ask_access = askPick.value;
 
   // Agents and editor
-  const choice = await pickAgentAndEditor(config, 'Customize (6/8)', 'Customize (7/8)');
+  const choice = await pickAgentAndEditor(config, 'Customize (5/7)', 'Customize (6/7)');
   if (!choice) {
     return undefined;
   }
@@ -318,7 +306,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
       { label: '$(terminal) Do not open the editor (--ide none)', value: 'no-ide' },
       { label: '$(file) Also pick an inline policy file / config file…', value: 'files' },
     ],
-    { title: 'Customize (8/8): the editor window' }
+    { title: 'Customize (7/7): the editor window' }
   );
   if (!idePick) {
     return undefined;
@@ -437,27 +425,11 @@ async function pickAgentAndEditor(
   return { agent, ide: ide.value, attach: attach.value };
 }
 
-/** The role step's prompt: a role for every profile, or -n for each profile's own (one profile's: PROFILE:ROLE or PROFILE/n with its profile). */
-function ROLE_PROMPT(roleName: string | undefined): string {
-  return `Role name assumed in every account; empty keeps the config's (${roleName || 'CactusAgentRole'}). `
-    + "-n: no cactus role, for accounts without one: a profile with a role_arn assumes it with the session policy; "
-    + "an SSO profile hands over its own credentials, with no session policy, requests or revocation (discouraged).";
-}
-
-/** The answer to the role step: -n, a role name, or nothing (the config's). */
-function setRole(options: StartSessionOptions, answer: string): void {
-  const value = answer.trim();
-  options.no_role = value === '-n' ? true : null;
-  options.roles = value && value !== '-n' ? [value] : [];
-}
-
 /** The equivalent terminal command, shown while starting: the options this wizard sets, in the order cactus start -h lists them. */
 export function describeOptions(o: StartSessionOptions): string {
   const parts = ['cactus start'];
   if (o.no_aws) parts.push('-p', 'none');
   else for (const p of o.permissions || []) parts.push('-p', p);
-  for (const r of o.roles || []) parts.push('-r', r);
-  if (o.no_role) parts.push('-n');
   if (o.ask_access != null) parts.push('-a', String(o.ask_access));
   if (o.config_path) parts.push('-c', o.config_path);
   if (o.create_workspace) parts.push('-y');
@@ -530,28 +502,6 @@ export async function editSessionOptions(
       return undefined;
     }
     options.permissions = permissions;
-  }
-
-  // Edit role
-  const rolesDesc = options.no_role ? "each profile's own access, no cactus role (-n)" : (options.roles || []).join(', ') || config?.role_name || 'CactusAgentRole';
-  const rolePick = await vscode.window.showQuickPick([
-    { label: `$(check) Keep current: ${rolesDesc}`, value: 'keep' },
-    { label: '$(edit) Change role…', value: 'edit' },
-  ], { title: 'Edit session: IAM role' });
-  if (!rolePick) {
-    return undefined;
-  }
-  if (rolePick.value === 'edit') {
-    const role = await vscode.window.showInputBox({
-      title: 'IAM role (-r)',
-      prompt: ROLE_PROMPT(config?.role_name),
-      placeHolder: config?.role_name || 'CactusAgentRole',
-      value: options.no_role ? '-n' : (options.roles || [])[0] || '',
-    });
-    if (role === undefined) {
-      return undefined;
-    }
-    setRole(options, role);
   }
 
   // Edit region

@@ -28,9 +28,9 @@ import time
 import pytest
 
 from cactus.config import Config
-from cactus.session import load_metadata, session_role_name
+from cactus.session import load_metadata
 
-from .conftest import PROFILE, ROLE_NAME, new_workspace, running_session, stop
+from .conftest import PROFILE, new_workspace, running_session, stop
 from .session_helpers import cactus
 
 pytestmark = [pytest.mark.e2e, pytest.mark.aws, pytest.mark.slow]
@@ -67,7 +67,7 @@ def scanned(aws_env, tmp_path_factory):
         pytest.skip(f"waits up to {SCAN_WAIT_MINUTES} minutes for CloudTrail: set CACTUS_E2E_SLOW=1")
     workspace = new_workspace(tmp_path_factory, "e2e-scan")
     default = "" if PROFILE == "default" else f"default_profile: {PROFILE}\n"
-    config = f"profiles: [{PROFILE}]\n{default}role_name: {ROLE_NAME}\nanalysis:\n  auto_minutes: 0\n"
+    config = f"profiles: [{PROFILE}]\n{default}analysis:\n  auto_minutes: 0\n"
     with running_session(aws_env, workspace, config) as state:
         container = state["container"]
         for call in ("aws ec2 describe-vpcs --output json", "aws s3api list-buckets --output json"):
@@ -100,7 +100,7 @@ def test_the_scan_finds_the_sessions_calls(scanned):
     ours = [e for e in evidence["cloudtrail"]["events"] if e["name"] in EXPECTED]
     # By this session's keys and name: another session on the same role is not mixed in.
     assert all(e["access_key_id"] in meta.access_key_ids for e in ours), ours
-    assert all(e["session_name"] in (None, "", session_role_name(meta.session_id)) for e in ours), ours
+    assert all(e["access_key_id"] in meta.access_key_ids for e in ours if e.get("access_key_id")), ours
     assert evidence["session"]["identity"], evidence["session"]
     assert "Identity:" in scan.stdout
 

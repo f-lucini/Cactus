@@ -23,10 +23,10 @@ from pathlib import Path
 import pytest
 
 from cactus.credentials import AWS_MOUNT
-from cactus.session import load_metadata, session_role_name
+from cactus.session import load_metadata
 
 from .api_server import CREATE_VPC, READ_ONLY, allow, api_server, api_session, profile_copy, request_for
-from .conftest import PROFILE, ROLE_NAME, new_workspace
+from .conftest import PROFILE, new_workspace
 
 pytestmark = [pytest.mark.e2e, pytest.mark.aws]
 
@@ -51,7 +51,7 @@ def server(aws_env, tmp_path_factory):
 def session(aws_env, server, tmp_path_factory):
     workspace = new_workspace(tmp_path_factory, "e2e-profiles")
     config = workspace.parent / "e2e-profiles.yaml"
-    config.write_text(f"role_name: {ROLE_NAME}\ndefault_profile: {SECOND}\nanalysis:\n  auto_minutes: 0\n")
+    config.write_text(f"default_profile: {SECOND}\nanalysis:\n  auto_minutes: 0\n")
     with api_session(server, aws_env, workspace) as session:
         session.start(permissions=[f"{PROFILE}={READ_ONLY}", f"{SECOND}={READ_ONLY}"], ask_access=True,
                       config_path=str(config))
@@ -74,7 +74,7 @@ class TestTwoProfiles:
         for profile in (PROFILE, SECOND):
             identity = session.identity(profile)
             assert identity["Account"] == account
-            assert identity["Arn"].endswith(f":assumed-role/{ROLE_NAME}/{session_role_name(session.session_id)}")
+            assert ":assumed-role/" in identity["Arn"]  # each profile's own session, scoped down
         # Each profile has credentials of its own, the ones the host delivered.
         assert session.key_on_host(PROFILE) != session.key_on_host(SECOND)
         for profile in (PROFILE, SECOND):
@@ -107,6 +107,5 @@ class TestTwoProfiles:
         assert detail["status"] == "stopped" and detail["error"] is None, detail
         session.assert_torn_down(session_id)
         meta = load_metadata(session.layout.session_dir(session_id))
-        assert set(meta.roles) == {PROFILE, SECOND}
-        assert all(arn.endswith(f":role/{ROLE_NAME}") for arn in meta.roles.values())
+        assert set(meta.caller_arns) == {PROFILE, SECOND}
         assert set(meta.access_keys) == {PROFILE, SECOND}

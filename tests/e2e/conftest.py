@@ -8,7 +8,7 @@ internet, or a real model.
     CACTUS_E2E=1 CACTUS_E2E_MODEL=1 pytest tests/e2e -m model -v -s  # real model calls (a few tokens)
 
 Markers (pyproject.toml): `aws` needs `aws sso login` on CACTUS_E2E_PROFILE
-(default `default`) and the cactus role there; `network` needs the internet
+(default `default`), allowed sts:GetScopedCredentials; `network` needs the internet
 beyond the image builds; `model` sends a small synthetic prompt to the model
 and runs only with CACTUS_E2E_MODEL=1; `slow` waits many minutes (CloudTrail
 delivery) and runs only with CACTUS_E2E_SLOW=1; `wsl`, `macos` and `linux` run only on
@@ -31,7 +31,7 @@ from typing import Iterator
 
 import pytest
 
-from cactus.config import DEFAULT_ROLE_NAME, Config, Layout
+from cactus.config import Layout
 from cactus.devcontainer import network_name, workspace_hash
 from cactus.egress import outbound_network, proxy_name
 from cactus.host import MACOS, WSL, detect_platform
@@ -39,16 +39,6 @@ from cactus.session import read_active
 
 PROFILE = os.environ.get("CACTUS_E2E_PROFILE", "default")
 
-
-def configured_role(profile: str) -> str:
-    """The role your own config assumes for `profile` (role_name, roles:), as `cactus start` would."""
-    try:
-        return Config.load().role_for(profile)
-    except ValueError:
-        return DEFAULT_ROLE_NAME
-
-
-ROLE_NAME = os.environ.get("CACTUS_E2E_ROLE") or configured_role(PROFILE)
 CONTAINER_USER = "vscode"
 PLATFORM = detect_platform()
 

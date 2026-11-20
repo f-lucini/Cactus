@@ -238,7 +238,7 @@ class TestSession:
     def test_bedrock_session(self, monkeypatch, quiet_host, layout, workspace):
         """The Claude profile is copied into the container's config, apart from the session's AWS access; no claude.ai login."""
         aws, _ = stubbed_sts()
-        claude_sts, _ = stubbed_sts(account="999999999999", assume_role_responses=0)
+        claude_sts, _ = stubbed_sts(account="999999999999", issues=0)
         use_aws(monkeypatch, lambda profile: {"sts": claude_sts, "credentials": refreshable()} if profile == "claude"
                 else {"sts": aws})
         (layout.claude_auth).mkdir(parents=True, exist_ok=True)
@@ -261,7 +261,6 @@ class TestSession:
             assert list(meta.access_keys) == ["default"] and len(meta.access_key_ids) == 1  # the session's own only
             assert not (layout.claude_data_dir(session.ws_hash) / ".credentials.json").exists()
 
-            monkeypatch.setattr(session, "_revoke_older_credentials", lambda state, cutoff: None)  # IAM not under test
             session.revoke_credentials()
             assert auth_file.exists() and not (session.aws_dir / "default.json").exists()  # Claude keeps its model
         finally:
@@ -270,7 +269,7 @@ class TestSession:
 
     def test_no_aws_access_keeps_the_agent_profile(self, monkeypatch, quiet_host, layout, workspace):
         """`-p none` (the UI's "No AWS access"): no session profile, but the agent still reaches its model on Bedrock."""
-        claude_sts, _ = stubbed_sts(account="999999999999", assume_role_responses=0)
+        claude_sts, _ = stubbed_sts(account="999999999999", issues=0)
         use_aws(monkeypatch, lambda profile: {"sts": claude_sts, "credentials": refreshable()} if profile == "claude"
                 else pytest.fail(f"profile {profile} was used"))
         session = make_session(Config._from_dict({"auth": BEDROCK, "analysis": NOVA, "profiles": "none"}), workspace, layout)
@@ -291,7 +290,7 @@ class TestSession:
 
     def test_renewal_follows_botocore_refresh(self, monkeypatch, quiet_host, layout, workspace):
         aws, _ = stubbed_sts()
-        claude_sts, _ = stubbed_sts(account="999999999999", assume_role_responses=0)
+        claude_sts, _ = stubbed_sts(account="999999999999", issues=0)
         later = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         refreshed = lambda: {"access_key": "ASIACLAUDE0000002", "secret_key": "s" * 40, "token": "t" * 40,  # noqa: E731
                              "expiry_time": later}
@@ -504,7 +503,7 @@ class TestEditorOwnAi:
         """
         from cactus import sshremote
         from .test_session import REQUEST, drop_request, use_sts
-        sts, _ = stubbed_sts(assume_role_responses=2)
+        sts, _ = stubbed_sts(issues=2)
         use_sts(monkeypatch, sts)
         key = tmp_path / "key"
         key.write_text("private")

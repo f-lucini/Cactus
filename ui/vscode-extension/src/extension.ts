@@ -211,7 +211,7 @@ export async function activate(context: vscode.ExtensionContext) {
     const saved = grant.scope === 'workspace' ? ' It is also removed from the workspace, so later sessions do not get it.' : '';
     const confirm = await vscode.window.showWarningMessage(
       `Take back ${grant.id.startsWith('saved-') ? 'the saved grants' : `permission #${grant.id}`} (${grant.profile})?`,
-      { modal: true, detail: `The role is assumed again without it and the credentials issued before are revoked.${saved}` },
+      { modal: true, detail: `The credentials are scoped down again without it. Copies issued before stay valid until they expire (30 minutes at most).${saved}` },
       'Take back'
     );
     if (confirm !== 'Take back') {
@@ -373,7 +373,7 @@ export async function activate(context: vscode.ExtensionContext) {
       for (const p of detail.profiles) {
         const cred = detail.credentials[p.name];
         const remaining = cred?.expires_in_seconds != null ? ` (${Math.floor(cred.expires_in_seconds / 60)}m remaining)` : '';
-        items.push({ label: `Profile ${p.name}`, description: `${p.account_id || ''} ${p.role_arn || ''}`, detail: cred ? `credentials ${cred.status}${remaining}` : undefined });
+        items.push({ label: `Profile ${p.name}`, description: `${p.account_id || ''}${p.caller_arn ? ` · scoped from ${p.caller_arn}` : ''}`, detail: cred ? `credentials ${cred.status}${remaining}` : undefined });
       }
       if (detail.pending_permissions.length > 0) {
         items.push({ label: '$(shield) Pending permission requests', description: `${detail.pending_permissions.length} — answer them from the Permission Requests view` });
@@ -504,7 +504,7 @@ export async function activate(context: vscode.ExtensionContext) {
         if (choice !== 'Create and open') {
           return;
         }
-        await vscode.workspace.fs.writeFile(uri, Buffer.from('# cactus configuration\n# profiles: [default]\n# role_name: CactusAgentRole\n', 'utf-8'));
+        await vscode.workspace.fs.writeFile(uri, Buffer.from('# cactus configuration\n# profiles: [default]\n', 'utf-8'));
       }
       await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
     } catch (error) {

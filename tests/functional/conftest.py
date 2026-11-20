@@ -1,7 +1,7 @@
 """
 Functional tests on AWS Emulator (https://docs.aws.amazon.com/emulator/),
 AWS's own local emulator of its APIs: cactus's code runs end to end
-(CloudFormation stacks, IAM roles, STS sessions, revocation, CloudTrail) on
+(CloudFormation stacks, STS, CloudTrail) on
 this machine, with no account and nothing sent to AWS.
 
 Each test gets an emulator of its own: a fresh process on a free port of
@@ -134,18 +134,3 @@ def _check_it_is_the_emulator() -> None:
     identity = boto3.client("sts", region_name=REGION).get_caller_identity()
     if identity["Account"] != ACCOUNT:
         pytest.fail(f"not the emulator: {json.dumps(identity, default=str)}")
-
-
-@pytest.fixture
-def cactus_role(emulated_aws):
-    """
-    `cactus setup -p default=PowerUserAccess -t <the caller>`: the cactus role, deployed by its own stack, with
-    a ceiling wider than a session's default policy (ReadOnlyAccess), so that a grant has room to widen it.
-    """
-    import boto3
-
-    from cactus import deploy
-
-    plan, _notes = deploy.plan_from_flags(boto3.Session, permission=f"default={CEILING}", trust=CALLER_ARN)
-    deploy.deploy(plan, boto3.Session, sleep=lambda _seconds: time.sleep(0.2))
-    return plan
