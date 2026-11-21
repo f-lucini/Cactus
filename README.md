@@ -14,11 +14,12 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 
 <!-- cards -->
 - 🪪 [Account isolation](docs/session-policies.md#only-the-accounts-you-choose): sessions see only the profiles you name, never other accounts and roles your SSO sign-in gives you.
-- 🛡️ [Nothing to deploy](docs/aws-setup.md): your own credentials, scoped down with `sts:GetScopedCredentials`; never more than you can do.
+- 🛡️ [Nothing to deploy](docs/aws-setup.md): your own credentials, scoped down with `sts:GetScopedCredentials`; never more than you can do. Optionally a [cactus role](docs/aws-setup.md#a-cactus-role), for a ceiling set by its owners, revocation of one session and an identity of the agent's own.
 - 🔐 [Session policy](docs/session-policies.md#choosing-a-session-policy): each session gets a base session policy, read-only by default, and credentials that rotate every hour.
 - ⏱️ [Just-in-time access](docs/permission-requests.md): the agent asks for exact permissions and says why; you approve, edit or deny, and revoke any time.
 - 🎯 [Least privilege](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts each request with AWS's IAM Policy Autopilot, from the very code it is about to run.
 - 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): assuming a role is always denied; where a session could rewrite IAM, Cactus proposes escalation denies.
+- 🗑️ [Deleting resources](docs/session-policies.md#deleting-resources): optionally no delete, terminate or purge, or only the CloudFormation stacks the agent created.
 
 ![The journal and CloudTrail feed deterministic findings and a sandboxed AI analysis: a report at the end, alerts while it runs](docs/images/cactus-observability.png)
 
@@ -50,7 +51,7 @@ Cactus runs on your machine; in AWS it deploys nothing (your permission set need
 
 <!-- cards -->
 - ⌨️ [Getting started](docs/getting-started.md): install and run a first session, in about 10 minutes.
-- 🪪 [Setting up AWS](docs/aws-setup.md): what your permissions need, the optional Athena table, and the limits of scoped credentials.
+- 🪪 [Setting up AWS](docs/aws-setup.md): what your permissions need, the optional Athena table, scoped credentials and a cactus role compared.
 - 🔐 [Session policies](docs/session-policies.md): what a session may do in AWS, how you choose it and how it widens.
 - ⚙️ [Configuration](docs/configuration.md): every setting of the configuration file, with its default value.
 

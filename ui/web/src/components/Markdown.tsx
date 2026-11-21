@@ -133,6 +133,10 @@ function renderList(items: ListItem[], key: number, doc: boolean): ReactNode {
 // Line icons for the cards, by the emoji the Markdown puts first (GitHub shows
 // the emoji). Another emoji is shown as it is.
 const CARD_ICONS: Record<string, ReactNode> = {
+  // A bin: deleting resources (the destructive guard).
+  '🗑️': <><path d="M4 7h16" /><path d="M9 7V4h6v3" /><path d="M6 7l1 13h10l1-13" /><path d="M10 11v6" /><path d="M14 11v6" /></>,
+  // Two people, one in front: a role worn on someone's behalf (the cactus role).
+  '🎭': <><circle cx="9" cy="8" r="3" /><path d="M3 20a6 6 0 0 1 12 0" /><path d="M15 5a3 3 0 0 1 0 6" /><path d="M17 14a6 6 0 0 1 4 6" /></>,
   '🧱': <><path d="M21 8l-9-5-9 5 9 5 9-5z" /><path d="M3 8v8l9 5 9-5V8" /><path d="M12 13v8" /></>,
   '🔐': <><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
   '🌐': <><circle cx="12" cy="12" r="9" /><path d="M3 12h18" /><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z" /></>,

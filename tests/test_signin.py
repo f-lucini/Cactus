@@ -61,7 +61,7 @@ def test_not_an_sso_profile(fake_cli):
     assert fake_cli.started == []
 
 
-def test_the_route_takes_the_host_s_profiles_only(monkeypatch, fake_cli, client):
+def test_the_route_takes_the_host_s_profiles_only(monkeypatch, fake_cli, client):  # noqa: F811 (the fixture)
     from api.routes import signin
 
     monkeypatch.setattr(signin.botocore.session, "get_session",

@@ -1349,6 +1349,8 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
         if rule.spec.inline_file:
             rule.spec.inline_file = ship(rule.spec.inline_file, secret=False)
     policies.inline_overrides = {k: ship(v, secret=False) for k, v in policies.inline_overrides.items()}
+    if remote.ceiling and remote.ceiling.endswith(".json"):  # a named ceiling is looked up there, as policies are
+        remote.ceiling = str(ship(Path(remote.ceiling), secret=False))
     for credential in remote.git.credentials:
         if credential.from_host:
             # Asked of this computer's git now, and sent like a token file: the instance never asks anyone.
