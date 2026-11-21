@@ -96,7 +96,7 @@ def fill(container, host: str, path: str):
 
 
 class TestAgents:
-    """--agent claude-code,codex: both agents, without their CLIs (agent_cli is off)."""
+    """--agent claude-code,codex: both agents (with their CLIs: --ide none runs them from there)."""
 
     def test_both_agents_get_their_home_and_managed_files(self, session):
         container = session["container"]
@@ -117,7 +117,8 @@ class TestWith:
 
     def test_the_tools_image_has_the_package_and_not_the_tool_left_out(self, session):
         container = session["container"]
-        image = devcontainer_image(False, TOOLS, (CLAUDE_CODE, CODEX))
+        # The session starts with --ide none (running_session): the agents run from their CLIs, which the image gets.
+        image = devcontainer_image(True, TOOLS, (CLAUDE_CODE, CODEX))
         assert devcontainer_json(session)["image"] == image
         assert run(["docker", "image", "inspect", image], check=False).returncode == 0
         assert container.sh("hello").stdout.strip() == "Hello, world!"
