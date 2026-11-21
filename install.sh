@@ -289,13 +289,22 @@ elif need "AWS CLI v2"; then
   else
     # AWS's own installer, for this user: no root needed. https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html
     have unzip || pkg_install unzip
+    have gpg || pkg_install gnupg
     tmp="$(mktemp -d)"
-    if curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o "$tmp/awscliv2.zip" \
+    # Its signature checked against AWS's key, as the container image does (src/devcontainer-image/Dockerfile).
+    awscli_signer="FB5DB77FD5C118B80511ADA8A6310ACC4672475C"
+    url="https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip"
+    if curl -fsSL "$url" -o "$tmp/awscliv2.zip" && curl -fsSL "$url.sig" -o "$tmp/awscliv2.sig" \
+        && mkdir -m 700 "$tmp/gnupg" \
+        && { GNUPGHOME="$tmp/gnupg" gpg --batch -q --keyserver hkps://keyserver.ubuntu.com --recv-keys "$awscli_signer" \
+             || GNUPGHOME="$tmp/gnupg" gpg --batch -q --keyserver hkps://keys.openpgp.org --recv-keys "$awscli_signer"; } \
+        && GNUPGHOME="$tmp/gnupg" gpg --batch -q --verify "$tmp/awscliv2.sig" "$tmp/awscliv2.zip" 2>/dev/null \
         && unzip -q "$tmp/awscliv2.zip" -d "$tmp"; then
       mkdir -p "$BIN_DIR"
       "$tmp/aws/install" -i "$HOME/.local/aws-cli" -b "$BIN_DIR" --update
     else
-      warn "could not download the AWS CLI installer"
+      warn "could not download the AWS CLI installer, or its signature did not verify: nothing installed"
+      MANUAL+=("# the AWS CLI v2: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html")
     fi
     rm -rf "$tmp"
   fi
@@ -549,17 +558,14 @@ else
     ok "built (./install.sh --update rebuilds it with each release)"
   elif ! have npm; then
     manual "npm (the Web UI's build)" "# install Node.js 22, then: (cd $REPO/ui/web && npm ci && npm run build)"
-  elif node_builds_ui; then
-    if (cd "$REPO/ui/web" && npm ci --no-audit --no-fund && npm run build); then
-      ok "built"
-    else
-      MANUAL+=("(cd $REPO/ui/web && npm ci && npm run build)")
-    fi
-  # An older Node.js (Ubuntu 24.04's is 18): Node.js 22 from npm, for this build only.
-  elif (cd "$REPO/ui/web" && npx -y -p node@22 -- npm ci --no-audit --no-fund && npx -y -p node@22 -- npm run build); then
-    ok "built with Node.js 22 from npm (yours is $(node --version 2>/dev/null))"
+  elif ! node_builds_ui; then
+    # Ubuntu 24.04's Node.js is 18. Not fetched from npm here: the `node` package is a third party's.
+    manual "Node.js 20.19 or 22.12 and later (yours: $(node --version 2>/dev/null)), for the Web UI's page" \
+      "# Node.js 22 from https://nodejs.org or NodeSource, then: (cd $REPO/ui/web && npm ci --ignore-scripts && npm run build)"
+  elif (cd "$REPO/ui/web" && npm ci --ignore-scripts --no-audit --no-fund && npm run build); then
+    ok "built"
   else
-    MANUAL+=("(cd $REPO/ui/web && npx -y -p node@22 -- npm ci && npx -y -p node@22 -- npm run build)")
+    MANUAL+=("(cd $REPO/ui/web && npm ci --ignore-scripts && npm run build)")
   fi
   if mkdir -p "$BIN_DIR" 2>/dev/null && ln -sf "$REPO/venv/bin/cactus-ui" "$BIN_DIR/" 2>/dev/null; then
     ok "cactus-ui linked into $BIN_DIR (the VS Code extension, optional: docs/ui.md)"

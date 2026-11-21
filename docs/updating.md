@@ -22,7 +22,7 @@ cd ~/cactus                 # the folder you installed Cactus from
 2. **Fetches the release tags** from the repository you cloned. Refuses a tag that changed since your last fetch, or a release that does not follow from your commit (your own commits, another branch): merge or rebase that one [by hand](#by-hand).
 3. **Checks** that the newest tag is signed, under its own name, by a key in `.github/release-signers` **of the version you have now**.
 4. **Shows** the version, changes, commit count and notes, and asks.
-5. **On `y`**, moves your branch to the release, reinstalls the Python package and, if you installed the Web UI, its server's packages and its page (`npm ci`; with a Node.js older than 20.19, Node.js 22 from npm).
+5. **On `y`**, moves your branch to the release, reinstalls the Python package and, if you installed the Web UI, its server's packages and its page (`npm ci --ignore-scripts`; Node.js 20.19 or 22.12 and later, else it says so and leaves the page as it was).
 
 Container images rebuild when next needed. Not installed from a git checkout? Update it the way you installed it.
 
@@ -35,7 +35,7 @@ git -c gpg.ssh.allowedSignersFile=/tmp/cactus-signers verify-tag v0.3.0
 git log --oneline HEAD..v0.3.0                                      # what changes
 git merge --ff-only v0.3.0
 venv/bin/pip install -e .                                           # '.[ui]' with the Web UI
-(cd ui/web && npm ci && npm run build)                              # with the Web UI
+(cd ui/web && npm ci --ignore-scripts && npm run build)             # with the Web UI
 ```
 
 **Going back**: `git checkout v0.2.0`, then the last two commands. An older release warns about config keys it does not know.

@@ -78,8 +78,9 @@ escalation_guard: "off"
 mcp_only: false
 
 # Deleting resources (docs/session-policies.md, Deleting resources): off, on
-# (no delete, terminate or purge), or tagged (only the CloudFormation stacks the
-# agent creates with the workspace's tag). CLI: -s destructive_guard=on
+# (no delete, terminate or purge), or tagged (only what the agent creates with
+# the workspace's tag: EC2, ECS, ELB, EFS directly, the rest through its
+# CloudFormation stacks). CLI: -s destructive_guard=on
 destructive_guard: off
 
 # A ceiling of your own under your permissions: a policy name or a JSON file

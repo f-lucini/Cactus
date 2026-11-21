@@ -38,6 +38,7 @@ from .config import (
     Layout,
     apply_cli_policies,
     parse_permission_args,
+    parse_role_arg,
     permission_roles,
     read_active_org,
 )
@@ -389,7 +390,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="a cactus role for every profile, instead of your credentials scoped down "
                             "(role_name; none: scoped)")
     # Discouraged, from earlier versions (docs/aws-setup.md, Other roles): every profile its own role_arn.
-    start.add_argument("-n", dest="no_role", action="store_true", help=argparse.SUPPRESS)
+    start.add_argument("-n", "--no-role", dest="no_role", action="store_true", help=argparse.SUPPRESS)
     start.add_argument("-a", "--ask-access", type=parse_bool, metavar="true|false", default=None,
                        help="the agent may ask you for more AWS access (on by default)")
     start.add_argument("-g", "--escalation-guard", choices=SESSION_ESCALATION_LEVELS, metavar="LEVEL", default=None,
@@ -614,9 +615,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         return carry_on(args)
     print_banner()
     grouped, group_settings = grouped_options(args)  # before the workspace: a typo creates no directory
-    if args.role:
-        # As a setting of this session, recorded with the others: Start again keeps it.
-        group_settings = [*group_settings, f"role_name={args.role}"]
+    role_name = parse_role_arg(args.role) if args.role else None
     if args.new_folder or args.template:
         if not args.remote:
             raise ValueError("--new-folder and --template are for --remote sessions")
@@ -650,7 +649,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
-            "roles": roles or None,
+            # `-r none`: "" overrides the file's role_name (None would leave it alone).
+            "roles": roles or None, "role_name": "" if args.role and role_name is None else role_name,
             "region": args.region,
             "ask_access": args.ask_access, "escalation_guard": args.escalation_guard,
             "exfiltration_guard": grouped.get("exfiltration_guard"),
@@ -672,7 +672,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     updates.check_in_background(config)
     options = start_options(
         str(workspace), permissions=args.permission, no_aws=no_aws or None,
-        policy_files=args.policy_file,
+        policy_files=args.policy_file, roles=[args.role] if args.role else None, no_role=args.no_role or None,
         region=args.region, ask_access=args.ask_access, escalation_guard=args.escalation_guard,
         exfiltration_guard=grouped.get("exfiltration_guard"),
         extensions=grouped.get("extensions"), tools=grouped.get("tools"), egress=grouped.get("egress"),

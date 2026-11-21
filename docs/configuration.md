@@ -27,7 +27,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `policies.rules[]` | `[]` | `match` (glob or list), `managed` (up to 10 names, short forms or ARNs, copied in), `inline` (a JSON policy file); together within 2,048 characters. CLI: `-p`, `--policy-file` |
 | `escalation_guard` | `off` | `off`, `low`, `medium` or `high`: denies against privilege escalation ([Escalation guard](session-policies.md#escalation-guard)). CLI: `-g` |
 | `mcp_only` | `false` | AWS only through the AWS MCP Server: a deny on every other request in each session's guard layer, the server given to the agents ([AWS through MCP only](session-policies.md#aws-through-mcp-only)). CLI: `-s mcp_only=true` |
-| `destructive_guard` | `off` | `off`, `on` (no delete, terminate or purge) or `tagged` (only the agent's own CloudFormation stacks) ([Deleting resources](session-policies.md#deleting-resources)). CLI: `-s destructive_guard=on` |
+| `destructive_guard` | `off` | `off`, `on` (no delete, terminate or purge) or `tagged` (only what the agent created with the workspace's tag: EC2, ECS, ELB, EFS directly, the rest through its CloudFormation stacks) ([Deleting resources](session-policies.md#deleting-resources)). CLI: `-s destructive_guard=on` |
 | `ceiling` | none | A policy name or a JSON file under your own permissions that no session policy or grant goes past (scoped credentials; [Your permissions are the ceiling](session-policies.md#your-permissions-are-the-ceiling)) |
 
 ## 3. Permission requests

@@ -75,7 +75,6 @@ class TestArgv:
                      ["start", "ws", "--git-token", "github.com"], ["start", "ws", "-e", "x.y"], ["start", "ws", "-t", "jq"],
                      ["start", "ws", "--report-after", "5"], ["start", "ws", "--monitor-every", "5"],
                      ["start", "ws", "--no-ide"], ["start", "ws", "--attach", "ssh"], ["start", "ws", "--direct"],
-                     ["start", "ws", "--no-role"],
                      ["start", "ws", "-x", "true"], ["start", "ws", "--task-file", "t.md"], ["continue", "r1"],
                      ["resume", "ws"], ["channel", "setup"], ["update"]):
             with pytest.raises(SystemExit):

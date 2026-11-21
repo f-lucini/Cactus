@@ -375,17 +375,15 @@ def reinstall(root: Path) -> None:
     if subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", target]).returncode != 0:
         print(f"pip failed: run it again with {sys.executable} -m pip install -e '{target}'")
     if (web / "dist").is_dir():
-        print("Building the Web UI (npm ci: the versions of the lock file)...")
-        # Vite needs Node.js 20.19 or 22.12 and later: an older one builds with Node.js 22 from npm.
-        node = [] if node_builds_ui() else ["npx", "-y", "-p", "node@22", "--"]
+        print("Building the Web UI (npm ci: the versions of the lock file, no install scripts)...")
         try:
-            ok = all(subprocess.run([*node, *command], cwd=web).returncode == 0
-                     for command in (["npm", "ci"], ["npm", "run", "build"]))
+            ok = node_builds_ui() and all(subprocess.run(command, cwd=web).returncode == 0 for command in (
+                ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], ["npm", "run", "build"]))
         except OSError:
             ok = False
         if not ok:
-            print(f"The Web UI was not rebuilt: run (cd {web} && npm ci && npm run build), "
-                  f"with Node.js 20.19 or 22.12 and later (Vite's)")
+            print(f"The Web UI was not rebuilt: with Node.js 20.19 or 22.12 and later (Vite's), run "
+                  f"(cd {web} && npm ci --ignore-scripts && npm run build)")
 
 
 def node_builds_ui() -> bool:

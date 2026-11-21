@@ -1442,6 +1442,11 @@ def parse_permission_arg(value: str) -> PermissionArg:
     return PermissionArg(profile, policy or None, chosen)
 
 
+def parse_role_arg(value: str) -> Optional[str]:
+    """`-r ROLE` (the API's `roles`): a cactus role for every profile, or None for `none` (scoped)."""
+    return _parse_role_name(value, f"-r {value!r}")
+
+
 def permission_roles(values: list[str], every_own: bool = False) -> dict[str, Any]:
     """
     The `roles:` entries of one start's `-p` (in order, checked before the

@@ -281,6 +281,8 @@ def start_options(
     permissions: Optional[list[str]] = None,
     no_aws: Optional[bool] = None,
     policy_files: Optional[list[str]] = None,
+    roles: Optional[list[str]] = None,
+    no_role: Optional[bool] = None,
     region: Optional[str] = None,
     ask_access: Optional[bool] = None,
     escalation_guard: Optional[str] = None,
@@ -311,13 +313,13 @@ def start_options(
     """
     record: dict[str, Any] = {"workspace": workspace, "launch_ide": launch_ide}
     for key, value in (
-        ("permissions", permissions), ("policy_files", policy_files),
+        ("permissions", permissions), ("policy_files", policy_files), ("roles", roles),
         ("extensions", extensions), ("tools", tools), ("settings", settings),
     ):
         if value:
             record[key] = list(value)
     for key, value in (
-        ("region", region), ("no_aws", no_aws), ("ask_access", ask_access),
+        ("region", region), ("no_aws", no_aws), ("no_role", no_role), ("ask_access", ask_access),
         ("escalation_guard", escalation_guard), ("exfiltration_guard", exfiltration_guard),
         ("config_path", config_path), ("org", org), ("egress", egress), ("report_after", report_after), ("monitor_every", monitor_every), ("agent", agent), ("ide", ide), ("attach", attach),
         ("git_credentials", git_credentials), ("token_budget", token_budget), ("aws_budget", aws_budget),
@@ -848,7 +850,8 @@ class Session:
                 raise SessionError(
                     f"profile {state.name!r}: sts:GetScopedCredentials was refused ({e}).\n"
                     f"Your permission set (or an SCP) must allow sts:GetScopedCredentials: it is how Cactus narrows "
-                    f"your own credentials for the agent (docs/aws-setup.md)."
+                    f"your own credentials for the agent (docs/aws-setup.md). Cactus before 0.2 assumed "
+                    f"CactusAgentRole by default: to keep using it, set role_name: CactusAgentRole (or -r)."
                 ) from e
 
         self._build_image()

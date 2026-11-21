@@ -568,7 +568,8 @@ def compose_role_inline(
             f"the inline session policy is {len(document)} characters; AssumeRole takes {INLINE_POLICY_MAX_CHARS} "
             f"({', '.join(f'{what} ~{size}' for what, size in parts)}). On a cactus role, name managed policies "
             f"instead (they go by ARN and cost no characters), keep only the statements you need in the inline file, "
-            f"lower escalation_guard (the role template carries its own guard), or take back saved grants")
+            f"lower escalation_guard (the role template carries its own guard), use destructive_guard on rather "
+            f"than tagged, or take back saved grants")
     warnings = []
     if len(document) > INLINE_POLICY_WARN_CHARS:
         warnings.append(f"inline session policy is {len(document)}/{INLINE_POLICY_MAX_CHARS} characters")
@@ -611,7 +612,7 @@ def guard_layers(deny_statements: list[dict[str, Any]], ceiling: Optional[list[d
     if len(layers) > MAX_GUARD_LAYERS:
         raise PolicyError(f"the session's denies need {len(layers)} layers of {INLINE_POLICY_MAX_CHARS} characters, "
                           f"and only {MAX_GUARD_LAYERS} are left beside the session policy: a lower escalation_guard "
-                          f"level, or egress.exfiltration_guard off")
+                          f"level, egress.exfiltration_guard off, or destructive_guard on instead of tagged")
     return [_document(layer) for layer in layers]
 
 

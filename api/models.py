@@ -89,6 +89,15 @@ class StartSessionRequest(BaseModel):
         default_factory=list,
         description="--policy-file [PROFILE=]PATH: inline JSON policy file for the matching profiles (all without PROFILE=)",
     )
+    # Recorded by sessions and schedules of every version, and replayed by Start again: a field left out
+    # here would be dropped from the request and the session would start with other credentials.
+    roles: list[str] = Field(
+        default_factory=list, max_length=8,
+        description="-r, --role ROLE: a cactus role for every profile (role_name); one profile's: PROFILE:ROLE in "
+                    "permissions")
+    no_role: Optional[bool] = Field(
+        None, description="-n, --no-role (discouraged): every profile with a role_arn assumes it, with the session "
+                          "policy; the others are scoped")
     region: Optional[str] = Field(None, description="--region")
     ask_access: Optional[bool] = Field(None, description="--ask-access: the agent's managed instructions and cactus-perm (default from config)")
     agent: Optional[Union[str, list[str]]] = Field(

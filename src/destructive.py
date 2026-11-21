@@ -5,13 +5,23 @@ guard layer (on a cactus role, its inline session policy). `destructive_guard`:
 - `off` (default): nothing added.
 - `on`: the destructive actions of the services an agent session uses most
   (DESTRUCTIVE_ACTIONS) are denied, whoever makes the call.
-- `tagged`: the same, except what CloudFormation deletes for the session's
-  own stacks: the stacks the agent creates with this workspace's tag
-  (TAG_KEY, the workspace's hash), with CloudFormation, the CDK, SAM or
-  Terraform's aws_cloudformation_stack. It may tear down what it built that
-  way, nothing else.
+- `tagged`: the same, except what the agent created with this workspace's
+  tag (TAG_KEY, the workspace's hash): EC2, ECS, Elastic Load Balancing and
+  EFS resources tagged at their creation, deleted directly (Terraform, the
+  CLI); anything else through the CloudFormation stacks it creates with that
+  tag (CloudFormation, the CDK, Terraform's aws_cloudformation_stack).
 
-Why `tagged` holds (each rule closes a way around it):
+Why direct deletes are limited to four services: a tag proves "created with
+it" only where IAM can tell a tag given at creation from one added later. In
+AWS's Service Reference (November 2026) only EC2, ECS, ELB, EFS and
+CloudFormation have a `<service>:CreateAction` key on their tagging action;
+elsewhere the action that tags a new resource also tags an existing one, so
+the agent could tag someone else's resource and delete it. There, the tagging
+of an existing resource with TAG_KEY is denied (the CreateAction key missing,
+or naming the tagging action itself, which a direct ec2:CreateTags carries:
+measured), so the tag only comes with a creation.
+
+Why `tagged` holds for stacks (each rule closes a way around it):
 
 - A delete is let through only when CloudFormation makes it with the session's
   own credentials (a forward access session: `aws:CalledViaFirst` is
@@ -76,6 +86,25 @@ _SERVICES: dict[str, tuple[str, ...]] = {
 DESTRUCTIVE_ACTIONS = [f"{service}:{verb}" for service, extra in _SERVICES.items()
                        for verb in ("Delete*", *extra)] + ["apigateway:DELETE"]
 
+# The services whose tagging action carries a `<service>:CreateAction` key when the tag comes with the
+# resource's creation (AWS's Service Reference, servicereference.us-east-1.amazonaws.com, November 2026):
+# only there can a tag be trusted to say "created with it", so only there may a direct delete follow it.
+# Elsewhere (Lambda, S3, RDS, DynamoDB, SQS, SNS, KMS, Secrets Manager, Logs, ECR, EKS...) the action that
+# tags a new resource also tags an existing one: the agent could tag someone else's and delete it.
+OWNED_SERVICES = ("ec2", "ecs", "elasticloadbalancing", "elasticfilesystem")
+OWNED_ACTIONS = [a for a in DESTRUCTIVE_ACTIONS if a.split(":")[0] in OWNED_SERVICES]
+UNOWNED_ACTIONS = [a for a in DESTRUCTIVE_ACTIONS if a.split(":")[0] not in OWNED_SERVICES]
+TAGGING_ACTIONS = ["ec2:CreateTags", "ecs:TagResource", "elasticloadbalancing:AddTags", "elasticfilesystem:TagResource",
+                   "elasticfilesystem:CreateTags", "cloudformation:TagResource"]
+# `<service>:CreateAction` -> the tagging action's own names. Measured in November 2026: a direct
+# ec2:CreateTags carries ec2:CreateAction too (its own name), so a missing key alone does not tell a later
+# tag; ECS and ELB send none. A tag passes only when the key names a creating action (RunInstances,
+# CreateSecurityGroup, CreateCluster...): StringEqualsIfExists matches a missing key and these names alike.
+CREATE_ACTION_KEYS = {"ec2:CreateAction": ["CreateTags"], "ecs:CreateAction": ["TagResource"],
+                      "elasticloadbalancing:CreateAction": ["AddTags"],
+                      "elasticfilesystem:CreateAction": ["TagResource", "CreateTags"],
+                      "cloudformation:CreateAction": ["TagResource"]}
+
 # What changes or deletes an existing stack, and so the resources in it.
 STACK_CHANGES = ["cloudformation:UpdateStack*", "cloudformation:DeleteStack*", "cloudformation:ExecuteChangeSet",
                  "cloudformation:RollbackStack", "cloudformation:ContinueUpdateRollback",
@@ -95,13 +124,20 @@ def destructive_deny(level: str, workspace: str) -> list[dict[str, Any]]:
                  "Action": [*DESTRUCTIVE_ACTIONS, *STACK_DELETES], "Resource": "*"}]
     tagged = {f"aws:ResourceTag/{TAG_KEY}": workspace}
     return [
-        {"Sid": f"{DESTRUCTIVE_SID_PREFIX}Direct", "Effect": "Deny", "Action": list(DESTRUCTIVE_ACTIONS),
+        {"Sid": f"{DESTRUCTIVE_SID_PREFIX}Direct", "Effect": "Deny", "Action": list(UNOWNED_ACTIONS),
          "Resource": "*", "Condition": {"StringNotEquals": {"aws:CalledViaFirst": CLOUDFORMATION}}},
+        # EC2, ECS, ELB, EFS: also a direct delete of what carries the workspace's tag (the keys of one
+        # operator are ANDed: denied only when neither CloudFormation makes it nor the tag is there).
+        {"Sid": f"{DESTRUCTIVE_SID_PREFIX}Owned", "Effect": "Deny", "Action": list(OWNED_ACTIONS), "Resource": "*",
+         "Condition": {"StringNotEquals": {"aws:CalledViaFirst": CLOUDFORMATION, **tagged}}},
         {"Sid": f"{DESTRUCTIVE_SID_PREFIX}Stacks", "Effect": "Deny", "Action": list(STACK_CHANGES),
          "Resource": "*", "Condition": {"StringNotEquals": tagged}},
-        # No Sids from here: the guard layer's characters are short, and the first two name the guard.
-        {"Effect": "Deny", "Action": "cloudformation:TagResource", "Resource": "*",
-         "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": [TAG_KEY]}, "StringNotEquals": tagged}},
+        # No Sids from here: the guard layer's characters are short, and the first ones name the guard.
+        # The tag only with a creation: a tagging request that carries it while no CreateAction key names a
+        # creating action (each key missing or the tagging action's own name, ANDed) tags something that exists.
+        {"Effect": "Deny", "Action": list(TAGGING_ACTIONS), "Resource": "*",
+         "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": [TAG_KEY]},
+                       "StringEqualsIfExists": dict(CREATE_ACTION_KEYS)}},
         {"Effect": "Deny", "Action": "cloudformation:CreateChangeSet", "Resource": "*",
          "Condition": {"Null": {"cloudformation:ImportResourceTypes": "false"}}},
         {"Effect": "Deny", "Action": ["cloudformation:Create*", "cloudformation:Update*"], "Resource": "*",
@@ -131,8 +167,11 @@ def destructive_lines(level: str, workspace: str) -> list[str]:
         return ["- Deleting, terminating and purging AWS resources is denied in this session (destructive guard): "
                 "do not try, and do not look for another way; say what should be deleted and let the user do it."]
     if level == DESTRUCTIVE_TAGGED:
-        return [f"- Deleting AWS resources is denied (destructive guard), except through CloudFormation for stacks "
-                f"you create with the stack tag `{TAG_KEY}={workspace}`. Create each stack with CreateStack, tagged: "
+        return [f"- Deleting AWS resources is denied (destructive guard), except what you created with the tag "
+                f"`{TAG_KEY}={workspace}`. Put the tag on at creation, never later (adding it afterwards is denied): "
+                f"EC2 (instances, volumes, security groups...: TagSpecifications, Terraform default_tags), ECS, "
+                f"Elastic Load Balancing and EFS resources with it can be deleted directly; anything else only "
+                f"through CloudFormation stacks you create with that stack tag. Create each stack with CreateStack, tagged: "
                 f"`aws cloudformation create-stack --tags Key={TAG_KEY},Value={workspace}`, CDK `cdk deploy "
                 f"--method=direct --tags {TAG_KEY}={workspace}`, Terraform `aws_cloudformation_stack` with that tag "
                 f"(a stack first created from a change set has no tags yet, so its execution is denied: "

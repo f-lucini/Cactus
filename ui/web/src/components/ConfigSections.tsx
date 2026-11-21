@@ -286,12 +286,12 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
           {bool(['mcp_only'], config.mcp_only ?? false)}
         </KeyField>
         <div style={GRID}>
-          <KeyField label="destructive_guard" hint="tagged: only the CloudFormation stacks the agent creates with the workspace's tag.">
+          <KeyField label="destructive_guard" hint="tagged: what the agent creates with the workspace's tag (EC2, ECS, ELB, EFS directly; the rest through its CloudFormation stacks).">
             {(id) => (
               <DefaultSelect id={id} value={String(getPath(data, ['destructive_guard']) ?? '')} configValue="off"
                 defaultTag="default" onChange={(v) => set(['destructive_guard'], v === '' ? undefined : v)}
                 options={[{ value: 'off', label: 'Allowed' }, { value: 'on', label: 'Denied' },
-                  { value: 'tagged', label: "Denied, but its own stacks'" }]} />
+                  { value: 'tagged', label: 'Denied, but what it created' }]} />
             )}
           </KeyField>
           <KeyField label="ceiling" hint="Scoped credentials: no session policy or grant goes past it. A policy name or a JSON file.">

@@ -670,6 +670,14 @@ class TestOriginAndHost:
         assert seen["config"].role_for("prod") == "ProdRole" and seen["config"].profiles == ["prod"]
         r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["prod:bad role"]})
         assert r.status_code == 400 and "not an IAM role name" in r.json()["detail"]
+        # What sessions and schedules of earlier versions recorded, replayed by Start again: the same credentials.
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["prod"], "roles": ["CactusAgentRole"],
+                                               "no_role": True})
+        assert r.status_code == 202, r.text
+        assert seen["config"].role_name == "CactusAgentRole" and seen["config"].roles == {"*": "own"}
+        assert seen["options"]["roles"] == ["CactusAgentRole"] and seen["options"]["no_role"] is True
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["prod"], "roles": ["none"]})
+        assert r.status_code == 202 and seen["config"].role_name is None
         r = client.post("/api/sessions", json={"workspace": str(ws), "exfiltration_guard": True})
         assert r.status_code == 422  # a level, not a switch
         r = client.post("/api/sessions", json={"workspace": str(ws), "escalation_guard": "extreme"})
@@ -1072,15 +1080,15 @@ class TestOriginAndHost:
         r = client.post("/api/sessions/cactus-0000000000000002/restart", json={"create_workspace": False})
         assert r.status_code == 400 and "no workspace recorded" in r.json()["detail"]
 
-        # Options an earlier Cactus recorded and this one no longer has (a role) are left out.
-        older = {"workspace": str(ws), "launch_ide": True, "permissions": ["dev=readonly"], "roles": ["dev=DevRole"],
+        # A role an earlier Cactus recorded (-r, -n) comes back with it: the same credentials, not scoped ones.
+        older = {"workspace": str(ws), "launch_ide": True, "permissions": ["dev=readonly"], "roles": ["DevRole"],
                  "no_role": True}
         save_metadata(SessionMetadata(session_id="cactus-0000000000000004", start_time="2026-01-04T00:00:00+00:00",
                                       workspace_path=str(ws), start_options=older),
                       layout.session_dir("cactus-0000000000000004"))
         r = client.post("/api/sessions/cactus-0000000000000004/restart")
         assert r.status_code == 202, r.text
-        assert "roles" not in seen[-1] and "no_role" not in seen[-1] and seen[-1]["permissions"] == ["dev=readonly"]
+        assert seen[-1]["roles"] == ["DevRole"] and seen[-1]["no_role"] is True and seen[-1]["permissions"] == ["dev=readonly"]
 
         # A workspace that is gone is created only on request, like --yes.
         gone = {**recorded, "workspace": str(tmp_path / "gone")}

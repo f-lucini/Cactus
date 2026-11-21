@@ -286,6 +286,8 @@ export interface StartSessionOptions {
   permissions?: string[];   // PROFILE[=POLICY]
   no_aws?: boolean | null;  // -p none: no AWS credentials at all
   policy_files?: string[];  // [PROFILE=]PATH
+  roles?: string[];         // -r ROLE: a cactus role for every profile (recorded by earlier starts too)
+  no_role?: boolean | null; // -n (discouraged): every profile's own role_arn
   region?: string | null;
   ask_access?: boolean | null;
   escalation_guard?: SessionEscalationLevel | null;

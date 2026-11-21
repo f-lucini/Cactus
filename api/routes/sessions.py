@@ -19,6 +19,7 @@ from cactus.config import (
     Config,
     apply_cli_policies,
     parse_permission_args,
+    parse_role_arg,
     permission_roles,
     read_active_org,
 )
@@ -128,7 +129,11 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     # `cactus start` without --org, so the UI and the terminal start the same session.
     org = read_active_org() if request.org is None else (request.org or None)
     profiles, permissions = parse_permission_args([] if no_aws else request.permissions)
-    roles = permission_roles([] if no_aws else request.permissions)  # -p PROFILE:ROLE, as the terminal takes it
+    # -p PROFILE:ROLE, -r and -n, as the terminal takes them.
+    roles = permission_roles([] if no_aws else request.permissions, every_own=bool(request.no_role))
+    if len(set(request.roles)) > 1:
+        raise ValueError(f"--role: {', '.join(request.roles)}: one role for every profile (PROFILE:ROLE for one)")
+    role_name = parse_role_arg(request.roles[0]) if request.roles else None
     config_path = Path(request.config_path) if request.config_path else None
     config = Config.load(
         config_path=config_path,
@@ -137,7 +142,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
-            "roles": roles or None,
+            "roles": roles or None, "role_name": "" if request.roles and role_name is None else role_name,
             "region": request.region, "ask_access": request.ask_access,
             "escalation_guard": request.escalation_guard, "exfiltration_guard": request.exfiltration_guard,
             "egress": request.egress,
@@ -153,7 +158,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     options = start_options(
         str(workspace), permissions=request.permissions, no_aws=no_aws or None,
         policy_files=request.policy_files, region=request.region,
-        ask_access=request.ask_access,
+        ask_access=request.ask_access, roles=request.roles, no_role=request.no_role or None,
         escalation_guard=request.escalation_guard, exfiltration_guard=request.exfiltration_guard,
         extensions=request.extensions, tools=request.tools,
         egress=request.egress, report_after=request.report_after, monitor_every=request.monitor_every,

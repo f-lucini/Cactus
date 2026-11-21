@@ -80,7 +80,7 @@ const ROLE_NAME = /^[A-Za-z0-9][A-Za-z0-9+=,.@_-]{0,63}$/;
 const DESTRUCTIVE_OPTIONS = [
   { value: 'off', label: 'Allowed' },
   { value: 'on', label: 'Denied' },
-  { value: 'tagged', label: "Denied, but its own stacks'" },
+  { value: 'tagged', label: 'Denied, but what it created' },
 ];
 // A folder path a mount can carry (config.py parse_read_only_folders: no comma, no quote).
 const FOLDER_PATH = /^[^,"\n\r]{1,1024}$/;
@@ -240,7 +240,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [gitSshKey, setGitSshKey] = useState(initialOptions?.git_ssh_key !== false);
   const [gitClone, setGitClone] = useState<'' | 'true' | 'false'>(initialOptions?.git_clone == null ? '' : initialOptions.git_clone ? 'true' : 'false');
   const [gitPushBranches, setGitPushBranches] = useState<string[]>(initialOptions?.git_push_branches || []);
-  const [fieldSettings, setFieldSettings] = useState<SettingValues>(initialSettings.fields);
+  // A recorded -r ROLE comes back in the Cactus role field; a recorded -n is carried over as it was.
+  const [fieldSettings, setFieldSettings] = useState<SettingValues>(
+    initialOptions?.roles?.[0] && !initialSettings.fields.role_name
+      ? { ...initialSettings.fields, role_name: initialOptions.roles[0] } : initialSettings.fields);
+  const carriedNoRole = initialOptions?.no_role === true;
   const [otherSettings, setOtherSettings] = useState<string[]>(initialSettings.other);
   const [globalPolicyFile, setGlobalPolicyFile] = useState('');
   const [configPath, setConfigPath] = useState(initialOptions?.config_path || '');
@@ -356,6 +360,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       new_folder: remote && onNewFolder ? workspace.trim() || null : null,
       permissions: noAws ? [] : permissions,
       no_aws: noAws,
+      no_role: !noAws && carriedNoRole ? true : null,
       policy_files: noAws ? [] : policyFiles,
       region: region.trim() || null,
       ask_access: askAccess === '' ? null : askAccess === 'true',
@@ -402,7 +407,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       git_clone: gitClone === '' ? null : gitClone === 'true',
       git_push_branches: gitPushBranches,
     };
-  }, [entries, noAws, workspace, region, askAccess, escalation, exfiltration, egress, agents, ide, attach,
+  }, [entries, noAws, carriedNoRole, workspace, region, askAccess, escalation, exfiltration, egress, agents, ide, attach,
       extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, onNewFolder, template,
       egressAllow, egressDeny, egressUndeny, egressPackages, allowlistOn, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials,
       gitTokens, gitSshKey, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
@@ -1031,7 +1036,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   configValue={String(config?.mcp_only ?? false)} options={ON_OFF} />}
               </Opt>
               <Opt label="Deleting resources" flag="-s destructive_guard="
-                hint="Denied: no delete, terminate or purge. Its own stacks': only CloudFormation stacks the agent creates with the workspace's tag.">
+                hint="Denied: no delete, terminate or purge. Its own: what the agent creates with the workspace's tag (EC2, ECS, ELB, EFS directly; the rest through its CloudFormation stacks).">
                 {(id) => <DefaultSelect id={id} value={noAws ? '' : fieldSettings.destructive_guard || ''}
                   onChange={(v) => setField('destructive_guard', v)} disabled={noAws}
                   configValue={config?.destructive_guard ?? 'off'} options={DESTRUCTIVE_OPTIONS} />}

@@ -2395,20 +2395,23 @@ class TestSecondaryRoles:
             secondary_role("acme-dev", {"role": "R", "source": "mgmt"})
 
 
+from cactus.destructive import destructive_lines  # noqa: E402  (beside the class that uses it)
+
+
 class TestGuardsInTheSession:
     def test_destructive_guard_and_ceiling_reach_the_layers_and_the_agent(self, monkeypatch, quiet_host, layout,
                                                                           workspace):
         sts, stubber = stubbed_sts(layers=3)
         use_sts(monkeypatch, sts)
-        session = make_session(perm_config(destructive_guard="tagged", ceiling="readonly"), workspace, layout)
+        session = make_session(perm_config(destructive_guard="on", ceiling="readonly"), workspace, layout)
         session.start()
         try:
             state = session._states[0]
-            text = layers_text(state)
-            assert "CactusDenyDestroyDirect" in text and session.ws_hash in text
+            assert "CactusDenyDestroyAll" in layers_text(state)
             assert '"Action":"*"' not in state.policy.guard_layers()[0]  # the ceiling, not Allow *
             instructions = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
-            assert f"cactus-workspace={session.ws_hash}" in instructions and "A ceiling set by the user" in instructions
+            assert "destructive guard" in instructions and "A ceiling set by the user" in instructions
+            assert f"cactus-workspace={session.ws_hash}" in destructive_lines("tagged", session.ws_hash)[0]
             stubber.assert_no_pending_responses()
         finally:
             session.stop()

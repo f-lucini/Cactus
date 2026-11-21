@@ -29,9 +29,9 @@ class TestLevels:
         assert not statement_matches(deny, "s3:PutObject") and destructive_level([deny]) == "on"
 
     def test_tagged_lets_cloudformation_delete_only_for_the_workspace_s_stacks(self):
-        direct, stacks, retag, imports, role, refactor = destructive_deny("tagged", "abc123")
+        direct, owned, stacks, retag, imports, role, refactor = destructive_deny("tagged", "abc123")
         assert direct["Condition"] == {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com"}}
-        assert direct["Action"] == DESTRUCTIVE_ACTIONS
+        assert set(direct["Action"]) | set(owned["Action"]) == set(DESTRUCTIVE_ACTIONS)
         assert stacks["Condition"] == {"StringNotEquals": {f"aws:ResourceTag/{TAG_KEY}": "abc123"}}
         for action in ("cloudformation:DeleteStack", "cloudformation:UpdateStack", "cloudformation:ExecuteChangeSet"):
             assert statement_matches(stacks, action)
@@ -41,13 +41,31 @@ class TestLevels:
         assert statement_matches(refactor, "cloudformation:CreateStackRefactor")
         assert destructive_level([direct]) == "tagged"
 
+    def test_tagged_lets_direct_deletes_through_only_where_a_tag_proves_creation(self):
+        """
+        EC2, ECS, ELB and EFS have a CreateAction key on their tagging action: there a tag can be held to
+        creation, so a direct delete may follow it. Measured live: a direct ec2:CreateTags carries
+        ec2:CreateAction too (its own name), so the condition must refuse that name as well as a missing key.
+        """
+        _, owned, _, retag, *_ = destructive_deny("tagged", "abc123")
+        assert {a.split(":")[0] for a in owned["Action"]} == {"ec2", "ecs", "elasticloadbalancing", "elasticfilesystem"}
+        assert owned["Condition"] == {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com",
+                                                          f"aws:ResourceTag/{TAG_KEY}": "abc123"}}
+        assert "ec2:CreateTags" in retag["Action"] and "ecs:TagResource" in retag["Action"]
+        assert retag["Condition"]["StringEqualsIfExists"]["ec2:CreateAction"] == ["CreateTags"]
+        # Services whose tagging action is also how a new resource gets its tags stay CloudFormation-only.
+        assert not any(a.startswith(("lambda:", "s3:", "sqs:", "rds:")) for a in owned["Action"])
+
     def test_unknown_level(self):
         with pytest.raises(ValueError):
             destructive_deny("maybe", "ws")
 
     def test_it_fits_the_guard_layers_beside_the_other_guards(self):
         costs = destructive_costs()
-        assert costs["on"] < 900 and costs["tagged"] < INLINE_POLICY_MAX_CHARS - 100
+        assert costs["on"] < 900
+        # tagged spreads over the two guard layers: each statement alone fits one.
+        assert all(len(json.dumps(s, separators=(",", ":"))) < INLINE_POLICY_MAX_CHARS - 100
+                   for s in destructive_deny("tagged", "ws"))
         denies = [*inline_deny_statements("medium", True), *exfiltration_deny(ACCOUNT, "account"),
                   *destructive_deny("tagged", "ws")]
         assert len(guard_layers(denies)) <= MAX_GUARD_LAYERS

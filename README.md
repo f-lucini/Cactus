@@ -19,7 +19,7 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - ⏱️ [Just-in-time access](docs/permission-requests.md): the agent asks for exact permissions and says why; you approve, edit or deny, and revoke any time.
 - 🎯 [Least privilege](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts each request with AWS's IAM Policy Autopilot, from the very code it is about to run.
 - 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): assuming a role is always denied; where a session could rewrite IAM, Cactus proposes escalation denies.
-- 🗑️ [Deleting resources](docs/session-policies.md#deleting-resources): optionally no delete, terminate or purge, or only the CloudFormation stacks the agent created.
+- 🗑️ [Deleting resources](docs/session-policies.md#deleting-resources): optionally no delete, terminate or purge, or only of what the agent created with the workspace's tag.
 
 ![The journal and CloudTrail feed deterministic findings and a sandboxed AI analysis: a report at the end, alerts while it runs](docs/images/cactus-observability.png)
 

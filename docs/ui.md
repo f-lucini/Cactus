@@ -17,7 +17,7 @@ cactus-ui              # starts the server and opens the browser, signed in
 
 ## Starting the Web UI
 
-The Web UI is optional: [the installer](getting-started.md#step-1-install-cactus) asks at the end, and `--ui` installs it without asking. It adds the server's Python packages (`.[ui]`), builds the page (Node.js 20.19 or 22.12 and later; with an older one, Node.js 22 from npm for the build) and links `cactus-ui`. By hand: `venv/bin/pip install -e '.[ui]'`, then `(cd ui/web && npm ci && npm run build)`. Without the page build, the address shows only the API's JSON. The [VS Code extension](#the-vs-code-extension) needs the server, and is a step of its own (Node 22 or later to package it).
+The Web UI is optional: [the installer](getting-started.md#step-1-install-cactus) asks at the end, and `--ui` installs it without asking. It adds the server's Python packages (`.[ui]`), builds the page (Node.js 20.19 or 22.12 and later; with an older one it says what to install, and fetches no Node.js itself) and links `cactus-ui`. By hand: `venv/bin/pip install -e '.[ui]'`, then `(cd ui/web && npm ci --ignore-scripts && npm run build)`. Without the page build, the address shows only the API's JSON. The [VS Code extension](#the-vs-code-extension) needs the server, and is a step of its own (Node 22 or later to package it).
 
 `cactus-ui` starts the server if needed and opens the browser, signed in. The first start creates a desktop shortcut that does the same. Closing the browser stops neither the server nor its sessions. At start, the server ends any session whose process was killed; while it runs, it runs the [schedule](cli.md#the-schedule) and, with `channel.commands`, your cactus chat's commands.
 
