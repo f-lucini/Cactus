@@ -25,6 +25,7 @@ from cactus.policies import (
     load_grants,
     load_inline_file,
     managed_statements,
+    pack_layers,
     readonly_statements,
     resolve_managed,
     resolve_policy,
@@ -169,7 +170,6 @@ class TestResolveManaged:
         [
             ("POWERUSER", "arn:aws:iam::aws:policy/PowerUserAccess"),
             ("poweruseraccess", "arn:aws:iam::aws:policy/PowerUserAccess"),
-            ("viewonly", "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"),
             ("job-function/viewonly", "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"),
         ],
     )
@@ -184,6 +184,17 @@ class TestResolveManaged:
     def test_readonly_is_cactus_own_and_needs_no_lookup(self, ref):
         """AWS's ReadOnlyAccess is ~100,000 characters: `readonly` is Cactus's compact policy instead."""
         assert resolve_managed([ref], ACCOUNT, None) == [READONLY]
+
+    def test_viewonly_is_cactus_own_too_and_aws_s_on_a_role(self):
+        """`viewonly` shows what there is, never what it holds: Describe and List, no Get."""
+        assert resolve_managed(["ViewOnly"], ACCOUNT, None) == ["viewonly"]
+        assert resolve_managed(["viewonly"], ACCOUNT, None, role=True) == [
+            "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"]
+        [statement] = managed_statements(["viewonly"], None)
+        assert "s3:ListAllMyBuckets" not in statement["Action"] and "s3:List*" in statement["Action"]
+        assert not any(a.endswith(":Get*") or a in ("dynamodb:Query", "dynamodb:Scan") for a in statement["Action"])
+        assert describe_managed("viewonly") == "viewonly (cactus)"
+        assert describe_managed("arn:aws:iam::aws:policy/job-function/ViewOnlyAccess") == "ViewOnlyAccess"
 
     @pytest.mark.parametrize("ref", ["admin", "Administrator"])
     def test_admin_is_administrator_access_as_in_setup(self, ref):
@@ -308,7 +319,7 @@ class TestNamedPolicies:
     def test_a_managed_policy_too_large_points_to_readonly(self):
         huge = {"Version": "2012-10-17", "Statement": [
             {"Effect": "Allow", "Action": [f"svc{i}:Get*" for i in range(300)], "Resource": "*"}]}
-        with pytest.raises(PolicyError, match=r"named policies ~\d+\).*ReadOnlyAccess.*readonly is Cactus's own"):
+        with pytest.raises(PolicyError, match=r"named policies ~\d+\).*ReadOnlyAccess.*readonly and viewonly are Cactus's own"):
             resolve_policy(PolicySpec(managed=[RO]), ACCOUNT, FakeIam({RO: huge}))
 
     def test_saved_grants_that_no_longer_fit_are_named(self):
@@ -375,7 +386,7 @@ class TestGuardLayers:
     def test_allow_everything_then_the_denies(self):
         [layer] = guard_layers([ASSUME_ROLE_DENY])
         statements = json.loads(layer)["Statement"]
-        assert statements[0] == {"Sid": "CactusDenyAll", "Effect": "Allow", "Action": "*", "Resource": "*"}
+        assert statements[0] == {"Effect": "Allow", "Action": "*", "Resource": "*"}
         assert statements[1] == ASSUME_ROLE_DENY and ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRo*"]
 
     def test_denies_that_do_not_fit_one_layer_take_a_second(self):
@@ -383,13 +394,35 @@ class TestGuardLayers:
                    "Resource": "*"} for i in range(3)]
         layers = guard_layers(denies)
         assert len(layers) == 2 and all(len(layer) <= INLINE_POLICY_MAX_CHARS for layer in layers)
-        assert all(json.loads(layer)["Statement"][0]["Sid"] == "CactusDenyAll" for layer in layers)
+        assert all(json.loads(layer)["Statement"][0]["Action"] == "*" for layer in layers)
 
-    def test_more_than_two_guard_layers_is_refused(self):
-        denies = [{"Sid": f"CactusDenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(80)],
+    def test_then_the_session_layer_s_free_room(self):
+        """A deny counts the same in any layer: what the guard layers cannot hold goes beside the session's."""
+        denies = [{"Sid": f"CactusDenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(60)],
                    "Resource": "*"} for i in range(3)]
-        with pytest.raises(PolicyError, match="lower escalation_guard level"):
-            guard_layers(denies)
+        session = [{"Effect": "Allow", "Action": "s3:Get*", "Resource": "*"}]
+        layers = pack_layers(denies, None, session)
+        assert len(layers) == 3 and all(len(layer) <= INLINE_POLICY_MAX_CHARS for layer in layers)
+        last = json.loads(layers[-1])["Statement"]
+        assert last[0] == session[0] and last[-1]["Sid"] == "CactusDenyRescope" and len(last) == 3
+        # Every action of every deny is still denied somewhere.
+        packed = [s for layer in layers for s in json.loads(layer)["Statement"] if s["Effect"] == "Deny"]
+        assert {a for s in packed for a in s["Action"] if a.startswith("svc:")} == {
+            f"svc:Action{j:04d}" for j in range(60)}
+
+    def test_a_deny_too_long_for_any_room_left_is_cut_in_two(self):
+        big = {"Sid": "CactusDenyBig", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(150)],
+               "Resource": "*"}
+        layers = guard_layers([big])
+        halves = [json.loads(layer)["Statement"][1] for layer in layers]
+        assert len(layers) == 2 and halves[0]["Sid"] == "CactusDenyBig" and "Sid" not in halves[1]
+        assert halves[0]["Action"] + halves[1]["Action"] == big["Action"]
+
+    def test_denies_beyond_three_layers_are_refused(self):
+        denies = [{"Sid": f"CactusDenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(80)],
+                   "Resource": "*"} for i in range(4)]
+        with pytest.raises(PolicyError, match="do not fit.*lower a guard"):
+            pack_layers(denies, None, [{"Effect": "Allow", "Action": "s3:Get*", "Resource": "*"}])
 
     @pytest.mark.parametrize("deny", [
         {"Sid": "Everything", "Effect": "Deny", "Action": "*", "Resource": "*"},
@@ -423,7 +456,7 @@ class TestResolvePolicy:
         assert [s.get("Sid") for s in json.loads(resolved.inline_document)["Statement"]] == [None, "Extra",
                                                                                               "CactusDenyRescope"]
         assert resolved.to_dict()["managed"] == [READONLY]
-        assert [s["Sid"] for s in resolved.to_dict()["guard"][0]["Statement"]] == ["CactusDenyAll", ASSUME_ROLE_DENY_SID]
+        assert [s.get("Sid") for s in resolved.to_dict()["guard"][0]["Statement"]] == [None, ASSUME_ROLE_DENY_SID]
         assert len(resolved.layers()) == 2 and resolved.layers()[-1] == resolved.inline_document
 
     def test_inline_only_with_allow_is_fine(self, tmp_path):

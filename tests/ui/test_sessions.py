@@ -148,8 +148,10 @@ def test_profile_picker_and_session_policies(session_form, expect):
 
     # The config's policy is listed once, as the default, never twice.
     policy = page.get_by_title(POLICY_TITLE)
-    expect(policy.locator("option")).to_have_count(len(COMMON_POLICIES) + 1)  # + Custom
+    # + New custom policy…, Names or ARNs… (and the policies saved: none yet)
+    expect(policy.locator("option")).to_have_count(len(COMMON_POLICIES) + 2)
     expect(policy.locator("option:checked")).to_have_text("readonly (Cactus's compact read-only) (config default)")
+    expect(policy.locator("option", has_text="viewonly (Cactus's compact view-only")).to_have_count(1)
     labels = option_labels(policy)
     assert "readonly (Cactus's compact read-only)" not in labels and not any("From config" in label for label in labels), labels
 
@@ -228,7 +230,7 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     profile_item(page, "ui-dev").locator("input").check()
     bar.press("Escape")
     policy = page.get_by_title(POLICY_TITLE)
-    expect(policy.locator("option")).to_have_count(len(COMMON_POLICIES) + 1)
+    expect(policy.locator("option")).to_have_count(len(COMMON_POLICIES) + 2)
     expect(policy.locator("option:checked")).to_have_text("AmazonS3ReadOnlyAccess (config default)")
     labels = option_labels(policy)
     assert "readonly (Cactus's compact read-only)" in labels and "AmazonS3ReadOnlyAccess" not in labels, labels
@@ -271,13 +273,79 @@ def test_exfiltration_guard_in_the_form(session_form, expect):
     launch_tab(page, "Network")
     choice.select_option("org")
     expect(command).to_contain_text("exfiltration=org")
-    # Its characters count with the escalation guard's, against the same limit: the guard layer's.
+    # Every combination of the guards fits (policies.pack_layers): no character count to watch.
     launch_tab(page, "AWS")
-    expect(guard).to_contain_text(re.compile(r"\d+ \+ \d+ of 2048 guard-layer characters"))
+    expect(guard).not_to_contain_text("characters")
 
     launch_tab(page, "Network")
     choice.select_option("")
     expect(command).not_to_contain_text("exfiltration=")
+
+
+def select_profiles(page, *names):
+    bar = page.get_by_placeholder(re.compile(r"host profiles"))
+    for name in names:
+        bar.fill(name)
+        profile_item(page, name).locator("input").check()
+    bar.press("Escape")
+
+
+def test_a_custom_policy_is_saved_and_listed_for_every_profile(session_form, server, expect, watch, keep_files):
+    page = session_form
+    saved = server.home / ".cactus" / "policies" / "ui-custom-policy.json"
+    keep_files(saved)
+    command = open_advanced(page)
+    select_profiles(page, "ui-dev")
+    policy = page.get_by_title(POLICY_TITLE)
+    watch.allow(r"/api/config/policy-files")
+    policy.select_option(label="New custom policy…")
+    modal = page.get_by_role("dialog", name="New custom policy for ui-dev")
+    modal.get_by_label("File name", exact=True).fill("ui-custom-policy")
+    modal.get_by_role("button", name="Save and use").click()
+    expect(modal).to_have_count(0)
+    # The profile's policy is the saved file now, listed under "Custom, saved" from then on.
+    expect(policy.locator("option:checked")).to_have_text("ui-custom-policy (custom)")
+    expect(policy.locator("optgroup[label='Custom, saved'] option").first).to_have_text("ui-custom-policy (custom)")
+    expect(command).to_contain_text(f"-p ui-dev={saved}")
+    assert saved.exists()
+
+
+def test_role_and_inline_policy_per_profile_and_for_all(session_form, expect):
+    page = session_form
+    command = open_advanced(page)
+    select_profiles(page, "ui-dev")
+    launch_tab(page, "AWS")
+    # With one profile there is nothing "for all profiles": its own fields say it.
+    expect(page.get_by_role("heading", name="For all profiles")).to_have_count(0)
+    page.get_by_text("Role and inline policy per profile").click()
+    credentials = page.get_by_title("How ui-dev's credentials are made")
+    credentials.select_option(label="A cactus role")
+    page.get_by_label("Role name for ui-dev").fill("CactusAgentRole")
+    expect(command).to_contain_text("-p ui-dev:CactusAgentRole")
+    credentials.select_option(label="A role assumed from another profile (/n@)")
+    page.get_by_label("Profile that assumes the role for ui-dev").fill("ui-prod")
+    expect(command).to_contain_text("-p ui-dev:CactusAgentRole/n@ui-prod")
+    credentials.select_option(label="Your credentials, scoped (config default)")
+    expect(command).not_to_contain_text("ui-dev:")
+    select_profiles(page, "ui-prod")
+    expect(page.get_by_role("heading", name="For all profiles")).to_be_visible()
+    expect(field(page, "Inline policy (--policy-file)")).to_be_visible()
+
+
+def test_deleting_resources_and_its_tag(session_form, expect):
+    page = session_form
+    command = open_advanced(page)
+    launch_tab(page, "AWS")
+    choice = page.get_by_label("Deleting resources (-s destructive_guard=)", exact=True)
+    expect(choice.locator("option:checked")).to_have_text("Allowed (config default)")
+    expect(page.get_by_label("Tag at creation (EC2, ELB, EFS) (-s destructive_tag=)", exact=True)).to_have_count(0)
+    choice.select_option(label="Only what the agent creates")
+    expect(command).to_contain_text("destructive_guard=own")
+    tag = page.get_by_label("Tag at creation (EC2, ELB, EFS) (-s destructive_tag=)", exact=True)
+    tag.fill("owner=agent")
+    expect(command).to_contain_text("destructive_tag=owner=agent")
+    tag.fill("aws:bad=1")  # refused, so left out of the command
+    expect(command).not_to_contain_text("destructive_tag=")
 
 
 def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, watch, keep_files):
@@ -285,8 +353,9 @@ def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, wat
     saved = server.home / ".cactus" / "policies" / "ui-test-policy.json"
     keep_files(saved)
     command = open_advanced(page)
+    select_profiles(page, "ui-dev", "ui-prod")  # "For all profiles" is shown with several
     launch_tab(page, "AWS")
-    label = "Inline policy, every profile (--policy-file)"
+    label = "Inline policy (--policy-file)"
     field(page, label).get_by_title("Paste a policy document instead of choosing a file").click()
     modal = page.get_by_role("dialog", name="Inline policy for every profile")
     document = modal.get_by_role("textbox", name="Policy document (JSON)")

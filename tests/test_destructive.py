@@ -6,11 +6,13 @@ import pytest
 
 from cactus.config import Config, PolicySpec
 from cactus.destructive import (DESTRUCTIVE_ACTIONS, TAG_KEY, destructive_costs, destructive_deny, destructive_level,
-                                destructive_lines)
+                                destructive_lines, marker, parse_tag)
 from cactus.escalation import inline_deny_statements, statement_matches
 from cactus.exfiltration import exfiltration_deny
-from cactus.policies import (INLINE_POLICY_MAX_CHARS, MAX_GUARD_LAYERS, PolicyError, describe_inline, guard_layers,
-                             readonly_statements, resolve_ceiling, resolve_policy)
+from cactus.policies import (INLINE_POLICY_MAX_CHARS, MCP_ONLY_DENY, PolicyError, compose_role_inline,
+                             describe_inline, guard_layers, pack_layers, readonly_statements, resolve_ceiling,
+                             resolve_policy)
+from cactus.remote import instance_deny_statements
 
 ACCOUNT = "123456789012"
 
@@ -28,69 +30,97 @@ class TestLevels:
             assert statement_matches(deny, action), action
         assert not statement_matches(deny, "s3:PutObject") and destructive_level([deny]) == "on"
 
-    def test_tagged_lets_cloudformation_delete_only_for_the_workspace_s_stacks(self):
-        direct, owned, stacks, retag, imports, role, refactor = destructive_deny("tagged", "abc123")
-        assert direct["Condition"] == {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com"}}
-        assert set(direct["Action"]) | set(owned["Action"]) == set(DESTRUCTIVE_ACTIONS)
-        assert stacks["Condition"] == {"StringNotEquals": {f"aws:ResourceTag/{TAG_KEY}": "abc123"}}
-        for action in ("cloudformation:DeleteStack", "cloudformation:UpdateStack", "cloudformation:ExecuteChangeSet"):
-            assert statement_matches(stacks, action)
-        assert retag["Condition"]["ForAnyValue:StringEquals"] == {"aws:TagKeys": [TAG_KEY]}
+    def test_own_lets_through_what_is_named_with_the_marker_or_deleted_by_cloudformation(self):
+        own, renamed, tagged, retag, aliases, imports, refactor = destructive_deny("own", "abc123def456")
+        cfn = {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com"}}
+        assert own["NotResource"] == f"arn:*:*:*:*:*{marker('abc123def456')}*" and own["Condition"] == cfn
+        assert marker("abc123def456") == "cactus-abc123de"
+        for action in ("s3:DeleteBucket", "lambda:DeleteFunction", "sqs:PurgeQueue", "cloudformation:DeleteStack",
+                       "cloudformation:ExecuteChangeSet", "cloudformation:DeleteStackSet",
+                       "cloudformation:ImportStacksToStackSet"):
+            assert statement_matches(own, action), action
+        # Renamed after creation: never by name, only through CloudFormation.
+        assert {a.split(":")[0] for a in renamed["Action"]} == {"rds", "iam"} and renamed["Condition"] == cfn
+        assert set(own["Action"]) | set(renamed["Action"]) | set(tagged["Action"]) >= set(DESTRUCTIVE_ACTIONS)
+        # The two ARNs where the agent's name sits on someone else's resource.
+        assert aliases["Resource"] == ["arn:*:s3:*:*:accesspoint/*", "arn:*:lambda:*:*:function:*:*"]
         assert imports["Condition"] == {"Null": {"cloudformation:ImportResourceTypes": "false"}}
-        assert role["Condition"] == {"Null": {"cloudformation:RoleArn": "false"}}
         assert statement_matches(refactor, "cloudformation:CreateStackRefactor")
-        assert destructive_level([direct]) == "tagged"
+        assert destructive_level([own]) == "own"
 
-    def test_tagged_lets_direct_deletes_through_only_where_a_tag_proves_creation(self):
+    def test_own_lets_direct_deletes_of_ids_through_only_where_a_tag_proves_creation(self):
         """
-        EC2, ECS, ELB and EFS have a CreateAction key on their tagging action: there a tag can be held to
-        creation, so a direct delete may follow it. Measured live: a direct ec2:CreateTags carries
-        ec2:CreateAction too (its own name), so the condition must refuse that name as well as a missing key.
+        EC2, ELB and EFS have ids in their ARNs and a CreateAction key on their tagging action: there a tag
+        can be held to creation. Measured live: a direct ec2:CreateTags carries ec2:CreateAction too (its own
+        name), so the condition must refuse that name as well as a missing key.
         """
-        _, owned, _, retag, *_ = destructive_deny("tagged", "abc123")
-        assert {a.split(":")[0] for a in owned["Action"]} == {"ec2", "ecs", "elasticloadbalancing", "elasticfilesystem"}
-        assert owned["Condition"] == {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com",
-                                                          f"aws:ResourceTag/{TAG_KEY}": "abc123"}}
-        assert "ec2:CreateTags" in retag["Action"] and "ecs:TagResource" in retag["Action"]
+        _, _, tagged, retag, *_ = destructive_deny("own", "abc123def456")
+        assert {a.split(":")[0] for a in tagged["Action"]} == {"ec2", "elasticloadbalancing", "elasticfilesystem"}
+        assert tagged["Condition"] == {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com",
+                                                           f"aws:ResourceTag/{TAG_KEY}": "cactus-abc123de"}}
+        assert "ec2:CreateTags" in retag["Action"] and "elasticloadbalancing:AddTags" in retag["Action"]
+        assert retag["Condition"]["ForAnyValue:StringEquals"] == {"aws:TagKeys": [TAG_KEY]}
         assert retag["Condition"]["StringEqualsIfExists"]["ec2:CreateAction"] == ["CreateTags"]
-        # Services whose tagging action is also how a new resource gets its tags stay CloudFormation-only.
-        assert not any(a.startswith(("lambda:", "s3:", "sqs:", "rds:")) for a in owned["Action"])
+
+    def test_a_tag_of_the_user_s_choosing(self):
+        _, _, tagged, retag, *_ = destructive_deny("own", "abc123def456", "owner=agent one")
+        assert tagged["Condition"]["StringNotEquals"]["aws:ResourceTag/owner"] == "agent one"
+        assert retag["Condition"]["ForAnyValue:StringEquals"] == {"aws:TagKeys": ["owner"]}
+        assert "`owner=agent one`" in destructive_lines("own", "abc123def456", "owner=agent one")[0]
+        for bad in ("aws:x=y", "cactus:remote=1", "novalue", "=v"):
+            with pytest.raises(ValueError, match="destructive_tag"):
+                parse_tag(bad, "abc123def456")
 
     def test_unknown_level(self):
         with pytest.raises(ValueError):
             destructive_deny("maybe", "ws")
 
-    def test_it_fits_the_guard_layers_beside_the_other_guards(self):
-        costs = destructive_costs()
-        assert costs["on"] < 900
-        # tagged spreads over the two guard layers: each statement alone fits one.
-        assert all(len(json.dumps(s, separators=(",", ":"))) < INLINE_POLICY_MAX_CHARS - 100
-                   for s in destructive_deny("tagged", "ws"))
-        denies = [*inline_deny_statements("medium", True), *exfiltration_deny(ACCOUNT, "account"),
-                  *destructive_deny("tagged", "ws")]
-        assert len(guard_layers(denies)) <= MAX_GUARD_LAYERS
+    def test_tagged_from_0_2_0_reads_as_own(self):
+        assert destructive_deny("tagged", "ws") == destructive_deny("own", "ws")
+
+    def test_every_combination_fits_three_layers(self):
+        """With the start form's largest choices, a remote host's denies and readonly, nothing is refused."""
+        assert destructive_costs()["on"] < 900
+        denies = [*inline_deny_statements("high", True), *exfiltration_deny(ACCOUNT, "org"), MCP_ONLY_DENY,
+                  *instance_deny_statements(), *destructive_deny("own", "abc123def456")]
+        layers = pack_layers(denies, None, readonly_statements())
+        assert len(layers) == 3 and all(len(layer) <= INLINE_POLICY_MAX_CHARS for layer in layers)
+        packed = [s for layer in layers for s in json.loads(layer)["Statement"]]
+        for action in ("iam:PassRole", "s3:PutBucketPolicy", "ec2:TerminateInstances", "rds:DeleteDBInstance",
+                       "s3:GetObject"):
+            assert any(statement_matches(s, action) for s in packed), action
+        # On a cactus role, what does not fit its inline policy is scoped onto its session.
+        inline = compose_role_inline(denies)
+        assert inline.layers and len(inline.layers) <= 3
+        assert json.loads(inline.layers[-1])["Statement"][-1]["Sid"] == "CactusDenyRescope"
+        assert "sts:GetScopedCredentials" in inline.document
 
     def test_the_agent_is_told(self):
         assert destructive_lines("off", "ws") == []
         assert "denied" in destructive_lines("on", "ws")[0]
-        tagged = destructive_lines("tagged", "ws")[0]
-        assert f"{TAG_KEY}=ws" in tagged and "--method=direct" in tagged
+        own = destructive_lines("own", "abc123def456")[0]
+        assert "`cactus-abc123de`" in own and f"`{TAG_KEY}=cactus-abc123de`" in own
 
     def test_the_policy_table_names_it(self):
         policy = resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None,
-                                deny_statements=destructive_deny("tagged", "ws"))
-        assert "destructive guard tagged" in describe_inline(policy)
+                                deny_statements=destructive_deny("own", "ws"))
+        assert "destructive guard own" in describe_inline(policy)
 
-    @pytest.mark.parametrize("value, level", [("on", "on"), (True, "on"), (False, "off"), ("tagged", "tagged")])
+    @pytest.mark.parametrize("value, level", [("on", "on"), (True, "on"), (False, "off"), ("own", "own"),
+                                              ("tagged", "own")])
     def test_config(self, tmp_path, value, level):
         path = tmp_path / "c.yaml"
-        path.write_text(f"destructive_guard: {json.dumps(value)}\n")
-        assert Config.load(config_path=path).destructive_guard == level
+        path.write_text(f"destructive_guard: {json.dumps(value)}\ndestructive_tag: owner=agent\n")
+        config = Config.load(config_path=path)
+        assert config.destructive_guard == level and config.destructive_tag == "owner=agent"
 
     def test_config_refuses_others(self, tmp_path):
         path = tmp_path / "c.yaml"
         path.write_text("destructive_guard: some\n")
         with pytest.raises(ValueError, match="destructive_guard must be one of"):
+            Config.load(config_path=path)
+        path.write_text("destructive_tag: aws:x=y\n")
+        with pytest.raises(ValueError, match="destructive_tag"):
             Config.load(config_path=path)
 
 

@@ -19,6 +19,7 @@ from cactus.config import (
     parse_permission_arg,
     parse_permission_args,
     parse_policy_spec,
+    permission_roles,
     split_profile_prefix,
 )
 
@@ -262,6 +263,21 @@ class TestApplyCliPolicies:
         with pytest.raises(ValueError, match="two inline files for dev"):
             apply_cli_policies(PoliciesConfig(), {}, ["dev=a.json", "dev=b.json"])
         assert apply_cli_policies(PoliciesConfig(), {}, ["dev=a.json", "dev=a.json"]).inline_overrides == {"dev": Path("a.json")}
+
+    def test_a_json_file_as_the_policy_is_the_profile_s_inline_file(self):
+        """A policy saved in the Web UI (`-p dev=~/.cactus/policies/mine.json`): that profile's whole policy."""
+        result = apply_cli_policies(PoliciesConfig(), {"dev": ["~/.cactus/policies/mine.json"]}, [])
+        assert result.rules[0].spec == PolicySpec(managed=[], inline_file=Path("~/.cactus/policies/mine.json").expanduser())
+        both = apply_cli_policies(PoliciesConfig(), {"dev": ["readonly", "/p/mine.json"]}, [])
+        assert both.rules[0].spec == PolicySpec(managed=["readonly"], inline_file=Path("/p/mine.json"))
+        with pytest.raises(ValueError, match="two policy files"):
+            apply_cli_policies(PoliciesConfig(), {"dev": ["a.json", "b.json"]}, [])
+
+    def test_a_role_for_one_profile_and_none_for_scoped(self):
+        assert permission_roles(["dev:CactusAgentRole=readonly", "prod:none", "ops/n"]) == {
+            "dev": "CactusAgentRole", "prod": "none", "ops": "own"}
+        config = Config._from_dict({"role_name": "CactusAgentRole", "roles": {"prod": "none"}})
+        assert config.role_for("prod") is None and config.role_for("dev") == "CactusAgentRole"
 
     def test_rejects_bad_names(self):
         with pytest.raises(ValueError, match="-p dev=.managed"):

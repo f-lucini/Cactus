@@ -73,7 +73,8 @@ from cactus.launcher import DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, attached
 from cactus.credentials import atomic_write
 from cactus.escalation import level_costs
 from cactus.exfiltration import EXFILTRATION_LEVELS, exfiltration_costs
-from cactus.policies import INLINE_POLICY_MAX_CHARS, PolicyError, validate_inline_document
+from cactus.destructive import destructive_costs
+from cactus.policies import INLINE_POLICY_MAX_CHARS, PolicyError, load_inline_file, validate_inline_document
 
 from ..models import (
     ConfigFileRequest,
@@ -86,6 +87,7 @@ from ..models import (
     OrgSummary,
     PolicyFileRequest,
     PolicyFileResponse,
+    SavedPolicy,
 )
 
 
@@ -101,6 +103,7 @@ POLICIES_DIR = Path.home() / BASE_DIR_NAME / "policies"
 # SecurityAudit are tens of thousands, hence `readonly`).
 COMMON_POLICIES: list[dict[str, str]] = [
     {"value": "readonly", "label": "readonly (Cactus's compact read-only)", "group": "Read-only"},
+    {"value": "viewonly", "label": "viewonly (Cactus's compact view-only: no data read)", "group": "Read-only"},
     {"value": "AmazonS3ReadOnlyAccess", "label": "AmazonS3ReadOnlyAccess", "group": "Read-only"},
     {"value": "AmazonEC2ReadOnlyAccess", "label": "AmazonEC2ReadOnlyAccess", "group": "Read-only"},
     {"value": "AWSLambda_ReadOnlyAccess", "label": "AWSLambda_ReadOnlyAccess", "group": "Read-only"},
@@ -135,6 +138,8 @@ DEFAULTS: dict[str, Any] = {
     "role_name": None,
     "ceiling": None,
     "destructive_guard": "off",
+    "destructive_tag": None,
+    "destructive_costs": destructive_costs(),
     "editor": None,
     "extensions": [],
     "tools": [],
@@ -336,6 +341,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         roles=dict(config.roles),
         ceiling=config.ceiling,
         destructive_guard=config.destructive_guard,
+        destructive_tag=config.destructive_tag,
         editor=config.editor,
         extensions=config.extensions,
         tools=config.tools,
@@ -504,6 +510,34 @@ def save_policy_file(request: PolicyFileRequest) -> PolicyFileResponse:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot write {path}: {e}") from e
     statements = document["Statement"]
     return PolicyFileResponse(path=str(path), statements=len(statements) if isinstance(statements, list) else 1)
+
+
+@router.get(
+    "/policy-files",
+    response_model=list[SavedPolicy],
+    summary="The policies saved from the UI",
+    description="The valid policy documents under ~/.cactus/policies, by name, each with its size as a session "
+                "layer; the session form lists them as custom session policies.",
+)
+def list_policy_files() -> list[SavedPolicy]:
+    saved = []
+    try:
+        paths = sorted(POLICIES_DIR.glob("*.json"))
+    except OSError:
+        return []
+    for path in paths:
+        # Only plain files of a sane size: nothing else belongs there.
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024:
+                continue
+            document = load_inline_file(path)
+        except (OSError, PolicyError):
+            continue
+        statements = document["Statement"]
+        statements = statements if isinstance(statements, list) else [statements]
+        saved.append(SavedPolicy(name=path.stem, path=str(path), statements=len(statements),
+                                 chars=len(json.dumps(statements, separators=(",", ":")))))
+    return saved
 
 
 # --- organization settings --------------------------------------------------

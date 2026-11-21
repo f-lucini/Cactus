@@ -352,6 +352,14 @@ export interface PolicyFileSaved {
   statements: number;
 }
 
+/** A policy saved under ~/.cactus/policies, offered as a custom session policy. */
+export interface SavedPolicy {
+  name: string;
+  path: string;
+  statements: number;
+  chars: number;
+}
+
 export interface PolicyOption {
   value: string;
   label: string;
@@ -592,8 +600,10 @@ export interface ConfigResponse {
   roles?: Record<string, unknown>;
   /** A ceiling of Cactus's own under the user's permissions (a named policy or a JSON file). */
   ceiling?: string | null;
-  /** Deny deleting: off, on, or tagged (the agent's own CloudFormation stacks only). */
-  destructive_guard?: 'off' | 'on' | 'tagged';
+  /** Deny deleting: off, on, or own (all but what the agent creates). */
+  destructive_guard?: 'off' | 'on' | 'own';
+  /** With own: the tag (key=value) the agent's EC2, ELB and EFS resources get at creation; null: cactus-workspace. */
+  destructive_tag?: string | null;
   editor: string | null;
   extensions: string[];
   tools: string[];

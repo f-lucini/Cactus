@@ -99,8 +99,9 @@ def exfiltration_deny(account_id: str, level: str = EXFILTRATION_ACCOUNT) -> lis
     return [
         {"Sid": f"{EXFILTRATION_SID_PREFIX}Write", "Effect": "Deny", "Action": list(WRITE_ACTIONS), "Resource": "*",
          "Condition": {"StringNotEquals": outside}},
-        {"Sid": f"{EXFILTRATION_SID_PREFIX}Share", "Effect": "Deny", "Action": list(SHARE_ACTIONS), "Resource": "*"},
-        {"Sid": f"{EXFILTRATION_SID_PREFIX}Fn", "Effect": "Deny", "Action": FUNCTION_ACTIONS, "Resource": "*",
+        # No Sids on the others: the session's denies share three layers, and the first names the guard.
+        {"Effect": "Deny", "Action": list(SHARE_ACTIONS), "Resource": "*"},
+        {"Effect": "Deny", "Action": FUNCTION_ACTIONS, "Resource": "*",
          "Condition": {"StringNotLike": {"lambda:Principal": "*.amazonaws.com"}}},
     ]
 

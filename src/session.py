@@ -1395,11 +1395,11 @@ class Session:
         """
         own = exfiltration_deny(account_id, self.config.exfiltration_guard)
         return [*own, *self.extra_deny.get(account_id, []), *([MCP_ONLY_DENY] if self.config.mcp_only else []),
-                *destructive_deny(self.config.destructive_guard, self.ws_hash)]
+                *destructive_deny(self.config.destructive_guard, self.ws_hash, self.config.destructive_tag)]
 
     def _aws_rules(self) -> list[str]:
         """The agent's instructions on the destructive guard and the ceiling, when the session has them."""
-        lines = destructive_lines(self.config.destructive_guard, self.ws_hash)
+        lines = destructive_lines(self.config.destructive_guard, self.ws_hash, self.config.destructive_tag)
         if any(s.policy.ceiling for s in self._states):
             lines.append("- A ceiling set by the user limits these profiles further (`ceiling` in the Inline "
                          "column): a request for anything outside it stays denied even if approved, so do not ask.")
@@ -1472,6 +1472,17 @@ class Session:
                       f"AWS authorises SetSourceIdentity. templates/cactus-agent-role.yaml grants it on its own.")
             params.source_identity = None
             state.credentials = assume_role(sts, params)
+        extra = state.policy.layers()
+        if extra:
+            # The guards did not fit the role's inline policy: they are scoped onto its session. The session
+            # name, source identity and issue time carry over, so revocation and the report see the same session.
+            role_credentials = state.credentials
+            state.credentials = replace(
+                scoped_credentials(layer_client(state, role_credentials), extra,
+                                   scoped_duration(role_credentials, SCOPED_DURATION),
+                                   scope_description(self.session_id),
+                                   lambda credentials: layer_client(state, credentials)),
+                source_identity=role_credentials.source_identity)
         self.metadata.access_key_ids.append(state.credentials.access_key_id)
         self.metadata.access_keys.setdefault(state.name, []).append(state.credentials.access_key_id)
         self.metadata.caller_arns[state.name] = state.caller_arn

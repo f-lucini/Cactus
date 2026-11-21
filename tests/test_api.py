@@ -1170,6 +1170,14 @@ class TestOriginAndHost:
         r = client.post("/api/config/policy-files", json={"content": json.dumps({"Statement": []})})
         assert r.status_code == 400 and "Version" in r.json()["detail"]
         assert client.post("/api/config/policy-files", json={"name": "../x", "content": "{}"}).status_code == 422
+        # Saved policies come back as session policies of their own; what is not one is left out.
+        (tmp_path / "policies" / "broken.json").write_text("{not json")
+        (tmp_path / "policies" / "link.json").symlink_to(tmp_path / "policies" / "s3-list.json")
+        saved = client.get("/api/config/policy-files").json()
+        assert [p["name"] for p in saved if not p["name"].startswith("inline-")] == ["s3-list"]
+        s3_list = next(p for p in saved if p["name"] == "s3-list")
+        assert s3_list["statements"] == 1 and s3_list["path"] == str(tmp_path / "policies" / "s3-list.json")
+        assert s3_list["chars"] == len(json.dumps(document["Statement"], separators=(",", ":")))
 
     def test_documentation_pages(self, client):
         pages = client.get("/api/documentation").json()

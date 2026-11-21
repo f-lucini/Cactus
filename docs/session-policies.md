@@ -4,12 +4,12 @@ A session reaches only the AWS accounts you choose, with less access than you ha
 
 <!-- cards -->
 - 🧱 [Account isolation](#only-the-accounts-you-choose): never the other accounts and roles your SSO sign-in reaches.
-- 🪪 [Your permissions, scoped down](#your-permissions-are-the-ceiling): nothing to deploy; the session never does more than you can.
-- 🔐 [Session policy](#choosing-a-session-policy): read-only by default, per session and profile.
+- 🪪 [Your permissions, scoped down](#your-permissions-are-the-ceiling): the session never does more than you can.
+- 🔐 [Session policy](#choosing-a-session-policy): read-only by default, per session and profile; your own policies saved and picked again.
 - 🚫 [Escalation guard](#escalation-guard): no hopping to another role, ever; denies against privilege escalation, proposed at start for admin-capable sessions.
 - 🔌 [AWS through MCP only](#aws-through-mcp-only): the agent reaches AWS only through the AWS MCP Server, never the CLI or an SDK.
 - 🏦 [Data in your accounts](#keeping-data-in-your-accounts): a data perimeter against copies to other accounts inside AWS.
-- 🗑️ [Deleting resources](#deleting-resources): no delete, terminate or purge, or only the agent's own CloudFormation stacks.
+- 🗑️ [Deleting resources](#deleting-resources): no delete, terminate or purge, or only of what the agent creates itself.
 
 **In short:** sessions get `readonly`, Cactus's compact read-only policy, by default. Pass `-p PROFILE=POLICY` for one session, or add `policies:` rules to your configuration.
 
@@ -36,7 +36,10 @@ ceiling: poweruser          # or ~/.cactus/policies/ceiling.json
 ```bash
 cactus ~/proj -p default=poweruser                          # a short form, a name or an ARN
 cactus ~/proj -p dev=readonly -p dev=AmazonSQSFullAccess     # two policies for one profile (2,048 characters in all)
+cactus ~/proj -p dev=~/.cactus/policies/mine.json           # a policy of your own, saved as a file
 ```
+
+**Your own policies**: in the Web UI's start form, a profile's policy list ends with **New custom policy…**, where you paste or type a policy; it is saved in `~/.cactus/policies/<name>.json` and listed from then on under **Custom, saved**, for every profile and session. From the terminal, pass the file as the policy (`-p dev=PATH.json`): it is then that profile's whole session policy, unless you name others too.
 
 **By default** the configuration decides: `-p`, then the first rule matching the profile, then `default` (`null`: an unmatched profile stops the session).
 
@@ -52,11 +55,11 @@ policies:
       inline: ~/.cactus/policies/dev-extra.json
 ```
 
-**Names**: `readonly`, Cactus's own; an ARN; an AWS managed policy name (paths included), else a customer managed one in that account; or a short form, `poweruser`, `admin` (`Access` added, case and punctuation ignored). Ambiguous names stop the start. Lookups need `iam:GetPolicy`, `iam:GetPolicyVersion` and `iam:ListPolicies`: the policy's document is read and copied into the session policy, since `GetScopedCredentials` takes inline policies only.
+**Names**: `readonly` and `viewonly`, Cactus's own; an ARN; an AWS managed policy name (paths included), else a customer managed one in that account; or a short form, `poweruser`, `admin` (`Access` added, case and punctuation ignored). Ambiguous names stop the start. Lookups need `iam:GetPolicy`, `iam:GetPolicyVersion` and `iam:ListPolicies`: the policy's document is read and copied into the session policy, since `GetScopedCredentials` takes inline policies only.
 
-**2,048 characters in all**: the named policies, the inline file and the grants share one session policy of 2,048 characters (whitespace and statement ids dropped). AWS's `ReadOnlyAccess` (about 100,000 characters), `ViewOnlyAccess` and `SecurityAudit` can never fit: that is why `readonly` exists. It allows the read actions (`Describe*`, `Get*`, `List*` and the like) of about thirty common services, minus reads of secret values; anything else the agent [asks for](permission-requests.md).
+**2,048 characters in all**: the named policies, the inline file and the grants share one session policy of 2,048 characters (whitespace and statement ids dropped). AWS's `ReadOnlyAccess` (about 100,000 characters), `ViewOnlyAccess` and `SecurityAudit` can never fit: that is why Cactus has its own. `readonly` allows the read actions (`Describe*`, `Get*`, `List*` and the like) of about thirty common services, minus reads of secret values. `viewonly` allows only what there is and how it is set up (`Describe*`, `List*`, CloudTrail's event history), never what it holds: no object, item, log event, parameter value or query result. Anything else the agent [asks for](permission-requests.md).
 
-**On a [cactus role](aws-setup.md#a-cactus-role)**: the named policies go to `AssumeRole` by ARN, up to ten of any size, and `readonly` is AWS's `ReadOnlyAccess`; the 2,048 characters are left to Cactus's denies, the inline file and the grants.
+**On a [cactus role](aws-setup.md#a-cactus-role)**: the named policies go to `AssumeRole` by ARN, up to ten of any size, and `readonly` and `viewonly` are AWS's `ReadOnlyAccess` and `ViewOnlyAccess`; the 2,048 characters are left to Cactus's denies, the inline file and the grants.
 
 **Inline**: a JSON policy ([example](../examples/policies/dev-extra.json)) from a rule's `inline:` or `--policy-file [PROFILE=]PATH` (which replaces the rule's). Checked locally. A rule with no `Allow` is an error.
 
@@ -114,7 +117,7 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 - **Without AWS** (`-p none`) it does nothing.
 - **The tools image** gets the proxy in a variant of its own (`cactus-devcontainer…-aws-mcp`), built the first time, a few minutes.
 - **A granted permission** reaches the server when its credentials are renewed (within 15 minutes), or at once when you restart the MCP server.
-- **Limits**: the Bedrock profile of `auth: bedrock` is not a session profile and gets no deny. Claude Code then runs only the config's MCP servers and `aws-mcp`, as with any `mcp_servers`. With `allowed_tools`, `mcp__aws-mcp__*` is always allowed. The deny takes 197 characters of the guard layer, none of your session policy's.
+- **Limits**: the Bedrock profile of `auth: bedrock` is not a session profile and gets no deny. Claude Code then runs only the config's MCP servers and `aws-mcp`, as with any `mcp_servers`. With `allowed_tools`, `mcp__aws-mcp__*` is always allowed.
 
 ## Deleting resources
 
@@ -122,19 +125,19 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 | Value | The agent may delete |
 |---|---|
-| `off` | Whatever its policy allows |
-| `on` | Nothing listed, CloudFormation stacks included: it says what to delete and you do it |
-| `tagged` | What it created with the workspace's tag: EC2, ECS, Elastic Load Balancing and EFS resources directly (Terraform, the CLI); anything else through the CloudFormation stacks it created with that tag |
+| `off` (**Allowed**) | Whatever its policy allows |
+| `on` (**Denied**) | Nothing listed, CloudFormation stacks included: it says what to delete and you do it |
+| `own` (**Only what the agent creates**) | What it created itself: resources named with the workspace's marker, EC2, ELB and EFS resources tagged at creation, and the stacks named with the marker, with what is in them |
 
-**With `tagged`**, the tag is `cactus-workspace=<the workspace's hash>`, and it counts only when given at creation: putting it on something that exists is denied. On **EC2** (instances, volumes, security groups, snapshots...: `TagSpecifications`, Terraform's `default_tags`), **ECS**, **Elastic Load Balancing** and **EFS**, the agent deletes what it created with the tag directly. These are the services where IAM tells a tag given at creation from one added later (a `CreateAction` condition key, in AWS's Service Reference); on the others (Lambda, S3, RDS, DynamoDB, SQS, SNS, KMS, Secrets Manager, Logs, ECR, EKS...) the call that tags a new resource also tags an existing one, so a tag there could be put on someone else's resource to delete it, and only CloudFormation deletes them.
+**With `own`**, the agent's instructions give it the workspace's marker, `cactus-` and eight characters of the workspace's hash (`cactus-1a2b3c4d`), and it starts the name of what it creates with it:
 
-For those, the agent creates each stack with `CreateStack`, tagged the same way (its instructions say how: `aws cloudformation create-stack --tags`, CDK `cdk deploy --method=direct --tags`, Terraform's `aws_cloudformation_stack`), and may then update and delete those stacks, change sets included: CloudFormation removes their resources with the session's own credentials, which AWS marks (`aws:CalledVia`), and only those deletes pass. A stack's first deployment cannot be a change set (`aws cloudformation deploy`, SAM, CDK's default): the stack it creates has no tags until it runs, and nothing in IAM tells it from a change set on someone else's stack, so it is denied. What keeps the agent to its own stacks:
+- **By name**: S3 buckets, Lambda functions, DynamoDB tables, SQS queues, SNS topics, log groups, ECR repositories, ECS and EKS clusters, secrets, SSM parameters, EventBridge rules, Step Functions, ElastiCache, Kinesis, Backup vaults, Auto Scaling groups. A name is given at creation and is part of the resource's ARN, which IAM checks: a resource that is not the agent's never carries the marker, and these services cannot rename one.
+- **By tag**: EC2 (instances, volumes, security groups, snapshots...), Elastic Load Balancing and EFS, whose ARNs hold ids, not names. The tag is `cactus-workspace=<marker>`, or one you choose (**Tag at creation** in the Web UI, `destructive_tag: key=value`), and it counts only when given at creation (`TagSpecifications`, Terraform's `default_tags`): putting it on something that exists is denied. These are the services where IAM tells a tag given at creation from one added later (a `CreateAction` condition key, in AWS's Service Reference). A tag of your own that existing resources already carry makes them deletable too.
+- **Through its stacks**: a CloudFormation or CDK stack named with the marker can be updated and deleted, by any means (`cdk deploy`, `aws cloudformation deploy`, SAM, Terraform's `aws_cloudformation_stack`), and CloudFormation removes its resources with the session's own credentials, which AWS marks (`aws:CalledVia`). RDS and IAM, which can rename a resource, and KMS keys, Route 53 zones, CloudFront distributions and API Gateway APIs, whose ARNs hold ids, are deleted only this way.
 
-- a delete made directly (the CLI, an SDK, Terraform's own resources) is denied, but on EC2, ECS, ELB and EFS resources created with the tag;
-- changing or deleting a stack without the workspace's tag is denied, and so is putting that tag on one;
-- importing existing resources into a stack, moving them between stacks (stack refactoring) and stacks with a service role are denied.
+What keeps the agent to its own: changing or deleting a stack not named with the marker is denied; importing existing resources into a stack and moving them between stacks (stack refactoring) are denied; deleting through an S3 access point or a Lambda alias, the two ARNs where the agent's name can sit on someone else's resource, is denied.
 
-**Limits**: overwriting is not deleting (an object overwritten in S3; a stack's bucket, topic or queue policy replacing an existing one, removed with the stack); services not listed are not covered; a service acting with a role of its own (a Lambda function the agent creates: `iam:PassRole`, which the escalation guard's `medium` denies) is outside the session's policy. With `tagged` the denies take about 2,300 characters: on scoped credentials they spread over the two guard layers (beside the escalation guard up to `medium` and the exfiltration guard; with `high` as well, use `on`); on a cactus role they do not fit the inline session policy's 2,048, so use `on` there (about 700). Tested on a real account in November 2026: EC2 security groups, ECS clusters, ELB target groups, SQS queues and CloudFormation stacks.
+**Limits**: overwriting is not deleting (an object overwritten in S3; a stack's bucket, topic or queue policy replacing an existing one, removed with the stack); services not listed are not covered; a service acting with a role of its own (a Lambda function, a stack's service role: `iam:PassRole`, which the escalation guard's `medium` denies) is outside the session's policy. Tested on a real account in November 2026: names (SQS queues, log groups, S3 buckets, a marker in the middle of a name, access points), EC2 security groups, ECS clusters, ELB target groups, and stacks made from change sets. `tagged`, its name in 0.2.0, still works and means `own`.
 
 ## Security
 
@@ -149,17 +152,17 @@ For those, the agent creates each stack with `CreateStack`, tagged the same way 
 | Layer | Set by | Example |
 |---|---|---|
 | Your own permissions (the ceiling) | Your permission set or role, SCPs, resource policies | An SSO permission set |
-| Guard layer | Cactus: `Allow *` minus role assumption, the guards, `mcp_only`; a second one if the denies need it | `sts:AssumeRo*` |
+| Guard layers | Cactus: `Allow *` minus role assumption, the guards, `mcp_only`; one or two, as the denies need | `sts:AssumeRo*` |
 | Session layer | You: up to 10 named policies and one inline file, copied into one policy | `readonly` (default) |
 | Grants | [Requests](permission-requests.md) you approve, in the session layer | `s3:PutObject` on a prefix |
 
-Each layer is a `GetScopedCredentials` call on the credentials of the one before: AWS allows a request only when every layer and your own permissions allow it, and an explicit deny in any of them wins. On a [cactus role](aws-setup.md#a-cactus-role) the role's own permissions are the ceiling, and the guards, your policies and the grants are one `AssumeRole` session policy (the named ones by ARN).
+Each layer is a `GetScopedCredentials` call on the credentials of the one before: AWS allows a request only when every layer and your own permissions allow it, and an explicit deny in any of them wins. On a [cactus role](aws-setup.md#a-cactus-role) the role's own permissions are the ceiling, and the guards, your policies and the grants are one `AssumeRole` session policy (the named ones by ARN); guards that do not fit there are scoped onto the role's session.
 
 **Role assumption is always denied** (`sts:AssumeRole*`, `sts:AssumeRoot`): a role's credentials would carry none of the layers.
 
 ### Size limits
 
-The session layer holds 2,048 characters: the named policies, the inline file and the grants together. The guard layer has 2,048 of its own, and a second one when the denies need more (with `high` and the exfiltration guard, say), so the guards never take room from your policies. STS also limits the whole session token, which Cactus shows as a percentage, warning above 80%. Short of space, prefer a narrower policy of your own to a broad named one, or a [cactus role](aws-setup.md#a-cactus-role), where named policies cost no characters.
+STS takes three layers of 2,048 characters each. The session layer holds the named policies, the inline file and the grants together. The guards' denies fill the guard layers first, and only what does not fit there goes in the session layer's free room: a deny counts the same in any layer. Every combination of the options in the start form fits (`readonly` with the escalation guard at `high`, the exfiltration guard, `own` for deleting, `mcp_only` and a remote host's denies leave about 120 characters for grants; `poweruser` about 1,000). A `ceiling` takes a layer's room of its own: with the largest guards it may not fit, and the start says so. STS also limits the whole session token, which Cactus shows as a percentage, warning above 80%. Short of space, prefer a narrower policy of your own to a broad named one, or a [cactus role](aws-setup.md#a-cactus-role), where named policies cost no characters and guards that do not fit its inline policy are scoped onto its session (the services that refuse scoped credentials are then out of reach).
 
 ## How it works
 

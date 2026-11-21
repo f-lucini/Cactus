@@ -12,6 +12,7 @@ import yaml
 from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, AWS_MCP_SERVER, AWS_MCP_TOOLS, CLAUDE_CODE, CLAUDE_EFFORTS, CODEX,
                      CODEX_EFFORTS, DEFAULT_AGENT, KIRO_EFFORTS, MCP_SERVER_NAME, NO_AGENT, Agent, McpServer, agent_named,
                      as_agents, parse_agent_names)
+from .destructive import normalize_level as normalize_destructive_level, parse_tag as parse_destructive_tag
 from .exfiltration import EXFILTRATION_ACCOUNT, EXFILTRATION_LEVELS, EXFILTRATION_OFF
 from .launcher import ATTACH_MODES, DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, Editor, editor_named
 
@@ -373,12 +374,11 @@ KNOWN_KEYS = {
     "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
     "assistant", "assistant_model", "assistant_code", "read_only_folders", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
-    "lock_installs", "mcp_servers", "mcp_only", "destructive_guard", "ceiling",
+    "lock_installs", "mcp_servers", "mcp_only", "destructive_guard", "destructive_tag", "ceiling",
 }
 
 # `roles:` values beside a role name: the profile's own role (its role_arn, from its source_profile).
 OWN_ROLE = "own"
-DESTRUCTIVE_GUARD_LEVELS = ("off", "on", "tagged")
 
 
 @dataclass
@@ -883,8 +883,10 @@ class Config:
     # A ceiling of Cactus's own (a named policy or a JSON file) under the user's permissions: on scoped
     # credentials, the first guard layer allows only it, so no grant goes beyond it. None: Allow *.
     ceiling: Optional[str] = None
-    # Deny deleting (destructive.py): off, on, or tagged (only the workspace's own CloudFormation stacks).
+    # Deny deleting (destructive.py): off, on, or own (all but what the agent created; `tagged` reads as own).
     destructive_guard: str = "off"
+    # With `own`: the tag (key=value) of the EC2, ELB and EFS resources the agent may delete. None: cactus-workspace=<marker>.
+    destructive_tag: Optional[str] = None
     region: Optional[str] = None
     # Renew when fewer than this many seconds remain (debug aid for testing rotation).
     debug_renewal_seconds: Optional[int] = None
@@ -1211,9 +1213,12 @@ class Config:
         if data.get("destructive_guard") is not None:
             value = data["destructive_guard"]
             value = {True: "on", False: "off"}.get(value, value) if isinstance(value, bool) else value
-            if value not in DESTRUCTIVE_GUARD_LEVELS:
-                raise ValueError(f"destructive_guard must be one of {', '.join(DESTRUCTIVE_GUARD_LEVELS)}")
-            config.destructive_guard = value
+            config.destructive_guard = normalize_destructive_level(str(value))
+        if data.get("destructive_tag") is not None:
+            if not isinstance(data["destructive_tag"], str):
+                raise ValueError("destructive_tag must be key=value")
+            parse_destructive_tag(data["destructive_tag"], "0" * 12)
+            config.destructive_tag = data["destructive_tag"].strip()
         if config.mcp_only and any(s.name == AWS_MCP_SERVER for s in config.mcp_servers):
             raise ValueError(f"mcp_servers.{AWS_MCP_SERVER}: with mcp_only, that name is the AWS MCP Server's")
 
@@ -1498,10 +1503,16 @@ def apply_cli_policies(
     over every profile), replacing the file's `inline` for it if there was one.
     The user's own permissions stay the ceiling either way.
     """
-    rules = [
-        PolicyRule(match=[profile], spec=parse_policy_spec({"managed": refs}, f"-p {profile}="))
-        for profile, refs in managed.items()
-    ]
+    rules = []
+    for profile, refs in managed.items():
+        # A policy that is a JSON file (`-p dev=~/.cactus/policies/mine.json`, a policy saved in the Web UI):
+        # that profile's inline file, with no named policy unless one is given too.
+        files = [ref for ref in refs if ref.endswith(".json")]
+        if len(files) > 1:
+            raise ValueError(f"-p {profile}=: two policy files ({', '.join(files)}); one is allowed")
+        spec = parse_policy_spec({"managed": [ref for ref in refs if not ref.endswith(".json")],
+                                  "inline": files[0] if files else None}, f"-p {profile}=")
+        rules.append(PolicyRule(match=[profile], spec=spec))
     overrides: dict[str, Path] = {}
     everyone: Optional[Path] = None
     for value in inline_files:

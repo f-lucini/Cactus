@@ -184,7 +184,7 @@ class TestLifecycle:
         assert meta.session_policies["default"]["managed"] == [RO]
         # The guard layer (Allow * and the always-on deny), then the session layer (readonly's reads).
         guard = meta.session_policies["default"]["guard"]
-        assert [s.get("Sid") for s in guard[0]["Statement"]] == ["CactusDenyAll", ASSUME_ROLE_DENY_SID]
+        assert [s.get("Sid") for s in guard[0]["Statement"]] == [None, ASSUME_ROLE_DENY_SID]
         assert "s3:Get*" in meta.session_policies["default"]["inline"]["Statement"][0]["Action"]
         assert meta.session_policies["default"]["inline_file"] is None
         assert meta.end_time is None
@@ -251,13 +251,13 @@ class TestLifecycle:
         session.start()
         try:
             inline = session._states[0].policy.deny_statements
-            assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole", "CactusDenyExfilWrite",
-                                                 "CactusDenyExfilShare", "CactusDenyExfilFn"]
+            assert [s.get("Sid") for s in inline] == ["CactusDenyAssumeRole", "CactusDenyExfilWrite", None, None]
             assert inline[1]["Condition"] == {"StringNotEquals": {"aws:ResourceAccount": "123456789012",
                                                                   "aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
             meta = load_metadata(session.session_dir)
             assert meta.start_options["exfiltration_guard"] == "org"
-            assert meta.session_policies["default"]["guard"][-1]["Statement"][-1]["Sid"] == "CactusDenyExfilFn"
+            assert any(s.get("Sid") == "CactusDenyExfilWrite"
+                       for layer in meta.session_policies["default"]["guard"] for s in layer["Statement"])
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
@@ -269,8 +269,8 @@ class TestLifecycle:
         session = make_session(Config(egress=EgressConfig(exfiltration_guard="account")), workspace, layout)
         session.start()
         try:
-            sids = [s["Sid"] for s in session._states[0].policy.deny_statements]
-            assert sids == ["CactusDenyMedium", "CactusDenyExfilWrite", "CactusDenyExfilShare", "CactusDenyExfilFn"]
+            sids = [s.get("Sid") for s in session._states[0].policy.deny_statements]
+            assert sids == ["CactusDenyMedium", "CactusDenyExfilWrite", None, None]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
@@ -357,8 +357,8 @@ class TestLifecycle:
         session.extra_deny = {"123456789012": instance_deny_statements()}
         session.start()
         try:
-            sids = [s["Sid"] for s in session._states[0].policy.deny_statements]
-            assert {"CactusRemoteHost", "CactusRemoteTag", "CactusRemote"} <= set(sids)
+            denies = session._states[0].policy.deny_statements
+            assert all(d in denies for d in instance_deny_statements())
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
@@ -375,7 +375,7 @@ class TestLifecycle:
 
     def test_a_local_session_in_the_remote_account_is_denied_it_too(self, monkeypatch, quiet_host, layout, workspace):
         """COMP-1, RHOST-1: the accounts this computer runs remote sessions in, known with no AWS call."""
-        from cactus.remote import RemoteState
+        from cactus.remote import RemoteState, instance_deny_statements
 
         RemoteState(id="r20260101-100000-aaaaaa", workspace="/w", ws_hash="h", profile="sandbox", region="eu-west-1",
                     status="fetched", instance_account="123456789012").save(layout)
@@ -384,8 +384,8 @@ class TestLifecycle:
         session = make_session(Config(), workspace, layout)
         session.start()
         try:
-            sids = [s["Sid"] for s in session._states[0].policy.deny_statements]
-            assert {"CactusRemoteHost", "CactusRemote"} <= set(sids)
+            denies = session._states[0].policy.deny_statements
+            assert all(d in denies for d in instance_deny_statements())
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
@@ -2289,6 +2289,37 @@ class TestCactusRole:
         finally:
             session.stop()
 
+    def test_guards_too_large_for_the_inline_policy_are_scoped_onto_the_role_s_session(self, monkeypatch, quiet_host,
+                                                                                         layout, workspace, capsys):
+        """The role's inline policy holds 2,048 characters: the rest of the guards go as scoped layers on it."""
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        stubber.add_response("get_caller_identity", {
+            "Account": "123456789012", "UserId": "AROAEXAMPLE:jane.doe",
+            "Arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"})
+        stubber.add_response("assume_role", role_response())
+        for i in range(3):
+            stubber.add_response("get_scoped_credentials", scoped_response(f"ASIASCOPEDROLE0{i}"))
+        stubber.activate()
+        use_aws(monkeypatch, lambda p: {"sts": sts, "iam": FakeIam()})
+        config = perm_config(role_name="CactusAgentRole", destructive_guard="own",
+                             egress=EgressConfig(exfiltration_guard="org"))
+        session = make_session(config, workspace, layout)
+        session.start()
+        try:
+            state = session._states[0]
+            layers = state.policy.layers()
+            assert 1 <= len(layers) <= 3 and "CactusDenyDestroyOwn" in "".join(layers)
+            assert "CactusDenyRescope" in layers[-1]
+            # The inline policy keeps only what lets the host add those layers.
+            assert "CactusDenyDestroyOwn" not in state.role.inline_policy
+            assert "sts:GetScopedCredentials" in state.role.inline_policy
+            assert state.credentials.access_key_id == f"ASIASCOPEDROLE0{len(layers) - 1}"
+            assert load_metadata(session.session_dir).source_identities == {"default": "jane.doe"}
+            assert "scoped layers on the role's session" in capsys.readouterr().out
+        finally:
+            session.stop()
+
     def test_a_refused_source_identity_is_dropped_once(self, monkeypatch, quiet_host, layout, workspace, capsys):
         refused = ("AccessDenied", "User: x is not authorized to perform: sts:SetSourceIdentity on resource: y")
         session, stubber, _ = self.start(monkeypatch, layout, workspace,
@@ -2411,7 +2442,7 @@ class TestGuardsInTheSession:
             assert '"Action":"*"' not in state.policy.guard_layers()[0]  # the ceiling, not Allow *
             instructions = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
             assert "destructive guard" in instructions and "A ceiling set by the user" in instructions
-            assert f"cactus-workspace={session.ws_hash}" in destructive_lines("tagged", session.ws_hash)[0]
+            assert f"cactus-workspace=cactus-{session.ws_hash[:8]}" in destructive_lines("own", session.ws_hash)[0]
             stubber.assert_no_pending_responses()
         finally:
             session.stop()

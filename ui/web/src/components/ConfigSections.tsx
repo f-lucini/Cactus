@@ -47,7 +47,7 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
   aws: { title: 'AWS access', doc: 'cli#working-with-several-accounts', page: '#/settings/aws',
     paths: [['profiles'], ['default_profile'], ['region'], ['role_name'], ['roles']] },
   policies: { title: 'Session policies', doc: 'session-policies', page: '#/permissions/configure',
-    paths: [['policies'], ['escalation_guard'], ['mcp_only'], ['ceiling'], ['destructive_guard']] },
+    paths: [['policies'], ['escalation_guard'], ['mcp_only'], ['ceiling'], ['destructive_guard'], ['destructive_tag']] },
   requests: { title: 'Permission requests', doc: 'permission-requests', page: '#/permissions/configure',
     paths: [['ask_access'], ['editor'], ['policy_validation']] },
   agents: { title: 'Agent, editor and container', doc: 'agents-and-editors', page: '#/sessions/configure',
@@ -74,7 +74,7 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
 // What each key is, in plain English, before the key itself (which stays the field's label).
 export const KEY_TITLES: Record<string, string> = {
   default_profile: 'Default profile', region: 'Region', role_name: 'Cactus role (optional)',
-  ceiling: 'Ceiling', destructive_guard: 'Deleting resources',
+  ceiling: 'Ceiling', destructive_guard: 'Deleting resources', destructive_tag: 'Tag at creation',
   'policies.default': 'Default session policy', 'policies.rules': 'Policy rules',
   escalation_guard: 'Escalation guard', mcp_only: 'AWS through MCP only',
   ask_access: 'Permission requests', editor: 'Editor for requests',
@@ -286,13 +286,16 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
           {bool(['mcp_only'], config.mcp_only ?? false)}
         </KeyField>
         <div style={GRID}>
-          <KeyField label="destructive_guard" hint="tagged: what the agent creates with the workspace's tag (EC2, ECS, ELB, EFS directly; the rest through its CloudFormation stacks).">
+          <KeyField label="destructive_guard">
             {(id) => (
-              <DefaultSelect id={id} value={String(getPath(data, ['destructive_guard']) ?? '')} configValue="off"
+              <DefaultSelect id={id} value={String(getPath(data, ['destructive_guard']) ?? '').replace('tagged', 'own')} configValue="off"
                 defaultTag="default" onChange={(v) => set(['destructive_guard'], v === '' ? undefined : v)}
                 options={[{ value: 'off', label: 'Allowed' }, { value: 'on', label: 'Denied' },
-                  { value: 'tagged', label: 'Denied, but what it created' }]} />
+                  { value: 'own', label: 'Only what the agent creates' }]} />
             )}
+          </KeyField>
+          <KeyField label="destructive_tag" hint="With 'Only what the agent creates': the tag its EC2, ELB and EFS resources get at creation.">
+            {text(['destructive_tag'], 'cactus-workspace=cactus-<workspace>', { mono: true })}
           </KeyField>
           <KeyField label="ceiling" hint="Scoped credentials: no session policy or grant goes past it. A policy name or a JSON file.">
             {text(['ceiling'], 'none: your own permissions', { mono: true })}
@@ -405,7 +408,7 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
       <Section id="network">
         <div style={GRID}>
           <KeyField label="egress.exfiltration_guard"
-            hint={exfiltrationHint(exfiltration, d)}>
+            hint={exfiltrationHint(exfiltration)}>
             {(id) => (
               <DefaultSelect id={id} value={String(getPath(data, ['egress', 'exfiltration_guard']) ?? '')}
                 onChange={(v) => setEgress('exfiltration_guard', v || undefined)} configValue={exfiltrationDefault} defaultTag="default"

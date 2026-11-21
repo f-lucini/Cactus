@@ -1187,9 +1187,10 @@ def instance_deny_statements() -> list[dict[str, Any]]:
         {"Sid": "CactusRemoteHost", "Effect": "Deny",
          "Action": ["ec2:*", "ec2-instance-connect:*", "kms:*", "cloudfront:*"], "Resource": "*",
          "Condition": {"Null": {f"aws:ResourceTag/{REMOTE_TAG}": "false"}}},
-        {"Sid": "CactusRemoteTag", "Effect": "Deny", "Action": ["ec2:CreateTags", "ec2:DeleteTags"], "Resource": "*",
+        # No Sids on the others: the session's denies share three layers, and the first names these.
+        {"Effect": "Deny", "Action": ["ec2:CreateTags", "ec2:DeleteTags"], "Resource": "*",
          "Condition": {"ForAnyValue:StringLike": {"aws:TagKeys": f"{REMOTE_TAG}*"}}},
-        {"Sid": "CactusRemote", "Effect": "Deny", "Action": ["s3:*", "cloudformation:*"],
+        {"Effect": "Deny", "Action": ["s3:*", "cloudformation:*"],
          "Resource": [f"arn:*:s3:::{COMPANION_STACK}-*", f"arn:*:cloudformation:*:*:stack/{COMPANION_STACK}/*"]},
     ]
 
@@ -1394,7 +1395,7 @@ def resolve_named_here(sent: Config, config: Config, profiles: Sequence[str], ac
     `readonly` kept as a name). What the session layer holds is the same.
     """
     from .config import PolicyRule, PolicySpec
-    from .policies import (READONLY, PolicyError, _statements, is_readonly, load_inline_file, managed_statements,
+    from .policies import (PolicyError, _statements, is_readonly, load_inline_file, managed_statements,
                            resolve_managed, select_spec)
     from .ssologin import profile_session
 
@@ -1416,7 +1417,7 @@ def resolve_named_here(sent: Config, config: Config, profiles: Sequence[str], ac
         target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_write(target_dir / name, json.dumps({"Version": "2012-10-17", "Statement": statements}) + "\n", 0o600)
         on_instance = Path(f"{REMOTE_ROOT}/{remote_id}/files/{name}")
-        kept = [READONLY] if any(is_readonly(ref) for ref in spec.managed) else []
+        kept = [ref for ref in spec.managed if is_readonly(ref)]  # Cactus's own (readonly, viewonly), kept by name
         sent.policies.rules.insert(0, PolicyRule(match=[profile], spec=PolicySpec(managed=kept, inline_file=on_instance)))
         # A --policy-file override would replace that file on the instance: this profile's comes first.
         sent.policies.inline_overrides = {profile: on_instance, **sent.policies.inline_overrides}

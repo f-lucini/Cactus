@@ -81,9 +81,11 @@ class StartSessionRequest(BaseModel):
     workspace: str = Field(..., description="Absolute path to the workspace directory")
     permissions: list[str] = Field(
         default_factory=list,
-        description="-p PROFILE[=POLICY]: host profiles (name or glob) to include, each with an optional "
-                    "session policy (readonly, poweruser, admin, a managed policy's name or ARN) its own "
-                    "credentials are scoped down to; repeat a profile for several policies",
+        description="-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]: host profiles (name or glob) to include, each with "
+                    "an optional session policy (readonly, viewonly, poweruser, admin, a managed policy's name or "
+                    "ARN, a saved policy's .json path) its own credentials are scoped down to, and optionally how "
+                    "its credentials are made (:ROLE a cactus role, :none scoped); repeat a profile for several "
+                    "policies",
     )
     policy_files: list[str] = Field(
         default_factory=list,
@@ -328,6 +330,14 @@ class PolicyFileResponse(BaseModel):
     statements: int
 
 
+class SavedPolicy(BaseModel):
+    """A policy saved under ~/.cactus/policies, offered as a session policy of its own."""
+    name: str
+    path: str
+    statements: int
+    chars: int = Field(..., description="Its size as a session layer (compact JSON), of the 2,048 characters")
+
+
 class PathStat(BaseModel):
     """What the host has at a path (for the UI to ask before creating a workspace)."""
     path: str
@@ -549,11 +559,12 @@ class ConfigResponse(BaseModel):
     # AWS only through the AWS MCP Server (policies.MCP_ONLY_DENY).
     mcp_only: bool = False
     # The optional cactus role (role_name for every profile, roles per profile glob), the ceiling, and the
-    # destructive guard (off, on, tagged).
+    # destructive guard (off, on, own) and its tag.
     role_name: Optional[str] = None
     roles: dict[str, Any] = {}
     ceiling: Optional[str] = None
     destructive_guard: str = "off"
+    destructive_tag: Optional[str] = None
     editor: Optional[str]
     extensions: list[str]
     tools: list[str] = []

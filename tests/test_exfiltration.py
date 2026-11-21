@@ -26,18 +26,20 @@ def actions(statement):
 
 
 def denied(action, account=ACCOUNT):
-    """The statements whose Action pattern matches `action` (IAM matching ignores case)."""
-    return [s["Sid"] for s in exfiltration_deny(account)
+    """The statements whose Action pattern matches `action` (IAM matching ignores case), by their part's name."""
+    names = [f"{EXFILTRATION_SID_PREFIX}{n}" for n in ("Write", "Share", "Fn")]
+    return [names[i] for i, s in enumerate(exfiltration_deny(account))
             if any(fnmatch.fnmatchcase(action.lower(), p.lower()) for p in actions(s))]
 
 
 class TestStatements:
     def test_valid_deny_statements_in_the_reserved_namespace(self):
         statements = json.loads(json.dumps(exfiltration_deny(ACCOUNT)))
-        assert [s["Sid"] for s in statements] == [f"{EXFILTRATION_SID_PREFIX}{n}" for n in ("Write", "Share", "Fn")]
+        # Only the first names the guard: Sids cost characters of the shared layers.
+        assert [s.get("Sid") for s in statements] == [f"{EXFILTRATION_SID_PREFIX}Write", None, None]
+        assert reserved_sid(statements[0]["Sid"]) and statements[0]["Sid"].startswith(DENY_SID_PREFIX)
         for statement in statements:
             assert statement["Effect"] == "Deny" and statement["Resource"] == "*"
-            assert reserved_sid(statement["Sid"]) and statement["Sid"].startswith(DENY_SID_PREFIX)
             for action in actions(statement):
                 assert re.fullmatch(r"[a-z0-9-]+:[A-Za-z*]+", action), action
         # The guard layer takes them as they are.

@@ -102,7 +102,7 @@ Unset, it is `account` when `egress.mode` is `allowlist` and `off` otherwise. Fo
 
 - **Only writes differ between the levels.** `org` compares the resource's organization (`aws:ResourceOrgID`) with the session's (`${aws:PrincipalOrgID}`). Sharing and Lambda permissions stay denied at both: no condition key says whom a policy or a snapshot permission grants, so a share inside your organization cannot be told from a public one.
 - **`org` never fails open.** A session whose account is in no organization, or a resource whose account is in none, gets `account`; so does a request with no resource account at all (an SNS text message), denied at both levels.
-- **About 700 of the 2,048 inline characters** (`org` about 740), shown with the [escalation guard](session-policies.md#escalation-guard)'s in the Web UI ([size limits](session-policies.md#size-limits)).
+- **About 600 characters** of the guards' layers, beside every other guard ([size limits](session-policies.md#size-limits)).
 - **It blocks infrastructure code** that writes bucket, access point or repository policies, ACLs or RAM shares; with `account`, copies to your other accounts too: a deny always wins.
 - **A mitigation, not a perimeter.** Not covered: SQS and SNS policies (set as attributes), KMS grants and key policies, other services' resource policies, backup copies, log subscriptions, a public endpoint the agent deploys, and uploads signed with someone else's keys (presigned URLs), which only the allowlist can stop. For an organization, SCPs and resource control policies go further; for a list of your own, a [data perimeter](session-policies.md#keeping-data-in-your-accounts).
 

@@ -43,7 +43,7 @@ import { ChipRow, type Chip } from './ChipRow';
 import { WhenField } from './WhenPicker';
 import { ATTACH_LABELS, CLOUDTRAIL_SOURCES, chipSettings, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
-import { CUSTOM, ProfilePicker, parsePermission, type ProfileEntry } from './ProfilePicker';
+import { CUSTOM, ProfilePicker, parsePermission, permissionArg, type ProfileEntry } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
@@ -74,14 +74,16 @@ const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWri
 const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine',
   'logging_account.athena.enabled', 'agent_cli',
   'lock_installs', 'mcp_only', 'allowed_tools', 'resume.local', 'resume.remote', 'models', 'remote.mobile_signin',
-  'read_only_folders', 'role_name', 'destructive_guard'];
+  'read_only_folders', 'role_name', 'destructive_guard', 'destructive_tag'];
 // An IAM role name (config.py, ROLE_NAME_PATTERN); `none` for scoped credentials.
 const ROLE_NAME = /^[A-Za-z0-9][A-Za-z0-9+=,.@_-]{0,63}$/;
 const DESTRUCTIVE_OPTIONS = [
   { value: 'off', label: 'Allowed' },
   { value: 'on', label: 'Denied' },
-  { value: 'tagged', label: 'Denied, but what it created' },
+  { value: 'own', label: 'Only what the agent creates' },
 ];
+// destructive.py TAG_PATTERN: key=value, a key not starting with aws: or cactus:.
+const DESTRUCTIVE_TAG = /^(?!aws:)(?!cactus:)[\w.:/+\-@ ]{1,128}=[\w.:/=+\-@ ]{1,256}$/;
 // A folder path a mount can carry (config.py parse_read_only_folders: no comma, no quote).
 const FOLDER_PATH = /^[^,"\n\r]{1,1024}$/;
 
@@ -296,25 +298,31 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       const policyFiles = initialOptions.policy_files || [];
 
       for (const perm of initialOptions.permissions) {
-        const { profile, policy } = parsePermission(perm);
+        const { profile, policy, roleMode, roleName, source } = parsePermission(perm);
         // Check if this profile already exists
         const existing = newEntries.find((e) => e.name === profile);
         if (existing) {
-          // Append policy to existing entry's custom
-          if (policy && existing.policy === CUSTOM) {
-            existing.custom = existing.custom ? `${existing.custom}, ${policy}` : policy;
+          // A second policy: both go in the names-or-ARNs field.
+          if (policy) {
+            const before = existing.policy === CUSTOM ? existing.custom : existing.policy;
+            existing.policy = CUSTOM;
+            existing.custom = before ? `${before}, ${policy}` : policy;
           }
         } else {
           // The inline file for this profile
           const fileEntry = policyFiles.find((f) => f.startsWith(`${profile}=`));
           const inlineFile = fileEntry ? fileEntry.split('=', 2)[1] : '';
-
+          // One of the listed policies, or a saved one (a .json), is chosen again as it was.
+          const listed = policy && ((config?.defaults.common_policies || []).some((p) => p.value === policy) || policy.endsWith('.json'));
           newEntries.push({
             name: profile,
             pattern: false,
-            policy: policy ? CUSTOM : '',
-            custom: policy || '',
+            policy: !policy ? '' : listed ? policy : CUSTOM,
+            custom: listed ? '' : policy || '',
             inlineFile,
+            roleMode,
+            roleName,
+            source,
           });
         }
       }
@@ -326,8 +334,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       }
 
       setEntries(newEntries);
-      // A profile started with an inline policy shows it.
-      if (newEntries.some((e) => e.inlineFile)) setProfileDetails(true);
+      // A profile started with an inline policy or a role of its own shows them.
+      if (newEntries.some((e) => e.inlineFile || e.roleMode)) setProfileDetails(true);
     }
   }, [initialOptions]);
 
@@ -348,11 +356,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     const policyFiles: string[] = [];
     for (const e of entries) {
       const policies = e.policy === '' ? [] : e.policy === CUSTOM ? e.custom.split(',').map((x) => x.trim()).filter(Boolean) : [e.policy];
-      if (policies.length === 0) permissions.push(e.name);
-      for (const p of policies) permissions.push(`${e.name}=${p}`);
+      if (policies.length === 0) permissions.push(permissionArg(e, ''));
+      for (const p of policies) permissions.push(permissionArg(e, p));
       if (e.inlineFile.trim()) policyFiles.push(`${e.name}=${e.inlineFile.trim()}`);
     }
-    if (globalPolicyFile.trim()) policyFiles.push(globalPolicyFile.trim());
+    // "For all profiles" is shown with several profiles (or the config's, none picked here); with one, its own fields.
+    if (globalPolicyFile.trim() && entries.length !== 1) policyFiles.push(globalPolicyFile.trim());
     return {
       // A new folder: where it comes back (remote.folders), named; the server makes nothing there until then.
       workspace: workspace.trim(),
@@ -388,8 +397,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined
           && (!k.startsWith('resume.') || k === (remote ? 'resume.remote' : 'resume.local'))
           && (k !== 'mcp_only' || mcpOnlyAvailable) && (k !== 'logging_account.athena.enabled' || logArchive)
-          && ((k !== 'role_name' && k !== 'destructive_guard') || !noAws)
-          && (k !== 'role_name' || ROLE_NAME.test(v.trim()))
+          && ((k !== 'role_name' && k !== 'destructive_guard' && k !== 'destructive_tag') || !noAws)
+          && (k !== 'role_name' || (ROLE_NAME.test(v.trim()) && entries.length !== 1))
+          && (k !== 'destructive_tag' || (DESTRUCTIVE_TAG.test(v.trim())
+            && (fieldSettings.destructive_guard || config?.destructive_guard) === 'own'))
           && (k !== 'remote.mobile_signin' || remote) && (k !== 'models' || modelsShown))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
@@ -597,7 +608,6 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // shown once: struck in the allowed list, where ↺ gives it back.
   const shownInDeny = (h: string) => !egressBuiltin.includes(h);
   const exfiltrationLevel = exfiltration || configExfiltration;
-  const exfiltrationChars = exfiltrationLevel !== 'off' ? config?.defaults.exfiltration_costs?.[exfiltrationLevel] : undefined;
   const cloneOn = gitClone ? gitClone === 'true' : Boolean(config?.git?.clone);
   const configBranches = config?.git?.push_branches || ['agent/*'];
   // The agent's tools: the list this session gets (null: every tool), the config's, or the one set here.
@@ -931,7 +941,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             {!noAws && entries.length > 0 && (
               <label style={{ ...s.row, gap: 6, cursor: 'pointer', fontSize: 13 }}>
                 <input type="checkbox" checked={profileDetails} onChange={(e) => setProfileDetails(e.target.checked)} />
-                <span>Inline policy per profile</span>
+                <span>Role and inline policy per profile</span>
               </label>
             )}
           </div>
@@ -1017,9 +1027,6 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 onChange={setEscalation}
                 levels={config?.defaults.escalation_levels || SESSION_LEVELS}
                 defaultLevel={config?.escalation_guard.level || 'off'}
-                costs={config?.defaults.escalation_costs}
-                extraChars={exfiltrationChars}
-                maxChars={config?.defaults.inline_policy_max_chars}
               />
             </Field>
             </div>
@@ -1035,18 +1042,20 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   onChange={(v) => setField('mcp_only', v)} disabled={!mcpOnlyAvailable}
                   configValue={String(config?.mcp_only ?? false)} options={ON_OFF} />}
               </Opt>
-              <Opt label="Deleting resources" flag="-s destructive_guard="
-                hint="Denied: no delete, terminate or purge. Its own: what the agent creates with the workspace's tag (EC2, ECS, ELB, EFS directly; the rest through its CloudFormation stacks).">
+              <Opt label="Deleting resources" flag="-s destructive_guard=">
                 {(id) => <DefaultSelect id={id} value={noAws ? '' : fieldSettings.destructive_guard || ''}
                   onChange={(v) => setField('destructive_guard', v)} disabled={noAws}
-                  configValue={config?.destructive_guard ?? 'off'} options={DESTRUCTIVE_OPTIONS} />}
+                  configValue={config?.destructive_guard ?? 'off'}
+                  options={DESTRUCTIVE_OPTIONS} />}
               </Opt>
-              <Opt label="Cactus role" flag="-s role_name="
-                hint="Optional: an IAM role deployed in each profile's account, assumed instead of scoping your credentials; none: scoped.">
-                {(id) => <input id={id} style={{ ...s.input, ...s.mono }} disabled={noAws}
-                  placeholder={config?.role_name ? `${config.role_name} (config default)` : 'none (config default)'}
-                  value={fieldSettings.role_name ?? ''} onChange={(e) => setField('role_name', e.target.value || undefined)} />}
-              </Opt>
+              {!noAws && (fieldSettings.destructive_guard || config?.destructive_guard) === 'own' && (
+                <Opt label="Tag at creation (EC2, ELB, EFS)" flag="-s destructive_tag=">
+                  {(id) => <input id={id} style={{ ...s.input, ...s.mono }}
+                    placeholder={`${config?.destructive_tag || 'cactus-workspace=cactus-<workspace>'} (config default)`}
+                    value={fieldSettings.destructive_tag ?? ''} onChange={(e) => setField('destructive_tag', e.target.value || undefined)}
+                    aria-invalid={Boolean(fieldSettings.destructive_tag) && !DESTRUCTIVE_TAG.test(fieldSettings.destructive_tag?.trim() || '')} />}
+                </Opt>
+              )}
               {remote && (
                 <Opt label="Renew from the phone" flag="-s remote.mobile_signin="
                   hint="A sign-in on the phone renews the credentials; needs the companion paired (Mobile).">
@@ -1055,10 +1064,22 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                     configValue={String(config?.remote?.mobile_signin ?? false)} options={ON_OFF} />}
                 </Opt>
               )}
-              <Opt label="Inline policy, every profile" flag="--policy-file" wide>
-                {(id) => <InlinePolicyInput id={id} value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />}
-              </Opt>
             </div>
+            {!noAws && entries.length > 1 && (
+              <div role="group" aria-labelledby="all-profiles-title">
+                <h5 id="all-profiles-title" style={styles.subhead}>For all profiles</h5>
+                <div style={styles.gridSelects}>
+                  <Opt label="Cactus role" flag="-s role_name=">
+                    {(id) => <input id={id} style={{ ...s.input, ...s.mono }}
+                      placeholder={config?.role_name ? `${config.role_name} (config default)` : 'none: your credentials, scoped (config default)'}
+                      value={fieldSettings.role_name ?? ''} onChange={(e) => setField('role_name', e.target.value || undefined)} />}
+                  </Opt>
+                  <Opt label="Inline policy" flag="--policy-file" wide>
+                    {(id) => <InlinePolicyInput id={id} value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />}
+                  </Opt>
+                </div>
+              </div>
+            )}
           </>}
 
           {tab === 'network' && <>
@@ -1078,7 +1099,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 </Opt>
               )}
               <Opt label="Exfiltration guard" flag="--egress exfiltration="
-                hint={exfiltrationHint(exfiltrationLevel, config?.defaults)}>
+                hint={exfiltrationHint(exfiltrationLevel)}>
                 {(id) => (
                   <DefaultSelect id={id} value={exfiltration} onChange={(v) => setExfiltration(v as '' | ExfiltrationGuard)}
                     configValue={configExfiltration}
@@ -1405,6 +1426,7 @@ const styles: Record<string, CSSProperties> = {
     borderRadius: 6, border: `1px solid ${LEVEL_COLORS.medium}`, backgroundColor: 'rgba(249, 115, 22, 0.08)',
   },
   note: { fontSize: 12, color: colors.muted, lineHeight: 1.5 },
+  subhead: { fontSize: 12.5, fontWeight: 700, color: colors.muted, margin: '4px 0 8px', paddingTop: 10, borderTop: `1px solid ${colors.border}` },
 };
 
 /**

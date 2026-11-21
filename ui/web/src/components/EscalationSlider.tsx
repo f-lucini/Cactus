@@ -35,24 +35,17 @@ export function EscalationSlider({
   onChange,
   levels,
   defaultLevel,
-  costs,
-  extraChars,
-  maxChars,
 }: {
   value: EscalationLevel | null; // null: the config's default
   onChange: (v: EscalationLevel | null) => void;
   levels: EscalationLevel[];
   defaultLevel: EscalationLevel;
-  costs?: Partial<Record<EscalationLevel, number>>; // characters each level takes of the guard layer
-  extraChars?: number; // what the exfiltration guard takes of the same layer, when it is on
-  maxChars?: number;
 }) {
   const id = useId();
   const current = value ?? defaultLevel;
   const index = Math.max(0, levels.indexOf(current));
   const color = LEVEL_COLORS[current];
   const usingDefault = value === null;
-  const cost = costs?.[current];
 
   return (
     <div>
@@ -94,9 +87,6 @@ export function EscalationSlider({
       </div>
       <div style={{ fontSize: 12, color: colors.muted, marginTop: 4, lineHeight: 1.5 }}>
         <span style={{ color, fontWeight: 600 }}>{current}</span>
-        {cost != null && (
-          <span style={{ color: colors.faint }}> · {cost}{extraChars ? ` + ${extraChars}` : ''}{maxChars ? ` of ${maxChars}` : ''} guard-layer characters</span>
-        )}
         {' — '}
         {DESCRIPTIONS[current]}
         {usingDefault ? (

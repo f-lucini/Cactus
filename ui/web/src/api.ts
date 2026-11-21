@@ -22,6 +22,7 @@ import type {
   PermissionRequestInfo,
   PermissionStatement,
   PolicyFileSaved,
+  SavedPolicy,
   RemotePlan,
   RemoteRow,
   ReportContent,
@@ -276,6 +277,10 @@ export async function startSignin(profile: string): Promise<{ profile: string; u
 /** Save a policy typed in the UI under ~/.cactus/policies; the path goes into --policy-file. */
 export async function savePolicyFile(content: string, name?: string): Promise<PolicyFileSaved> {
   return apiFetch('/config/policy-files', { method: 'POST', body: JSON.stringify({ content, name: name || null }) });
+}
+
+export async function listPolicyFiles(): Promise<SavedPolicy[]> {
+  return apiFetch('/config/policy-files');
 }
 
 // Filesystem

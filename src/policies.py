@@ -5,26 +5,29 @@ Session policy resolution.
                        (names, file)          (policy layers for GetScopedCredentials)
 
 A session's credentials are the user's own, scoped down (credentials.py) by
-policy layers whose intersection is what the agent may do:
+up to three policy layers whose intersection is what the agent may do:
 
-    guard layer(s): Allow * with Cactus's denies (escalation and exfiltration
-                    guards, mcp_only, the remote instances' accounts)
+    guard layer(s): Allow * with Cactus's denies (escalation, exfiltration and
+                    destructive guards, mcp_only, the remote instances' accounts)
     session layer:  the named policies' statements, the inline file, the grants
+                    (and the denies the guard layers had no room for)
 
 GetScopedCredentials takes inline policies only, 2,048 characters each, and
 no managed policy ARNs: a named policy is fetched (iam:GetPolicyVersion, on
 the host) and its statements are copied into the session layer. AWS's
 ReadOnlyAccess and ViewOnlyAccess are far too large for that, and a policy
 cannot name every service's reads with one wildcard (`*:Get*` is refused), so
-`readonly` is Cactus's own compact read-only policy (READONLY_SERVICES):
-reads of the services a build session uses most; anything else is asked for
-with `cactus-perm`.
+`readonly` and `viewonly` are Cactus's own compact ones (READONLY_SERVICES):
+the services a build session uses most; anything else is asked for with
+`cactus-perm`. A deny counts the same in any layer, so the denies are packed
+where there is room (pack_layers): every combination of the guards fits.
 
 A profile on the optional cactus role (`role_name`, `roles`) gets one
 AssumeRole session policy instead (`role=True`): the named policies by ARN
-(PolicyArns, at most ten, no characters spent; `readonly` is AWS's
-ReadOnlyAccess there), and one inline document with the tool's denies, the
-inline file and the grants, 2,048 characters in all.
+(PolicyArns, at most ten, no characters spent; `readonly` and `viewonly` are
+AWS's ReadOnlyAccess and ViewOnlyAccess there), and one inline document with
+the tool's denies, the inline file and the grants, 2,048 characters in all;
+denies that do not fit there are scoped onto the role's session instead.
 
 Everything here fails closed: a profile that cannot be given a policy raises
 PolicyError, and the session does not start.
@@ -65,7 +68,7 @@ SCOPE_ACTION = "sts:GetScopedCredentials"
 
 # The guard layer's own allow: a layer must allow what passes through it, and
 # this one only takes away (its denies); the session layer says what is allowed.
-GUARD_ALLOW = {"Sid": f"{DENY_SID_PREFIX}All", "Effect": "Allow", "Action": "*", "Resource": "*"}
+GUARD_ALLOW = {"Effect": "Allow", "Action": "*", "Resource": "*"}
 # Last in the session layer (and in a role's inline policy): the agent's credentials cannot mint new ones.
 # Measured in November 2026: with a broad session policy, the agent could call GetScopedCredentials on
 # its own credentials (DurationSeconds alone adds no layer, so the three-layer limit never stops it) and
@@ -148,6 +151,29 @@ def readonly_statements() -> list[dict[str, Any]]:
     return [{"Effect": "Allow", "Action": actions, "Resource": "*"}]
 
 
+# `viewonly`: what resources there are and how they are set up, not what they hold, like AWS's
+# ViewOnlyAccess: `readonly`'s Describe* and List* only, no Get* (object contents, items, log events,
+# parameter values, query results), plus CloudTrail's event history.
+VIEWONLY = "viewonly"
+VIEW_VERBS = ("Describe*", "List*")
+
+
+def viewonly_statements() -> list[dict[str, Any]]:
+    """The `viewonly` policy: one Allow of every service's Describe* and List*."""
+    actions = [f"{service}:{verb}" for service, verbs in READONLY_SERVICES.items() for verb in verbs
+               if verb in VIEW_VERBS] + ["cloudtrail:LookupEvents", "s3:GetBucketLocation"]
+    return [{"Effect": "Allow", "Action": actions, "Resource": "*"}]
+
+
+# Cactus's own compact policies: name -> (their statements, the AWS managed policy a cactus role gets
+# in their place, by ARN, where size costs nothing).
+CACTUS_POLICIES: dict[str, tuple[Any, str]] = {
+    READONLY: (readonly_statements, f"{AWS_MANAGED_PREFIX}ReadOnlyAccess"),
+    VIEWONLY: (viewonly_statements, f"{AWS_MANAGED_PREFIX}job-function/ViewOnlyAccess"),
+}
+ROLE_CACTUS_ARNS = {arn: name for name, (_, arn) in CACTUS_POLICIES.items()}
+
+
 class PolicyError(Exception):
     """A session policy could not be resolved. The session must not start."""
 
@@ -183,6 +209,8 @@ class ResolvedPolicy:
     role: bool = False
     # `ceiling:`'s statements: the first guard layer allows only them (scoped credentials; [] for Allow *).
     ceiling: list[dict[str, Any]] = field(default_factory=list)
+    # On a cactus role: the denies that did not fit its inline policy, as scoped layers on its session.
+    role_layers: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """For meta.json."""
@@ -191,15 +219,20 @@ class ResolvedPolicy:
             "inline": json.loads(self.inline_document) if self.inline_document else None,
             "inline_file": self.inline_file,
             "grants": [s.get("Sid", "") for s in self.grants],
-            "guard": ([json.loads(_document(self.deny_statements))] if self.role
-                      else [json.loads(layer) for layer in self.guard_layers()]),
+            "guard": [json.loads(layer) for layer in self.guard_layers()],
+            "layers": len(self.layers()),
             "role": self.role,
             "ceiling": bool(self.ceiling),
         }
 
     def guard_layers(self) -> list[str]:
-        """The layers that carry the tool's denies (raises PolicyError when they do not fit)."""
-        return guard_layers(self.deny_statements, self.ceiling)
+        """
+        The layers before the session layer (on a cactus role: its scoped layers, or its inline policy when
+        the denies are in it). Raises PolicyError when the denies do not fit.
+        """
+        if self.role:
+            return list(self.role_layers) or [self.inline_document]
+        return self.layers()[:-1]
 
     def outside_ceiling(self, actions: list[str]) -> list[str]:
         """The `actions` no Allow of the ceiling covers (none without a ceiling): a grant of them stays denied."""
@@ -209,24 +242,30 @@ class ResolvedPolicy:
         return [a for a in actions if not any(statement_matches(s, a) for s in allows)]
 
     def layers(self) -> list[str]:
-        """Every layer, in the order GetScopedCredentials is called with them."""
-        return [*self.guard_layers(), self.inline_document]
+        """
+        Every scoped layer, in the order GetScopedCredentials is called with them: the guard layers, then the
+        session layer (with the denies the guard layers had no room for). On a cactus role: the scoped layers
+        on its session, none when its inline policy holds the denies.
+        """
+        if self.role:
+            return list(self.role_layers)
+        session = [*self.managed_statements, *(_statements(self.custom) if self.custom else []), *self.grants]
+        return pack_layers(self.deny_statements, self.ceiling, session)
 
     def with_grants(self, grants: list[dict[str, Any]]) -> "ResolvedPolicy":
         """The same policy with `grants` in place of the current ones (raises PolicyError if too large)."""
         if self.role:
-            document, warnings = compose_role_inline(self.deny_statements, self.custom, grants)
-        else:
-            document, warnings = compose_inline(self.custom, grants, self.managed_statements)
-        return replace(self, inline_document=document, warnings=warnings, grants=list(grants))
+            inline = compose_role_inline(self.deny_statements, self.custom, grants)
+            return replace(self, inline_document=inline.document, warnings=inline.warnings, grants=list(grants),
+                           role_layers=inline.layers)
+        document, warnings = compose_inline(self.custom, grants, self.managed_statements)
+        changed = replace(self, inline_document=document, warnings=warnings, grants=list(grants))
+        changed.layers()
+        return changed
 
     def with_denies(self, deny_statements: list[dict[str, Any]]) -> "ResolvedPolicy":
         """The same policy with other tool denies (raises PolicyError when they do not fit)."""
-        changed = replace(self, deny_statements=list(deny_statements))
-        if self.role:
-            return changed.with_grants(self.grants)
-        changed.guard_layers()
-        return changed
+        return replace(self, deny_statements=list(deny_statements)).with_grants(self.grants)
 
 
 # --- profiles ---------------------------------------------------------------
@@ -281,9 +320,15 @@ def select_spec(profile: str, policies: PoliciesConfig) -> PolicySpec:
 # --- named policies ---------------------------------------------------------
 
 
+def cactus_policy(ref: str) -> Optional[str]:
+    """The Cactus policy a name stands for (`readonly`, `viewonly`, any case or punctuation), or None."""
+    name = normalize_policy_name(ref)
+    return name if name in CACTUS_POLICIES else None
+
+
 def is_readonly(ref: str) -> bool:
-    """Whether a policy name stands for Cactus's own `readonly`."""
-    return normalize_policy_name(ref) == READONLY
+    """Whether a policy name stands for one of Cactus's own (`readonly`, `viewonly`): no IAM read needed."""
+    return cactus_policy(ref) is not None
 
 
 def resolve_managed(refs: list[str], account_id: str, iam_client: Optional[Any], role: bool = False) -> list[str]:
@@ -302,8 +347,12 @@ def resolve_managed(refs: list[str], account_id: str, iam_client: Optional[Any],
     catalog: Optional[PolicyCatalog] = None
     for ref in refs:
         ref = SHORT_FORM_ALIASES.get(normalize_policy_name(ref), ref)
-        if ref.startswith("arn:") or is_readonly(ref):
-            arns.append((ROLE_READONLY_ARN if role else READONLY) if is_readonly(ref) else ref)
+        own = cactus_policy(ref)
+        if own:
+            arns.append(CACTUS_POLICIES[own][1] if role else own)
+            continue
+        if ref.startswith("arn:"):
+            arns.append(ref)
             continue
         if iam_client is None:
             raise PolicyError(f"managed policy {ref!r} needs an IAM lookup but no IAM client was given")
@@ -333,8 +382,8 @@ def managed_statements(arns: list[str], iam_client: Optional[Any]) -> list[dict[
     """
     statements: list[dict[str, Any]] = []
     for arn in arns:
-        if arn == READONLY:
-            statements += readonly_statements()
+        if arn in CACTUS_POLICIES:
+            statements += CACTUS_POLICIES[arn][0]()
             continue
         if iam_client is None:
             raise PolicyError(f"managed policy {arn} must be read from IAM but no IAM client was given")
@@ -537,83 +586,144 @@ def compose_inline(
         raise PolicyError(
             f"the session policy is {len(document)} characters; GetScopedCredentials takes {INLINE_POLICY_MAX_CHARS} "
             f"({', '.join(f'{what} ~{size}' for what, size in parts)}). Name fewer or smaller policies (AWS's "
-            f"ReadOnlyAccess and ViewOnlyAccess never fit: readonly is Cactus's own), keep only the statements you "
-            f"need in an inline file, or take back grants saved for this workspace (the Web UI's Permissions page)"
+            f"ReadOnlyAccess and ViewOnlyAccess never fit: readonly and viewonly are Cactus's own), keep only the "
+            f"statements you need in an inline file, or take back grants saved for this workspace (the Web UI's "
+            f"Permissions page)"
         )
     if len(document) > INLINE_POLICY_WARN_CHARS:
         warnings.append(f"session policy is {len(document)}/{INLINE_POLICY_MAX_CHARS} characters")
     return document, warnings
 
 
+@dataclass
+class RoleInline:
+    """A cactus role's inline session policy, and the denies that did not fit in it (as scoped layers)."""
+
+    document: str
+    warnings: list[str]
+    layers: list[str]
+
+
 def compose_role_inline(
     deny_statements: list[dict[str, Any]],
     custom: Optional[dict[str, Any]] = None,
     grants: Optional[list[dict[str, Any]]] = None,
-) -> tuple[str, list[str]]:
+) -> RoleInline:
     """
     A cactus role's inline session policy: the tool's denies, the inline
     file's statements and the grants. The named policies are not in it: they
     go by ARN. Only denies is fine: the named policies allow.
 
+    When the denies do not fit beside the rest in AssumeRole's 2,048
+    characters, they go in scoped layers (sts:GetScopedCredentials) on the
+    role session's credentials instead, up to MAX_SCOPE_LAYERS, and the inline
+    policy allows that call: the role's revocation, session name and source
+    identity carry over to them, but the services that refuse scoped
+    credentials (MemoryDB, Quick, CloudSearch...) are then out of reach.
+
     Raises:
-        PolicyError: over the 2,048 characters AssumeRole takes.
+        PolicyError: the inline file and grants alone are over 2,048
+            characters, or the denies do not fit three layers.
     """
-    statements = [*deny_statements, *(_statements(custom) if custom else []), *(grants or []), RESCOPE_DENY]
-    document = _document(statements)
+    own = [*(_statements(custom) if custom else []), *(grants or [])]
+    document = _document([*deny_statements, *own, RESCOPE_DENY])
+    layers: list[str] = []
     if len(document) > INLINE_POLICY_MAX_CHARS:
-        parts = [(what, len(_document(found))) for what, found in (
-            ("Cactus's denies", deny_statements), ("inline file", _statements(custom) if custom else []),
-            ("granted statements", grants)) if found]
-        raise PolicyError(
-            f"the inline session policy is {len(document)} characters; AssumeRole takes {INLINE_POLICY_MAX_CHARS} "
-            f"({', '.join(f'{what} ~{size}' for what, size in parts)}). On a cactus role, name managed policies "
-            f"instead (they go by ARN and cost no characters), keep only the statements you need in the inline file, "
-            f"lower escalation_guard (the role template carries its own guard), use destructive_guard on rather "
-            f"than tagged, or take back saved grants")
+        document = _document([*own, CEILING_SCOPE_ALLOW])
+        if len(document) > INLINE_POLICY_MAX_CHARS:
+            parts = [(what, len(_document(found))) for what, found in (
+                ("inline file", _statements(custom) if custom else []), ("granted statements", grants)) if found]
+            raise PolicyError(
+                f"the inline session policy is {len(document)} characters; AssumeRole takes {INLINE_POLICY_MAX_CHARS} "
+                f"({', '.join(f'{what} ~{size}' for what, size in parts)}). On a cactus role, name managed policies "
+                f"instead (they go by ARN and cost no characters), keep only the statements you need in the inline "
+                f"file, or take back saved grants")
+        layers = pack_layers(deny_statements, guards=MAX_SCOPE_LAYERS)
     warnings = []
     if len(document) > INLINE_POLICY_WARN_CHARS:
         warnings.append(f"inline session policy is {len(document)}/{INLINE_POLICY_MAX_CHARS} characters")
-    return document, warnings
+    if layers:
+        warnings.append("the guards do not fit the role's inline policy: they are added as scoped layers on the role's "
+                        "session, which the services that refuse scoped credentials (MemoryDB, Quick, CloudSearch) "
+                        "then refuse")
+    return RoleInline(document, warnings, layers)
 
 
-def guard_layers(deny_statements: list[dict[str, Any]], ceiling: Optional[list[dict[str, Any]]] = None) -> list[str]:
+def _size(statements: list[dict[str, Any]]) -> int:
+    return len(_document(statements))
+
+
+def pack_layers(deny_statements: list[dict[str, Any]], ceiling: Optional[list[dict[str, Any]]] = None,
+                session: Optional[list[dict[str, Any]]] = None, guards: int = MAX_GUARD_LAYERS,
+                rescope: bool = True) -> list[str]:
     """
-    The guard layers: `Allow *` with the tool's denies, packed in order into
-    as few layers as fit (at most MAX_GUARD_LAYERS, the session layer being
-    the last one STS allows). A deny in any layer denies for the whole
-    session, so splitting them changes nothing but the size. With a
+    Every layer, in the order GetScopedCredentials is called with them: up to
+    `guards` guard layers (`Allow *` with the tool's denies), then the session
+    layer (`session`'s statements, then the re-scoping deny, last). Without a
+    `session` (a cactus role's extra layers) the last guard layer takes the
+    re-scoping deny.
+
+    A deny in any layer denies for the whole session, so where each one goes
+    changes nothing but the size: they are packed biggest first into the
+    first layer with room, guard layers before the session layer, whose room
+    is left to the grants as long as the guard layers hold the rest. With a
     `ceiling`, the first layer allows its statements instead of everything
     (and sts:GetScopedCredentials, which the host calls on that layer's
     credentials to add the next one): layers intersect, so no later grant
-    goes past it.
+    goes past it. A guard layer left with nothing to deny is dropped.
 
     Raises:
         PolicyError: the denies do not fit, or one would refuse the call that
             adds the next layer.
     """
     first = [*ceiling, CEILING_SCOPE_ALLOW] if ceiling else [GUARD_ALLOW]
-    if ceiling and len(_document(first)) > INLINE_POLICY_MAX_CHARS:
-        raise PolicyError(f"the ceiling is {len(_document(first))} characters; a guard layer takes "
+    if ceiling and _size(first) > INLINE_POLICY_MAX_CHARS:
+        raise PolicyError(f"the ceiling is {_size(first)} characters; a guard layer takes "
                           f"{INLINE_POLICY_MAX_CHARS}: name a smaller policy, or write a compact one as a file")
-    layers: list[list[dict[str, Any]]] = [first]
+    # Each bin: its opening statements, the denies packed into it, its closing statements.
+    bins: list[tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]] = [
+        (first if i == 0 else [GUARD_ALLOW], [], []) for i in range(guards)]
+    if session is not None:
+        bins.append((list(session), [], [RESCOPE_DENY]))
+    elif rescope:
+        bins[-1][2].append(RESCOPE_DENY)
     for statement in deny_statements:
-        # The next layer is added with sts:GetScopedCredentials on this layer's own credentials:
+        # The next layer is added with sts:GetScopedCredentials on a layer's own credentials:
         # a deny that covers it (even a conditional one: the host's call carries no MCP or service
         # keys) leaves the session without credentials, with an AccessDenied that names nothing.
         if statement.get("Effect") == "Deny" and statement_matches(statement, SCOPE_ACTION):
             raise PolicyError(f"deny statement {statement.get('Sid')!r} covers {SCOPE_ACTION}, which Cactus calls on "
                               f"the guard layer's credentials to add the session layer: leave it out (NotAction)")
-        if len(_document([*layers[-1], statement])) > INLINE_POLICY_MAX_CHARS:
-            if len(layers[-1]) == 1:
-                raise PolicyError(f"deny statement {statement.get('Sid')!r} alone is over "
-                                  f"{INLINE_POLICY_MAX_CHARS} characters")
-            layers.append([GUARD_ALLOW])
-        layers[-1].append(statement)
-    if len(layers) > MAX_GUARD_LAYERS:
-        raise PolicyError(f"the session's denies need {len(layers)} layers of {INLINE_POLICY_MAX_CHARS} characters, "
-                          f"and only {MAX_GUARD_LAYERS} are left beside the session policy: a lower escalation_guard "
-                          f"level, egress.exfiltration_guard off, or destructive_guard on instead of tagged")
-    return [_document(layer) for layer in layers]
+    queue = sorted(deny_statements, key=lambda s: _size([s]), reverse=True)
+    while queue:
+        statement = queue.pop(0)
+        for head, packed, tail in bins:
+            if _size([*head, *packed, statement, *tail]) <= INLINE_POLICY_MAX_CHARS:
+                packed.append(statement)
+                break
+        else:
+            # Denying A and B is denying A, then B: a statement no layer has room for is cut in two (the
+            # second half without the Sid, which must be unique within a document), to fill the gaps.
+            actions = statement.get("Action")
+            if isinstance(actions, list) and len(actions) > 1:
+                half = len(actions) // 2
+                queue[:0] = [{**statement, "Action": actions[:half]},
+                             {k: v for k, v in statement.items() if k != "Sid"} | {"Action": actions[half:]}]
+                continue
+            total = _size(deny_statements)
+            raise PolicyError(
+                f"the session's denies ({total} characters) do not fit the {len(bins)} policy layers of "
+                f"{INLINE_POLICY_MAX_CHARS} characters STS allows beside the session policy: name a smaller session "
+                f"policy, take back saved grants, or lower a guard (escalation_guard, egress.exfiltration_guard, "
+                f"destructive_guard)")
+    # The session layer (or, without one, the last guard layer) always stays; empty guard layers go.
+    kept = [b for i, b in enumerate(bins) if b[1] or b[2] or (i == 0 and ceiling)]
+    return [_document([*head, *packed, *tail]) for head, packed, tail in kept]
+
+
+def guard_layers(deny_statements: list[dict[str, Any]], ceiling: Optional[list[dict[str, Any]]] = None) -> list[str]:
+    """The guard layers alone, with no session layer to spill into (what the denies need on their own)."""
+    return pack_layers(deny_statements, ceiling, rescope=False)
 
 
 # --- everything together ----------------------------------------------------
@@ -645,8 +755,7 @@ def resolve_policy(
     if not any(s.get("Effect") == "Allow" for s in [*named, *(_statements(custom) if custom else []), *grants]):
         raise PolicyError("the session policy contains no Allow statement: nothing would be permitted")
     inline_document, warnings = compose_inline(custom, grants, named)
-    guard_layers(deny, ceiling)  # fails before anything is issued
-    return ResolvedPolicy(
+    policy = ResolvedPolicy(
         managed_arns=managed_arns,
         inline_document=inline_document,
         inline_file=str(spec.inline_file) if spec.inline_file else None,
@@ -657,6 +766,8 @@ def resolve_policy(
         managed_statements=named,
         ceiling=list(ceiling or []),
     )
+    policy.layers()  # fails before anything is issued
+    return policy
 
 
 def resolve_ceiling(ref: str, account_id: str, iam_client: Optional[Any]) -> list[dict[str, Any]]:
@@ -688,18 +799,19 @@ def role_policy(spec: PolicySpec, account_id: str, iam_client: Any, custom: Opti
     managed_arns = resolve_managed(spec.managed, account_id, iam_client, role=True)
     warnings: list[str] = []
     try:
-        named = managed_statements([a for a in managed_arns if a != ROLE_READONLY_ARN], iam_client) \
+        named = managed_statements([a for a in managed_arns if a not in ROLE_CACTUS_ARNS], iam_client) \
             if iam_client is not None else []
     except PolicyError as e:
         named = []
         warnings.append(f"the named policies cannot be read ({e}); the checks see only the inline policy")
     if not managed_arns and not any(s.get("Effect") == "Allow" for s in [*(_statements(custom) if custom else []), *grants]):
         raise PolicyError("the session policy contains no Allow statement: nothing would be permitted")
-    inline_document, size_warnings = compose_role_inline(deny, custom, grants)
+    inline = compose_role_inline(deny, custom, grants)
     return ResolvedPolicy(
-        managed_arns=managed_arns, inline_document=inline_document,
-        inline_file=str(spec.inline_file) if spec.inline_file else None, warnings=[*warnings, *size_warnings],
+        managed_arns=managed_arns, inline_document=inline.document,
+        inline_file=str(spec.inline_file) if spec.inline_file else None, warnings=[*warnings, *inline.warnings],
         custom=custom, grants=grants, deny_statements=deny, managed_statements=named, role=True,
+        role_layers=inline.layers,
     )
 
 
@@ -751,8 +863,6 @@ def _managed_document(iam_client: Any, arn: str) -> dict[str, Any]:
 
 def describe_managed(arn: str) -> str:
     """Short form for tables: `readonly` and AWS managed by name, everything else as the ARN."""
-    if arn == READONLY:
-        return "readonly (cactus)"
-    if arn == ROLE_READONLY_ARN:
-        return "ReadOnlyAccess"
-    return arn[len(AWS_MANAGED_PREFIX):] if arn.startswith(AWS_MANAGED_PREFIX) else arn
+    if arn in CACTUS_POLICIES:
+        return f"{arn} (cactus)"
+    return arn[len(AWS_MANAGED_PREFIX):].split("/")[-1] if arn.startswith(AWS_MANAGED_PREFIX) else arn

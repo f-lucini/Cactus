@@ -77,7 +77,8 @@ The session gets at most what each profile can do itself: Cactus scopes the prof
 
 - **PROFILE**: a name or glob from `~/.aws/config`. `-p none`: no AWS credentials (with `auth: bedrock`, only the agent's profile); git and the editor still work.
 - **PROFILE** is scoped from its temporary credentials: an SSO permission set, a role it switches to (`role_arn`), a `credential_process`; an IAM user's access keys through a session token of them, which without MFA cannot call IAM ([Your permissions](aws-setup.md#your-permissions)).
-- **=POLICY**: `readonly` (Cactus's compact read-only policy), `poweruser`, `admin`, a managed policy name or an ARN, never beyond what the profile itself can do. Its document is copied into the session policy, which holds 2,048 characters: AWS's `ReadOnlyAccess`, `ViewOnlyAccess` or `SecurityAudit` never fit. Without it, the configuration's (`readonly` by default).
+- **=POLICY**: `readonly` or `viewonly` (Cactus's compact read-only and view-only policies), `poweruser`, `admin`, a managed policy name or an ARN, or a JSON file of your own (`=~/.cactus/policies/mine.json`, the Web UI's saved policies), never beyond what the profile itself can do. Its document is copied into the session policy, which holds 2,048 characters: AWS's `ReadOnlyAccess`, `ViewOnlyAccess` or `SecurityAudit` never fit. Without it, the configuration's (`readonly` by default).
+- **:ROLE**: a [cactus role](aws-setup.md#a-cactus-role) for this profile only (`-p dev:CactusAgentRole=poweruser`); `:none`, its own credentials scoped, whatever the configuration says. The Web UI's **Role and inline policy per profile** sets the same.
 
 ### The --git option
 

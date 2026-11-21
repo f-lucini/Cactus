@@ -1,34 +1,70 @@
 /**
  * Which host profiles a session includes, and the session policy of each
- * (-p PROFILE[=POLICY]).
+ * (-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]).
  *
  * Nothing is listed until asked: one bar searches the host profiles and
  * expands the list (the chevron), whose first row selects everything that
  * matches the search. A glob typed in the same bar (dev-*) is added as a
  * pattern. What is selected stays listed below the bar, each with its policy
- * and a remove button, whatever the search says now.
+ * and a remove button, whatever the search says now; with "Role and inline
+ * policy per profile", also how its credentials are made and its inline file.
  */
 
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
-import type { AwsProfile, ConfigResponse, PolicyOption, PolicySpec } from '../types';
+import * as api from '../api';
+import type { AwsProfile, ConfigResponse, PolicyOption, PolicySpec, SavedPolicy } from '../types';
 import { Button, DefaultSelect, colors, s } from '../ui';
-import { InlinePolicyInput } from './PolicyJsonModal';
+import { InlinePolicyInput, PolicyJsonModal } from './PolicyJsonModal';
+
+/** How a profile's credentials are made: '' the config's; the rest are -p's role forms. */
+export type RoleMode = '' | 'none' | 'role' | 'own' | 'source';
 
 export interface ProfileEntry {
   name: string;
   pattern: boolean; // typed in (a glob or a name not in ~/.aws), not picked from the list
-  policy: string; // '' = the config's; 'custom' = names/ARNs below; else a managed policy name
+  policy: string; // '' = the config's; 'custom' = names/ARNs below; a .json path = a saved policy; else a name
   custom: string;
   inlineFile: string;
+  roleMode: RoleMode;
+  roleName: string; // with 'role' and 'source'
+  source: string; // with 'source': the profile that assumes the role
 }
 
 export const CUSTOM = 'custom';
+const NEW_POLICY = '__new__';
+// The config's IAM role and profile names (config.py ROLE_NAME_PATTERN, PROFILE_PATTERN).
+const ROLE_NAME = /^[A-Za-z0-9][A-Za-z0-9+=,.@_-]{0,63}$/;
+const SOURCE_NAME = /^[A-Za-z0-9_.@-]{1,64}$/;
 
-/** `PROFILE[=POLICY]`, the CLI's -p, in its parts. */
-export function parsePermission(perm: string): { profile: string; policy: string } {
-  const eq = perm.indexOf('=');
-  return { profile: eq >= 0 ? perm.slice(0, eq) : perm, policy: eq >= 0 ? perm.slice(eq + 1) : '' };
+/** `PROFILE[:ROLE][=POLICY][/n[@SOURCE]]`, the CLI's -p, in its parts (config.py parse_permission_arg). */
+export function parsePermission(perm: string): { profile: string; policy: string; roleMode: RoleMode; roleName: string; source: string } {
+  const own = /\/n(@([A-Za-z0-9_.@-]*))?$/.exec(perm);
+  const rest = own ? perm.slice(0, own.index) : perm;
+  const eq = rest.indexOf('=');
+  const head = eq >= 0 ? rest.slice(0, eq) : rest;
+  const colon = head.indexOf(':');
+  const profile = colon >= 0 ? head.slice(0, colon) : head;
+  const roleName = colon >= 0 ? head.slice(colon + 1) : '';
+  const source = own?.[2] || '';
+  const roleMode: RoleMode = source ? 'source' : own ? 'own' : roleName === 'none' ? 'none' : roleName ? 'role' : '';
+  return { profile, policy: eq >= 0 ? rest.slice(eq + 1) : '', roleMode, roleName: roleName === 'none' ? '' : roleName, source };
 }
+
+/** One -p value for a profile and one of its policies ('' for none), with its role form. */
+export function permissionArg(e: ProfileEntry, policy: string): string {
+  const role = e.roleMode === 'none' ? ':none'
+    : (e.roleMode === 'role' || e.roleMode === 'source') && ROLE_NAME.test(e.roleName.trim()) ? `:${e.roleName.trim()}` : '';
+  const own = e.roleMode === 'own' ? '/n'
+    : e.roleMode === 'source' && role && SOURCE_NAME.test(e.source.trim()) ? `/n@${e.source.trim()}` : '';
+  return `${e.name}${role}${policy ? `=${policy}` : ''}${own}`;
+}
+
+const ROLE_OPTIONS: { value: RoleMode; label: string }[] = [
+  { value: 'none', label: 'Your credentials, scoped' },
+  { value: 'role', label: 'A cactus role' },
+  { value: 'own', label: "The profile's own role (/n)" },
+  { value: 'source', label: 'A role assumed from another profile (/n@)' },
+];
 
 const GLOB_CHARS = /[*?[\]!]/;
 // Mirrors the tool's PROFILE_GLOB_PATTERN
@@ -65,7 +101,12 @@ export function configPolicyFor(name: string, config: ConfigResponse | null): st
 }
 
 export function newEntry(name: string, pattern = false): ProfileEntry {
-  return { name, pattern, policy: '', custom: '', inlineFile: '' };
+  return { name, pattern, policy: '', custom: '', inlineFile: '', roleMode: '', roleName: '', source: '' };
+}
+
+/** The basename of a saved policy's path, without .json. */
+function policyName(path: string): string {
+  return path.split(/[\\/]/).pop()?.replace(/\.json$/, '') || path;
 }
 
 export function ProfilePicker({
@@ -125,6 +166,22 @@ export function ProfilePicker({
 
   const policyOptions = config?.defaults.common_policies || [];
   const groups = Array.from(new Set(policyOptions.map((p) => p.group)));
+  // The policies saved from the UI (~/.cactus/policies), listed as session policies of their own.
+  const [saved, setSaved] = useState<SavedPolicy[]>([]);
+  const [newFor, setNewFor] = useState<string | null>(null);
+  useEffect(() => { api.listPolicyFiles().then(setSaved).catch(() => setSaved([])); }, []);
+  const choices = (e: ProfileEntry) => {
+    const custom = saved.map((p) => ({ value: p.path, label: `${p.name} (custom)`, group: 'Custom, saved' }));
+    // A saved policy no longer listed (a restarted session's), still shown as chosen.
+    if (e.policy.endsWith('.json') && !saved.some((p) => p.path === e.policy)) {
+      custom.push({ value: e.policy, label: `${policyName(e.policy)} (custom)`, group: 'Custom, saved' });
+    }
+    return [...groups.flatMap((g) => policyOptions.filter((p: PolicyOption) => p.group === g)
+      .map((p) => ({ value: p.value, label: p.label, group: g }))),
+      ...custom,
+      { value: NEW_POLICY, label: 'New custom policy…', group: 'Custom, saved' },
+      { value: CUSTOM, label: 'Names or ARNs…', group: 'Other' }];
+  };
 
   return (
     <div>
@@ -213,11 +270,9 @@ export function ProfilePicker({
                   <span style={{ ...s.muted, marginLeft: 8 }}>{host?.region || ''}</span>
                 </div>
                 <div style={{ minWidth: 0 }}>
-                  <DefaultSelect value={e.policy} onChange={(v) => update(e.name, { policy: v })} title={`Session policy for ${e.name} (-p ${e.name}=POLICY)`}
-                    configValue={configPolicyFor(e.name, config)}
-                    options={[...groups.flatMap((g) => policyOptions.filter((p: PolicyOption) => p.group === g)
-                      .map((p) => ({ value: p.value, label: p.label, group: g }))),
-                      { value: CUSTOM, label: 'Custom: names or ARNs…' }]} />
+                  <DefaultSelect value={e.policy} title={`Session policy for ${e.name} (-p ${e.name}=POLICY)`}
+                    onChange={(v) => (v === NEW_POLICY ? setNewFor(e.name) : update(e.name, { policy: v }))}
+                    configValue={configPolicyFor(e.name, config)} options={choices(e)} />
                   {e.policy === CUSTOM && (
                     <input
                       style={{ ...s.input, ...s.mono, marginTop: 6 }}
@@ -235,6 +290,28 @@ export function ProfilePicker({
                 {showAdvanced && <>
                   <div style={{ minWidth: 0, gridColumn: '2' }}>
                     <div style={styles.labelRow}>
+                      <label htmlFor={`${id}-role`} style={styles.label}>
+                        Credentials <span style={styles.key}>-p {e.name}:ROLE</span>
+                      </label>
+                    </div>
+                    <DefaultSelect id={`${id}-role`} value={e.roleMode} onChange={(v) => update(e.name, { roleMode: v as RoleMode })}
+                      title={`How ${e.name}'s credentials are made`}
+                      configValue={config?.role_name ? undefined : 'none'}
+                      configLabel={config?.role_name ? `Cactus role ${config.role_name}` : undefined}
+                      options={ROLE_OPTIONS} />
+                    {(e.roleMode === 'role' || e.roleMode === 'source') && (
+                      <div style={{ ...s.row, gap: 6, marginTop: 6 }}>
+                        <input style={{ ...s.input, ...s.mono }} aria-label={`Role name for ${e.name}`}
+                          placeholder={e.roleMode === 'role' ? (config?.role_name || 'CactusAgentRole') : 'OrganizationAccountAccessRole'}
+                          value={e.roleName} onChange={(ev) => update(e.name, { roleName: ev.target.value })} />
+                        {e.roleMode === 'source' && (
+                          <input style={{ ...s.input, ...s.mono }} aria-label={`Profile that assumes the role for ${e.name}`}
+                            placeholder="from profile, e.g. management" value={e.source}
+                            onChange={(ev) => update(e.name, { source: ev.target.value })} />
+                        )}
+                      </div>
+                    )}
+                    <div style={{ ...styles.labelRow, marginTop: 10 }}>
                       <label htmlFor={`${id}-inline`} style={styles.label}>
                         Inline policy <span style={styles.key}>--policy-file</span>
                       </label>
@@ -247,6 +324,14 @@ export function ProfilePicker({
             );
           })}
         </div>
+      )}
+      {newFor && (
+        <PolicyJsonModal title={`New custom policy for ${newFor}`} onClose={() => setNewFor(null)}
+          onSaved={(path) => {
+            update(newFor, { policy: path });
+            setNewFor(null);
+            api.listPolicyFiles().then(setSaved).catch(() => undefined);
+          }} />
       )}
     </div>
   );
