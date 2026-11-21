@@ -491,7 +491,7 @@ def test_form_sends_what_its_command_says(session_form, server, expect, watch, t
 
     assert args.workspace == body["workspace"] == str(workspace)
     assert args.permission == body["permissions"] == ["ui-dev"]
-    assert "roles" not in body and not hasattr(args, "role")  # no role is assumed any more
+    assert "roles" not in body and not hasattr(args, "role")  # no -r: a cactus role is a setting (-s role_name=)
     assert args.region == body["region"] == "eu-central-1"
     assert agent_args(args.agent) == body["agent"] == ["claude-code", "codex"]
     assert args.ide == ["none"] and grouped.get("launch_ide") is body["launch_ide"] is False

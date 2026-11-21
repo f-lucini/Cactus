@@ -31,6 +31,8 @@ from .credentials import atomic_write
 from .egress import analysis_policy, read_log as read_egress_log, summarize
 from .journal import chat_sources as journal_chat_sources, read_events as read_journal_events, read_hidden, transcripts_dir, walk_files
 from .identity import (
+    ISSUE_EVENT,
+    ISSUE_EVENTS,
     SessionIdentity,
     collect_issue_events,
     parse_detail,
@@ -734,7 +736,7 @@ def collect_athena(
         issued = run_query(client, build_issue_query(athena, accounts, keys, lookup_start, lookup_end), athena)
         records = _issue_records_from_rows(issued.rows, set(keys))
     except AthenaError as e:
-        warnings.append(f"Athena GetScopedCredentials lookup failed: {e}")
+        warnings.append(f"Athena lookup of the credentials' issue (GetScopedCredentials, AssumeRole) failed: {e}")
 
     if len(events) > MAX_EVENTS:
         warnings.append(f"{len(events)} events found; only the first {MAX_EVENTS} are in the evidence")
@@ -743,13 +745,13 @@ def collect_athena(
 
 
 def _issue_records_from_rows(rows: list[dict[str, str]], session_keys: set[str]) -> list[Any]:
-    """Athena rows for GetScopedCredentials -> the records identity.py expects (read_issue's checks)."""
+    """Athena rows for GetScopedCredentials and AssumeRole -> the records identity.py expects (read_issue's checks)."""
     from .identity import read_issue
 
     records = []
     for row in rows:
         detail = {
-            "eventName": "GetScopedCredentials", "eventSource": "sts.amazonaws.com",
+            "eventName": row.get("eventname") or ISSUE_EVENT, "eventSource": "sts.amazonaws.com",
             "errorCode": row.get("errorcode") or "",
             "eventTime": row.get("eventtime") or "",
             "requestParameters": _json_or_empty(row.get("requestparameters")),
@@ -1412,15 +1414,16 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
     print(f"Events: {len(events)}")
 
     # Who the session belonged to, from what AWS recorded: the
-    # GetScopedCredentials events that issued its keys (identity.py).
+    # GetScopedCredentials events that issued its keys (AssumeRole's on a cactus role; identity.py).
     if aws and not issue_records:
         start_window, end_window = session_window(meta)
         # GetScopedCredentials is refused on the global endpoint: the profile's own region records it.
         pairs = [(p, meta.regions.get(p) or CLOUDTRAIL_GLOBAL_REGION) for p in meta.profiles]
+        names = [scope_description(meta.session_id), *([meta.role_session_name] if meta.role_session_name else [])]
         issue_records, identity_warnings = collect_issue_events(
-            cloudtrail_client, list(dict.fromkeys(pairs)), set(meta.access_key_ids),
-            scope_description(meta.session_id),
+            cloudtrail_client, list(dict.fromkeys(pairs)), set(meta.access_key_ids), names,
             start_window, end_window, sleep=time.sleep, min_interval=CLOUDTRAIL_MIN_INTERVAL,
+            event_names=ISSUE_EVENTS if meta.roles else (ISSUE_EVENT,),
         )
         warnings += identity_warnings
     identity = resolve_identity(issue_records, meta.caller_arns)

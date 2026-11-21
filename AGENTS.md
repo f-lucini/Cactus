@@ -12,7 +12,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 |---|---|
 | CLI (`start`, `stop`, `schedule`, `scan`, `setup`, `settings`; update: `./install.sh --update`) — package `cactus` = directory `src/` | `src/cli.py` |
 | Config file, host layout under `~/.cactus` | `src/config.py`, `examples/cactus.yaml` |
-| Session lifecycle: scope (sts:GetScopedCredentials), deliver, rotate, requests, take back, stop | `src/session.py` (the centre), `credentials.py` |
+| Session lifecycle: scope (sts:GetScopedCredentials) or, on the optional cactus role (`role_name`, `roles`), assume; deliver, rotate, requests, take back (a role's: revoked in IAM), stop | `src/session.py` (the centre), `credentials.py`, `revoke.py` |
 | Session policies, escalation and exfiltration guards | `policies.py`, `escalation.py`, `exfiltration.py` |
 | Permission requests (`cactus-perm`) and their checks | `permissions.py`, `container-bin/cactus-perm`, `policycheck.py` (Access Analyzer), `review.py` (AI review) |
 | What the container sees | `devcontainer.py`, `devcontainer-image/Dockerfile` (+ `ssh/sshd_config`), `context.py` (the managed instructions) |
@@ -22,7 +22,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 | Session budget (tokens from the journal, AWS spend from the monitor's review, alerts, `enforce`) | `budget.py`; wired in `session.py`, `monitor.py`, `context.py` |
 | Releases: the daily check for a new one, `./install.sh --update` (signature against the installed version's signers) | `updates.py`, `api/routes/updates.py`, `ui/web/src/components/UpdateBanner.tsx`, `pages/UpdatesPage.tsx`; vulnerability reports: `SECURITY.md` |
 | Help assistant (Web UI): documentation sections and excerpts of the checkout's own source picked on the host, on the analyses' engine (`assistant_model`) | `assistant.py`, `sandbox/assistant-*`, `api/routes/assistant.py`, `ui/web/src/components/AssistantPanel.tsx` |
-| AWS side (the optional Athena table, the companion's hosting; nothing for sessions) | `deploy.py`, `templates/*.yaml`, `examples/setup/` |
+| AWS side (the optional Athena table, the companion's hosting; the optional cactus role's template, deployed with CloudFormation; nothing else for sessions) | `deploy.py`, `templates/*.yaml`, `examples/setup/` |
 | Git: protection of the host's git, git inside the container (identity, tokens); the review of what runs outside the container (agent and editor files, the agent home, remote branches) | `gitguard.py`, `gitaccess.py`, `container-bin/cactus-git-credential` |
 | Remote sessions on EC2 (the computer's side, the instance's side; reached by SSH through an EC2 Instance Connect Endpoint, no Systems Manager), Set up (network, NAT, image), the user's disk key, the folder's shadow repository | `remote.py`, `remotehost.py`, `remotesetup.py`, `diskkey.py`, `shadow.py`, `templates/cactus-remote-host.yaml` |
 | The mobile channel (notifications, answers) on Telegram, a bot of its own per remote session (managed by the user's cactus bot), authenticator codes, voice | `channel.py`, `channel_telegram.py`, `sessionbots.py`, `totp.py`, `transcribe.py` |

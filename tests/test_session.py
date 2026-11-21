@@ -2216,6 +2216,150 @@ class TestRemovingPermissions:
             session.stop()
 
 
+class FakeIam:
+    """IAM's inline role policies, kept in a dict: what revoke.py reads and writes on the cactus role."""
+
+    def __init__(self):
+        self.policies: dict[tuple[str, str], str] = {}
+        self.writes = 0
+
+    def _missing(self, op):
+        from botocore.exceptions import ClientError
+        return ClientError({"Error": {"Code": "NoSuchEntity", "Message": "no such policy"}}, op)
+
+    def get_role_policy(self, RoleName, PolicyName):
+        if (RoleName, PolicyName) not in self.policies:
+            raise self._missing("GetRolePolicy")
+        return {"PolicyDocument": json.loads(self.policies[(RoleName, PolicyName)])}
+
+    def put_role_policy(self, RoleName, PolicyName, PolicyDocument):
+        self.writes += 1
+        self.policies[(RoleName, PolicyName)] = PolicyDocument
+
+    def delete_role_policy(self, RoleName, PolicyName):
+        self.policies.pop((RoleName, PolicyName), None)
+
+
+def role_response(access_key_id="ASIAROLE00000000", source_identity="jane.doe", minutes=30):
+    return {"Credentials": {"AccessKeyId": access_key_id, "SecretAccessKey": "s" * 40,  # fake  # pragma: allowlist secret
+                            "SessionToken": "t" * 40,
+                            "Expiration": datetime.now(timezone.utc) + timedelta(minutes=minutes)},
+            "AssumedRoleUser": {"AssumedRoleId": "AROAROLE:session-1",
+                                "Arn": "arn:aws:sts::123456789012:assumed-role/CactusAgentRole/session-1"},
+            "PackedPolicySize": 12, **({"SourceIdentity": source_identity} if source_identity else {})}
+
+
+class TestCactusRole:
+    """The optional cactus role (role_name, roles): AssumeRole instead of scoping, revoked in IAM."""
+
+    def start(self, monkeypatch, layout, workspace, responses, config=None, iam=None):
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        stubber.add_response("get_caller_identity", {
+            "Account": "123456789012", "UserId": "AROAEXAMPLE:jane.doe",
+            "Arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"})
+        for response in responses:
+            if isinstance(response, tuple):
+                stubber.add_client_error("assume_role", *response)
+            else:
+                stubber.add_response("assume_role", response)
+        stubber.activate()
+        iam = iam or FakeIam()
+        use_aws(monkeypatch, lambda p: {"sts": sts, "iam": iam})
+        session = make_session(config or perm_config(role_name="CactusAgentRole"), workspace, layout)
+        session.start()
+        return session, stubber, iam
+
+    def test_the_role_is_assumed_with_the_session_policy(self, monkeypatch, quiet_host, layout, workspace):
+        session, stubber, _ = self.start(monkeypatch, layout, workspace, [role_response()])
+        try:
+            state = session._states[0]
+            assert state.role.role_arn == "arn:aws:iam::123456789012:role/CactusAgentRole"
+            assert state.role.session_name == "session-" + session.session_id.removeprefix("cactus-")
+            assert state.role.source_identity == "jane.doe"
+            # readonly is AWS's ReadOnlyAccess there, by ARN; the inline part holds the denies alone.
+            assert state.role.policy_arns == ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
+            assert "CactusDeny" in state.role.inline_policy and "s3:Get*" not in state.role.inline_policy
+            assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAROLE00000000"
+            meta = load_metadata(session.session_dir)
+            assert meta.roles == {"default": state.role.role_arn} and meta.source_identities == {"default": "jane.doe"}
+            assert meta.role_session_name == state.role.session_name and meta.session_policies["default"]["role"]
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_a_refused_source_identity_is_dropped_once(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        refused = ("AccessDenied", "User: x is not authorized to perform: sts:SetSourceIdentity on resource: y")
+        session, stubber, _ = self.start(monkeypatch, layout, workspace,
+                                         [refused, role_response(source_identity=None), role_response("ASIAROLE00000001", None)])
+        try:
+            state = session._states[0]
+            assert state.source_identity_refused and state.role.source_identity is None
+            assert "sts:SetSourceIdentity was refused" in capsys.readouterr().out
+            state.credentials.expiration = datetime.now(timezone.utc)
+            session._renew_credentials()  # renewed without asking for it again
+            assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAROLE00000001"
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_revoking_denies_the_issued_credentials_in_iam(self, monkeypatch, quiet_host, layout, workspace):
+        session, _, iam = self.start(monkeypatch, layout, workspace, [role_response()])
+        try:
+            warnings = session.revoke_credentials()
+            assert warnings == [] and session.credentials_revoked
+            document = json.loads(iam.policies[("CactusAgentRole", "CactusRevokedSessions")])
+            [statement] = document["Statement"]
+            assert statement["Condition"]["StringLike"]["aws:userid"] == f"*:{session._states[0].role.session_name}"
+            assert "aws:TokenIssueTime" in statement["Condition"]["DateLessThan"]
+            assert not (session.aws_dir / "default.json").exists()
+        finally:
+            session.stop()
+
+    def test_removing_a_grant_revokes_the_earlier_credentials(self, monkeypatch, quiet_host, layout, workspace):
+        session, stubber, iam = self.start(monkeypatch, layout, workspace,
+                                           [role_response(), role_response("ASIAROLE00000001"),
+                                            role_response("ASIAROLE00000002")])
+        try:
+            drop_request(session, "100", REQUEST)
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert "Grant100" in session._states[0].role.inline_policy
+            warnings = session.remove_grants(["100"])
+            assert warnings == [] and "Grant100" not in session._states[0].role.inline_policy
+            assert ("CactusAgentRole", "CactusRevokedSessions") in iam.policies
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_a_failed_revocation_says_until_when_copies_stay_valid(self, monkeypatch, quiet_host, layout, workspace):
+        class DeniedIam(FakeIam):
+            def put_role_policy(self, **kwargs):
+                from botocore.exceptions import ClientError
+                raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "PutRolePolicy")
+        session, _, _ = self.start(monkeypatch, layout, workspace, [role_response()], iam=DeniedIam())
+        try:
+            [warning] = session.revoke_credentials()
+            assert "could not be revoked in AWS" in warning and "30 minutes at most" in warning
+        finally:
+            session.stop()
+
+    def test_roles_keep_one_profile_scoped(self, monkeypatch, quiet_host, layout, workspace):
+        """`roles: {default: null}` beside role_name: that profile's own credentials, scoped."""
+        sts, stubber = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(perm_config(role_name="CactusAgentRole", roles={"default": None}), workspace, layout)
+        session.start()
+        try:
+            assert session._states[0].role is None and not load_metadata(session.session_dir).roles
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_a_refused_role_says_what_the_role_needs(self, monkeypatch, quiet_host, layout, workspace):
+        with pytest.raises(SessionError, match=r"(?s)sts:AssumeRole on .*CactusAgentRole was refused.*session-\*"):
+            self.start(monkeypatch, layout, workspace, [("AccessDenied", "not authorized to perform: sts:AssumeRole")])
+
+
 def test_format_policy_table():
     from cactus.policies import ResolvedPolicy
     from cactus.session import ProfileState
@@ -2226,11 +2370,17 @@ def test_format_policy_table():
         ProfileState("prod", None, "2" * 12, "arn:aws:sts::222222222222:assumed-role/AWSReservedSSO_Ro_abc/jane",
                      "us-east-1", ResolvedPolicy([RO], "{}")),
     ]
+    from cactus.credentials import AssumeRoleParams
+    states.append(ProfileState(
+        "ops", None, "3" * 12, "arn:aws:sts::333333333333:assumed-role/AWSReservedSSO_Ops_abc/jane", "us-east-1",
+        ResolvedPolicy(["arn:aws:iam::aws:policy/ReadOnlyAccess"], "{}", role=True),
+        role=AssumeRoleParams("arn:aws:iam::333333333333:role/CactusAgentRole", "session-1")))
     lines = format_policy_table(states)
-    assert lines[0].split() == ["Profile", "Account", "Scoped", "from", "Session", "policies", "(named)", "Inline"]
-    assert "AWSReservedSSO_Dev_abc/jane" in lines[2]
+    assert lines[0].split() == ["Profile", "Account", "Credentials", "Session", "policies", "(named)", "Inline"]
+    assert "scoped: AWSReservedSSO_Dev_abc/jane" in lines[2]
     assert "readonly (cactus), arn:aws:iam::111111111111:policy/Mine" in lines[2] and "/x/extra.json" in lines[2]
     assert "AWSReservedSSO_Ro_abc/jane" in lines[3] and "(deny sts:AssumeRo* only)" in lines[3]
+    assert "role CactusAgentRole (from AWSReservedSSO_Ops_abc/jane)" in lines[4] and "ReadOnlyAccess" in lines[4]
 
 
 class TestStopWorkspace:

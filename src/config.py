@@ -1,5 +1,6 @@
 """Configuration file and host directory layout."""
 
+import fnmatch
 import re
 import sys
 from dataclasses import dataclass, field
@@ -248,6 +249,8 @@ PROFILE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 # A profile *pattern* may also carry glob characters; matches are re-checked
 # against PROFILE_PATTERN after expansion.
 PROFILE_GLOB_PATTERN = re.compile(r"^[A-Za-z0-9*?\[\]!][A-Za-z0-9._@*?\[\]!-]{0,63}$")
+# An IAM role name (`role_name`, `roles`): what an ARN's last segment may hold.
+ROLE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+=,.@_-]{0,63}$")
 REGION_PATTERN = re.compile(r"^[a-z0-9-]{1,32}$")
 # A named policy: `readonly`, or a managed policy's name (optionally with a path) or full ARN.
 POLICY_REF_PATTERN = re.compile(r"^(arn:aws[a-z-]*:iam::(aws|\d{12}):policy/)?[A-Za-z0-9+=,.@_/-]{1,128}$")
@@ -355,15 +358,16 @@ def session_extensions(agents: Sequence[Agent], editor: Optional[Editor], extens
     return list(dict.fromkeys([*(e for e in builtin_extensions(*agents, editor=editor) if e not in gone),
                                *added(extensions)]))
 
-# Keys of the versions that assumed a cactus role: ignored with a note that says why, not as unknown
-# (a config written then still loads). Top-level, then remote:'s.
-RETIRED_KEYS = ("role_name", "roles", "no_role")
+# Keys of earlier versions that have no meaning any more: ignored with a note that says why, not as
+# unknown (a config written then still loads). Top-level, then remote:'s. `role_name` and `roles`
+# are kept: a role is the optional way (docs/aws-setup.md, "A cactus role").
+RETIRED_KEYS = ("no_role",)
 RETIRED_REMOTE_KEYS = ("instance_profile", "credentials")
-RETIRED_NOTE = ("no longer used and ignored: sessions scope your own credentials with sts:GetScopedCredentials, "
-                "no role is assumed (docs/updating.md); remove them")
+RETIRED_NOTE = ("no longer used and ignored: without a role, sessions scope your own credentials with "
+                "sts:GetScopedCredentials (docs/updating.md); remove them")
 
 KNOWN_KEYS = {
-    "source_profile", "profiles", "region", "debug_renewal_seconds", "policies",
+    "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies",
     "analysis",
     "ask_access", "agent_cli", "escalation_guard", "editor", "extensions", "tools",
     "default_profile",
@@ -865,6 +869,11 @@ class Config:
     # Host profiles (names or globs). `source_profile` is the Main-group single
     # profile and is used only when `profiles` is not set.
     profiles: list[str] = field(default_factory=lambda: [DEFAULT_SOURCE_PROFILE])
+    # The optional cactus role (docs/aws-setup.md, "A cactus role"): an IAM role assumed in each
+    # profile's account instead of scoping the profile's own credentials. None: no role, the default.
+    # `roles` maps profile globs to a role, or to None for scoped credentials; first match wins.
+    role_name: Optional[str] = None
+    roles: dict[str, Optional[str]] = field(default_factory=dict)
     region: Optional[str] = None
     # Renew when fewer than this many seconds remain (debug aid for testing rotation).
     debug_renewal_seconds: Optional[int] = None
@@ -992,6 +1001,13 @@ class Config:
     def source_profile(self) -> Optional[str]:
         """The first profile (for backward compatibility), or None with no_aws."""
         return self.profiles[0] if self.profiles else None
+
+    def role_for(self, profile: str) -> Optional[str]:
+        """The cactus role a (concrete) host profile assumes, or None: its own credentials, scoped."""
+        for pattern, role in self.roles.items():
+            if fnmatch.fnmatchcase(profile, pattern):
+                return role
+        return self.role_name
 
     def keep_git_tokens(self, hosts: Iterable[str]) -> None:
         """
@@ -1123,6 +1139,12 @@ class Config:
             if value is not None and (not isinstance(value, str) or not REGION_PATTERN.match(value)):
                 raise ValueError("region must be null or an AWS region name")
             config.region = value
+
+        if "role_name" in data:
+            config.role_name = _parse_role_name(data["role_name"], "role_name")
+
+        if "roles" in data:
+            config.roles = _parse_roles(data["roles"])
 
         if "debug_renewal_seconds" in data:
             value = data["debug_renewal_seconds"]
@@ -1264,6 +1286,29 @@ class Config:
         return config
 
 
+def _parse_role_name(value: Any, where: str) -> Optional[str]:
+    """A role name, or None (null, "", `none`) for the profile's own credentials, scoped."""
+    if value is None or (isinstance(value, str) and value.strip().lower() in ("", "none")):
+        return None
+    if not isinstance(value, str) or not ROLE_NAME_PATTERN.match(value):
+        raise ValueError(f"{where} must be null or an IAM role name (1-64 characters valid in a role name)")
+    return value
+
+
+def _parse_roles(value: Any) -> dict[str, Optional[str]]:
+    """`roles:` - profile glob -> IAM role name (null: no role), in order of precedence."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("roles must be a mapping of profile name or glob -> IAM role name (or null)")
+    roles: dict[str, Optional[str]] = {}
+    for pattern, role in value.items():
+        if not isinstance(pattern, str) or not PROFILE_GLOB_PATTERN.match(pattern):
+            raise ValueError(f"roles: {pattern!r} is not a valid profile name or glob")
+        roles[pattern] = _parse_role_name(role, f"roles: {pattern!r}")
+    return roles
+
+
 def _parse_profiles(value: Any) -> list[str]:
     """
     `profiles:` -> the host profiles to include, or `[]` for a session with no
@@ -1321,10 +1366,11 @@ def parse_permission_arg(value: str) -> PermissionArg:
     retired = re.search(r"/n(@[A-Za-z0-9_.-]*)?$", value)
     profile, sep, policy = (value[:retired.start()] if retired else value).partition("=")
     if retired or ":" in profile:
-        # The forms of the versions that assumed a role: PROFILE:ROLE, and /n[@SOURCE] at the end.
+        # The forms of earlier versions: PROFILE:ROLE, and /n[@SOURCE] at the end.
         kept = profile.partition(":")[0] + (f"={policy}" if sep else "")
-        raise ValueError(f"-p {value!r}: :ROLE and /n named the role a session assumed; no role is assumed any more "
-                         f"(sessions scope your own credentials with sts:GetScopedCredentials). Use -p {kept}")
+        role = profile.partition(":")[2]
+        raise ValueError(f"-p {value!r}: :ROLE and /n are gone. Use -p {kept}, and for a cactus role "
+                         f"-s role_name={role or 'ROLE'} (every profile) or `roles:` in the config (per profile)")
     if sep and not policy:
         raise ValueError(f"-p {value!r}: the policy after '=' is empty")
     if not PROFILE_GLOB_PATTERN.match(profile):

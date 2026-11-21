@@ -89,12 +89,14 @@ class TestFile:
         f.write_text("")
         assert Config.load(config_path=f).region is None
 
-    def test_the_role_settings_of_an_earlier_cactus_are_ignored_and_named(self, tmp_path, capsys):
-        """Cactus assumes no role any more: role_name, roles and no_role are ignored with a warning that says why."""
+    def test_the_role_keys_are_read_and_no_role_is_ignored_and_named(self, tmp_path, capsys):
+        """role_name and roles name the optional cactus role; no_role has no meaning any more and says so."""
         f = tmp_path / "c.yaml"
         f.write_text("role_name: CactusAgentRole\nroles: {prod: R}\nno_role: true\n")
-        Config.load(config_path=f)
-        assert "no_role, role_name, roles no longer used and ignored" in capsys.readouterr().err
+        config = Config.load(config_path=f)
+        assert (config.role_name, config.roles) == ("CactusAgentRole", {"prod": "R"})
+        err = capsys.readouterr().err
+        assert "no_role no longer used and ignored" in err and "role_name" not in err
 
     def test_unknown_keys_warn_on_stderr(self, tmp_path, capsys):
         f = tmp_path / "c.yaml"
@@ -193,10 +195,10 @@ class TestPermissionArg:
 
     @pytest.mark.parametrize("value, message", [
         # The forms of the versions that assumed a role: said as such, with the form to use instead.
-        ("dev:TeamRole", r"no role is assumed any more.*Use -p dev$"),
-        ("dev:TeamRole=readonly", r"no role is assumed any more.*Use -p dev=readonly$"),
-        ("dev/n", r"no role is assumed any more.*Use -p dev$"),
-        ("dev=readonly/n@sso", r"no role is assumed any more.*Use -p dev=readonly$"),
+        ("dev:TeamRole", r"Use -p dev, and for a cactus role -s role_name=TeamRole"),
+        ("dev:TeamRole=readonly", r"Use -p dev=readonly, and for a cactus role -s role_name=TeamRole"),
+        ("dev/n", r"Use -p dev, and for a cactus role -s role_name=ROLE"),
+        ("dev=readonly/n@sso", r"Use -p dev=readonly, and"),
         ("../evil", "not a valid profile name"),
         ("dev=", "the policy after '=' is empty"),
     ])
@@ -642,14 +644,55 @@ class TestGitClone:
 class TestRetiredKeys:
     """A config written for the versions that assumed a role still loads, and says what to remove."""
 
-    def test_top_level_role_keys_are_named_and_ignored(self, tmp_path, capsys):
+    def test_no_role_is_named_and_ignored(self, tmp_path, capsys):
         path = tmp_path / "cactus.yaml"
-        path.write_text("role_name: CactusAgentRole\nno_role: true\nregion: eu-west-1\nnot_a_key: 1\n")
+        path.write_text("no_role: true\nregion: eu-west-1\nnot_a_key: 1\n")
         config = Config.load(config_path=path)
         assert config.region == "eu-west-1"
         err = capsys.readouterr().err
-        assert "no_role, role_name no longer used and ignored" in err and "sts:GetScopedCredentials" in err
+        assert "no_role no longer used and ignored" in err and "sts:GetScopedCredentials" in err
         assert "ignoring unknown config keys: not_a_key" in err  # still told apart from a typo
+
+
+class TestCactusRole:
+    """The optional cactus role: role_name for every profile, roles per profile glob (null: scoped)."""
+
+    def test_no_role_by_default(self):
+        config = Config()
+        assert config.role_name is None and config.role_for("dev") is None
+
+    def test_role_name_and_roles(self, tmp_path):
+        path = tmp_path / "cactus.yaml"
+        path.write_text("role_name: CactusAgentRole\nroles:\n  'prod-*': ProdAgentRole\n  'sandbox': null\n")
+        config = Config.load(config_path=path)
+        assert config.role_for("dev") == "CactusAgentRole"
+        assert config.role_for("prod-eu") == "ProdAgentRole"
+        assert config.role_for("sandbox") is None  # scoped, whatever role_name says
+
+    def test_none_and_empty_mean_no_role(self, tmp_path):
+        path = tmp_path / "cactus.yaml"
+        path.write_text("role_name: none\nroles: {dev: ''}\n")
+        config = Config.load(config_path=path)
+        assert config.role_name is None and config.roles == {"dev": None}
+
+    def test_a_setting_for_one_session(self, tmp_path):
+        """`cactus start -s role_name=ROLE`: the role for this session only."""
+        path = tmp_path / "cactus.yaml"
+        path.write_text("region: eu-west-1\n")
+        config = Config.load(config_path=path, settings=["role_name=CactusAgentRole"])
+        assert config.role_for("anything") == "CactusAgentRole"
+
+    @pytest.mark.parametrize("text, message", [
+        ("role_name: 'bad role'\n", "role_name must be null or an IAM role name"),
+        ("roles: [a]\n", "roles must be a mapping"),
+        ("roles: {'../x': R}\n", "not a valid profile name or glob"),
+        ("roles: {dev: 'no/slash'}\n", "roles: 'dev' must be null or an IAM role name"),
+    ])
+    def test_refused(self, tmp_path, text, message):
+        path = tmp_path / "cactus.yaml"
+        path.write_text(text)
+        with pytest.raises(ValueError, match=message):
+            Config.load(config_path=path)
 
     def test_remote_role_keys_are_a_warning_not_an_error(self, capsys):
         from cactus.config import parse_remote

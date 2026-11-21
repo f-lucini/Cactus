@@ -49,6 +49,8 @@ policies:
 
 **2,048 characters in all**: the named policies, the inline file and the grants share one session policy of 2,048 characters (whitespace and statement ids dropped). AWS's `ReadOnlyAccess` (about 100,000 characters), `ViewOnlyAccess` and `SecurityAudit` can never fit: that is why `readonly` exists. It allows the read actions (`Describe*`, `Get*`, `List*` and the like) of about thirty common services, minus reads of secret values; anything else the agent [asks for](permission-requests.md).
 
+**On a [cactus role](aws-setup.md#a-cactus-role)**: the named policies go to `AssumeRole` by ARN, up to ten of any size, and `readonly` is AWS's `ReadOnlyAccess`; the 2,048 characters are left to Cactus's denies, the inline file and the grants.
+
 **Inline**: a JSON policy ([example](../examples/policies/dev-extra.json)) from a rule's `inline:` or `--policy-file [PROFILE=]PATH` (which replaces the rule's). Checked locally. A rule with no `Allow` is an error.
 
 ## Keeping data in your accounts
@@ -124,13 +126,13 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 | Session layer | You: up to 10 named policies and one inline file, copied into one policy | `readonly` (default) |
 | Grants | [Requests](permission-requests.md) you approve, in the session layer | `s3:PutObject` on a prefix |
 
-Each layer is a `GetScopedCredentials` call on the credentials of the one before: AWS allows a request only when every layer and your own permissions allow it, and an explicit deny in any of them wins.
+Each layer is a `GetScopedCredentials` call on the credentials of the one before: AWS allows a request only when every layer and your own permissions allow it, and an explicit deny in any of them wins. On a [cactus role](aws-setup.md#a-cactus-role) the role's own permissions are the ceiling, and the guards, your policies and the grants are one `AssumeRole` session policy (the named ones by ARN).
 
 **Role assumption is always denied** (`sts:AssumeRole*`, `sts:AssumeRoot`): a role's credentials would carry none of the layers.
 
 ### Size limits
 
-The session layer holds 2,048 characters: the named policies, the inline file and the grants together. The guard layer has 2,048 of its own, and a second one when the denies need more (with `high` and the exfiltration guard, say), so the guards never take room from your policies. STS also limits the whole session token, which Cactus shows as a percentage, warning above 80%. Short of space, prefer a narrower policy of your own to a broad named one.
+The session layer holds 2,048 characters: the named policies, the inline file and the grants together. The guard layer has 2,048 of its own, and a second one when the denies need more (with `high` and the exfiltration guard, say), so the guards never take room from your policies. STS also limits the whole session token, which Cactus shows as a percentage, warning above 80%. Short of space, prefer a narrower policy of your own to a broad named one, or a [cactus role](aws-setup.md#a-cactus-role), where named policies cost no characters.
 
 ## How it works
 

@@ -134,10 +134,11 @@ def build_issue_query(
     limit: int = 1000,
 ) -> str:
     """
-    The GetScopedCredentials events that issued this session's credentials -
-    the report's proof of who the session belonged to (identity.py). The
-    issued key is inside `responseelements`, a JSON string in this table, and
-    is matched there exactly.
+    The GetScopedCredentials events (AssumeRole's, for a profile on a cactus
+    role) that issued this session's credentials - the report's proof of who
+    the session belonged to (identity.py). The issued key is inside
+    `responseelements`, a JSON string in this table, and is matched there
+    exactly.
     """
     database = _safe(athena.database, IDENTIFIER_PATTERN, "athena.database")
     table = _safe(athena.table, IDENTIFIER_PATTERN, "athena.table")
@@ -149,7 +150,7 @@ def build_issue_query(
         f"       useridentity.principalid AS principal_id\n"
         f'  FROM "{database}"."{table}"\n'
         f" WHERE {partition_filter(accounts, start, end)}\n"
-        f"      AND eventname = 'GetScopedCredentials' AND eventsource = 'sts.amazonaws.com'\n"
+        f"      AND eventname IN ('GetScopedCredentials', 'AssumeRole') AND eventsource = 'sts.amazonaws.com'\n"
         f"      AND from_iso8601_timestamp(eventtime) BETWEEN"
         f" from_iso8601_timestamp('{_iso(start)}') AND from_iso8601_timestamp('{_iso(end)}')\n"
         f"      AND json_extract_scalar(responseelements, '$.credentials.accessKeyId') IN ({keys_sql})\n"

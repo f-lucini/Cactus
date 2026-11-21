@@ -58,10 +58,9 @@ The AWS scenarios check behaviour that does not change between platforms (STS, I
 - **Nested virtualization** (WSL 2) exists only on 8th-generation Intel types (c8i, m8i, r8i) and is set with `cpu_options`. On another type, WSL 2 fails to start with no clear error.
 - **The WSL machine needs `m8i.xlarge`**: WSL 2's virtual machine, the image builds and three editors do not fit in 8 GiB.
 - **The instance profile is new at every apply.** EC2 may refuse it for a few seconds after its creation ("Invalid IAM Instance Profile"). The AWS provider retries; if an apply still fails on it, apply again.
-- **`--aws` still deploys a test cactus role** from `templates/cactus-agent-role.yaml`, which scoped credentials removed: until it is reworked (the machines' instance role as the session profile, allowed `sts:GetScopedCredentials`), run without `--aws`. The notes below describe that role.
-- **A trust policy change takes about 2 minutes** to apply in IAM. Until then, AssumeRole on the new test role may be refused. The machines' setup lasts longer than that, so `full-run.sh` does not wait. A quick manual run right after `apply` may hit it.
-- **The test role is the product's template** (`templates/cactus-agent-role.yaml`), deployed as a CloudFormation stack. A template change is therefore tested by the next `--aws` run. Never fork it into Terraform.
-  - Its trust names the account root and checks `aws:PrincipalArn` with `ArnLike`, so it keeps matching the instance role when that role is recreated.
+- **`--aws` uses the machines' instance role as the host profile**, its credentials scoped down: no cactus role is deployed. The optional cactus role's e2e module (`tests/e2e/test_cactus_role_e2e.py`) runs only where `CACTUS_E2E_ROLE` names a role deployed from `templates/cactus-agent-role.yaml`; the platform runs do not set it yet. For such a role:
+  - **A trust policy change takes about 2 minutes** to apply in IAM. Until then, AssumeRole may be refused.
+  - Deploy the product's template; never fork it into Terraform. Its trust names the account root and checks `aws:PrincipalArn` with `ArnLike`, so it keeps matching a principal that is recreated.
   - `sts:SetSourceIdentity` must stay in a statement of its own. `sts:RoleSessionName` is not in the request context when AWS authorises it, so a statement conditioned on that key silently grants nothing (measured on a real account).
 - **Mac hosts**:
   - An EC2 Mac host is billed 24 hours at least and cannot be released earlier.

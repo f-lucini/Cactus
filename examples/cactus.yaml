@@ -22,6 +22,18 @@ profiles: [default]
 # the container names its profile (--profile / AWS_PROFILE).
 default_profile: null
 
+# Optional: a cactus role (templates/cactus-agent-role.yaml, deployed in the
+# profiles' accounts) assumed instead of scoping your own credentials: its own
+# ceiling, revocation in IAM, an identity of its own in CloudTrail, managed
+# policies by ARN, every service (docs/aws-setup.md, A cactus role).
+# null: scoped credentials. CLI: -s role_name=ROLE
+role_name: null
+
+# Per profile glob, first match wins: a role, or null for scoped credentials.
+roles: {}
+#   "prod-*": CactusAgentRole
+#   sandbox: null
+
 # Region of the STS calls; null: each profile's own (us-east-1 when it names
 # none: GetScopedCredentials needs a regional endpoint). CLI: --region
 region: null

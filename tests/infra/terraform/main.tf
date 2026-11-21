@@ -11,9 +11,9 @@
 #   - existing_subnet_id: the instances in a subnet of yours, whose way out
 #     (route, NAT, proxy, endpoints) is yours too.
 # Every instance gets a role of its own (iam.tf): SSM through it, and, with
-# aws_scenarios, the AWS end-to-end scenarios through a cactus role deployed
-# from templates/cactus-agent-role.yaml that trusts only that instance role. No
-# user's credentials ever reach the machines. Ubuntu and Windows on Spot.
+# aws_scenarios, the AWS end-to-end scenarios with that role as the host
+# profile, its credentials scoped down (sts:GetScopedCredentials). No user's
+# credentials ever reach the machines. Ubuntu and Windows on Spot.
 
 provider "aws" {
   region  = var.region

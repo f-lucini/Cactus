@@ -101,14 +101,17 @@ class TestCredentialsInsideContainer:
             assert container.sh(f"test ! -e {path} && echo ok").stdout.strip() == "ok", path
 
     def test_tools_are_installed_at_the_default_locations(self, session):
-        """AWS CLI + Terraform + git from the prebuilt tools image; the Claude CLI only with `agent_cli: true`, unset here."""
+        """
+        AWS CLI + Terraform + git from the prebuilt tools image; the Claude CLI too, since these sessions start
+        with `--ide none` (running_session), where the agents run from their CLI (agent_cli is set for them).
+        """
         container = session["container"]
         assert container.sh("command -v aws").stdout.strip() == "/usr/local/bin/aws"
         assert container.sh("aws --version").stdout.startswith("aws-cli/2.")
         assert container.sh("command -v terraform").stdout.strip() == "/usr/local/bin/terraform"
         assert container.sh("terraform version").stdout.startswith("Terraform v")
         assert container.sh("git --version").stdout.startswith("git version")
-        assert container.sh("command -v claude", check=False).returncode != 0
+        assert container.sh("command -v claude", check=False).returncode == 0
 
     def test_environment(self, session):
         env = dict(line.split("=", 1) for line in session["container"].sh("env").stdout.splitlines() if "=" in line)

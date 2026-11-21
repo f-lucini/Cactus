@@ -90,3 +90,25 @@ class TestCompanionHosting:
             "SecurityHeadersConfig"]["ContentSecurityPolicy"]["ContentSecurityPolicy"]
         # The page's meta tag allows its inline script by hash: a script-src here would block it.
         assert "frame-ancestors" in header and "script-src" not in header and "default-src" not in header
+
+
+class TestCactusRoleTemplate:
+    """templates/cactus-agent-role.yaml: the optional cactus role (role_name, roles)."""
+
+    def role(self):
+        return load(TEMPLATES / "cactus-agent-role.yaml")["Resources"]
+
+    def test_set_source_identity_has_a_statement_of_its_own(self):
+        """sts:RoleSessionName is absent when AWS authorises SetSourceIdentity: a shared statement never grants it."""
+        assume, source = self.role()["CactusAgentRole"]["Properties"]["AssumeRolePolicyDocument"]["Statement"]
+        assert assume["Action"] == "sts:AssumeRole" and source["Action"] == "sts:SetSourceIdentity"
+        assert "sts:RoleSessionName" not in str(source["Condition"])
+        assert "'sts:RoleSessionName': 'session-*'" in str(assume["Condition"])  # what revoke.py matches
+
+    def test_the_ceiling_is_also_the_boundary_and_the_role_cannot_change_itself(self):
+        resources = self.role()
+        properties = resources["CactusAgentRole"]["Properties"]
+        assert properties["PermissionsBoundary"] == properties["ManagedPolicyArns"][0]
+        statements = {s["Sid"]: s for s in resources["DenyPrivilegeEscalationPolicy"]["Properties"]["PolicyDocument"]["Statement"]}
+        assert "sts:AssumeRole*" in statements["DenyAssumeRole"]["Action"]
+        assert "iam:*RolePolicy" in statements["DenyChangingThisRole"]["Action"]

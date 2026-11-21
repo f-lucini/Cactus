@@ -79,9 +79,9 @@ class TestBuildQuery:
         assert 'FROM "cactus_cloudtrail_db"."cloudtrail_logs"' in sql
 
     def test_the_issue_query_finds_the_keys_in_the_response(self):
-        """Who the session was for: the GetScopedCredentials events whose response holds its keys."""
+        """Who the session was for: the events (AssumeRole's on a cactus role) whose response holds its keys."""
         sql = build_issue_query(config(), ACCOUNTS, KEYS, START, END)
-        assert "eventname = 'GetScopedCredentials'" in sql
+        assert "eventname IN ('GetScopedCredentials', 'AssumeRole')" in sql
         assert "json_extract_scalar(responseelements, '$.credentials.accessKeyId') IN ('ASIASESSION00000')" in sql
         assert "useridentity.principalid AS principal_id" in sql
 

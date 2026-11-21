@@ -1,0 +1,259 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  The optional cactus role (role_name / roles in the cactus config): assumed
+  by cactus on behalf of a user signed in through IAM Identity Center (or of
+  the IAM principals TrustedPrincipalArn names) instead of scoping the user's
+  own credentials. Every session is restricted by a session policy
+  (ReadOnlyAccess for `readonly`, or the policies mapped to the profile).
+
+  In CloudTrail a session appears as RoleSessionName = session-<session-id>,
+  which identifies the SESSION and deliberately carries no user name: a
+  RoleSessionName is chosen by whoever calls AssumeRole, so a name in it proves
+  nothing. WHO the session was for comes from sts:SourceIdentity when the trust
+  policy below lets the caller set one, and otherwise from the AssumeRole event
+  CloudTrail recorded. See src/identity.py.
+
+  Deploy it in each account where sessions should use a role, as a stack or
+  as a StackSet on organizational units (docs/aws-setup.md, A cactus role);
+  the role's own policy is the ceiling for any session policy.
+
+Parameters:
+  RoleName:
+    Type: String
+    Default: CactusAgentRole
+    Description: Name of the IAM role (must match role_name in the tool config).
+
+  PermissionSetName:
+    Type: String
+    Default: AdministratorAccess
+    Description: |
+      IAM Identity Center permission set whose SSO role may assume this role.
+      Matched with ArnLike on AWSReservedSSO_<PermissionSetName>_*.
+
+  TrustedPrincipalArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^arn:aws[a-z-]*:iam::(\d{12}|\*):(role|user)/[\w+=,.@*/-]+$'
+    Description: |
+      An IAM role or user ARN (ArnLike: * allowed, e.g. role/Developers or
+      arn:aws:iam::*:role/Dev*) that may assume this role INSTEAD of the
+      permission set's roles: for callers that are not IAM Identity Center
+      sessions. Only principals of this account match, whatever the ARN says
+      (the trust names the account itself). Empty: the permission set.
+
+  RolePolicyArn:
+    Type: String
+    Default: arn:aws:iam::aws:policy/PowerUserAccess
+    AllowedPattern: '^arn:aws[a-z-]*:iam::(aws|\d{12}):policy/[\w+=,.@/-]+$'
+    Description: |
+      Managed policy attached to the role and set as its permissions
+      boundary: the ceiling for any session. The tool further restricts
+      every session with a session policy (`readonly`, AWS's ReadOnlyAccess
+      on a role, unless the config maps something else to the profile), so
+      PowerUserAccess here leaves room for custom session policies without
+      redeploying the role. An AWS managed policy (ReadOnlyAccess,
+      PowerUserAccess, AdministratorAccess) or a customer managed one of
+      this account, created beforehand.
+
+  BindSourceIdentityToCaller:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: |
+      Refuse a source identity that is not the caller's own user name, so a
+      session cannot be attributed to someone else.
+
+      `aws:userid` of a role session is "<role unique id>:<session name>", and
+      for an IAM Identity Center session the session name is the SSO user name.
+      `${sts:SourceIdentity}` is an IAM policy variable, so comparing the two
+      checks the declared identity against the real one. No Identity Center ABAC
+      is needed for this.
+
+      On by default, because without it `sts:SourceIdentity` is only a claim.
+      Set it to 'false' if callers of this role are NOT Identity Center sessions
+      (an IAM user's aws:userid has no ":<user name>" part, so nothing would
+      match and setting a source identity would be refused), or if a caller
+      arrives already carrying a source identity from an earlier role
+      assumption. `cactus` declines to declare an identity it cannot state
+      exactly, so it degrades to the AssumeRole-event attribution rather than
+      failing - unless RequireSourceIdentity is also on.
+
+  RequireSourceIdentity:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: |
+      Refuse to create a session that does not declare a source identity
+      (Null sts:SourceIdentity false on the AssumeRole statement).
+
+      'true' makes the identity in CloudTrail non-optional: the role cannot be
+      assumed at all without one, so no session can exist whose user is only
+      known from the AssumeRole event. Together with BindSourceIdentityToCaller
+      it means a session can only exist if it declares its user truthfully.
+
+      Turn it on once you have checked that every principal that needs this role
+      can actually set one - if any cannot, their sessions stop starting rather
+      than degrading. `cactus` asks for a source identity whenever the caller's
+      user name is a value STS accepts unchanged (for Identity Center users it
+      normally is), so with the default trust policy above it will normally
+      succeed; a user name it cannot declare exactly - over 64 characters, or
+      with a character STS refuses - makes the session fail instead.
+
+Conditions:
+  SourceIdentityRequired: !Equals [!Ref RequireSourceIdentity, 'true']
+  SourceIdentityBound: !Equals [!Ref BindSourceIdentityToCaller, 'true']
+  TrustsPrincipalArn: !Not [!Equals [!Ref TrustedPrincipalArn, '']]
+
+Resources:
+  CactusAgentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Role for cactus sessions (restricted by a session policy)
+      MaxSessionDuration: 3600  # 1 hour: the maximum for role chaining
+
+      # TWO statements, on purpose. `sts:SetSourceIdentity` MUST NOT sit in a
+      # statement conditioned on sts:RoleSessionName: that key is not in the
+      # request context when AWS authorises SetSourceIdentity (nor TagSession),
+      # so the StringLike evaluates to false and the statement silently stops
+      # granting it. The symptom is an AccessDenied naming sts:SetSourceIdentity
+      # even though the action is listed and the caller is an administrator -
+      # while plain AssumeRole, for which the key IS present, keeps working.
+      # Measured on a real account; see docs/aws-setup.md.
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowAssumeFromSSO
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: sts:AssumeRole
+            Condition: !If
+              - SourceIdentityRequired
+              - ArnLike:
+                  # SSO-created roles: AWSReservedSSO_<PermissionSetName>_<suffix>,
+                  # or the principals TrustedPrincipalArn names.
+                  aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
+                StringLike:
+                  # session-<session-id>: whichever agent runs, the name says
+                  # which session, never who (that is the source identity).
+                  sts:RoleSessionName: 'session-*'
+                # The session cannot be created at all without a source identity.
+                'Null':
+                  sts:SourceIdentity: 'false'
+              - ArnLike:
+                  aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
+                StringLike:
+                  sts:RoleSessionName: 'session-*'
+
+          # Lets the tool stamp the caller's identity on the session. Unlike the
+          # RoleSessionName - which whoever calls AssumeRole picks freely - a
+          # source identity can only be set by a principal this policy allows to
+          # set one, cannot be changed afterwards, and travels through any
+          # further role assumption, so CloudTrail can say who a session
+          # belonged to. IAM Identity Center does not set one of its own.
+          - Sid: AllowSetSourceIdentity
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: sts:SetSourceIdentity
+            Condition: !If
+              - SourceIdentityBound
+              - ArnLike:
+                  aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
+                StringLike:
+                  # aws:userid of a role session is "<role unique id>:<session
+                  # name>", and for an Identity Center session the session name
+                  # is the SSO user name. ${sts:SourceIdentity} is an IAM policy
+                  # variable - NOT a CloudFormation one, which is why this value
+                  # must never be wrapped in !Sub - so this compares what the
+                  # caller DECLARES with who the caller IS. Declaring a
+                  # colleague's name is refused, and so is a prefix of your own.
+                  aws:userid: '*:${sts:SourceIdentity}'
+              - ArnLike:
+                  aws:PrincipalArn: !If [TrustsPrincipalArn, !Ref TrustedPrincipalArn, !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_${PermissionSetName}_*']
+
+      ManagedPolicyArns:
+        - !Ref RolePolicyArn
+
+      # The ceiling, enforced a second time: whatever inline policy is added to
+      # the role later cannot grant more than RolePolicyArn.
+      #
+      # Why it matters: cactus revokes a session's older credentials FROM THE
+      # HOST, with the user's own Identity Center credentials, by writing a Deny
+      # into an inline policy of this role (CactusRevokedSessions, see
+      # src/revoke.py). So the users' permission set - not this role, which
+      # needs no IAM permission at all - holds iam:PutRolePolicy on this role.
+      # With the boundary, and with the deny below as a managed policy
+      # (PutRolePolicy cannot replace it), that permission can only take
+      # access away from this role, never widen it.
+      PermissionsBoundary: !Ref RolePolicyArn
+
+      Tags:
+        - Key: Purpose
+          Value: cactus
+        - Key: ManagedBy
+          Value: cactus-tool
+
+  # The denies fixed on the role, whatever RolePolicyArn is: a session cannot
+  # hop to another role and leave its session policy behind (PowerUserAccess
+  # does not exclude STS, so without it any role trusting the account would be
+  # reachable), nor change this role or its managed policies: rewriting them
+  # would drop these denies or the revocation entries (CactusRevokedSessions),
+  # or widen the ceiling, and a ceiling that allows IAM would otherwise allow
+  # that. The users' own revocations run with their credentials, not the
+  # role's, so they are not affected. Everything else about privilege
+  # escalation is decided per session (the escalation_guard levels in
+  # src/escalation.py, added to the inline session policy, beside the
+  # session's own AssumeRole deny), so a role deny never gets in the way of a
+  # session that legitimately needs iam:PassRole. A managed policy rather than
+  # an inline one: the users' iam:PutRolePolicy on this role (see above)
+  # cannot replace it.
+  DenyPrivilegeEscalationPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${RoleName}-DenyPrivilegeEscalation'
+      Roles:
+        - !Ref CactusAgentRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyAssumeRole
+            Effect: Deny
+            Action:
+              - sts:AssumeRole*          # AssumeRole, WithSAML, WithWebIdentity (not AssumeRoot)
+              - sts:AssumeRoot           # a member account's root (management or delegated account); here only
+              - sts:GetFederationToken
+            Resource: '*'
+          - Sid: DenyChangingThisRole
+            Effect: Deny
+            Action:
+              - iam:*RolePolicy          # Put/Delete/Attach/Detach/GetRolePolicy
+              - iam:*RolePermissionsBoundary
+              - iam:UpdateAssumeRolePolicy
+              - iam:DeleteRole
+            Resource: !GetAtt CactusAgentRole.Arn
+          # A new default version of this policy, or of the ceiling, would rewrite
+          # them: this one's ARN is spelled out, a policy cannot !Ref itself.
+          - Sid: DenyChangingThisRolesPolicies
+            Effect: Deny
+            Action:
+              - iam:CreatePolicyVersion
+              - iam:SetDefaultPolicyVersion
+              - iam:DeletePolicyVersion
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${RoleName}-DenyPrivilegeEscalation'
+              - !Ref RolePolicyArn
+
+Outputs:
+  RoleArn:
+    Description: ARN of the Cactus agent role
+    Value: !GetAtt CactusAgentRole.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-RoleArn'
+
+  RoleName:
+    Description: Name of the Cactus agent role
+    Value: !Ref CactusAgentRole
+    Export:
+      Name: !Sub '${AWS::StackName}-RoleName'

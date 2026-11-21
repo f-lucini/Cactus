@@ -15,6 +15,12 @@ user is comes from what AWS itself recorded:
      either. (Its ScopedSessionDescription, `cactus <session id>`, is chosen by
      the caller, so it only helps find the event; it proves nothing.)
 
+     A profile on the optional cactus role gets its keys from sts:AssumeRole
+     instead: that event serves the same way (its `userIdentity` is the user,
+     its response the role session's key), and those events carry the role's
+     ARN, not the user's, with the user as source identity where the trust
+     policy let it be set.
+
   2. The host's own record (`meta.json`), used only to cross-check 1. It is
      written by this tool outside the container, but it is not evidence from
      AWS, so a disagreement with CloudTrail is reported rather than resolved in
@@ -38,6 +44,8 @@ from typing import Any, Callable, Optional
 ISSUE_MARGIN = timedelta(minutes=10)
 MAX_IDENTITY_CHARS = 256
 ISSUE_EVENT = "GetScopedCredentials"
+# With a cactus role, AssumeRole issues the keys too.
+ISSUE_EVENTS = (ISSUE_EVENT, "AssumeRole")
 
 # In order of how much they prove. `unknown` means CloudTrail showed nothing.
 ORIGIN_ISSUE_EVENT = "issue_event"
@@ -45,7 +53,8 @@ ORIGIN_HOST_RECORD = "host_record"
 ORIGIN_UNKNOWN = "unknown"
 
 ORIGIN_DESCRIPTIONS = {
-    ORIGIN_ISSUE_EVENT: "the GetScopedCredentials event CloudTrail recorded when the session's credentials were issued",
+    ORIGIN_ISSUE_EVENT: "the STS event (GetScopedCredentials, or AssumeRole on a cactus role) CloudTrail recorded "
+                        "when the session's credentials were issued",
     ORIGIN_HOST_RECORD: "the host tool's own record (meta.json); CloudTrail showed nothing to confirm it",
     ORIGIN_UNKNOWN: "nothing in CloudTrail or the session record identifies the user",
 }
@@ -149,10 +158,13 @@ def issued_access_keys(detail: dict[str, Any]) -> set[str]:
 
 
 def requested_description(detail: dict[str, Any]) -> Optional[str]:
-    """The ScopedSessionDescription the call asked for (the caller's own words)."""
+    """The ScopedSessionDescription (AssumeRole: the RoleSessionName) the call asked for: the caller's own words."""
     params = detail.get("requestParameters")
-    if isinstance(params, dict) and params.get("scopedSessionDescription"):
-        return _clip(params["scopedSessionDescription"])
+    if not isinstance(params, dict):
+        return None
+    for key in ("scopedSessionDescription", "roleSessionName"):
+        if params.get(key):
+            return _clip(params[key])
     return None
 
 
@@ -169,7 +181,7 @@ def parse_detail(raw: Any) -> dict[str, Any]:
 
 @dataclass
 class IssueRecord:
-    """One GetScopedCredentials event that issued credentials for this session."""
+    """One GetScopedCredentials (or AssumeRole) event that issued credentials for this session."""
 
     caller_arn: Optional[str]
     caller_principal_id: Optional[str]
@@ -179,22 +191,25 @@ class IssueRecord:
     failed: bool = False
 
 
-def read_issue(detail: dict[str, Any], session_keys: set[str], description: Optional[str]) -> Optional[IssueRecord]:
+def read_issue(detail: dict[str, Any], session_keys: set[str],
+               description: Optional[str] | list[str]) -> Optional[IssueRecord]:
     """
-    A GetScopedCredentials record, but only if it is one that issued
-    credentials this session used.
+    A GetScopedCredentials or AssumeRole record, but only if it is one that
+    issued credentials this session used.
 
-    Matching on the issued access key is exact. The description is accepted as
-    well, for a failed call, which issues no key but is still worth seeing; a
-    successful call is never matched on the description alone, which anyone
-    scoping their own credentials could write.
+    Matching on the issued access key is exact. The description (the scoped
+    session's description, or the role session's name: one or a list) is
+    accepted as well, for a failed call, which issues no key but is still worth
+    seeing; a successful call is never matched on it alone, which anyone could
+    write.
     """
-    if detail.get("eventName") != ISSUE_EVENT or detail.get("eventSource") != "sts.amazonaws.com":
+    if detail.get("eventName") not in ISSUE_EVENTS or detail.get("eventSource") != "sts.amazonaws.com":
         return None
     issued = issued_access_keys(detail)
     asked = requested_description(detail)
     failed = bool(detail.get("errorCode"))
-    if not (issued & session_keys) and not (failed and description and asked == description):
+    descriptions = [description] if isinstance(description, str) else list(description or [])
+    if not (issued & session_keys) and not (failed and asked and asked in descriptions):
         return None
     user_identity = detail.get("userIdentity") if isinstance(detail.get("userIdentity"), dict) else {}
     return IssueRecord(
@@ -280,16 +295,18 @@ def collect_issue_events(
     client_factory: Callable[[str, str], Any],
     profiles_and_regions: list[tuple[str, str]],
     session_keys: set[str],
-    description: Optional[str],
+    description: Optional[str] | list[str],
     start: datetime,
     end: datetime,
     sleep: Optional[Callable[[float], None]] = None,
     min_interval: float = 0.5,
     max_pages: int = 20,
+    event_names: tuple[str, ...] = (ISSUE_EVENT,),
 ) -> tuple[list[IssueRecord], list[str]]:
     """
-    The GetScopedCredentials events that issued this session's credentials,
-    from CloudTrail LookupEvents in each profile.
+    The events (`event_names`: GetScopedCredentials, and AssumeRole for a
+    session on a cactus role) that issued this session's credentials, from
+    CloudTrail LookupEvents in each profile.
 
     Looked up by event name over the session's window and filtered here on the
     issued access key: LookupEvents cannot filter on a response field, and the
@@ -300,14 +317,14 @@ def collect_issue_events(
     records: list[IssueRecord] = []
     warnings: list[str] = []
     seen: set[tuple] = set()
-    for profile, region in profiles_and_regions:
+    for (profile, region), event_name in ((pair, name) for pair in profiles_and_regions for name in event_names):
         try:
             client = client_factory(profile, region)
             token, pages = None, 0
             while pages < max_pages:
                 pages += 1
                 kwargs: dict[str, Any] = {
-                    "LookupAttributes": [{"AttributeKey": "EventName", "AttributeValue": ISSUE_EVENT}],
+                    "LookupAttributes": [{"AttributeKey": "EventName", "AttributeValue": event_name}],
                     "StartTime": start - ISSUE_MARGIN,
                     "EndTime": end + ISSUE_MARGIN,
                     "MaxResults": 50,
@@ -329,5 +346,5 @@ def collect_issue_events(
                 if sleep:
                     sleep(min_interval)
         except Exception as e:  # one profile's lookup must not sink the report
-            warnings.append(f"GetScopedCredentials lookup failed for profile {profile} in {region}: {e}")
+            warnings.append(f"{event_name} lookup failed for profile {profile} in {region}: {e}")
     return records, warnings

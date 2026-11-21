@@ -53,8 +53,19 @@ class TestReadIssue:
         assert record is not None and record.failed and record.access_key_id is None
 
     def test_other_events_are_ignored(self):
-        assert read_issue({**issue_event(), "eventName": "AssumeRole"}, {KEY}, None) is None
+        assert read_issue({**issue_event(), "eventName": "GetSessionToken"}, {KEY}, None) is None
         assert read_issue({**issue_event(), "eventSource": "iam.amazonaws.com"}, {KEY}, None) is None
+
+    def test_a_cactus_role_s_assume_role_issues_the_key_too(self):
+        """On the optional cactus role, AssumeRole issued the key: its caller is the user, as with scoping."""
+        event = {**issue_event(), "eventName": "AssumeRole",
+                 "requestParameters": {"roleArn": "arn:aws:iam::123456789012:role/CactusAgentRole",
+                                       "roleSessionName": "session-0123", "sourceIdentity": "jane.doe"}}
+        record = read_issue(event, {KEY}, ["cactus cactus-0123", "session-0123"])
+        assert record.caller_arn == USER_ARN and record.description == "session-0123"
+        failed = read_issue({**event, "errorCode": "AccessDenied", "responseElements": None}, {KEY},
+                            ["cactus cactus-0123", "session-0123"])
+        assert failed is not None and failed.failed
 
     def test_what_cloudtrail_recorded_is_clipped(self):
         record = read_issue(issue_event(arn="arn:aws:sts::1:assumed-role/R/" + "x\n" * 400), {KEY}, None)
@@ -66,7 +77,7 @@ class TestResolve:
         identity = resolve_identity([read_issue(issue_event(), {KEY}, None)], {"default": USER_ARN})
         assert identity.origin == ORIGIN_ISSUE_EVENT and identity.trusted
         assert identity.user == "jane.doe" and not identity.conflicts
-        assert "GetScopedCredentials event" in identity.describe()
+        assert "GetScopedCredentials, or AssumeRole" in identity.describe()
 
     def test_two_people_behind_one_session_is_a_conflict(self):
         other = "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Dev_0123456789abcdef/john.roe"

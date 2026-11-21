@@ -1,4 +1,7 @@
-"""Session lifecycle: scope the profiles' credentials down, deliver them, rotate, clean up."""
+"""
+Session lifecycle: scope the profiles' credentials down (or assume the
+optional cactus role), deliver them, rotate, clean up.
+"""
 
 import fnmatch
 import functools
@@ -14,7 +17,7 @@ import sys
 import threading
 import time
 from dataclasses import asdict, dataclass, field, fields, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
@@ -28,19 +31,33 @@ from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
     LIFETIME_MARGIN,
     SCOPED_DURATION,
+    AssumeRoleParams,
     CredentialRotator,
     ScopeError,
     SessionCredentials,
+    assume_role,
     atomic_write,
     delete_credential_files,
     has_long_term_keys,
+    is_source_identity_denied,
     profile_credentials,
+    role_session_name,
     scoped_credentials,
     scoped_duration,
     session_token,
+    source_identity_for,
     write_aws_config,
     write_credential_file,
     write_in_place,
+)
+from .revoke import (
+    REVOKE_POLICY_NAME,
+    RevokeError,
+    cutoff_now,
+    issued_at,
+    prune_expired,
+    revoke_older_credentials,
+    role_lock,
 )
 from .devcontainer import (
     CONTAINER_BIN_DIR,
@@ -190,6 +207,11 @@ class SessionMetadata:
     # down (the user's Identity Center session). Written by the tool on the
     # host, so the agent cannot influence it.
     caller_arns: dict[str, str] = field(default_factory=dict)
+    # The optional cactus role: profile -> the role ARN assumed for it (none: scoped credentials),
+    # the source identity STS stamped on it, and the RoleSessionName (`session-<id>`).
+    roles: dict[str, str] = field(default_factory=dict)
+    source_identities: dict[str, Optional[str]] = field(default_factory=dict)
+    role_session_name: Optional[str] = None
     workspace_path: Optional[str] = None
     git_state_at_start: list[str] = field(default_factory=list)
     git_findings: list[str] = field(default_factory=list)
@@ -430,6 +452,10 @@ class ProfileState:
     # An IAM user's profile (long-term keys): the session token its credentials are scoped from, reused while it lasts.
     iam_user: bool = False
     source: Optional[SessionCredentials] = None
+    # On the optional cactus role: what AssumeRole is called with (None: scoped credentials), and
+    # whether the trust policy refused sts:SetSourceIdentity (asked once, then dropped).
+    role: Optional[AssumeRoleParams] = None
+    source_identity_refused: bool = False
 
 
 @dataclass
@@ -490,12 +516,19 @@ def valid_until(state: ProfileState) -> str:
     return f"a copy stays valid until {until}"
 
 
+def credentials_source(state: ProfileState) -> str:
+    """The table's credentials column: the role assumed, or whose credentials are scoped down."""
+    if state.role:
+        return f"role {state.role.role_arn.rsplit('/', 1)[-1]} (from {caller_name(state.caller_arn)})"
+    return f"scoped: {caller_name(state.caller_arn)}"
+
+
 def format_policy_table(states: list[ProfileState]) -> list[str]:
     """profile -> account -> whose credentials -> named policies -> inline file, for the confirmation prompt."""
-    rows = [("Profile", "Account", "Scoped from", "Session policies (named)", "Inline")]
+    rows = [("Profile", "Account", "Credentials", "Session policies (named)", "Inline")]
     for state in states:
         managed = ", ".join(describe_managed(a) for a in state.policy.managed_arns) or "-"
-        rows.append((state.name, state.account_id, caller_name(state.caller_arn), managed,
+        rows.append((state.name, state.account_id, credentials_source(state), managed,
                      describe_inline(state.policy)))
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
     lines = []
@@ -739,7 +772,9 @@ class Session:
 
         self._guard_broad_profiles()
 
-        print("\nSession policies (your own permissions in each account remain the ceiling):")
+        ceiling = ("your own permissions in each account remain the ceiling" if not any(s.role for s in self._states)
+                   else "the ceiling: your own permissions, or the cactus role's where one is assumed")
+        print(f"\nSession policies ({ceiling}):")
         for line in format_policy_table(self._states):
             print("  " + line)
         for state in self._states:
@@ -749,7 +784,11 @@ class Session:
             raise SessionError("aborted by the user")
 
         for state in self._states:
-            print(f"Scoping down {caller_name(state.caller_arn)} for {state.name}")
+            if state.role:
+                print(f"Assuming {state.role.role_arn} for {state.name}")
+                self._prune_revocations(state)
+            else:
+                print(f"Scoping down {caller_name(state.caller_arn)} for {state.name}")
             try:
                 self._scope(state)
             except ScopeError as e:
@@ -759,6 +798,12 @@ class Session:
             except ClientError as e:
                 if e.response.get("Error", {}).get("Code") not in ("AccessDenied", "AccessDeniedException"):
                     raise
+                if state.role:
+                    raise SessionError(
+                        f"profile {state.name!r}: sts:AssumeRole on {state.role.role_arn} was refused ({e}).\n"
+                        f"The role must exist in that account and trust your principal with a session name like "
+                        f"session-* (templates/cactus-agent-role.yaml; docs/aws-setup.md, A cactus role)."
+                    ) from e
                 raise SessionError(
                     f"profile {state.name!r}: sts:GetScopedCredentials was refused ({e}).\n"
                     f"Your permission set (or an SCP) must allow sts:GetScopedCredentials: it is how Cactus narrows "
@@ -1125,8 +1170,12 @@ class Session:
         print("Credential files deleted.")
         for state in self._states:
             if state.credentials and not self.credentials_revoked:
-                print(f"[{state.name}] scoped credentials cannot be revoked apart from your own session; "
-                      f"{valid_until(state)}.")
+                if state.role:
+                    print(f"[{state.name}] role credentials: {valid_until(state)}, unless revoked "
+                          f"(the Web UI's Revoke, during the session).")
+                else:
+                    print(f"[{state.name}] scoped credentials cannot be revoked apart from your own session; "
+                          f"{valid_until(state)}.")
         try:
             self._sync_login()  # a refresh in the last second must reach the shared copy
             self._report_git_findings()
@@ -1200,19 +1249,29 @@ class Session:
                 raise SessionError(f"your AWS SSO session for profile {profile!r} has expired. Run: aws sso login") from e
             raise
         account_id = identity["Account"]
-        print(f"[{profile}] caller: {identity['Arn']}")
+        role_name = self.config.role_for(profile)
+        print(f"[{profile}] caller: {identity['Arn']}" + (f", cactus role {role_name}" if role_name else ""))
 
         # iam:GetPolicy/GetPolicyVersion read the named policies (all but `readonly`).
         iam = boto_session.client("iam") if any(not is_readonly(r) for r in spec.managed) else None
         try:
             policy = resolve_policy(spec, account_id, iam, grants,
-                                    self._deny_statements + self._account_deny(account_id))
+                                    self._deny_statements + self._account_deny(account_id), role=bool(role_name))
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
 
+        role = None
+        if role_name:
+            # Who the user is travels as the source identity, when the trust policy lets it be set.
+            role = AssumeRoleParams(
+                role_arn=f"arn:{identity['Arn'].split(':')[1]}:iam::{account_id}:role/{role_name}",
+                session_name=role_session_name(self.session_id), policy_arns=list(policy.managed_arns),
+                inline_policy=policy.inline_document or None, source_identity=source_identity_for(identity["Arn"]))
+            self.metadata.roles[profile] = role.role_arn
+            self.metadata.role_session_name = role.session_name
         state = ProfileState(name=profile, boto_session=boto_session, account_id=account_id,
                              caller_arn=identity["Arn"], region=region, policy=policy,
-                             iam_user=has_long_term_keys(boto_session))
+                             iam_user=not role and has_long_term_keys(boto_session), role=role)
         if state.iam_user:
             print(f"[{profile}] long-term keys: a session token of them (sts:GetSessionToken, 12 hours) is scoped "
                   f"down; the keys stay here. Without MFA that token cannot call IAM, so neither can the agent.")
@@ -1253,8 +1312,9 @@ class Session:
             if state.name not in broad:
                 continue
             try:
-                state.policy = replace(state.policy, deny_statements=[*medium, *self._account_deny(state.account_id)])
-                state.policy.guard_layers()
+                state.policy = state.policy.with_denies([*medium, *self._account_deny(state.account_id)])
+                if state.role:
+                    state.role.inline_policy = state.policy.inline_document or None
             except PolicyError as e:
                 raise SessionError(f"profile {state.name!r}: the session's denies do not fit ({e})") from e
             self.metadata.session_policies[state.name] = state.policy.to_dict()
@@ -1291,6 +1351,8 @@ class Session:
                 needs the sign-in).
             ClientError / BotoCoreError: STS refused or failed.
         """
+        if state.role:
+            return self._assume(state)
         if state.iam_user:
             # GetScopedCredentials refuses long-term keys: a session token of them is scoped instead.
             state.source = session_token(sts_client(state.boto_session, state.region), state.source)
@@ -1309,6 +1371,43 @@ class Session:
         print(f"  [{state.name}] credentials obtained, expire at {state.credentials.expiration}")
         return True
 
+    def _assume(self, state: ProfileState) -> bool:
+        """
+        The optional cactus role: sts:AssumeRole with the profile's own
+        credentials on the host, with the session policy as it stands now (a
+        grant or a removal changes it) and the user as source identity. Setting
+        one needs sts:SetSourceIdentity in the role's trust policy: where it is
+        refused, the session goes on without one (the report then reads the
+        AssumeRole event), and it is not asked for again.
+        """
+        params = state.role
+        params.inline_policy = state.policy.inline_document or None
+        params.policy_arns = list(state.policy.managed_arns)
+        sts = sts_client(state.boto_session, state.region)
+        try:
+            state.credentials = assume_role(sts, params)
+        except ClientError as e:
+            if not (params.source_identity and is_source_identity_denied(e)):
+                raise
+            if not state.source_identity_refused:
+                state.source_identity_refused = True
+                print(f"  [{state.name}] sts:SetSourceIdentity was refused on {params.role_arn}; continuing without "
+                      f"a source identity (the report reads the AssumeRole event instead). A trust policy that grants "
+                      f"it in a statement conditioned on sts:RoleSessionName never applies: that key is absent when "
+                      f"AWS authorises SetSourceIdentity. templates/cactus-agent-role.yaml grants it on its own.")
+            params.source_identity = None
+            state.credentials = assume_role(sts, params)
+        self.metadata.access_key_ids.append(state.credentials.access_key_id)
+        self.metadata.access_keys.setdefault(state.name, []).append(state.credentials.access_key_id)
+        self.metadata.caller_arns[state.name] = state.caller_arn
+        self.metadata.source_identities[state.name] = state.credentials.source_identity
+        size = state.credentials.token_utilization
+        if size is not None and size >= TOKEN_UTILIZATION_WARN_PERCENT:
+            print(f"  Warning [{state.name}]: the session policy uses {size}% of its packed size limit")
+        stamped = f", source identity {state.credentials.source_identity}" if state.credentials.source_identity else ""
+        print(f"  [{state.name}] role credentials obtained, expire at {state.credentials.expiration}{stamped}")
+        return True
+
     @staticmethod
     def _can_outlast(state: ProfileState) -> bool:
         """
@@ -1316,9 +1415,10 @@ class Session:
         while the host's own are about to end and their sign-in is due: each
         issue would be cut to the same end, and the rotator, finding them due
         again on its next tick, would scope every 30 seconds until they lapse.
-        An IAM user's session token renews itself ahead (session_token).
+        An IAM user's session token renews itself ahead (session_token), and a
+        role's credentials have a lifetime of their own.
         """
-        if state.iam_user or state.credentials is None:
+        if state.iam_user or state.role or state.credentials is None:
             return True
         parent = profile_credentials(state.boto_session)
         return parent.expiration.timestamp() - LIFETIME_MARGIN > state.credentials.expiration.timestamp() + 60
@@ -2121,7 +2221,8 @@ class Session:
                 state.policy = previous
                 failed = e
         if failed is not None:
-            message = f"GetScopedCredentials with the new policy failed ({failed}); the session keeps its previous policy"
+            call = "AssumeRole" if state.role else "GetScopedCredentials"
+            message = f"{call} with the new policy failed ({failed}); the session keeps its previous policy"
             print(f"Request {request.id}: {message}.")
             channel.log(request.id, STATUS_REJECTED, message, original, original_warnings, answer, extra=edit_record)
             channel.respond(request.id, STATUS_REJECTED, message)
@@ -2372,7 +2473,8 @@ class Session:
                     state.policy = previous
                     failed = e
             if failed is not None:
-                raise SessionError(f"GetScopedCredentials without the removed permissions failed for {profile} "
+                call = "AssumeRole" if state.role else "GetScopedCredentials"
+                raise SessionError(f"{call} without the removed permissions failed for {profile} "
                                    f"({failed}); the session keeps them") from failed
 
             saved = [st for g in mine if g.scope == "workspace" for st in g.statements]
@@ -2382,14 +2484,22 @@ class Session:
                     warnings.append(warning)
             self.grants = [g for g in self.grants if g not in mine]
             self.metadata.session_policies[profile] = state.policy.to_dict()
-            note = self._copies_note(state, previous_expiry)
-            warnings.append(note)
-            print(f"[{profile}] {len(mine)} granted permission(s) removed; new credentials written.")
+            if state.role:
+                # The role's own way: credentials issued before the new ones are denied in IAM (revoke.py).
+                warning = self._revoke_older_credentials(state, self._issued_at(state))
+                if warning:
+                    warnings.append(warning)
+                revoked = "" if warning else " and the previous credentials revoked"
+                print(f"[{profile}] {len(mine)} granted permission(s) removed; new credentials written{revoked}.")
+                copies = None if warning is None else (previous_expiry.isoformat() if previous_expiry else None)
+            else:
+                warnings.append(self._copies_note(state, previous_expiry))
+                print(f"[{profile}] {len(mine)} granted permission(s) removed; new credentials written.")
+                copies = previous_expiry.isoformat() if previous_expiry else None
             if self._channel:
                 for grant in mine:
                     self._channel.log(grant.id, "revoked", f"permission removed by the user ({grant.scope})",
-                                      extra={"statements": grant.statements, "copies_valid_until":
-                                             previous_expiry.isoformat() if previous_expiry else None})
+                                      extra={"statements": grant.statements, "copies_valid_until": copies})
 
         save_metadata(self.metadata, self.session_dir)
         if self.config.ask_access:
@@ -2417,6 +2527,11 @@ class Session:
         with self._lock:
             if self.credentials_revoked:  # here, not before the lock: two revocations at once revoke once
                 return []
+            # A role's: past its latest credentials by STS's clock as well as by the host's, whichever
+            # is later, so a host clock that is behind leaves none of them valid (revoke.issued_at).
+            now = cutoff_now()
+            cutoffs = {s.name: max(now, self._issued_at(s) + timedelta(seconds=1))
+                       for s in self._states if s.role and s.credentials}
             self.credentials_revoked = True
             for state in self._states:
                 try:
@@ -2425,7 +2540,11 @@ class Session:
                     print(f"Warning: cannot delete the credential file of {state.name}: {e}")
         if self._rotator and not self._agent_profile:  # the agent's Bedrock access keeps renewing
             self._rotator.stop()
-        warnings = [self._copies_note(s, s.credentials.expiration) for s in self._states if s.credentials]
+        # A role's are revoked in IAM; scoped ones stay valid until they expire, which the notes say.
+        failed = [w for s in self._states if s.name in cutoffs
+                  if (w := self._revoke_older_credentials(s, cutoffs[s.name]))]
+        warnings = [*failed, *(self._copies_note(s, s.credentials.expiration)
+                               for s in self._states if s.credentials and not s.role)]
         if remove_git_tokens(self.layout.git_dir(self.session_id)):
             warnings.append("git tokens removed from the container; revoke them at the git host too if they may "
                             "have been copied (the container could read them)")
@@ -2438,8 +2557,50 @@ class Session:
         if self._channel:
             self._channel.log("session", "revoked", "the user revoked the session's AWS credentials",
                               extra={"copies_valid_until": {s.name: s.credentials.expiration.isoformat()
-                                                            for s in self._states if s.credentials}})
+                                                            for s in self._states if s.credentials and not s.role},
+                                     "revocation_failed": failed})
         return warnings
+
+    # --- the optional cactus role: revocation in IAM ----------------------------
+
+    @staticmethod
+    def _issued_at(state: ProfileState) -> datetime:
+        """When STS issued a role profile's current credentials, by its own clock."""
+        return issued_at(state.credentials.expiration, state.role.duration_seconds)
+
+    def _revoke_older_credentials(self, state: ProfileState, cutoff: datetime) -> Optional[str]:
+        """Deny this session's role credentials issued before `cutoff` (revoke.py); a warning when that fails."""
+        role_name = state.role.role_arn.rsplit("/", 1)[-1]
+        try:
+            with role_lock(self.layout.base, state.role.role_arn):
+                revoke_older_credentials(state.boto_session.client("iam"), role_name, state.role.session_name, cutoff)
+        except (RevokeError, ClientError, BotoCoreError, OSError) as e:
+            return (f"[{state.name}] the credentials issued before {cutoff.isoformat()} could not be revoked in AWS "
+                    f"and stay valid until they expire ({SCOPED_DURATION // 60} minutes at most): {e}")
+        return None
+
+    def _prune_revocations(self, state: ProfileState) -> None:
+        """
+        Tidy the role's CactusRevokedSessions before using it: entries of
+        earlier revocations deny nothing once their credentials have expired,
+        and the policy goes when none is left. Best effort, with the user's own
+        credentials: a start never fails because of it, and a user without
+        the IAM permissions (who could not revoke either) is not told.
+        """
+        role_name = state.role.role_arn.rsplit("/", 1)[-1]
+        try:
+            with role_lock(self.layout.base, state.role.role_arn):
+                outcome = prune_expired(state.boto_session.client("iam"), role_name)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") not in ("AccessDenied", "AccessDeniedException"):
+                print(f"  [{state.name}] could not tidy {REVOKE_POLICY_NAME} on {role_name}: {e}")
+            return
+        except Exception as e:  # never let housekeeping stop a session from starting
+            print(f"  [{state.name}] could not tidy {REVOKE_POLICY_NAME} on {role_name}: {e}")
+            return
+        if outcome in ("pruned", "deleted"):
+            what = "deleted (nothing in it could still match)" if outcome == "deleted" else "expired entries removed"
+            print(f"  [{state.name}] {REVOKE_POLICY_NAME} on {role_name}: {what}")
 
     def _unsave_grants(self, profile: str, statements: list[dict[str, Any]]) -> Optional[str]:
         """Remove statements from the workspace's saved grants; a warning when the file cannot be updated."""
@@ -2511,7 +2672,7 @@ class Session:
         from .bedrock import BedrockError, analysis_client
         from .review import build_evidence, run_review, run_review_on_bedrock, session_chat
 
-        policy = {"account": state.account_id, "scoped_from": caller_name(state.caller_arn),
+        policy = {"account": state.account_id, "scoped_from": credentials_source(state),
                   "managed": [describe_managed(a) for a in state.policy.managed_arns],
                   "inline": describe_inline(state.policy)}
         try:

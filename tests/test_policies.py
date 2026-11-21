@@ -507,3 +507,38 @@ class TestEscalationActions:
         assert escalation_actions(resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None)) == []
         power = resolve_policy(PolicySpec(managed=[POWER_USER]), ACCOUNT, FakeIam({POWER_USER: POWER_USER_DOC}))
         assert escalation_actions(power) == []
+
+
+class TestCactusRolePolicy:
+    """On a cactus role: named policies by ARN, one inline document with the denies, the file and the grants."""
+
+    def test_named_policies_go_by_arn_and_readonly_is_read_only_access(self):
+        iam = FakeIam({POWER_USER: POWER_USER_DOC})
+        policy = resolve_policy(PolicySpec(managed=["readonly", POWER_USER]), ACCOUNT, iam, role=True)
+        assert policy.role and policy.managed_arns == [RO, POWER_USER]
+        inline = json.loads(policy.inline_document)
+        assert [s.get("Sid") for s in inline["Statement"]] == [ASSUME_ROLE_DENY_SID]  # the denies alone
+        assert iam.read == [(POWER_USER, "v3")]  # read for the checks only; ReadOnlyAccess never
+        assert policy.to_dict()["role"] and describe_managed(RO) == "ReadOnlyAccess"
+
+    def test_grants_are_recomposed_into_the_inline_document(self):
+        policy = resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None, role=True)
+        grant = {"Sid": "Grant1", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::b/*"}
+        assert "Grant1" in policy.with_grants([grant]).inline_document
+        assert policy.with_denies([]).inline_document == ""  # nothing inline: the ARNs allow
+
+    def test_an_inline_policy_over_the_limit_names_what_to_do(self):
+        big = [{"Sid": f"G{i}", "Effect": "Allow", "Action": "s3:GetObject", "Resource": f"arn:aws:s3:::bucket-{i:04d}/*"}
+               for i in range(40)]
+        with pytest.raises(PolicyError, match="AssumeRole takes 2048.*name managed policies instead"):
+            resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None, big, role=True)
+
+    def test_unreadable_named_policies_are_a_warning_on_a_role(self):
+        """AssumeRole needs only the ARNs: a profile that cannot read IAM is warned, not refused."""
+        policy = resolve_policy(PolicySpec(managed=[POWER_USER]), ACCOUNT, FakeIam({}), role=True)
+        assert policy.managed_arns == [POWER_USER] and "cannot be read" in policy.warnings[0]
+
+    def test_admin_by_arn_is_broad_on_a_role(self):
+        admin = "arn:aws:iam::aws:policy/AdministratorAccess"
+        iam = FakeIam({admin: {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}})
+        assert "iam:PassRole" in escalation_actions(resolve_policy(PolicySpec(managed=[admin]), ACCOUNT, iam, role=True))

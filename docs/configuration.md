@@ -15,6 +15,8 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `profiles` | `[default]` | Host profiles from `~/.aws/config` (names or globs) with temporary credentials, each a container profile with those credentials scoped down ([several accounts](cli.md#working-with-several-accounts)). `[]`: no AWS. CLI: `-p` |
 | `source_profile` | none | One profile's name: the same as `profiles: [<name>]`; `profiles` wins |
 | `default_profile` | none | Also written as the container's `[default]`; without it, commands name their profile |
+| `role_name` | none | A [cactus role](aws-setup.md#a-cactus-role) assumed in every profile's account instead of scoping your credentials. CLI: `-s role_name=ROLE` |
+| `roles` | `{}` | Per profile glob, first match wins: a cactus role, or `null` for scoped credentials |
 | `region` | each profile's | STS region (a regional endpoint: `us-east-1` when the profile names none), and the container profiles' region. CLI: `--region` |
 
 ## 2. Session policies

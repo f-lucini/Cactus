@@ -145,8 +145,8 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "5. Give back what you no longer need: add `\"remove\": [\"<request id>\", ...]` to your next request "
         "with the ids of permissions granted earlier (listed below). When the user approves, they are taken "
         "away: new credentials without them replace the file, and the ones issued before stay valid until they "
-        "expire (at most 30 minutes). A request may carry only `remove` and no "
-        "`statements`. This is also how to make room when a request is rejected as too large.",
+        "expire (at most 30 minutes; on a cactus role they are revoked at once). A request may carry only "
+        "`remove` and no `statements`. This is also how to make room when a request is rejected as too large.",
         "",
         "Rules for requests:",
         "",
@@ -163,15 +163,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
     ] + _network_request_lines(egress_hosts) + _push_request_lines(push_branches) + _granted_lines(grants) + [
         "## Session policy size limits",
         "",
-        "- Your credentials are the user's own, scoped down with `sts:GetScopedCredentials`. Its session policy "
-        "(the user's chosen policies, copied in, plus your granted statements) is one inline `Policy` of at most "
-        "**2048 characters** - so keep requested statements tight (specific actions and resource ARNs, few "
-        "statements). Naming a managed policy saves no room: its statements are copied in.",
-        "- Nothing you are granted goes beyond the user's own permissions: a request for something the user cannot "
-        "do stays refused even once approved.",
-        "- Separately, STS limits the whole session token, reported as `SessionTokenUtilization`; a "
-        "`PackedPolicyTooLarge` error means that combined budget was exceeded.",
-        "",
+    ] + _size_lines(states) + [
         "## Producing least-privilege policies efficiently",
         "",
         "- Ask for the exact actions the task needs; do not request broad wildcards to save effort. A tight request "
@@ -222,6 +214,31 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         f"create IAM policies. Permissions are asked for with `{PERM_COMMAND}`, which the user answers.",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _size_lines(states: list[Any]) -> list[str]:
+    """The session policy's limits, as each profile's credentials are made: scoped, or on a cactus role."""
+    roles = [f"`{s.name}`" for s in states if getattr(s, "role", None)]
+    lines = []
+    if len(roles) < len(states) or not states:
+        lines += [
+            "- Your credentials are the user's own, scoped down with `sts:GetScopedCredentials`. Its session policy "
+            "(the user's chosen policies, copied in, plus your granted statements) is one inline `Policy` of at most "
+            "**2048 characters** - so keep requested statements tight (specific actions and resource ARNs, few "
+            "statements). Naming a managed policy saves no room: its statements are copied in.",
+            "- Nothing you are granted goes beyond the user's own permissions: a request for something the user "
+            "cannot do stays refused even once approved.",
+            "- Separately, STS limits the whole session token, reported as `SessionTokenUtilization`; a "
+            "`PackedPolicyTooLarge` error means that combined budget was exceeded.",
+        ]
+    if roles:
+        lines += [
+            f"- Profiles {', '.join(roles)} use a cactus role (sts:AssumeRole): the role's own permissions are the "
+            "ceiling, the named policies go by ARN, and the inline session policy (Cactus's denies plus your "
+            "granted statements) takes at most **2048 characters**; the packed size of all of them together is "
+            "limited too (`PackedPolicyTooLarge`).",
+        ]
+    return [*lines, ""]
 
 
 def aws_mcp_lines(profiles: list[str]) -> list[str]:

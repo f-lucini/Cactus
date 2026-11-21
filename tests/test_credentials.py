@@ -12,12 +12,17 @@ from botocore.stub import Stubber
 from cactus.credentials import (
     AWS_MOUNT,
     MAX_SCOPE_LAYERS,
+    AssumeRoleParams,
     CredentialRotator,
     ScopeError,
     SessionCredentials,
+    assume_role,
     atomic_write,
     delete_credential_files,
+    is_source_identity_denied,
+    role_session_name,
     scoped_credentials,
+    source_identity_for,
     scoped_duration,
     write_aws_config,
     write_credential_file,
@@ -207,3 +212,48 @@ class TestCredentialRotator:
 
     def test_stop_before_start(self):
         CredentialRotator(lambda: None, datetime.now(timezone.utc), 10).stop()
+
+
+class TestCactusRole:
+    """The optional cactus role: AssumeRole with the session policy, the user as source identity."""
+
+    def test_assume_role_passes_the_session_policy_and_the_source_identity(self):
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        params = AssumeRoleParams("arn:aws:iam::123456789012:role/CactusAgentRole", "session-abc",
+                                  policy_arns=["arn:aws:iam::aws:policy/ReadOnlyAccess"],
+                                  inline_policy='{"Version":"2012-10-17","Statement":[]}', source_identity="jane.doe")
+        stubber.add_response("assume_role", {
+            "Credentials": {"AccessKeyId": "ASIAROLE00000000", "SecretAccessKey": "s" * 40,  # fake  # pragma: allowlist secret
+                            "SessionToken": "t" * 40, "Expiration": EXPIRATION},
+            "AssumedRoleUser": {"AssumedRoleId": "AROAEXAMPLEROLE:session-abc",
+                                "Arn": "arn:aws:sts::123456789012:assumed-role/CactusAgentRole/session-abc"},
+            "PackedPolicySize": 9, "SourceIdentity": "jane.doe"}, {
+            "RoleArn": params.role_arn, "RoleSessionName": "session-abc", "DurationSeconds": 30 * 60,
+            "PolicyArns": [{"arn": "arn:aws:iam::aws:policy/ReadOnlyAccess"}], "Policy": params.inline_policy,
+            "SourceIdentity": "jane.doe"})
+        stubber.activate()
+        credentials = assume_role(sts, params)
+        assert credentials.access_key_id == "ASIAROLE00000000" and credentials.source_identity == "jane.doe"
+        assert credentials.token_utilization == 9
+        stubber.assert_no_pending_responses()
+
+    def test_the_role_session_names_the_session_never_the_user(self):
+        assert role_session_name("cactus-0123abcd") == "session-0123abcd"
+
+    @pytest.mark.parametrize("arn, expected", [
+        ("arn:aws:sts::1:assumed-role/AWSReservedSSO_Dev_x/jane.doe@example.com", "jane.doe@example.com"),
+        ("arn:aws:iam::1:user/john", "john"),
+        ("arn:aws:sts::1:assumed-role/R/has space", None),  # STS would not take it unchanged
+        ("arn:aws:sts::1:assumed-role/R/aws:x", None),
+    ])
+    def test_source_identity_is_the_caller_s_name_or_none(self, arn, expected):
+        assert source_identity_for(arn) == expected
+
+    def test_a_refused_source_identity_is_told_from_a_refused_role(self):
+        from botocore.exceptions import ClientError
+
+        def error(message):
+            return ClientError({"Error": {"Code": "AccessDenied", "Message": message}}, "AssumeRole")
+        assert is_source_identity_denied(error("not authorized to perform: sts:SetSourceIdentity"))
+        assert not is_source_identity_denied(error("not authorized to perform: sts:AssumeRole"))

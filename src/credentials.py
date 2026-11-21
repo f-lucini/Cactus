@@ -16,18 +16,28 @@ calling session's issue time, so they cannot be revoked apart from it either.
 Their lifetime is therefore kept short (SCOPED_DURATION): a copy taken away
 from the container (a grant removed, a revocation, the stop) stays valid at
 most that long.
+
+The optional cactus role (`role_name`, `roles`) is the other way: sts:AssumeRole
+on a role of the profile's account, with the session policy (inline, plus
+managed policies by ARN) and the user as source identity. Those are a role
+session of their own, which the host can revoke (revoke.py) and every service
+accepts; the role's own policies are the ceiling.
 """
 
 import json
 import os
+import re
 import stat
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+if TYPE_CHECKING:  # only for the type hint: botocore stays out of this module's imports
+    from botocore.exceptions import ClientError
 
 
 # How long scoped credentials live: what a copy kept after a revocation is worth.
@@ -61,8 +71,11 @@ class SessionCredentials:
     secret_access_key: str
     session_token: str
     expiration: datetime
-    # Scoped ones: the percentage of the maximum session token size used (SessionTokenUtilization).
+    # Scoped ones: the percentage of the maximum session token size used (SessionTokenUtilization);
+    # a role's: of the packed session policy's (PackedPolicySize).
     token_utilization: Optional[int] = None
+    # A role's: the source identity STS stamped on the session (None: none).
+    source_identity: Optional[str] = None
 
     def to_credential_process_json(self) -> dict[str, Any]:
         return {
@@ -130,6 +143,88 @@ def scoped_credentials(sts_client: Any, layers: list[str], duration: int, descri
     if credentials is None:  # unreachable: at least one layer was checked above
         raise ValueError("no layer was scoped")
     return credentials
+
+
+# --- the optional cactus role -------------------------------------------------
+
+# The role session's name: `session-<id>`, what the role template's trust
+# policy requires (sts:RoleSessionName like session-*) and what revoke.py
+# matches in aws:userid. It names the session, never the user: the caller picks
+# it freely, so who the user is travels as the source identity instead.
+ROLE_SESSION_PREFIX = "session-"
+
+
+@dataclass
+class AssumeRoleParams:
+    role_arn: str
+    session_name: str
+    # Managed session policies, by ARN (at most ten): they cost no inline characters.
+    policy_arns: list[str] = field(default_factory=list)
+    inline_policy: Optional[str] = None
+    duration_seconds: int = SCOPED_DURATION
+    # Who the session is for. Unlike the session name, only a principal the
+    # role's trust policy allows may set it, and STS stamps it on every event.
+    # None asks for none (also what a session gets when SetSourceIdentity is refused).
+    source_identity: Optional[str] = None
+
+
+# STS's own constraints on SourceIdentity: 2-64 characters of a restricted set,
+# and the `aws:` prefix is reserved.
+SOURCE_IDENTITY_PATTERN = re.compile(r"^[\w+=,.@-]{2,64}$")
+
+
+def role_session_name(session_id: str) -> str:
+    """`session-<id>` for session `cactus-<id>`: see ROLE_SESSION_PREFIX."""
+    return f"{ROLE_SESSION_PREFIX}{session_id.removeprefix('cactus-')}"
+
+
+def source_identity_for(caller_arn: str) -> Optional[str]:
+    """
+    The source identity to declare: the caller's user name (the part of
+    `aws:userid` after the colon for an Identity Center session, which is what
+    the role template's trust policy compares it with), or None when STS would
+    not take it unchanged: a rewritten value would be neither true nor match.
+    """
+    username = caller_arn.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+    if username.lower().startswith("aws:") or not SOURCE_IDENTITY_PATTERN.match(username):
+        return None
+    return username
+
+
+def is_source_identity_denied(error: "ClientError") -> bool:
+    """
+    Whether AssumeRole was refused only because the caller may not set a source
+    identity (the trust policy lacks sts:SetSourceIdentity for it), not the
+    role itself: the session is then assumed without one.
+    """
+    response = getattr(error, "response", None) or {}
+    info = response.get("Error", {})
+    return info.get("Code") == "AccessDenied" and "sts:SetSourceIdentity" in str(info.get("Message", ""))
+
+
+def assume_role(sts_client: Any, params: AssumeRoleParams) -> SessionCredentials:
+    """
+    sts:AssumeRole with the session policy (inline and managed ARNs).
+
+    Raises:
+        botocore.exceptions.ClientError: AssumeRole failed.
+    """
+    kwargs: dict[str, Any] = {"RoleArn": params.role_arn, "RoleSessionName": params.session_name,
+                              "DurationSeconds": params.duration_seconds}
+    if params.policy_arns:
+        kwargs["PolicyArns"] = [{"arn": arn} for arn in params.policy_arns]
+    if params.inline_policy:
+        kwargs["Policy"] = params.inline_policy
+    if params.source_identity:
+        kwargs["SourceIdentity"] = params.source_identity
+    response = sts_client.assume_role(**kwargs)
+    issued = response["Credentials"]
+    return SessionCredentials(
+        access_key_id=issued["AccessKeyId"], secret_access_key=issued["SecretAccessKey"],
+        session_token=issued["SessionToken"], expiration=issued["Expiration"],
+        token_utilization=response.get("PackedPolicySize"),
+        source_identity=response.get("SourceIdentity") or params.source_identity,
+    )
 
 
 def same_file(before: os.stat_result, after: os.stat_result) -> bool:

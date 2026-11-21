@@ -665,7 +665,7 @@ class TestOriginAndHost:
         }
 
         r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["prod:ProdRole"]})
-        assert r.status_code == 400 and "no role is assumed any more" in r.json()["detail"]  # said as such
+        assert r.status_code == 400 and "-s role_name=ProdRole" in r.json()["detail"]  # said as such
         r = client.post("/api/sessions", json={"workspace": str(ws), "exfiltration_guard": True})
         assert r.status_code == 422  # a level, not a switch
         r = client.post("/api/sessions", json={"workspace": str(ws), "escalation_guard": "extreme"})

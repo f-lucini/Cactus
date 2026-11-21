@@ -2,10 +2,13 @@
 
 Nothing has to be deployed for a session. The agent gets **your own credentials, scoped down** on your computer with [`sts:GetScopedCredentials`](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetScopedCredentials.html): the same identity as your AWS sign-in, narrowed by the session's [policy](session-policies.md) and Cactus's guards, for half an hour at a time. Your own permissions in each account are the ceiling: a session can never do more than you can.
 
+Where that is not enough, an optional **cactus role** can be deployed and named for some profiles or all: the agent then works as that role instead ([A cactus role](#a-cactus-role)).
+
 <!-- cards -->
 - 🪪 [Your permissions](#your-permissions): what your permission set needs.
 - 🔍 [The Athena table](#the-athena-table): reports over the organization trail, every account and region.
-- 🧭 [Limits to know](#limits-to-know): what scoped credentials cannot do.
+- 🧭 [Limits to know](#limits-to-know): what scoped credentials cannot do, what to do instead, and when a role is the answer.
+- 🎭 [A cactus role](#a-cactus-role): deploying it and naming it in the configuration.
 
 ## Your permissions
 
@@ -63,13 +66,66 @@ A setup file has `profile`, `region`, `athena` (`profile`, `cloudtrail_bucket`, 
 
 ## Limits to know
 
-What scoped credentials give, and what they do not, so nothing surprises you:
+What scoped credentials give and what they do not, what to do about it while staying on them, and what a [cactus role](#a-cactus-role) changes. Facts about AWS here come from AWS's [GetScopedCredentials reference](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetScopedCredentials.html) and [IAM guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_getscopedcredentials.html) (November 2026): check them there before relying on them.
 
-- **Your identity, not one of the agent's own.** In CloudTrail the agent's calls carry your principal (your Identity Center session), as your own work does. Cactus records every key it issues and finds the session's events by key, and the `GetScopedCredentials` event that issued them names you ([Reports](reports.md)). An alert keyed on a principal cannot tell the agent from you.
-- **No revocation before expiry.** STS cannot cancel scoped credentials apart from your own session. Taking a grant back or revoking the session removes the credentials from the container at once, but a copy someone took keeps working until it expires: at most 30 minutes, which Cactus says each time.
-- **Your permissions are the ceiling.** There is no boundary below them: with an administrator permission set, the session policy and the [guards](session-policies.md#escalation-guard) are the only limit.
-- **2,048 characters of session policy, inline only.** A managed policy is read and copied in; AWS's `ReadOnlyAccess` (about 100,000 characters), `ViewOnlyAccess` and `SecurityAudit` can never fit: `readonly` is Cactus's compact read-only policy instead ([Session policies](session-policies.md)).
-- **A few services refuse scoped credentials**, per AWS: Amazon MemoryDB, AWS Quick, Amazon CloudSearch, Neptune before 1.2.0.0 and some OpenSearch versions.
+| | Scoped credentials (default) | Staying scoped | A cactus role |
+|---|---|---|---|
+| **Ceiling** | Your own permissions: with an administrator permission set, only the session policy and the [guards](session-policies.md#escalation-guard) limit the agent | A permission set made for agent work, assigned to you beside your usual one, with its own permissions boundary if wanted: its profile is the one you start sessions with | The role's policy and permissions boundary, set by whoever deploys it, whatever your own permissions |
+| **Revocation** | Withdrawn from the container at once; a copy someone took keeps working until it expires (at most 30 minutes, which Cactus says) | Nothing revokes them apart from your own session: in an emergency, an administrator's deny on your user (AWS's [Revoke user access](https://docs.aws.amazon.com/singlesignon/latest/userguide/revoke-user-permissions.html)) ends them with all your access | Revoked in IAM at once (Revoke in the Web UI, a grant taken back, the budget's `enforce`, `/revoke` on the phone): your own session and other sessions are untouched |
+| **Telling sessions and you apart** | The agent's calls carry your principal, as your own work does; Cactus records every key it issues, finds the session's events by key, and the `GetScopedCredentials` event (description `cactus <session id>`) names you ([Reports](reports.md)) | The dedicated permission set above gives the agent's calls a role of their own (`AWSReservedSSO_<set>_…`), so a CloudTrail alert keyed on a principal can tell them from yours; sessions from each other, still by key | Each session is its own role session, `assumed-role/<role>/session-<id>`, with you as source identity |
+| **Policy size** | 2,048 characters, inline only: a named policy is read and copied in, so AWS's `ReadOnlyAccess`, `ViewOnlyAccess` and `SecurityAudit` never fit | `readonly`, Cactus's compact read-only policy; tight statements ([iam-policy-autopilot](session-policies.md) with `--max-policy-size 2048`); or the breadth in the dedicated permission set and a small session policy (an inline `Allow` with `NotAction`) | Named policies by ARN, up to ten, of any size (`readonly` is AWS's `ReadOnlyAccess` there); the inline part (Cactus's denies, your file, the grants) still 2,048 characters |
+| **Services** | A few refuse scoped credentials: Amazon MemoryDB, AWS Quick, Amazon CloudSearch, Neptune before 1.2.0.0 and some OpenSearch software releases | Neptune and OpenSearch: an engine or software release AWS lists as supported | Every service: a role session's credentials |
+| **Your sign-in** | Credentials never outlive your own: each issue lasts 30 minutes at most and never past your profile's credentials; Cactus warns half an hour before your SSO login ends and renews as soon as you sign in again, else they lapse with yours | A longer session duration on the permission set and a longer access-portal session leave fewer sign-ins in a working day | AssumeRole needs your sign-in too: renewal stops when it ends; each issue asks for 30 minutes (role chaining allows an hour at most) |
+| **IAM user profiles** | Scoped from a session token of the keys: without MFA it cannot call IAM, so neither can the agent | Sign in with MFA, or use an Identity Center profile | The role is assumed with the keys directly: the role's permissions apply, IAM included |
+
+## A cactus role
+
+Optional, per profile. The agent works as an IAM role of the profile's account, assumed on your computer with your credentials (`sts:AssumeRole`), with the session policy and with you as source identity. Use it where the [table above](#limits-to-know) says a role is the answer; everything else (requests, guards, reports, the Web UI) works the same.
+
+**Deploy** [templates/cactus-agent-role.yaml](../templates/cactus-agent-role.yaml) in each account where sessions should use it. IAM is global: one region is enough. In one account:
+
+```bash
+aws cloudformation deploy --profile acme-dev --region eu-west-1 \
+  --template-file templates/cactus-agent-role.yaml --stack-name cactus-agent-role \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides PermissionSetName=Developer RolePolicyArn=arn:aws:iam::aws:policy/PowerUserAccess
+```
+
+In many accounts, from the management (or a delegated administrator) account, as a service-managed StackSet on organizational units:
+
+```bash
+aws cloudformation create-stack-set --stack-set-name cactus-agent-role \
+  --template-body file://templates/cactus-agent-role.yaml --capabilities CAPABILITY_NAMED_IAM \
+  --permission-model SERVICE_MANAGED --auto-deployment Enabled=true,RetainStacksOnAccountRemoval=false \
+  --parameters ParameterKey=PermissionSetName,ParameterValue=Developer
+aws cloudformation create-stack-instances --stack-set-name cactus-agent-role \
+  --deployment-targets OrganizationalUnitIds=ou-abcd-11111111 --regions eu-west-1
+```
+
+| Parameter | Meaning |
+|---|---|
+| `RoleName` | The role's name (default `CactusAgentRole`): what `role_name` names |
+| `PermissionSetName` | The Identity Center permission set whose users may assume it (`AWSReservedSSO_<name>_*`) |
+| `TrustedPrincipalArn` | Instead: an IAM role or user ARN (`*` allowed) of the account, for callers that are not Identity Center sessions |
+| `RolePolicyArn` | The ceiling: an AWS managed policy (default `PowerUserAccess`) or a customer managed one of that account; also the role's permissions boundary |
+| `BindSourceIdentityToCaller`, `RequireSourceIdentity` | The source identity must be the caller's own user name (default on); and a session cannot exist without one (default off) |
+
+**Name it** in the configuration, for every profile or per profile glob (the first match wins; `null` keeps a profile on scoped credentials), or for one session with `-s`:
+
+```yaml
+role_name: CactusAgentRole
+roles:
+  "prod-*": CactusProdRole
+  sandbox: null
+```
+
+```bash
+cactus start -s role_name=CactusAgentRole .
+```
+
+**Your permissions**, besides the [usual ones](#your-permissions): [cactus-role-user-policy.json](../examples/identity-center/cactus-role-user-policy.json), `sts:AssumeRole` and `sts:SetSourceIdentity` on the role, and `iam:GetRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` on it for revocation. A revocation writes a deny for that one session into the role's inline policy `CactusRevokedSessions`; each start tidies away the entries that can no longer match. Without the IAM actions a revocation still withdraws the files, and says that a copy stays valid until it expires (30 minutes at most).
+
+If AWS refuses `sts:SetSourceIdentity` (a trust policy of your own that grants it in a statement conditioned on `sts:RoleSessionName`, which is absent when AWS checks that action), the session starts without a source identity and the report names you from the `AssumeRole` event instead.
 
 ## How it works
 
