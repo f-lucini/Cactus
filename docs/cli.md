@@ -50,6 +50,7 @@ The session gets at most what each profile can do itself: Cactus scopes the prof
 | Option | Meaning |
 |---|---|
 | `-p`, `--permission PROFILE[=POLICY]` | A profile and its session policy. Repeatable ([below](#the--p-option)) |
+| `-r`, `--role ROLE` | A [cactus role](aws-setup.md#a-cactus-role) for every profile, instead of your credentials scoped down (`role_name`; `none`: scoped) |
 | `-a`, `--ask-access true\|false` | Let the agent [ask for permissions](permission-requests.md) (default `true`) |
 | `-g`, `--escalation-guard off\|low\|medium\|high` | The [escalation guard](session-policies.md#escalation-guard) |
 | `-b`, `--budget KEY=VALUE,…` | [Budget](budget.md): `tokens=N`, `aws=USD` (needs live monitoring), `0` for none; `enforce=true` stops the session or its AWS access instead of alerting |
@@ -218,7 +219,7 @@ policies:
     - {match: "dev-*", managed: [readonly, AWSLambda_FullAccess]}
 ```
 
-Each profile becomes a container profile of the same name (`aws --profile dev-orders …`); `default_profile` makes one the container's `[default]`. `-p PROFILE=POLICY` comes before the file's rules. Each profile's own permissions stay the ceiling: give the agent an account through a profile whose permission set is no broader than you want the session's ever to be.
+Each profile becomes a container profile of the same name (`aws --profile dev-orders …`); `default_profile` makes one the container's `[default]`. `-p PROFILE=POLICY` comes before the file's rules. Each profile's own permissions stay the ceiling, unless `ceiling:` ([Session policies](session-policies.md#your-permissions-are-the-ceiling)) or a [cactus role](aws-setup.md#a-cactus-role) narrows it.
 
 ## Settings per organization
 

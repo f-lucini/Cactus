@@ -335,6 +335,8 @@ class ProfileInfo(BaseModel):
     region: Optional[str] = None
     # Whose credentials the session scopes down: the user's own session in that account (its ARN).
     caller_arn: Optional[str] = None
+    # On a cactus role: the role assumed (its ARN); None for scoped credentials.
+    role_arn: Optional[str] = None
 
 
 class CredentialInfo(BaseModel):
@@ -537,6 +539,12 @@ class ConfigResponse(BaseModel):
     lock_installs: bool = False
     # AWS only through the AWS MCP Server (policies.MCP_ONLY_DENY).
     mcp_only: bool = False
+    # The optional cactus role (role_name for every profile, roles per profile glob), the ceiling, and the
+    # destructive guard (off, on, tagged).
+    role_name: Optional[str] = None
+    roles: dict[str, Any] = {}
+    ceiling: Optional[str] = None
+    destructive_guard: str = "off"
     editor: Optional[str]
     extensions: list[str]
     tools: list[str] = []

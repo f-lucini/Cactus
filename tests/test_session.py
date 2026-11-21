@@ -2360,6 +2360,55 @@ class TestCactusRole:
             self.start(monkeypatch, layout, workspace, [("AccessDenied", "not authorized to perform: sts:AssumeRole")])
 
 
+class TestSecondaryRoles:
+    """`roles:` own and {role, source}: read from ~/.aws/config, no AWS call."""
+
+    def config(self, monkeypatch, profile_config):
+        monkeypatch.setattr(session_module.botocore.session, "Session",
+                            lambda profile=None: SimpleNamespace(get_scoped_config=lambda: profile_config))
+
+    def test_own_is_the_profile_s_role_from_its_source(self, monkeypatch):
+        from cactus.session import secondary_role
+        self.config(monkeypatch, {"role_arn": "arn:aws:iam::111111111111:role/Admin", "source_profile": "sso",
+                                  "external_id": "x"})
+        role = secondary_role("admin", "own")
+        assert (role.role_arn, role.source, role.external_id) == ("arn:aws:iam::111111111111:role/Admin", "sso", "x")
+
+    def test_own_needs_a_role_arn_without_mfa(self, monkeypatch):
+        from cactus.session import secondary_role
+        self.config(monkeypatch, {"sso_session": "corp"})
+        with pytest.raises(SessionError, match="needs a role_arn"):
+            secondary_role("dev", "own")
+
+    def test_a_role_from_another_profile_takes_the_profile_s_account(self, monkeypatch):
+        from cactus.session import secondary_role
+        self.config(monkeypatch, {"sso_account_id": "222222222222"})
+        role = secondary_role("acme-dev", {"role": "OrganizationAccountAccessRole", "source": "mgmt"})
+        assert role.role_arn == "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole" and role.source == "mgmt"
+        self.config(monkeypatch, {})
+        with pytest.raises(SessionError, match="needs the profile's account"):
+            secondary_role("acme-dev", {"role": "R", "source": "mgmt"})
+
+
+class TestGuardsInTheSession:
+    def test_destructive_guard_and_ceiling_reach_the_layers_and_the_agent(self, monkeypatch, quiet_host, layout,
+                                                                          workspace):
+        sts, stubber = stubbed_sts(layers=3)
+        use_sts(monkeypatch, sts)
+        session = make_session(perm_config(destructive_guard="tagged", ceiling="readonly"), workspace, layout)
+        session.start()
+        try:
+            state = session._states[0]
+            text = layers_text(state)
+            assert "CactusDenyDestroyDirect" in text and session.ws_hash in text
+            assert '"Action":"*"' not in state.policy.guard_layers()[0]  # the ceiling, not Allow *
+            instructions = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            assert f"cactus-workspace={session.ws_hash}" in instructions and "A ceiling set by the user" in instructions
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+
 def test_format_policy_table():
     from cactus.policies import ResolvedPolicy
     from cactus.session import ProfileState

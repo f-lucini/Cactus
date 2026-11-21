@@ -373,8 +373,12 @@ KNOWN_KEYS = {
     "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
     "assistant", "assistant_model", "assistant_code", "read_only_folders", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
-    "lock_installs", "mcp_servers", "mcp_only",
+    "lock_installs", "mcp_servers", "mcp_only", "destructive_guard", "ceiling",
 }
+
+# `roles:` values beside a role name: the profile's own role (its role_arn, from its source_profile).
+OWN_ROLE = "own"
+DESTRUCTIVE_GUARD_LEVELS = ("off", "on", "tagged")
 
 
 @dataclass
@@ -871,9 +875,16 @@ class Config:
     profiles: list[str] = field(default_factory=lambda: [DEFAULT_SOURCE_PROFILE])
     # The optional cactus role (docs/aws-setup.md, "A cactus role"): an IAM role assumed in each
     # profile's account instead of scoping the profile's own credentials. None: no role, the default.
-    # `roles` maps profile globs to a role, or to None for scoped credentials; first match wins.
+    # `roles` maps profile globs to a role name, None (scoped credentials), and, discouraged, `own`
+    # (the profile's own role_arn, from its source_profile) or {role, source} (a role of the profile's
+    # account assumed from another profile, e.g. the management account's); first match wins.
     role_name: Optional[str] = None
-    roles: dict[str, Optional[str]] = field(default_factory=dict)
+    roles: dict[str, Any] = field(default_factory=dict)
+    # A ceiling of Cactus's own (a named policy or a JSON file) under the user's permissions: on scoped
+    # credentials, the first guard layer allows only it, so no grant goes beyond it. None: Allow *.
+    ceiling: Optional[str] = None
+    # Deny deleting (destructive.py): off, on, or tagged (only the workspace's own CloudFormation stacks).
+    destructive_guard: str = "off"
     region: Optional[str] = None
     # Renew when fewer than this many seconds remain (debug aid for testing rotation).
     debug_renewal_seconds: Optional[int] = None
@@ -1002,8 +1013,11 @@ class Config:
         """The first profile (for backward compatibility), or None with no_aws."""
         return self.profiles[0] if self.profiles else None
 
-    def role_for(self, profile: str) -> Optional[str]:
-        """The cactus role a (concrete) host profile assumes, or None: its own credentials, scoped."""
+    def role_for(self, profile: str) -> Any:
+        """
+        The role a (concrete) host profile assumes: a role name, `own`, {role, source}, or None (its own
+        credentials, scoped).
+        """
         for pattern, role in self.roles.items():
             if fnmatch.fnmatchcase(profile, pattern):
                 return role
@@ -1186,6 +1200,16 @@ class Config:
             if not isinstance(data["mcp_only"], bool):
                 raise ValueError("mcp_only must be true or false")
             config.mcp_only = data["mcp_only"]
+
+        if "ceiling" in data:
+            config.ceiling = _parse_ceiling(data["ceiling"])
+
+        if data.get("destructive_guard") is not None:
+            value = data["destructive_guard"]
+            value = {True: "on", False: "off"}.get(value, value) if isinstance(value, bool) else value
+            if value not in DESTRUCTIVE_GUARD_LEVELS:
+                raise ValueError(f"destructive_guard must be one of {', '.join(DESTRUCTIVE_GUARD_LEVELS)}")
+            config.destructive_guard = value
         if config.mcp_only and any(s.name == AWS_MCP_SERVER for s in config.mcp_servers):
             raise ValueError(f"mcp_servers.{AWS_MCP_SERVER}: with mcp_only, that name is the AWS MCP Server's")
 
@@ -1295,18 +1319,45 @@ def _parse_role_name(value: Any, where: str) -> Optional[str]:
     return value
 
 
-def _parse_roles(value: Any) -> dict[str, Optional[str]]:
-    """`roles:` - profile glob -> IAM role name (null: no role), in order of precedence."""
+def _parse_roles(value: Any) -> dict[str, Any]:
+    """
+    `roles:` - profile glob -> IAM role name, null (no role), `own`, or {role, source}, in order of
+    precedence.
+    """
     if value is None:
         return {}
     if not isinstance(value, dict):
         raise ValueError("roles must be a mapping of profile name or glob -> IAM role name (or null)")
-    roles: dict[str, Optional[str]] = {}
+    roles: dict[str, Any] = {}
     for pattern, role in value.items():
+        where = f"roles: {pattern!r}"
         if not isinstance(pattern, str) or not PROFILE_GLOB_PATTERN.match(pattern):
             raise ValueError(f"roles: {pattern!r} is not a valid profile name or glob")
-        roles[pattern] = _parse_role_name(role, f"roles: {pattern!r}")
+        if role == OWN_ROLE:
+            roles[pattern] = OWN_ROLE
+        elif isinstance(role, dict):
+            if set(role) != {"role", "source"}:
+                raise ValueError(f"{where}: a mapping takes `role` (a role of the profile's account) and `source` "
+                                 f"(the profile that assumes it)")
+            source = role["source"]
+            if not isinstance(source, str) or not PROFILE_PATTERN.match(source):
+                raise ValueError(f"{where}: source must be a host profile's name")
+            name = _parse_role_name(role["role"], f"{where}: role")
+            if name is None:
+                raise ValueError(f"{where}: role must name an IAM role")
+            roles[pattern] = {"role": name, "source": source}
+        else:
+            roles[pattern] = _parse_role_name(role, where)
     return roles
+
+
+def _parse_ceiling(value: Any) -> Optional[str]:
+    """`ceiling:` - a named policy (as in a session policy) or a JSON policy file; null for none."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not (POLICY_REF_PATTERN.match(value) or value.endswith(".json")):
+        raise ValueError("ceiling must be null, a policy name or ARN, or the path of a JSON policy file")
+    return value
 
 
 def _parse_profiles(value: Any) -> list[str]:
@@ -1370,7 +1421,7 @@ def parse_permission_arg(value: str) -> PermissionArg:
         kept = profile.partition(":")[0] + (f"={policy}" if sep else "")
         role = profile.partition(":")[2]
         raise ValueError(f"-p {value!r}: :ROLE and /n are gone. Use -p {kept}, and for a cactus role "
-                         f"-s role_name={role or 'ROLE'} (every profile) or `roles:` in the config (per profile)")
+                         f"-r {role or 'ROLE'} (every profile) or `roles:` in the config (per profile)")
     if sep and not policy:
         raise ValueError(f"-p {value!r}: the policy after '=' is empty")
     if not PROFILE_GLOB_PATTERN.match(profile):

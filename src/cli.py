@@ -51,7 +51,7 @@ from .session import Session, SessionError, list_sessions, option_settings, star
 COMMANDS = ("start", "stop", "status", "shell", "schedule", "scan", "setup", "settings")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
-    "--permission", "-p", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
+    "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
     "--with", "-w", "--set", "-s", "--config", "-c", "--agent", "--ide", "--egress", "--git", "--scan",
     "--policy-file", "--region", "--org", "--at", "--task", "--template",
 )
@@ -91,7 +91,7 @@ ITEM_PATTERN = re.compile(r"^([a-z_]+)(\+?=)(.*)$", re.S)
 IDENTITY_PATTERN = re.compile(r"^(.+?)\s*<([^<>\s]+)>$")
 NO_IDE = "none"
 # The `start` options that shape a new session: --continue (without --remote) carries one on as it is.
-SHAPING_OPTIONS = (("-p", "permission"), ("-a", "ask_access"),
+SHAPING_OPTIONS = (("-p", "permission"), ("-r", "role"), ("-a", "ask_access"),
                    ("-g", "escalation_guard"), ("-b", "budget"), ("-w", "with_items"), ("-s", "settings"),
                    ("--agent", "agent"), ("--ide", "ide"), ("--egress", "egress"), ("--git", "git"),
                    ("--scan", "scan"), ("--policy-file", "policy_file"), ("--region", "region"),
@@ -384,6 +384,10 @@ def build_parser() -> argparse.ArgumentParser:
                                          "--continue, a session's or a remote session's id works too")
     start.add_argument("-p", "--permission", action="append", metavar="PROFILE[=POLICY]",
                        help="host AWS profile (name or glob) and its session policy; none: no AWS")
+    start.add_argument("-r", "--role", metavar="ROLE", default=None,
+                       help="a cactus role for every profile, instead of your credentials scoped down "
+                            "(role_name; none: scoped)")
+    start.add_argument("-n", dest="no_role", action="store_true", help=argparse.SUPPRESS)
     start.add_argument("-a", "--ask-access", type=parse_bool, metavar="true|false", default=None,
                        help="the agent may ask you for more AWS access (on by default)")
     start.add_argument("-g", "--escalation-guard", choices=SESSION_ESCALATION_LEVELS, metavar="LEVEL", default=None,
@@ -607,7 +611,13 @@ def cmd_start(args: argparse.Namespace) -> int:
     if args.continue_session and not args.remote:
         return carry_on(args)
     print_banner()
+    if args.no_role:
+        raise ValueError("-n is gone: without a role, sessions scope your own credentials (the default); "
+                         "-r ROLE (or role_name) names a cactus role")
     grouped, group_settings = grouped_options(args)  # before the workspace: a typo creates no directory
+    if args.role:
+        # As a setting of this session, recorded with the others: Start again keeps it.
+        group_settings = [*group_settings, f"role_name={args.role}"]
     if args.new_folder or args.template:
         if not args.remote:
             raise ValueError("--new-folder and --template are for --remote sessions")

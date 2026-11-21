@@ -166,6 +166,10 @@ class AssumeRoleParams:
     # role's trust policy allows may set it, and STS stamps it on every event.
     # None asks for none (also what a session gets when SetSourceIdentity is refused).
     source_identity: Optional[str] = None
+    # The discouraged ways (`roles:` own, {role, source}): the profile's external_id, and whether the
+    # role is assumed from another profile, so the host's IAM calls on it need the role itself.
+    external_id: Optional[str] = None
+    host_source: bool = False
 
 
 # STS's own constraints on SourceIdentity: 2-64 characters of a restricted set,
@@ -217,6 +221,8 @@ def assume_role(sts_client: Any, params: AssumeRoleParams) -> SessionCredentials
         kwargs["Policy"] = params.inline_policy
     if params.source_identity:
         kwargs["SourceIdentity"] = params.source_identity
+    if params.external_id:
+        kwargs["ExternalId"] = params.external_id
     response = sts_client.assume_role(**kwargs)
     issued = response["Credentials"]
     return SessionCredentials(

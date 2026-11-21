@@ -9,6 +9,7 @@ A session reaches only the AWS accounts you choose, with less access than you ha
 - 🚫 [Escalation guard](#escalation-guard): no hopping to another role, ever; denies against privilege escalation, proposed at start for admin-capable sessions.
 - 🔌 [AWS through MCP only](#aws-through-mcp-only): the agent reaches AWS only through the AWS MCP Server, never the CLI or an SDK.
 - 🏦 [Data in your accounts](#keeping-data-in-your-accounts): a data perimeter against copies to other accounts inside AWS.
+- 🗑️ [Deleting resources](#deleting-resources): no delete, terminate or purge, or only the agent's own CloudFormation stacks.
 
 **In short:** sessions get `readonly`, Cactus's compact read-only policy, by default. Pass `-p PROFILE=POLICY` for one session, or add `policies:` rules to your configuration.
 
@@ -20,7 +21,13 @@ A session gets only the profiles you name (`-p`, or `profiles:`), each as a cont
 
 ![Your SSO access, narrowed to the chosen accounts: your permission set is the ceiling, STS scopes it down with Cactus's guard layer and the session layer, grants add to the session layer, denies always win](images/cactus-permissions.png)
 
-Cactus takes your profile's own temporary credentials and scopes them down with [`sts:GetScopedCredentials`](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetScopedCredentials.html): what the session may do is what you may do, narrowed by the session policy. No role is deployed, and no session policy or grant can go beyond your own permissions. So the profile you give a session decides the most it could ever do: with an administrator permission set, only the session policy and the guards stand in the way; for a hard ceiling, start sessions from a narrower permission set ([Setting up AWS](aws-setup.md#limits-to-know)).
+Cactus takes your profile's own temporary credentials and scopes them down with [`sts:GetScopedCredentials`](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetScopedCredentials.html): what the session may do is what you may do, narrowed by the session policy. No role is deployed, and no session policy or grant can go beyond your own permissions. So the profile you give a session decides the most it could ever do: with an administrator permission set, only the session policy and the guards stand in the way.
+
+**A ceiling of your own**, under your permissions and set once: `ceiling:` names a policy (as a session policy does: `readonly`, `poweruser`, an ARN) or a JSON file. It becomes a layer of its own, and layers intersect, so no session policy and no grant goes past it; a request for something outside it is marked so before you answer. Nothing is deployed. On a [cactus role](aws-setup.md#a-cactus-role) the role's own policy is the ceiling instead, set by whoever deploys it.
+
+```yaml
+ceiling: poweruser          # or ~/.cactus/policies/ceiling.json
+```
 
 ## Choosing a session policy
 
@@ -109,10 +116,28 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 - **A granted permission** reaches the server when its credentials are renewed (within 15 minutes), or at once when you restart the MCP server.
 - **Limits**: the Bedrock profile of `auth: bedrock` is not a session profile and gets no deny. Claude Code then runs only the config's MCP servers and `aws-mcp`, as with any `mcp_servers`. With `allowed_tools`, `mcp__aws-mcp__*` is always allowed. The deny takes 197 characters of the guard layer, none of your session policy's.
 
+## Deleting resources
+
+`destructive_guard` (off by default; `-s destructive_guard=on` for one session, or **Deleting resources** in the Web UI's start panel and Settings) denies deleting, terminating and purging in about thirty services (EC2, S3, RDS, DynamoDB, Lambda, ECS, ECR, EKS, IAM, CloudWatch Logs, SNS, SQS, KMS key deletion, Secrets Manager, CloudFront, Route 53 and others), including the indirect ways that need no role: S3 lifecycle rules, DynamoDB TTL, KMS key deletion. Like every guard, a grant cannot lift it. Both credential modes.
+
+| Value | The agent may delete |
+|---|---|
+| `off` | Whatever its policy allows |
+| `on` | Nothing listed, CloudFormation stacks included: it says what to delete and you do it |
+| `tagged` | Only through CloudFormation, only the stacks it created with the workspace's tag |
+
+**With `tagged`**, the agent creates each stack with `CreateStack`, tagged `cactus-workspace=<the workspace's hash>` (its instructions say how: `aws cloudformation create-stack --tags`, CDK `cdk deploy --method=direct --tags`, Terraform's `aws_cloudformation_stack`), and may then update and delete those stacks, change sets included: CloudFormation removes their resources with the session's own credentials, which AWS marks (`aws:CalledVia`), and only those deletes pass. A stack's first deployment cannot be a change set (`aws cloudformation deploy`, SAM, CDK's default): the stack it creates has no tags until it runs, and nothing in IAM tells it from a change set on someone else's stack, so it is denied. What keeps the agent to its own stacks:
+
+- a delete made directly (the CLI, an SDK, Terraform's own resources) is denied;
+- changing or deleting a stack without the workspace's tag is denied, and so is putting that tag on one;
+- importing existing resources into a stack, moving them between stacks (stack refactoring) and stacks with a service role are denied.
+
+**Limits**: overwriting is not deleting (an object overwritten in S3; a stack's bucket, topic or queue policy replacing an existing one, removed with the stack); services not listed are not covered; a service acting with a role of its own (a Lambda function the agent creates: `iam:PassRole`, which the escalation guard's `medium` denies) is outside the session's policy. With `tagged` the denies take about 1,800 characters: on scoped credentials they spread over the two guard layers; on a cactus role they share the inline session policy's 2,048 with the other guards and your grants, and may not fit (`on` takes about 700).
+
 ## Security
 
 - **Broad policies are the risk**: `PowerUserAccess` changes most resources, `AdministratorAccess` also IAM. Start narrow and let the agent [ask for more](permission-requests.md), or raise the guard.
-- **Your own permissions are the only hard limit**: a grant you approve can reach anything your profile can do. Give sessions a narrower permission set when you need a ceiling.
+- **Your own permissions are the hard limit**: a grant you approve can reach anything your profile can do, unless a `ceiling` or a [cactus role](aws-setup.md#a-cactus-role) narrows it.
 - **Left to your organization**: turning off Config, GuardDuty or Security Hub. Deny it with SCPs.
 
 ## Reference

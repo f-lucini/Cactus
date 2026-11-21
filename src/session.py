@@ -25,7 +25,7 @@ import boto3
 import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import Config, Layout, added, builtin_extensions, session_extensions
+from .config import OWN_ROLE, Config, Layout, added, builtin_extensions, session_extensions
 from .context import aws_mcp_lines, read_only_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
@@ -94,6 +94,7 @@ from .egress import (
     start_proxy,
     stop_proxy,
 )
+from .destructive import destructive_deny, destructive_lines
 from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
 from .exfiltration import exfiltration_deny
 from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
@@ -158,6 +159,7 @@ from .policies import (
     INLINE_POLICY_MAX_CHARS,
     MCP_ONLY_DENY,
     TOKEN_UTILIZATION_WARN_PERCENT,
+    resolve_ceiling,
     PolicyError,
     ResolvedPolicy,
     describe_inline,
@@ -501,6 +503,42 @@ def layer_client(state: ProfileState, credentials: SessionCredentials) -> Any:
                          aws_session_token=credentials.session_token, region_name=state.region).client("sts")
 
 
+@dataclass(frozen=True)
+class SecondaryRole:
+    """A discouraged `roles:` choice resolved: the role, the host profile that assumes it, its external id."""
+
+    role_arn: str
+    source: str
+    external_id: Optional[str] = None
+
+
+def secondary_role(profile: str, choice: Any) -> SecondaryRole:
+    """
+    `roles:` `own` (the profile's own role_arn, assumed from its
+    source_profile, as the AWS CLI would, with the session policy added) or
+    {role, source} (a role of the profile's account, assumed from another
+    profile: the management account's OrganizationAccountAccessRole, say).
+    Read from ~/.aws/config, no AWS call.
+
+    Raises:
+        SessionError: what this cannot reproduce (no role_arn or source, an MFA prompt), or no account.
+    """
+    config = botocore.session.Session(profile=profile).get_scoped_config()
+    if choice == OWN_ROLE:
+        if not config.get("role_arn") or not config.get("source_profile") or config.get("mfa_serial"):
+            raise SessionError(f"profile {profile!r}: roles `own` needs a role_arn reached from a source_profile, "
+                               f"without mfa_serial")
+        return SecondaryRole(str(config["role_arn"]), str(config["source_profile"]), config.get("external_id"))
+    if config.get("role_arn"):
+        account = str(config["role_arn"]).split(":")[4] if str(config["role_arn"]).count(":") >= 5 else ""
+    else:
+        account = str(config.get("sso_account_id") or "")
+    if not re.fullmatch(r"\d{12}", account):
+        raise SessionError(f"profile {profile!r}: roles {{role, source}} needs the profile's account in "
+                           f"~/.aws/config (a role_arn or sso_account_id)")
+    return SecondaryRole(f"arn:aws:iam::{account}:role/{choice['role']}", choice["source"])
+
+
 def caller_name(caller_arn: str) -> str:
     """
     Whose credentials a profile scopes down, for tables:
@@ -623,6 +661,7 @@ class Session:
         # server's, so `cactus stop` asks for this session alone to stop.
         self.api_owned = False
         self._login_warned: set[str] = set()  # the agents whose login sync failed, said once
+        self._expired_warned: set[str] = set()  # the profiles whose expired SSO login was notified, once
         # Permissions granted on top of the configured policies (the workspace's
         # saved ones, then this session's approvals), and whether the user has
         # revoked the session's AWS credentials altogether.
@@ -1242,31 +1281,51 @@ class Session:
         """
         boto_session = profile_session(profile, self.config.region)
         region = boto_session.region_name or "us-east-1"
+        choice = self.config.role_for(profile)
+        # The discouraged choices (`own`, {role, source}): the AssumeRole is made from another profile.
+        secondary = secondary_role(profile, choice) if choice == OWN_ROLE or isinstance(choice, dict) else None
+        caller = profile_session(secondary.source, self.config.region) if secondary else boto_session
         try:
-            identity = sts_client(boto_session, region).get_caller_identity()
+            identity = sts_client(caller, region).get_caller_identity()
         except (ClientError, BotoCoreError) as e:
             if _sso_expired(e):
-                raise SessionError(f"your AWS SSO session for profile {profile!r} has expired. Run: aws sso login") from e
+                who = secondary.source if secondary else profile
+                raise SessionError(f"your AWS SSO session for profile {who!r} has expired. Run: aws sso login") from e
             raise
-        account_id = identity["Account"]
-        role_name = self.config.role_for(profile)
-        print(f"[{profile}] caller: {identity['Arn']}" + (f", cactus role {role_name}" if role_name else ""))
+        account_id = secondary.role_arn.split(":")[4] if secondary else identity["Account"]
+        role_name = (secondary.role_arn.rsplit("/", 1)[-1] if secondary else choice) or None
+        if secondary:
+            print(f"[{profile}] caller: {identity['Arn']}, assuming {secondary.role_arn} from {secondary.source} "
+                  f"(not a cactus role: its own permissions are the ceiling)")
+            boto_session = caller
+        else:
+            print(f"[{profile}] caller: {identity['Arn']}" + (f", cactus role {role_name}" if role_name else ""))
 
-        # iam:GetPolicy/GetPolicyVersion read the named policies (all but `readonly`).
-        iam = boto_session.client("iam") if any(not is_readonly(r) for r in spec.managed) else None
+        # iam:GetPolicy/GetPolicyVersion read the named policies (all but `readonly`), and a named ceiling.
+        ceiling_ref = self.config.ceiling if not role_name else None
+        named_ceiling = bool(ceiling_ref) and not ceiling_ref.endswith(".json") and not is_readonly(ceiling_ref)
+        iam = boto_session.client("iam") if named_ceiling or any(not is_readonly(r) for r in spec.managed) else None
         try:
+            ceiling = resolve_ceiling(ceiling_ref, account_id, iam) if ceiling_ref else None
             policy = resolve_policy(spec, account_id, iam, grants,
-                                    self._deny_statements + self._account_deny(account_id), role=bool(role_name))
+                                    self._deny_statements + self._account_deny(account_id), role=bool(role_name),
+                                    ceiling=ceiling)
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
+        if role_name and self.config.ceiling:
+            policy.warnings.append("ceiling: not applied on a cactus role, whose own policy is the ceiling")
 
         role = None
         if role_name:
-            # Who the user is travels as the source identity, when the trust policy lets it be set.
+            # Who the user is travels as the source identity, when the trust policy lets it be set (a role
+            # that is not a cactus role is asked for none: its trust policy would refuse it).
             role = AssumeRoleParams(
-                role_arn=f"arn:{identity['Arn'].split(':')[1]}:iam::{account_id}:role/{role_name}",
+                role_arn=secondary.role_arn if secondary else
+                f"arn:{identity['Arn'].split(':')[1]}:iam::{account_id}:role/{role_name}",
                 session_name=role_session_name(self.session_id), policy_arns=list(policy.managed_arns),
-                inline_policy=policy.inline_document or None, source_identity=source_identity_for(identity["Arn"]))
+                inline_policy=policy.inline_document or None,
+                source_identity=None if secondary else source_identity_for(identity["Arn"]),
+                external_id=secondary.external_id if secondary else None, host_source=secondary is not None)
             self.metadata.roles[profile] = role.role_arn
             self.metadata.role_session_name = role.session_name
         state = ProfileState(name=profile, boto_session=boto_session, account_id=account_id,
@@ -1328,7 +1387,16 @@ class Session:
         mcp_only, the one that leaves AWS only to the AWS MCP Server.
         """
         own = exfiltration_deny(account_id, self.config.exfiltration_guard)
-        return [*own, *self.extra_deny.get(account_id, []), *([MCP_ONLY_DENY] if self.config.mcp_only else [])]
+        return [*own, *self.extra_deny.get(account_id, []), *([MCP_ONLY_DENY] if self.config.mcp_only else []),
+                *destructive_deny(self.config.destructive_guard, self.ws_hash)]
+
+    def _aws_rules(self) -> list[str]:
+        """The agent's instructions on the destructive guard and the ceiling, when the session has them."""
+        lines = destructive_lines(self.config.destructive_guard, self.ws_hash)
+        if any(s.policy.ceiling for s in self._states):
+            lines.append("- A ceiling set by the user limits these profiles further (`ceiling` in the Inline "
+                         "column): a request for anything outside it stays denied even if approved, so do not ask.")
+        return lines
 
     def _confirm(self, question: str, default: bool = False) -> bool:
         if self.assume_yes:
@@ -1467,15 +1535,29 @@ class Session:
         minutes = max(0, int((expires_at - datetime.now(timezone.utc)).total_seconds() // 60))
         local = expires_at.astimezone().strftime("%H:%M")
         title = f"AWS SSO login for {', '.join(profiles)} ends in {minutes} min ({local})"
-        print(f"\n{title}. Run `{command}`: the session's credentials are renewed as soon as you do; "
-              f"otherwise they stop renewing and lapse when your own credentials do.")
+        print(f"\n{title}. Run `{command}` (or Sign in in the Web UI): the session's credentials are renewed "
+              f"as soon as you do; otherwise they stop renewing and lapse when your own credentials do.")
         publish(Notification(session_id=self.session_id, severity="medium", kind="login", title=title,
                              reasons=[f"Run: {command}", "The session's credentials are renewed as soon as you do."],
-                             workspace=self.workspace_path), self.layout.notifications)
+                             workspace=self.workspace_path, actions=["signin"],
+                             details={"profile": command.rsplit(" ", 1)[-1]}), self.layout.notifications)
+
+    def _login_expired(self, profile: str) -> None:
+        """A renewal refused for an expired SSO login: said once per profile, with the Web UI's Sign in."""
+        if profile in self._expired_warned or self._stopped:
+            return
+        self._expired_warned.add(profile)
+        title = f"AWS SSO login for {profile} has ended: the session's credentials are no longer renewed"
+        publish(Notification(session_id=self.session_id, severity="high", kind="login", title=title,
+                             reasons=[f"Run: aws sso login --profile {profile}, or Sign in here",
+                                      "The credentials are renewed as soon as you sign in again."],
+                             workspace=self.workspace_path, actions=["signin"], details={"profile": profile}),
+                self.layout.notifications)
 
     def _login_renewed(self, profiles: list[str]) -> None:
         """LoginWatch: the user signed in again; renew these profiles' credentials now, not at the next rotation."""
         renewed: list[str] = []
+        self._expired_warned.difference_update(profiles)
         with self._lock:
             if self._stopped:
                 return
@@ -1570,7 +1652,9 @@ class Session:
                 except Exception as e:  # botocore raises RuntimeError too: one failure must not lose the others' renewal
                     if _sso_expired(e):
                         print(f"\nCannot renew credentials for {item.name}: your AWS SSO session has expired.")
-                        print("Run `aws sso login` in another terminal; renewal is retried automatically.")
+                        print("Run `aws sso login` in another terminal (or Sign in in the Web UI); renewal is "
+                              "retried automatically.")
+                        self._login_expired(item.name)
                     else:
                         print(f"\nCannot renew credentials for {item.name}: {e}")
 
@@ -1640,7 +1724,8 @@ class Session:
                 git_remotes=self.git.remotes, egress_hosts=self.egress.allow if self.egress else None,
                 agent_profile=self.config.auth.agent_profile, agent_title=self.ai_title, budget=budget,
                 allowed_tools=self.config.session_allowed_tools,
-                push_branches=self.config.git.push_branches if self.clone else None, aws_mcp=self.config.aws_mcp)
+                push_branches=self.config.git.push_branches if self.clone else None, aws_mcp=self.config.aws_mcp,
+                aws_rules=self._aws_rules())
         elif self.config.aws_mcp:
             # No permission requests, so none of the AWS rules above: only the way to AWS.
             instructions = "\n".join([f"# Session {self.session_id}", "", "## AWS access", "",
@@ -2059,6 +2144,11 @@ class Session:
         unknown = [i for i in request.remove if i not in mine]
         if unknown:
             request.notes.append(f"remove: no granted permission {', '.join(unknown)} on profile {state.name}; ignored")
+        from .permissions import statement_actions
+        outside = state.policy.outside_ceiling([a for st in request.statements if st.get("Effect") == "Allow"
+                                                for a in statement_actions(st)])
+        if outside:
+            request.notes.append(f"outside the ceiling (ceiling:), denied even if approved: {', '.join(outside)}")
         remaining = without_statements(state.policy.grants, [st for g in removed for st in g.statements])
         try:
             candidate = state.policy.with_grants(remaining + request.statements)
@@ -2573,11 +2663,26 @@ class Session:
         role_name = state.role.role_arn.rsplit("/", 1)[-1]
         try:
             with role_lock(self.layout.base, state.role.role_arn):
-                revoke_older_credentials(state.boto_session.client("iam"), role_name, state.role.session_name, cutoff)
+                revoke_older_credentials(self._iam_client(state), role_name, state.role.session_name, cutoff)
         except (RevokeError, ClientError, BotoCoreError, OSError) as e:
             return (f"[{state.name}] the credentials issued before {cutoff.isoformat()} could not be revoked in AWS "
                     f"and stay valid until they expire ({SCOPED_DURATION // 60} minutes at most): {e}")
         return None
+
+    def _iam_client(self, state: ProfileState) -> Any:
+        """
+        IAM in the role's account, on the host: with the profile's own credentials, or, for a role assumed
+        from another profile (`roles:` own, {role, source}), the role itself assumed without the session
+        policy under another session name, which the session's revocation entries do not match.
+        """
+        if not state.role.host_source:
+            return state.boto_session.client("iam")
+        extra = {"ExternalId": state.role.external_id} if state.role.external_id else {}
+        issued = sts_client(state.boto_session, state.region).assume_role(
+            RoleArn=state.role.role_arn, RoleSessionName=f"cactus-host-{self.session_id.removeprefix('cactus-')}",
+            **extra)["Credentials"]
+        return boto3.Session(aws_access_key_id=issued["AccessKeyId"], aws_secret_access_key=issued["SecretAccessKey"],
+                             aws_session_token=issued["SessionToken"], region_name=state.region).client("iam")
 
     def _prune_revocations(self, state: ProfileState) -> None:
         """
@@ -2590,7 +2695,7 @@ class Session:
         role_name = state.role.role_arn.rsplit("/", 1)[-1]
         try:
             with role_lock(self.layout.base, state.role.role_arn):
-                outcome = prune_expired(state.boto_session.client("iam"), role_name)
+                outcome = prune_expired(self._iam_client(state), role_name)
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") not in ("AccessDenied", "AccessDeniedException"):
                 print(f"  [{state.name}] could not tidy {REVOKE_POLICY_NAME} on {role_name}: {e}")

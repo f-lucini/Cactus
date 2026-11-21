@@ -45,9 +45,9 @@ export type SectionId = 'aws' | 'policies' | 'requests' | 'agents' | 'network' |
 /** Each section: its title, the guide page that explains it, the keys it edits (for its unsaved mark) and its page. */
 export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: string[][]; page: string }> = {
   aws: { title: 'AWS access', doc: 'cli#working-with-several-accounts', page: '#/settings/aws',
-    paths: [['profiles'], ['default_profile'], ['region']] },
+    paths: [['profiles'], ['default_profile'], ['region'], ['role_name'], ['roles']] },
   policies: { title: 'Session policies', doc: 'session-policies', page: '#/permissions/configure',
-    paths: [['policies'], ['escalation_guard'], ['mcp_only']] },
+    paths: [['policies'], ['escalation_guard'], ['mcp_only'], ['ceiling'], ['destructive_guard']] },
   requests: { title: 'Permission requests', doc: 'permission-requests', page: '#/permissions/configure',
     paths: [['ask_access'], ['editor'], ['policy_validation']] },
   agents: { title: 'Agent, editor and container', doc: 'agents-and-editors', page: '#/sessions/configure',
@@ -73,7 +73,8 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
 
 // What each key is, in plain English, before the key itself (which stays the field's label).
 export const KEY_TITLES: Record<string, string> = {
-  default_profile: 'Default profile', region: 'Region',
+  default_profile: 'Default profile', region: 'Region', role_name: 'Cactus role (optional)',
+  ceiling: 'Ceiling', destructive_guard: 'Deleting resources',
   'policies.default': 'Default session policy', 'policies.rules': 'Policy rules',
   escalation_guard: 'Escalation guard', mcp_only: 'AWS through MCP only',
   ask_access: 'Permission requests', editor: 'Editor for requests',
@@ -247,9 +248,13 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
             {text(['default_profile'], config.default_profile || 'none')}
           </KeyField>
           <KeyField label="region" hint="Empty: each profile's.">{text(['region'], config.region || 'from profile')}</KeyField>
+          <KeyField label="role_name" hint="An IAM role deployed in each profile's account, assumed instead of scoping your credentials. Empty: none. Per profile: roles: in the file.">
+            {text(['role_name'], 'none: your credentials, scoped', { mono: true })}
+          </KeyField>
         </div>
         <div style={s.hint}>
           The agent gets your own permissions for each profile, scoped down: your permissions are the ceiling.
+          With a <a href="#/docs/aws-setup#a-cactus-role">cactus role</a>, the role&apos;s own policy is.
         </div>
       </Section>
 
@@ -280,6 +285,19 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
         <KeyField label="mcp_only">
           {bool(['mcp_only'], config.mcp_only ?? false)}
         </KeyField>
+        <div style={GRID}>
+          <KeyField label="destructive_guard" hint="tagged: only the CloudFormation stacks the agent creates with the workspace's tag.">
+            {(id) => (
+              <DefaultSelect id={id} value={String(getPath(data, ['destructive_guard']) ?? '')} configValue="off"
+                defaultTag="default" onChange={(v) => set(['destructive_guard'], v === '' ? undefined : v)}
+                options={[{ value: 'off', label: 'Allowed' }, { value: 'on', label: 'Denied' },
+                  { value: 'tagged', label: "Denied, but its own stacks'" }]} />
+            )}
+          </KeyField>
+          <KeyField label="ceiling" hint="Scoped credentials: no session policy or grant goes past it. A policy name or a JSON file.">
+            {text(['ceiling'], 'none: your own permissions', { mono: true })}
+          </KeyField>
+        </div>
       </Section>
 
       <Section id="requests">

@@ -77,6 +77,15 @@ escalation_guard: "off"
 # CLI: -s mcp_only=true
 mcp_only: false
 
+# Deleting resources (docs/session-policies.md, Deleting resources): off, on
+# (no delete, terminate or purge), or tagged (only the CloudFormation stacks the
+# agent creates with the workspace's tag). CLI: -s destructive_guard=on
+destructive_guard: off
+
+# A ceiling of your own under your permissions: a policy name or a JSON file
+# that no session policy or grant goes past (scoped credentials). null: none.
+ceiling: null
+
 # ============================================================================
 # 3. Permission requests                            docs/permission-requests.md
 # ============================================================================

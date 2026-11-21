@@ -75,7 +75,7 @@ class TestArgv:
                      ["start", "ws", "--git-token", "github.com"], ["start", "ws", "-e", "x.y"], ["start", "ws", "-t", "jq"],
                      ["start", "ws", "--report-after", "5"], ["start", "ws", "--monitor-every", "5"],
                      ["start", "ws", "--no-ide"], ["start", "ws", "--attach", "ssh"], ["start", "ws", "--direct"],
-                     ["start", "ws", "-n"], ["start", "ws", "--no-role"], ["start", "ws", "-r", "R"],
+                     ["start", "ws", "--no-role"],
                      ["start", "ws", "-x", "true"], ["start", "ws", "--task-file", "t.md"], ["continue", "r1"],
                      ["resume", "ws"], ["channel", "setup"], ["update"]):
             with pytest.raises(SystemExit):
@@ -112,7 +112,7 @@ class TestArgv:
         options = out.split("OPTIONS")[1].split("\n\n")[0]
         assert options.index("-y, --yes") < options.index("--agent")
         assert "    -p, --permission PROFILE[=POLICY]\n        host AWS profile" in options  # once
-        assert "--no-role" not in options and "--role" not in options
+        assert "--no-role" not in options and "-r, --role ROLE" in options
 
     def test_a_manual_piped_is_plain_text(self, capsys):
         """Not a terminal (capsys): no pager, no bold, the man page's sections."""
@@ -413,6 +413,11 @@ class TestCommands:
         assert configs[-1].escalation_guard.session_level == "off"
         assert configs[-1].extensions == ["ms-python.python", "hashicorp.terraform"]  # added to the file's
         assert configs[-1].tools == ["jq", "ripgrep"]
+        # -r: a cactus role for this session, as main had it (a setting, so Start again keeps it); -n is gone.
+        main(["start", str(tmp_path), "-c", str(cfg), "-r", "CactusAgentRole"])
+        assert configs[-1].role_for("any") == "CactusAgentRole"
+        assert main(["start", str(tmp_path), "-c", str(cfg), "-n"]) != 0
+        assert "-n is gone" in capsys.readouterr().err
         assert build_parser().parse_args(["start", "ws", "-g", "high"]).escalation_guard == "high"
         args = build_parser().parse_args(["start", "ws", "--agent", "claude-code", "--agent", "codex"])
         assert agent_args(args.agent) == ["claude-code", "codex"]

@@ -73,7 +73,7 @@ export interface SessionDetail {
   session_id: string;
   workspace?: string | null;
   status: SessionStatus;
-  profiles: Array<{ name: string; account_id?: string | null; region?: string | null; caller_arn?: string | null }>;
+  profiles: Array<{ name: string; account_id?: string | null; region?: string | null; caller_arn?: string | null; role_arn?: string | null }>;
   permissions: string[];
   credentials: Record<string, { status: CredentialStatus; expires_in_seconds?: number | null }>;
   start_time?: string | null;
@@ -162,9 +162,9 @@ export interface NotificationRecord {
   /** report: a finished analysis; monitor: an anomaly in a running session; budget: a running session over its budget. */
   kind?: 'report' | 'monitor' | 'login' | 'budget' | 'session' | 'remote' | 'limit' | 'resume' | 'schedule';
   /** budget: what may be done about it (stop the session, revoke its AWS credentials). */
-  actions?: ('stop' | 'revoke' | 'resume' | 'resume-at' | 'resume-cancel')[];
-  /** limit: when it would resume and when the limit resets (UTC ISO). */
-  details?: { resume_at?: string | null; resets_at?: string | null; agent?: string };
+  actions?: ('stop' | 'revoke' | 'resume' | 'resume-at' | 'resume-cancel' | 'signin')[];
+  /** limit: when it would resume and when the limit resets (UTC ISO); login: the profile to sign in again. */
+  details?: { resume_at?: string | null; resets_at?: string | null; agent?: string; profile?: string };
   severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
   title: string;
   reasons: string[];

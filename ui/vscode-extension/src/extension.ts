@@ -211,7 +211,7 @@ export async function activate(context: vscode.ExtensionContext) {
     const saved = grant.scope === 'workspace' ? ' It is also removed from the workspace, so later sessions do not get it.' : '';
     const confirm = await vscode.window.showWarningMessage(
       `Take back ${grant.id.startsWith('saved-') ? 'the saved grants' : `permission #${grant.id}`} (${grant.profile})?`,
-      { modal: true, detail: `The credentials are scoped down again without it. Copies issued before stay valid until they expire (30 minutes at most).${saved}` },
+      { modal: true, detail: `New credentials without it replace the old ones. Copies issued before stay valid until they expire (30 minutes at most), except on a cactus role, where they are revoked.${saved}` },
       'Take back'
     );
     if (confirm !== 'Take back') {
@@ -232,7 +232,7 @@ export async function activate(context: vscode.ExtensionContext) {
     }
     const confirm = await vscode.window.showWarningMessage(
       `Revoke the AWS credentials of session ${item.session.session_id}?`,
-      { modal: true, detail: 'The container keeps running without AWS access: renewal stops, the credential files are deleted, further requests are refused and every credential issued so far is revoked. Start a new session to get AWS access back.' },
+      { modal: true, detail: 'The container keeps running without AWS access: renewal stops, the credential files are deleted and further requests are refused. Copies issued so far stay valid until they expire (30 minutes at most), except on a cactus role, where they are revoked. Start a new session to get AWS access back.' },
       'Revoke'
     );
     if (confirm !== 'Revoke') {
@@ -373,7 +373,8 @@ export async function activate(context: vscode.ExtensionContext) {
       for (const p of detail.profiles) {
         const cred = detail.credentials[p.name];
         const remaining = cred?.expires_in_seconds != null ? ` (${Math.floor(cred.expires_in_seconds / 60)}m remaining)` : '';
-        items.push({ label: `Profile ${p.name}`, description: `${p.account_id || ''}${p.caller_arn ? ` · scoped from ${p.caller_arn}` : ''}`, detail: cred ? `credentials ${cred.status}${remaining}` : undefined });
+        const source = p.role_arn ? ` · role ${p.role_arn}` : p.caller_arn ? ` · scoped from ${p.caller_arn}` : '';
+        items.push({ label: `Profile ${p.name}`, description: `${p.account_id || ''}${source}`, detail: cred ? `credentials ${cred.status}${remaining}` : undefined });
       }
       if (detail.pending_permissions.length > 0) {
         items.push({ label: '$(shield) Pending permission requests', description: `${detail.pending_permissions.length} — answer them from the Permission Requests view` });
@@ -623,10 +624,20 @@ async function pollAnalysisNotifications(api: ApiClient, output: vscode.OutputCh
       : budget ? [...(notification.actions?.includes('stop') ? ['Stop session'] : []),
       ...(notification.actions?.includes('revoke') ? ['Revoke AWS session'] : []), 'Dismiss']
       : monitor ? ['Revoke AWS session', 'Dismiss']
-      : command ? ['Copy command', 'Dismiss']
+      : command ? [...(notification.actions?.includes('signin') && notification.details?.profile ? ['Sign in'] : []),
+        'Copy command', 'Dismiss']
       : notification.report_path ? ['Open report', 'Dismiss'] : ['Dismiss'];
     void show(`${notification.title}: ${detail}`, ...actions).then(async (choice) => {
-      if (choice === 'Copy command') {
+      if (choice === 'Sign in' && notification.details?.profile) {
+        // `aws sso login` on the server's host (its SSO cache is the one cactus reads); approved in the browser.
+        try {
+          const started = await api.startSignin(notification.details.profile);
+          if (started.url.startsWith('https://')) await vscode.env.openExternal(vscode.Uri.parse(started.url, true));
+          vscode.window.showInformationMessage(`Approve the sign-in in the browser${started.code ? ` (code ${started.code})` : ''}: the session renews within a minute.`);
+        } catch (e) {
+          vscode.window.showErrorMessage(`Could not start the sign-in: ${(e as Error).message}`);
+        }
+      } else if (choice === 'Copy command') {
         // The AWS CLI to run is the server's (in WSL, with VS Code on Windows): its SSO cache is the one cactus reads.
         await vscode.env.clipboard.writeText(serverCommandLine(command, api.wslDistro));
       } else if (choice === 'Open report' && notification.report_path) {

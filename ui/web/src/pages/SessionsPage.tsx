@@ -576,7 +576,11 @@ function SessionDetailView({
                 <div style={{ ...s.muted, ...s.mono }}>
                   {p.account_id} · {p.region}
                 </div>
-                {p.caller_arn && (
+                {p.role_arn ? (
+                  <div style={{ ...s.muted, ...s.mono, wordBreak: 'break-all' }} title="The role the session assumes in this account, from your own session">
+                    role {p.role_arn}
+                  </div>
+                ) : p.caller_arn && (
                   <div style={{ ...s.muted, ...s.mono, wordBreak: 'break-all' }} title="Your own session in this account: the credentials are scoped down from it">
                     scoped from {p.caller_arn}
                   </div>

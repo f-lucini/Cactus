@@ -14,6 +14,8 @@ export interface ProfileInfo {
   region?: string | null;
   /** Your own session in that account, which the credentials are scoped down from. */
   caller_arn?: string | null;
+  /** On a cactus role: the role assumed. */
+  role_arn?: string | null;
 }
 
 export interface CredentialInfo {
@@ -488,9 +490,9 @@ export interface NotificationRecord {
   /** report: a finished analysis; monitor: an anomaly in a running session (with a Revoke button); budget: a running session over its budget; remote: a remote session's work to bring back. */
   kind?: 'report' | 'monitor' | 'login' | 'budget' | 'session' | 'remote' | 'limit' | 'resume' | 'schedule';
   /** budget: what may be done about it (stop the session, revoke its AWS credentials); limit: resume it. */
-  actions?: ('stop' | 'revoke' | 'resume' | 'resume-at' | 'resume-cancel')[];
+  actions?: ('stop' | 'revoke' | 'resume' | 'resume-at' | 'resume-cancel' | 'signin')[];
   /** limit: when it would resume, when the limit resets, and the agent (UTC ISO). */
-  details?: { resume_at?: string | null; resets_at?: string | null; agent?: string };
+  details?: { resume_at?: string | null; resets_at?: string | null; agent?: string; profile?: string };
   read: boolean;
 }
 
@@ -583,6 +585,13 @@ export interface ConfigResponse {
   lock_installs?: boolean;
   /** AWS only through the AWS MCP Server: a deny in every session policy. */
   mcp_only?: boolean;
+  /** The optional cactus role, for every profile (null: scoped credentials) and per profile glob. */
+  role_name?: string | null;
+  roles?: Record<string, unknown>;
+  /** A ceiling of Cactus's own under the user's permissions (a named policy or a JSON file). */
+  ceiling?: string | null;
+  /** Deny deleting: off, on, or tagged (the agent's own CloudFormation stacks only). */
+  destructive_guard?: 'off' | 'on' | 'tagged';
   editor: string | null;
   extensions: string[];
   tools: string[];

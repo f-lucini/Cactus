@@ -665,7 +665,7 @@ class TestOriginAndHost:
         }
 
         r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["prod:ProdRole"]})
-        assert r.status_code == 400 and "-s role_name=ProdRole" in r.json()["detail"]  # said as such
+        assert r.status_code == 400 and "-r ProdRole" in r.json()["detail"]  # said as such
         r = client.post("/api/sessions", json={"workspace": str(ws), "exfiltration_guard": True})
         assert r.status_code == 422  # a level, not a switch
         r = client.post("/api/sessions", json={"workspace": str(ws), "escalation_guard": "extreme"})
@@ -1218,7 +1218,9 @@ class TestOriginAndHost:
         assert r.status_code == 200
         body = r.json()
         assert body["config_exists"] is False and body["file_data"] == {}
-        assert "role_name" not in body and body["defaults"]["escalation_levels"] == ["off", "low", "medium", "high"]
+        # No cactus role by default: the profile's own credentials, scoped; no destructive guard, no ceiling.
+        assert body["role_name"] is None and body["destructive_guard"] == "off" and body["ceiling"] is None
+        assert body["defaults"]["escalation_levels"] == ["off", "low", "medium", "high"]
         assert body["defaults"]["escalation_costs"]["high"] < body["defaults"]["inline_policy_max_chars"] == 2048
         assert body["escalation_guard"] == {"level": "off"} and body["tools"] == []
         assert body["exfiltration_guard"] == "off" and body["egress"]["exfiltration_guard"] is None

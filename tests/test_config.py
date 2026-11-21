@@ -195,9 +195,9 @@ class TestPermissionArg:
 
     @pytest.mark.parametrize("value, message", [
         # The forms of the versions that assumed a role: said as such, with the form to use instead.
-        ("dev:TeamRole", r"Use -p dev, and for a cactus role -s role_name=TeamRole"),
-        ("dev:TeamRole=readonly", r"Use -p dev=readonly, and for a cactus role -s role_name=TeamRole"),
-        ("dev/n", r"Use -p dev, and for a cactus role -s role_name=ROLE"),
+        ("dev:TeamRole", r"Use -p dev, and for a cactus role -r TeamRole"),
+        ("dev:TeamRole=readonly", r"Use -p dev=readonly, and for a cactus role -r TeamRole"),
+        ("dev/n", r"Use -p dev, and for a cactus role -r ROLE"),
         ("dev=readonly/n@sso", r"Use -p dev=readonly, and"),
         ("../evil", "not a valid profile name"),
         ("dev=", "the policy after '=' is empty"),
@@ -682,7 +682,18 @@ class TestCactusRole:
         config = Config.load(config_path=path, settings=["role_name=CactusAgentRole"])
         assert config.role_for("anything") == "CactusAgentRole"
 
+    def test_the_discouraged_ways_are_read(self, tmp_path):
+        """`own` (the profile's own role_arn) and {role, source} (a role assumed from another profile)."""
+        path = tmp_path / "cactus.yaml"
+        path.write_text("roles:\n  'admin-*': own\n  'acme-*': {role: OrganizationAccountAccessRole, source: mgmt}\n")
+        config = Config.load(config_path=path)
+        assert config.role_for("admin-x") == "own"
+        assert config.role_for("acme-dev") == {"role": "OrganizationAccountAccessRole", "source": "mgmt"}
+
     @pytest.mark.parametrize("text, message", [
+        ("roles: {dev: {role: R}}\n", "a mapping takes `role`"),
+        ("roles: {dev: {role: R, source: '../x'}}\n", "source must be a host profile"),
+        ("roles: {dev: {role: null, source: s}}\n", "role must name an IAM role"),
         ("role_name: 'bad role'\n", "role_name must be null or an IAM role name"),
         ("roles: [a]\n", "roles must be a mapping"),
         ("roles: {'../x': R}\n", "not a valid profile name or glob"),

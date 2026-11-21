@@ -508,6 +508,7 @@ class SessionManager:
                     account_id=state.account_id,
                     region=state.region,
                     caller_arn=state.caller_arn,
+                    role_arn=state.role.role_arn if state.role else None,
                 ))
 
                 if state.credentials:
@@ -559,6 +560,7 @@ class SessionManager:
                 account_id=meta.accounts[i] if i < len(meta.accounts) else None,
                 region=meta.regions.get(p),
                 caller_arn=meta.caller_arns.get(p),
+                role_arn=meta.roles.get(p),
             )
             for i, p in enumerate(meta.profiles)
         ]

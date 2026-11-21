@@ -74,7 +74,14 @@ const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWri
 const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine',
   'logging_account.athena.enabled', 'agent_cli',
   'lock_installs', 'mcp_only', 'allowed_tools', 'resume.local', 'resume.remote', 'models', 'remote.mobile_signin',
-  'read_only_folders'];
+  'read_only_folders', 'role_name', 'destructive_guard'];
+// An IAM role name (config.py, ROLE_NAME_PATTERN); `none` for scoped credentials.
+const ROLE_NAME = /^[A-Za-z0-9][A-Za-z0-9+=,.@_-]{0,63}$/;
+const DESTRUCTIVE_OPTIONS = [
+  { value: 'off', label: 'Allowed' },
+  { value: 'on', label: 'Denied' },
+  { value: 'tagged', label: "Denied, but its own stacks'" },
+];
 // A folder path a mount can carry (config.py parse_read_only_folders: no comma, no quote).
 const FOLDER_PATH = /^[^,"\n\r]{1,1024}$/;
 
@@ -376,6 +383,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined
           && (!k.startsWith('resume.') || k === (remote ? 'resume.remote' : 'resume.local'))
           && (k !== 'mcp_only' || mcpOnlyAvailable) && (k !== 'logging_account.athena.enabled' || logArchive)
+          && ((k !== 'role_name' && k !== 'destructive_guard') || !noAws)
+          && (k !== 'role_name' || ROLE_NAME.test(v.trim()))
           && (k !== 'remote.mobile_signin' || remote) && (k !== 'models' || modelsShown))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
@@ -619,7 +628,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     fieldSettings.allowed_tools !== undefined, fieldSettings.read_only_folders].filter(Boolean).length;
   const changed: Record<Tab, number> = {
     aws: [region.trim(), askAccess, escalation, globalPolicyFile.trim(), fieldSettings.mcp_only,
-      remote && fieldSettings['remote.mobile_signin']].filter(Boolean).length,
+      remote && fieldSettings['remote.mobile_signin'], fieldSettings.role_name, fieldSettings.destructive_guard]
+      .filter(Boolean).length,
     network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, exfiltration, fieldSettings['egress.analysis']].filter(Boolean).length,
     git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
     scans: [reportAfter, monitorEvery, tokenBudget, awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'],
@@ -981,7 +991,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             </div>
             {!noAws && (
               <div style={{ ...styles.note, marginTop: -6, marginBottom: 12 }}>
-                The agent gets your own permissions, scoped down: what you can do is the ceiling, the session policy and the guards narrow it.
+                {(fieldSettings.role_name ?? config?.role_name ?? '').trim() && (fieldSettings.role_name ?? config?.role_name ?? '').trim() !== 'none'
+                  ? 'The agent works as the cactus role: its own policy is the ceiling, the session policy and the guards narrow it.'
+                  : 'The agent gets your own permissions, scoped down: what you can do is the ceiling, the session policy and the guards narrow it.'}
               </div>
             )}
             <div ref={guardRef} className={attention ? 'attention' : undefined} style={styles.target}>
@@ -1017,6 +1029,18 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 {(id) => <DefaultSelect id={id} value={mcpOnlyAvailable ? fieldSettings.mcp_only || '' : ''}
                   onChange={(v) => setField('mcp_only', v)} disabled={!mcpOnlyAvailable}
                   configValue={String(config?.mcp_only ?? false)} options={ON_OFF} />}
+              </Opt>
+              <Opt label="Deleting resources" flag="-s destructive_guard="
+                hint="Denied: no delete, terminate or purge. Its own stacks': only CloudFormation stacks the agent creates with the workspace's tag.">
+                {(id) => <DefaultSelect id={id} value={noAws ? '' : fieldSettings.destructive_guard || ''}
+                  onChange={(v) => setField('destructive_guard', v)} disabled={noAws}
+                  configValue={config?.destructive_guard ?? 'off'} options={DESTRUCTIVE_OPTIONS} />}
+              </Opt>
+              <Opt label="Cactus role" flag="-s role_name="
+                hint="Optional: an IAM role deployed in each profile's account, assumed instead of scoping your credentials; none: scoped.">
+                {(id) => <input id={id} style={{ ...s.input, ...s.mono }} disabled={noAws}
+                  placeholder={config?.role_name ? `${config.role_name} (config default)` : 'none (config default)'}
+                  value={fieldSettings.role_name ?? ''} onChange={(e) => setField('role_name', e.target.value || undefined)} />}
               </Opt>
               {remote && (
                 <Opt label="Renew from the phone" flag="-s remote.mobile_signin="

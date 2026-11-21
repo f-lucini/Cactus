@@ -28,9 +28,10 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
                    egress_hosts: Optional[list[str]] = None, agent_profile: Optional[str] = None,
                    agent_title: str = "Claude Code", budget: Optional[list[str]] = None,
                    allowed_tools: Optional[list[str]] = None, push_branches: Optional[list[str]] = None,
-                   aws_mcp: bool = False) -> str:
+                   aws_mcp: bool = False, aws_rules: Optional[list[str]] = None) -> str:
     """
     Args:
+        aws_rules: more lines for the AWS access section (the destructive guard's, the ceiling's).
         states: the session's ProfileState objects (name, account_id, policy).
         default_profile: the profile also written as `[default]` in the
             container's AWS config, if any (`default_profile` in the config).
@@ -54,8 +55,8 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "# Sandbox session (cactus)",
         "",
         f"This devcontainer was started by `cactus` (session `{session_id}`). It holds temporary AWS "
-        "credentials (half an hour, renewed automatically by the host): the user's own, scoped down by a session "
-        "policy per profile. The restrictions below are enforced by AWS on the credentials themselves, not by "
+        "credentials (half an hour, renewed automatically by the host): the user's own, or a cactus role's, "
+        "narrowed by a session policy per profile. The restrictions below are enforced by AWS on the credentials themselves, not by "
         "this file.",
         "",
         "## AWS access",
@@ -92,6 +93,7 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "policies above, minus explicit denies: role assumption always, plus the escalation guard shown in the "
         "Inline column (low: standalone credentials and identities; medium: also iam:PassRole, role creation and "
         "IAM policy edits; high: also running code as existing roles). An explicit deny cannot be granted back.",
+        *(aws_rules or []),
     ] + (aws_mcp_lines([s.name for s in states]) if aws_mcp else [
         "- The AWS CLI (`aws`) and every AWS SDK pick the credentials up from `~/.aws/config` automatically; "
         "MCP servers must run inside this container to use them.",

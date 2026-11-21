@@ -26,6 +26,9 @@ such end here and are left alone.
 
 import hashlib
 import json
+import re
+import subprocess
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -181,6 +184,71 @@ class LoginWatch:
 
 def _left(login: SsoLogin, now: datetime) -> float:
     return (login.expires_at - now).total_seconds()
+
+
+# --- signing in again from the Web UI -------------------------------------------------
+
+SIGNIN_TIMEOUT = 30  # seconds to wait for the CLI to print the verification address
+_URL = re.compile(r"https://[^\s\"'<>]+")
+_CODE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b")
+_signins: dict[str, tuple[subprocess.Popen, dict[str, str]]] = {}
+_signins_lock = threading.Lock()
+
+
+def sso_profile(profile: str, full_config: dict[str, Any]) -> Optional[str]:
+    """The profile that carries `profile`'s SSO settings (after source_profile), or None: not an SSO profile."""
+    profiles = full_config.get("profiles", {})
+    name, hops = profile, 0
+    settings = profiles.get(name, {})
+    while "source_profile" in settings and hops < MAX_SOURCE_PROFILE_HOPS:
+        name, hops = settings["source_profile"], hops + 1
+        settings = profiles.get(name, {})
+    return name if settings.get("sso_session") or settings.get("sso_start_url") else None
+
+
+def start_sso_login(profile: str, full_config: dict[str, Any], aws: str = "aws") -> dict[str, str]:
+    """
+    `aws sso login --no-browser` for the SSO login behind `profile`, on the
+    host: the address (and code) to open in a browser, as the CLI prints it.
+    The CLI then waits for the approval and writes the host's SSO cache; the
+    session's LoginWatch sees the new login within half a minute and rotates.
+    A login already waiting gives its address again. Nothing is read from or
+    written to the session's container.
+
+    Raises:
+        ValueError: not an SSO profile, or the CLI printed no address in time.
+    """
+    name = sso_profile(profile, full_config)
+    if name is None:
+        raise ValueError(f"profile {profile!r} does not sign in with IAM Identity Center")
+    with _signins_lock:
+        running = _signins.get(name)
+        if running and running[0].poll() is None and running[1].get("url"):
+            return running[1]
+        process = subprocess.Popen([aws, "sso", "login", "--profile", name, "--no-browser"],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True)
+        found: dict[str, str] = {"profile": name}
+        ready = threading.Event()
+
+        def read() -> None:
+            for line in process.stdout or []:
+                if "url" not in found and (url := _URL.search(line)):
+                    found["url"] = url.group(0).rstrip(".,")
+                if "code" not in found and (code := _CODE.search(line)):
+                    found["code"] = code.group(0)
+                if "url" in found and ("code" in found or "user_code=" in found["url"]):
+                    ready.set()
+            ready.set()
+            process.wait()
+
+        threading.Thread(target=read, daemon=True).start()
+        ready.wait(SIGNIN_TIMEOUT)
+        if "url" not in found:
+            process.kill()
+            raise ValueError(f"`aws sso login --profile {name}` printed no address to sign in at")
+        _signins[name] = (process, found)
+        return found
 
 
 # --- the CLI's credential cache ------------------------------------------------------

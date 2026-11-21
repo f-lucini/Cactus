@@ -268,6 +268,11 @@ export async function markNotificationsRead(ids?: string[]): Promise<Notificatio
   return apiFetch('/notifications/read', { method: 'POST', body: JSON.stringify({ ids: ids ?? null }) });
 }
 
+/** `aws sso login --no-browser` on the host for a profile's SSO login: where to approve it. */
+export async function startSignin(profile: string): Promise<{ profile: string; url: string; code: string }> {
+  return apiFetch('/aws/signin', { method: 'POST', body: JSON.stringify({ profile }) });
+}
+
 /** Save a policy typed in the UI under ~/.cactus/policies; the path goes into --policy-file. */
 export async function savePolicyFile(content: string, name?: string): Promise<PolicyFileSaved> {
   return apiFetch('/config/policy-files', { method: 'POST', body: JSON.stringify({ content, name: name || null }) });

@@ -183,8 +183,8 @@ export class ApiClient {
     });
   }
 
-  // Taking permissions back: the host scopes the credentials down again without
-  // them; copies issued before stay valid until they expire. The container keeps running.
+  // Taking permissions back: the host issues new credentials without them; copies issued before stay
+  // valid until they expire (on a cactus role they are revoked). The container keeps running.
   async removeGrant(sessionId: string, grantId: string): Promise<{ warnings: string[] }> {
     return this.fetch(`/sessions/${sessionId}/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
   }
@@ -196,6 +196,11 @@ export class ApiClient {
 
   async revokeCredentials(sessionId: string): Promise<{ warnings: string[] }> {
     return this.fetch(`/sessions/${sessionId}/revoke-credentials`, { method: 'POST' });
+  }
+
+  /** `aws sso login --no-browser` on the server's host for a profile's SSO login: where to approve it. */
+  async startSignin(profile: string): Promise<{ profile: string; url: string; code: string }> {
+    return this.fetch('/aws/signin', { method: 'POST', body: JSON.stringify({ profile }) });
   }
 
   // Reports

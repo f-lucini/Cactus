@@ -45,7 +45,7 @@ export async function showRequestDetails(ref: PermissionRef): Promise<void> {
     lines.push('## Warnings', '', ...r.warnings.map((w) => `- ⚠️ ${w}`), '');
   }
   if (r.remove && r.remove.length > 0) {
-    lines.push('## Given back by the agent', '', 'Taken away when you approve; the credentials issued before are revoked.', '',
+    lines.push('## Given back by the agent', '', 'Taken away when you approve: new credentials without them; copies of the earlier ones stay valid until they expire (on a cactus role, revoked).', '',
       ...r.remove.map((g) => `- #${g.id} (${g.scope}): ${g.statements.map(describeStatement).join('; ')}`), '');
   }
   if (r.analysis?.status === 'running') {

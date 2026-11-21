@@ -43,6 +43,7 @@ from .config import MAX_MANAGED_POLICIES, PROFILE_PATTERN, PoliciesConfig, Polic
 from .credentials import MAX_SCOPE_LAYERS, atomic_write
 from .escalation import (ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, DENY_SID_PREFIX, ESCALATION_ACTIONS,
                          broad_iam_actions, guard_level, reserved_sid, statement_matches)
+from .destructive import DESTRUCTIVE_OFF, destructive_level
 from .exfiltration import EXFILTRATION_OFF, exfiltration_level
 
 
@@ -65,6 +66,8 @@ SCOPE_ACTION = "sts:GetScopedCredentials"
 # The guard layer's own allow: a layer must allow what passes through it, and
 # this one only takes away (its denies); the session layer says what is allowed.
 GUARD_ALLOW = {"Sid": f"{DENY_SID_PREFIX}All", "Effect": "Allow", "Action": "*", "Resource": "*"}
+# Beside a ceiling, in the first guard layer: the call that adds the next layer on its credentials.
+CEILING_SCOPE_ALLOW = {"Sid": f"{DENY_SID_PREFIX}Scope", "Effect": "Allow", "Action": SCOPE_ACTION, "Resource": "*"}
 
 # The always-on role-assumption deny (plus, when the escalation guard is on,
 # the richer level sets), from escalation.py.
@@ -171,6 +174,8 @@ class ResolvedPolicy:
     managed_statements: list[dict[str, Any]] = field(default_factory=list)
     # On a cactus role: one AssumeRole session policy, the named policies passed by ARN.
     role: bool = False
+    # `ceiling:`'s statements: the first guard layer allows only them (scoped credentials; [] for Allow *).
+    ceiling: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """For meta.json."""
@@ -182,11 +187,19 @@ class ResolvedPolicy:
             "guard": ([json.loads(_document(self.deny_statements))] if self.role
                       else [json.loads(layer) for layer in self.guard_layers()]),
             "role": self.role,
+            "ceiling": bool(self.ceiling),
         }
 
     def guard_layers(self) -> list[str]:
         """The layers that carry the tool's denies (raises PolicyError when they do not fit)."""
-        return guard_layers(self.deny_statements)
+        return guard_layers(self.deny_statements, self.ceiling)
+
+    def outside_ceiling(self, actions: list[str]) -> list[str]:
+        """The `actions` no Allow of the ceiling covers (none without a ceiling): a grant of them stays denied."""
+        if not self.ceiling:
+            return []
+        allows = [s for s in self.ceiling if s.get("Effect") == "Allow"]
+        return [a for a in actions if not any(statement_matches(s, a) for s in allows)]
 
     def layers(self) -> list[str]:
         """Every layer, in the order GetScopedCredentials is called with them."""
@@ -554,18 +567,26 @@ def compose_role_inline(
     return document, warnings
 
 
-def guard_layers(deny_statements: list[dict[str, Any]]) -> list[str]:
+def guard_layers(deny_statements: list[dict[str, Any]], ceiling: Optional[list[dict[str, Any]]] = None) -> list[str]:
     """
     The guard layers: `Allow *` with the tool's denies, packed in order into
     as few layers as fit (at most MAX_GUARD_LAYERS, the session layer being
     the last one STS allows). A deny in any layer denies for the whole
-    session, so splitting them changes nothing but the size.
+    session, so splitting them changes nothing but the size. With a
+    `ceiling`, the first layer allows its statements instead of everything
+    (and sts:GetScopedCredentials, which the host calls on that layer's
+    credentials to add the next one): layers intersect, so no later grant
+    goes past it.
 
     Raises:
         PolicyError: the denies do not fit, or one would refuse the call that
             adds the next layer.
     """
-    layers: list[list[dict[str, Any]]] = [[GUARD_ALLOW]]
+    first = [*ceiling, CEILING_SCOPE_ALLOW] if ceiling else [GUARD_ALLOW]
+    if ceiling and len(_document(first)) > INLINE_POLICY_MAX_CHARS:
+        raise PolicyError(f"the ceiling is {len(_document(first))} characters; a guard layer takes "
+                          f"{INLINE_POLICY_MAX_CHARS}: name a smaller policy, or write a compact one as a file")
+    layers: list[list[dict[str, Any]]] = [first]
     for statement in deny_statements:
         # The next layer is added with sts:GetScopedCredentials on this layer's own credentials:
         # a deny that covers it (even a conditional one: the host's call carries no MCP or service
@@ -592,9 +613,11 @@ def guard_layers(deny_statements: list[dict[str, Any]]) -> list[str]:
 def resolve_policy(
     spec: PolicySpec, account_id: str, iam_client: Any, grants: Optional[list[dict[str, Any]]] = None,
     deny_statements: Optional[list[dict[str, Any]]] = None, role: bool = False,
+    ceiling: Optional[list[dict[str, Any]]] = None,
 ) -> ResolvedPolicy:
     """
     `role`: for a cactus role's AssumeRole (role_policy) rather than GetScopedCredentials.
+    `ceiling`: `ceiling:`'s statements (resolve_ceiling), the first guard layer's allow.
 
     Raises:
         PolicyError: a name cannot be resolved or read, the inline file is
@@ -604,13 +627,16 @@ def resolve_policy(
     custom = load_inline_file(spec.inline_file) if spec.inline_file else None
     grants = list(grants or [])
     if role:
-        return role_policy(spec, account_id, iam_client, custom, grants, deny)
+        policy = role_policy(spec, account_id, iam_client, custom, grants, deny)
+        if ceiling:
+            policy.warnings.append("ceiling: not applied on a cactus role, whose own policy is the ceiling")
+        return policy
     managed_arns = resolve_managed(spec.managed, account_id, iam_client)
     named = managed_statements(managed_arns, iam_client)
     if not any(s.get("Effect") == "Allow" for s in [*named, *(_statements(custom) if custom else []), *grants]):
         raise PolicyError("the session policy contains no Allow statement: nothing would be permitted")
     inline_document, warnings = compose_inline(custom, grants, named)
-    guard_layers(deny)  # fails before anything is issued
+    guard_layers(deny, ceiling)  # fails before anything is issued
     return ResolvedPolicy(
         managed_arns=managed_arns,
         inline_document=inline_document,
@@ -620,7 +646,26 @@ def resolve_policy(
         grants=grants,
         deny_statements=deny,
         managed_statements=named,
+        ceiling=list(ceiling or []),
     )
+
+
+def resolve_ceiling(ref: str, account_id: str, iam_client: Optional[Any]) -> list[dict[str, Any]]:
+    """
+    `ceiling:`'s statements: a JSON policy file's, or a named policy's (as a session policy names it,
+    `readonly` included). Their Sids are dropped.
+
+    Raises:
+        PolicyError: it cannot be read, or allows nothing.
+    """
+    if ref.endswith(".json"):
+        statements = [{k: v for k, v in s.items() if k != "Sid"}
+                      for s in _statements(load_inline_file(Path(ref).expanduser()))]
+    else:
+        statements = managed_statements(resolve_managed([ref], account_id, iam_client), iam_client)
+    if not any(s.get("Effect") == "Allow" for s in statements):
+        raise PolicyError(f"ceiling {ref!r} allows nothing")
+    return statements
 
 
 def role_policy(spec: PolicySpec, account_id: str, iam_client: Any, custom: Optional[dict[str, Any]],
@@ -664,6 +709,11 @@ def describe_inline(policy: ResolvedPolicy) -> str:
         parts.append(f"exfiltration guard {exfiltration}")
     if any(s.get("Sid") == MCP_ONLY_SID for s in policy.deny_statements):
         parts.append("AWS through MCP only")
+    destructive = destructive_level(policy.deny_statements)
+    if destructive != DESTRUCTIVE_OFF:
+        parts.append(f"destructive guard {destructive}")
+    if policy.ceiling:
+        parts.append("ceiling")
     if parts:
         return " + ".join(parts)
     if any(s.get("Sid") == ASSUME_ROLE_DENY_SID for s in policy.deny_statements):

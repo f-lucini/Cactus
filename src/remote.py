@@ -2008,6 +2008,9 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
     region = _region_of(remote)
     record = load_record(layout, remote.profile or "", region) if region else {}
     agent = remote_agent(config)
+    # Scoped down, or (`role_name`, `roles`) a cactus role assumed with them, on the instance.
+    roles = sorted({r["role"] if isinstance(r, dict) else str(r) for p in config.profiles if (r := config.role_for(p))})
+    how = f"assumed as {', '.join(roles)}" if roles else "scoped down"
     store_has_seed = False
     if channel.enabled:
         from .channel import ChannelStore
@@ -2035,9 +2038,9 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
              "Network out of the container: " + (f"allowlist ({len(config.egress.allow)} hosts of yours, and the "
                                                   f"built-in ones)" if config.egress.mode == "allowlist" else "open")
              + f"; exfiltration guard {config.exfiltration_guard}",
-             "AWS credentials: " + ("yours, temporary, scoped down on the instance for the agent; before they end, "
+             "AWS credentials: " + ("yours, temporary, " + how + " on the instance for the agent; before they end, "
                                     "a sign-in on your mobile device renews them"
-                                    if mobile else f"yours, temporary, scoped down on the instance for the agent, "
+                                    if mobile else f"yours, temporary, {how} on the instance for the agent, "
                                                    f"until your profiles' sessions end: {ends}")
              + (f"; the agent's model (Bedrock): your temporary credentials of {config.auth.agent_profile}, until "
                 f"that profile's session ends (the agent then has no model"

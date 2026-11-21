@@ -69,7 +69,7 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0, open = false
   // The same action as Permissions → Revoke AWS session: renewal stops, the
   // credential files go; copies issued so far stay valid until they expire.
   const revoke = async (sessionId: string) => {
-    if (!window.confirm(`Revoke the AWS credentials of ${sessionId}? The container keeps running without AWS access. Copies already issued stay valid until they expire (30 minutes at most).`)) return;
+    if (!window.confirm(`Revoke the AWS credentials of ${sessionId}? The container keeps running without AWS access. Copies already issued stay valid until they expire (30 minutes at most), except on a cactus role, where they are revoked.`)) return;
     try {
       const result = await api.revokeCredentials(sessionId);
       setRevoked({ ...revoked, [sessionId]: result.warnings.length ? `Revoked, with warnings: ${result.warnings.join('; ')}` : 'Revoked.' });
@@ -86,6 +86,19 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0, open = false
       setRevoked({ ...revoked, [sessionId]: 'Stopped.' });
     } catch (e) {
       setRevoked({ ...revoked, [sessionId]: `Not stopped (a session started from a terminal is stopped there, or with cactus stop): ${(e as Error).message}` });
+    }
+  };
+
+  // An SSO login ending: `aws sso login` on the host, approved in a new tab; the session renews on its own.
+  const signin = async (n: NotificationRecord) => {
+    const profile = n.details?.profile;
+    if (!profile) return;
+    try {
+      const started = await api.startSignin(profile);
+      if (started.url.startsWith('https://')) window.open(started.url, '_blank', 'noopener,noreferrer');
+      setRevoked({ ...revoked, [n.id]: `Approve the sign-in in the new tab${started.code ? ` (code ${started.code})` : ''}: the session renews within a minute.` });
+    } catch (e) {
+      setRevoked({ ...revoked, [n.id]: `Not started: ${(e as Error).message}` });
     }
   };
 
@@ -133,7 +146,11 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0, open = false
                   </ul>
                 </div>
                 <div style={s.row}>
-                  {n.kind === 'budget' ? (
+                  {n.kind === 'login' && n.actions?.includes('signin') ? (
+                    revoked[n.id]
+                      ? <span style={s.muted}>{revoked[n.id]}</span>
+                      : <Button kind="primary" onClick={() => void signin(n)}>Sign in</Button>
+                  ) : n.kind === 'budget' ? (
                     revoked[n.session_id]
                       ? <span style={s.muted}>{revoked[n.session_id]}</span>
                       : <>

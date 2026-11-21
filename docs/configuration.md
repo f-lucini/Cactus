@@ -16,7 +16,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `source_profile` | none | One profile's name: the same as `profiles: [<name>]`; `profiles` wins |
 | `default_profile` | none | Also written as the container's `[default]`; without it, commands name their profile |
 | `role_name` | none | A [cactus role](aws-setup.md#a-cactus-role) assumed in every profile's account instead of scoping your credentials. CLI: `-s role_name=ROLE` |
-| `roles` | `{}` | Per profile glob, first match wins: a cactus role, or `null` for scoped credentials |
+| `roles` | `{}` | Per profile glob, first match wins: a cactus role, or `null` for scoped credentials ([other values](aws-setup.md#other-roles-not-recommended)) |
 | `region` | each profile's | STS region (a regional endpoint: `us-east-1` when the profile names none), and the container profiles' region. CLI: `--region` |
 
 ## 2. Session policies
@@ -27,6 +27,8 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `policies.rules[]` | `[]` | `match` (glob or list), `managed` (up to 10 names, short forms or ARNs, copied in), `inline` (a JSON policy file); together within 2,048 characters. CLI: `-p`, `--policy-file` |
 | `escalation_guard` | `off` | `off`, `low`, `medium` or `high`: denies against privilege escalation ([Escalation guard](session-policies.md#escalation-guard)). CLI: `-g` |
 | `mcp_only` | `false` | AWS only through the AWS MCP Server: a deny on every other request in each session's guard layer, the server given to the agents ([AWS through MCP only](session-policies.md#aws-through-mcp-only)). CLI: `-s mcp_only=true` |
+| `destructive_guard` | `off` | `off`, `on` (no delete, terminate or purge) or `tagged` (only the agent's own CloudFormation stacks) ([Deleting resources](session-policies.md#deleting-resources)). CLI: `-s destructive_guard=on` |
+| `ceiling` | none | A policy name or a JSON file under your own permissions that no session policy or grant goes past (scoped credentials; [Your permissions are the ceiling](session-policies.md#your-permissions-are-the-ceiling)) |
 
 ## 3. Permission requests
 
