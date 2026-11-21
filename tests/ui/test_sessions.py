@@ -94,7 +94,15 @@ def test_form_checks_the_workspace(session_form, server, expect, watch, tmp_path
 
 def test_form_without_aws_hides_the_profiles(session_form, expect):
     page = session_form
-    page.get_by_role("checkbox", name=re.compile(r"^No AWS access")).check()
+    # The config's answer moves the form (the chips, the hints) while it loads: a click that lands as it
+    # moves is lost (measured on the platform machines), so click again until the box holds.
+    no_aws = page.get_by_role("checkbox", name=re.compile(r"^No AWS access"))
+    for _ in range(5):
+        if no_aws.is_checked():
+            break
+        no_aws.click()
+        page.wait_for_timeout(300)
+    expect(no_aws).to_be_checked()
     expect(page.get_by_placeholder(re.compile(r"host profiles"))).to_have_count(0)
     expect(open_advanced(page)).to_contain_text("-p none")
 

@@ -6,7 +6,7 @@
  * setting, and the index says which page holds each area.
  */
 
-import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import * as api from '../api';
 import { Button, Field, PageHeader, colors, s, useHashTab } from '../ui';
 import { ConfigureTab, KEY_TITLES, SECTIONS, type SectionId } from '../components/ConfigSections';
@@ -238,9 +238,16 @@ function RawYaml() {
   const [saving, setSaving] = useState(false);
 
   const target = store.target;
+  // Only the last load counts, and never over what was typed since it started: the page's own load and
+  // a Reload can both be on their way, and a late answer would otherwise wipe an edit (and disable Save).
+  const loads = useRef(0);
+  const edits = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++loads.current;
+    const editsBefore = edits.current;
     try {
       const file = await api.getConfigFile(target);
+      if (mine !== loads.current || edits.current !== editsBefore) return;
       setRaw(file.exists ? file.content : target ? ORG_TEMPLATE : MAIN_TEMPLATE);
       setDirty(false);
       setError(null);
@@ -278,7 +285,7 @@ function RawYaml() {
       {error && <div style={s.error}>{error}</div>}
       {saved && !dirty && <div style={s.success}>{saved}</div>}
       <textarea aria-label="Raw YAML" style={{ ...s.input, ...s.mono, minHeight: 480, resize: 'vertical' }} value={raw} spellCheck={false}
-        onChange={(e) => { setRaw(e.target.value); setDirty(true); setSaved(null); }} />
+        onChange={(e) => { edits.current += 1; setRaw(e.target.value); setDirty(true); setSaved(null); }} />
     </div>
   );
 }

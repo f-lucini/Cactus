@@ -202,14 +202,23 @@ class TestApi:
             yield client
 
     def test_on_by_default(self, client, monkeypatch):
+        from api.routes.docs import source_files
+
+        # The source goes along only where git says which files are tracked: a checkout copied without its
+        # .git (the platform test machines) has the documentation alone.
+        code = bool(source_files())
         assert client.get("/api/assistant").json() == {
-            "enabled": True, "model": "Claude Sonnet in the analysis sandbox, with Cactus's source", "error": ""}
+            "enabled": True, "model": "Claude Sonnet in the analysis sandbox" + (", with Cactus's source" if code else ""),
+            "error": ""}
         seen = {}
         monkeypatch.setattr("api.routes.assistant.ask", lambda config, pages, q, h, source: seen.update(
             pages=pages, h=h, source=source) or {**ANSWER, "sources": [], "model": "m"})
         r = client.post("/api/assistant/ask", json={"question": "budget?", "history": [{"role": "user", "text": "hi"}]})
         assert r.status_code == 200 and r.json()["answer"] == ANSWER["answer"]
         assert {p.name for p in seen["pages"]} >= {"readme", "reports"} and seen["h"][0].text == "hi"
+        if not code:
+            assert not seen["source"] or not seen["source"][1]
+            return
         root, files = seen["source"]  # the checkout's tracked source: no tests
         assert "src/remote.py" in files and not any(f.startswith("tests/") for f in files)
         assert all((root / f).is_file() for f in files)

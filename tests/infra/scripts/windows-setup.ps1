@@ -57,13 +57,22 @@ function Test-Signature([string]$file) {
   if ($s.Status -eq 'HashMismatch') { throw "$file does not match its signature: not running it" }
   "$(Split-Path $file -Leaf): $($s.Status) $($s.SignerCertificate.Subject)"
 }
+# Node.js 22's current release, by the name its checksums file gives: latest-v22.x keeps only the newest
+# (a pinned 22.23.3 went 404 in November 2026), and the file's hash is checked against that list.
+$nodeDist = 'https://nodejs.org/dist/latest-v22.x'
+$nodeSums = (Invoke-WebRequest -UseBasicParsing "$nodeDist/SHASUMS256.txt").Content -split "`n"
+$nodeLine = $nodeSums | Where-Object { $_ -match '^([0-9a-f]{64})\s+(node-v22\.\d+\.\d+-x64\.msi)$' } | Select-Object -First 1
+if (-not $nodeLine) { throw "no Node.js 22 x64 MSI in $nodeDist/SHASUMS256.txt" }
+$nodeHash, $nodeMsi = $nodeLine -split '\s+'
 $downloads = @{
   'git.exe'    = 'https://github.com/git-for-windows/git/releases/download/v2.55.0.windows.5/Git-2.55.0.5-64-bit.exe'
-  'node.msi'   = 'https://nodejs.org/dist/latest-v22.x/node-v22.23.3-x64.msi'
+  'node.msi'   = "$nodeDist/$nodeMsi"
   'vscode.exe' = 'https://update.code.visualstudio.com/latest/win32-x64/stable'
   'docker.zip' = 'https://download.docker.com/win/static/stable/x86_64/docker-29.8.1.zip'
 }
 foreach ($k in $downloads.Keys) { Invoke-WebRequest -UseBasicParsing $downloads[$k] -OutFile "C:\setup\$k" }
+if ((Get-FileHash C:\setup\node.msi -Algorithm SHA256).Hash -ne $nodeHash) { throw "$nodeMsi does not match SHASUMS256.txt" }
+"node.msi: $nodeMsi, SHA-256 checked"
 foreach ($k in $downloads.Keys) { if ($k -match '\.(exe|msi)$') { Test-Signature "C:\setup\$k" } }
 Start-Process C:\setup\git.exe -Wait -ArgumentList '/VERYSILENT','/NORESTART','/NOCANCEL','/SP-','/SUPPRESSMSGBOXES'
 Start-Process msiexec.exe -Wait -ArgumentList '/i','C:\setup\node.msi','/qn'

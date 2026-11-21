@@ -280,13 +280,16 @@ export async function newWorkspace(name: string): Promise<string> {
 }
 
 /**
- * Start a session through the API as the Web UI does, without an editor
- * (--ide none): the tests run `devcontainer up` themselves, as tests/e2e do.
- * The scans are off: they would call the model and CloudTrail.
+ * Start a session through the API as the Web UI does, without an editor and
+ * the Dev Containers way (--ide none,attach=dev-container): the tests run
+ * `devcontainer up` themselves, as tests/e2e do. Without `attach`, cactus
+ * starts the container itself over SSH and writes no devcontainer.json for
+ * `devcontainer up` to find. The scans are off: they would call the model and
+ * CloudTrail.
  */
 export async function startSession(workspace: string, options: Record<string, unknown>): Promise<TestSession> {
   const started = await callApi<{ session_id: string }>('POST', '/sessions', {
-    workspace, launch_ide: false, report_after: 0, monitor_every: 0, ...options,
+    workspace, launch_ide: false, attach: 'dev-container', report_after: 0, monitor_every: 0, ...options,
   });
   return { sessionId: started.session_id, workspace };
 }

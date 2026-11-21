@@ -59,6 +59,26 @@ def journal_events(state: dict) -> list[dict]:
     return read_events(state["layout"].journal_dir(state["session_id"]))
 
 
+def prepare_editor(state: dict, key: str) -> None:
+    """
+    What a session that opens the editor does once its container is up (Session._start_ssh_container):
+    the editor's server, the session's extensions and machine settings, in the container. The e2e
+    sessions start with --ide none, which opens no editor and so prepares none (nothing would attach).
+    """
+    from cactus.agents import CLAUDE_CODE
+    from cactus.config import session_extensions
+    from cactus.devcontainer import devcontainer_file
+    from cactus.launcher import ATTACH_SSH, editor_named
+
+    editor = editor_named(key, ATTACH_SSH)
+    generated = json.loads(devcontainer_file(Path(state["workspace"]), state["session_id"], editor,
+                                             state["layout"].base).read_text(encoding="utf-8"))
+    settings = {**generated["customizations"]["vscode"]["settings"],
+                "remote.portsAttributes": generated.get("portsAttributes", {}), "remote.autoForwardPorts": False}
+    print(sshremote.prepare_editor_server(state["container"].id, editor,
+                                          session_extensions([CLAUDE_CODE], editor, []), settings))
+
+
 def copied_transcripts(state: dict) -> str:
     root = state["layout"].journal_dir(state["session_id"]) / "transcripts"
     return "".join(p.read_text(errors="replace") for p in sorted(root.rglob("*.jsonl")))
@@ -253,8 +273,9 @@ def test_kiro_attaches_over_ssh_through_docker_exec(docker_env, tmp_path_factory
     with running_session(docker_env, workspace, "profiles: []\nide: kiro\nagent: claude-code\nagent_cli: true\n",
                          up=False) as state:
         name = f"cactus-{state['ws_hash']}"
-        # cactus started the container itself, under its SSH host's name, and installs Kiro's server in it.
+        # cactus started the container itself, under its SSH host's name; Kiro's server goes in it.
         assert state["container"].inspect()["Name"] == f"/{name}"
+        prepare_editor(state, "kiro")
         wait_for(lambda: state["container"].sh("ls ~/.kiro-server/extensions | grep -q anthropic.claude-code",
                                                check=False).returncode == 0,
                  timeout=900, what="Kiro's server and the extensions in the container")
@@ -314,6 +335,7 @@ def test_vs_code_and_cursor_attach_over_ssh_by_default(docker_env, tmp_path_fact
                          up=False) as state:
         name = f"cactus-{state['ws_hash']}"
         assert state["container"].inspect()["Name"] == f"/{name}"
+        prepare_editor(state, ide)
         server = editor.server_path.replace("${commit}", commit).replace("${os}", "linux")
         wait_for(lambda: state["container"].sh(f"ls ~/{editor.server_dir}/extensions | grep -q anthropic.claude-code",
                                                check=False).returncode == 0,
