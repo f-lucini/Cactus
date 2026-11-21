@@ -103,7 +103,7 @@ For a distribution the script does not support, or to install each part yourself
 | A container engine the `docker` CLI reaches | `docker run --rm hello-world` | Docker Engine, Docker Desktop, colima… ([Platforms](platforms.md#container-engines)) |
 | Python 3.10+ with `venv` | `python3 -m venv --help` | `sudo apt install python3-venv` on Debian and Ubuntu |
 | git, the OpenSSH client | `git --version`, `ssh -V` | |
-| Node.js 20+ (over SSH only) | `npx --version` | Runs the Dev Containers CLI; `npm install -g @devcontainers/cli` installs it once |
+| Node.js 20+ (over SSH only) | `npx --version` | Runs the Dev Containers CLI; `npm install -g @devcontainers/cli` installs it once. Building the [Web UI](ui.md) needs 20.19 or 22.12 and later |
 | `qrencode` (optional) | `qrencode --version` | The QR codes of the [mobile channel](telegram.md) |
 
 **2. The editor and its extension**, with the editor's command on the `PATH` of the shell you will use (`code --version`, `cursor --version`, `kiro --version`):

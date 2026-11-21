@@ -11,7 +11,7 @@ Start sessions, answer requests, read reports and change settings from a browser
 **In short:** build the page once, then run `cactus-ui`:
 
 ```bash
-(cd ui/web && npm install && npm run build)   # from the repository root; needs Node.js and npm
+(cd ui/web && npm install && npm run build)   # from the repository root; Node.js 20.19 or 22.12+, npm
 cactus-ui                                     # starts the server and opens the browser, signed in
 ```
 

@@ -379,7 +379,8 @@ def reinstall(root: Path) -> None:
         except OSError:
             ok = False
         if not ok:
-            print(f"The Web UI was not rebuilt: run (cd {web} && npm ci && npm run build)")
+            print(f"The Web UI was not rebuilt: run (cd {web} && npm ci && npm run build), "
+                  f"with Node.js 20.19 or 22.12 and later (Vite's)")
 
 
 def main(argv: Optional[list[str]] = None) -> int:

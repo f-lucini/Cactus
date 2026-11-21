@@ -129,7 +129,7 @@ npx tsc --noEmit -p ui/web                    # type-check both
 npx tsc --noEmit -p ui/vscode-extension
 ```
 
-**Web UI** (`ui/web/src`): `npm run build` in `ui/web`, then hard-reload (no server restart). For hot reload, `npm run dev` serves on `http://localhost:3000`, passing API calls on; start the server on a fixed port allowing the dev page (the API otherwise accepts only its own), and sign in with the `cactus-ui --url` address on port 3000:
+**Web UI** (`ui/web/src`): `npm run build` in `ui/web` (Vite 8: Node.js 20.19 or 22.12 and later), then hard-reload (no server restart). For hot reload, `npm run dev` serves on `http://localhost:3000`, passing API calls on; start the server on a fixed port allowing the dev page (the API otherwise accepts only its own), and sign in with the `cactus-ui --url` address on port 3000:
 
 ```bash
 CACTUS_UI_PORT=8421 CACTUS_DEV_ORIGIN=http://localhost:3000 cactus-ui --no-browser
