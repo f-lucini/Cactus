@@ -8,6 +8,9 @@
 #                                # agent and credentials into the container)
 #   ./install.sh --check         # only say what is missing
 #   ./install.sh --yes           # install without asking
+#   ./install.sh --ui            # the Web UI too (cactus-ui: a local page, and the
+#                                # server the VS Code extension uses); without it the
+#                                # script asks at the end, --no-ui (or --yes) skips it
 #   ./install.sh --update        # the newest signed release, once you have seen
 #                                # what changes (--check: only say if one exists;
 #                                # -y: do not ask; -c PATH: configuration file)
@@ -33,8 +36,10 @@ BIN_DIR="$HOME/.local/bin"
 MANUAL=()   # commands the user has to run
 MISSING=()  # what --check found missing
 
+UI=ask     # the Web UI: yes (--ui), no (--no-ui), or ask at the end
+
 usage() {
-  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # --update: the release check and install are Cactus's own (src/updates.py), run
@@ -58,6 +63,8 @@ while [ $# -gt 0 ]; do
     --attach=*) ATTACH="${1#--attach=}"; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
     --check) CHECK_ONLY=1; shift ;;
+    --ui) UI=yes; shift ;;
+    --no-ui) UI=no; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -468,22 +475,27 @@ fi
 
 # --- Cactus ---------------------------------------------------------------
 
+# A Web UI built before (its page in ui/web/dist) keeps its server's packages: nothing to ask.
+[ "$UI" = ask ] && [ -d "$REPO/ui/web/dist" ] && UI=kept
+EXTRAS=""
+case "$UI" in yes|kept) EXTRAS="[ui]" ;; esac
+
 say "Cactus, in $REPO/venv"
 if [ -x "$REPO/venv/bin/cactus" ]; then
   ok "installed (to update: ./install.sh --update)"
-  [ "$CHECK_ONLY" = 1 ] || "$REPO/venv/bin/pip" install -q -e "${REPO}[ui]"
+  [ "$CHECK_ONLY" = 1 ] || "$REPO/venv/bin/pip" install -q -e "${REPO}${EXTRAS}"
 elif [ -z "$PYTHON" ]; then
   warn "skipped: no Python"
 elif need "Cactus"; then
-  "$PYTHON" -m venv "$REPO/venv" && "$REPO/venv/bin/pip" install -q -e "${REPO}[ui]"
+  "$PYTHON" -m venv "$REPO/venv" && "$REPO/venv/bin/pip" install -q -e "${REPO}${EXTRAS}"
 fi
 
 say "cactus on the PATH"
 if [ -x "$REPO/venv/bin/cactus" ] && [ "$CHECK_ONLY" = 0 ]; then
-  if mkdir -p "$BIN_DIR" 2>/dev/null && ln -sf "$REPO/venv/bin/cactus" "$REPO/venv/bin/cactus-ui" "$BIN_DIR/" 2>/dev/null; then
+  if mkdir -p "$BIN_DIR" 2>/dev/null && ln -sf "$REPO/venv/bin/cactus" "$BIN_DIR/" 2>/dev/null; then
     ok "linked into $BIN_DIR"
   else
-    MANUAL+=("mkdir -p $BIN_DIR && ln -sf $REPO/venv/bin/cactus $REPO/venv/bin/cactus-ui $BIN_DIR/")
+    MANUAL+=("mkdir -p $BIN_DIR && ln -sf $REPO/venv/bin/cactus $BIN_DIR/")
   fi
 fi
 case ":$PATH:" in
@@ -503,6 +515,58 @@ case ":$PATH:" in
       MANUAL+=("echo '$line' >> $rc")
     fi ;;
 esac
+
+# --- the Web UI (optional) --------------------------------------------------
+# Asked at the end, once the terminal is ready: only --ui installs it without asking.
+
+node_builds_ui() {  # Vite 8 needs Node.js 20.19 or 22.12 and later
+  local version major minor
+  version="$(node -p 'process.versions.node' 2>/dev/null)" || return 1
+  major="${version%%.*}"; minor="${version#*.}"; minor="${minor%%.*}"
+  [ "$major" -ge 23 ] || { [ "$major" = 22 ] && [ "$minor" -ge 12 ]; } || { [ "$major" = 20 ] && [ "$minor" -ge 19 ]; }
+}
+
+if [ "$UI" = ask ]; then
+  if [ "$CHECK_ONLY" = 1 ] || [ "$ASSUME_YES" = 1 ] || [ ! -r /dev/tty ]; then
+    UI=no
+  else
+    echo
+    read -r -p "Install the Web UI as well (cactus-ui: a page in your browser, and the server the VS Code extension uses)? [y/N] " answer </dev/tty || answer=""
+    case "$answer" in y|Y|yes|YES) UI=yes ;; *) UI=no ;; esac
+  fi
+fi
+
+say "The Web UI (cactus-ui)"
+if [ "$UI" = no ]; then
+  ok "not installed: ./install.sh --ui adds it later"
+elif [ "$CHECK_ONLY" = 1 ]; then
+  if [ -d "$REPO/ui/web/dist" ]; then ok "built"; else MISSING+=("the Web UI (./install.sh --ui)"); fi
+elif [ ! -x "$REPO/venv/bin/cactus" ]; then
+  warn "skipped: Cactus is not installed"
+else
+  "$REPO/venv/bin/pip" install -q -e "${REPO}[ui]"
+  if [ "$UI" = kept ]; then
+    ok "built (./install.sh --update rebuilds it with each release)"
+  elif ! have npm; then
+    manual "npm (the Web UI's build)" "# install Node.js 22, then: (cd $REPO/ui/web && npm ci && npm run build)"
+  elif node_builds_ui; then
+    if (cd "$REPO/ui/web" && npm ci --no-audit --no-fund && npm run build); then
+      ok "built"
+    else
+      MANUAL+=("(cd $REPO/ui/web && npm ci && npm run build)")
+    fi
+  # An older Node.js (Ubuntu 24.04's is 18): Node.js 22 from npm, for this build only.
+  elif (cd "$REPO/ui/web" && npx -y -p node@22 -- npm ci --no-audit --no-fund && npx -y -p node@22 -- npm run build); then
+    ok "built with Node.js 22 from npm (yours is $(node --version 2>/dev/null))"
+  else
+    MANUAL+=("(cd $REPO/ui/web && npx -y -p node@22 -- npm ci && npx -y -p node@22 -- npm run build)")
+  fi
+  if mkdir -p "$BIN_DIR" 2>/dev/null && ln -sf "$REPO/venv/bin/cactus-ui" "$BIN_DIR/" 2>/dev/null; then
+    ok "cactus-ui linked into $BIN_DIR (the VS Code extension, optional: docs/ui.md)"
+  else
+    MANUAL+=("ln -sf $REPO/venv/bin/cactus-ui $BIN_DIR/")
+  fi
+fi
 
 # --- what is left ---------------------------------------------------------
 

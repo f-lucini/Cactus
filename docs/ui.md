@@ -8,16 +8,16 @@ Start sessions, answer requests, read reports and change settings from a browser
 - 🤖 [Help assistant](#the-help-assistant): questions about Cactus, answered from these pages.
 - ⌨️ [Same as terminal](cli.md): `cactus-ui` runs sessions exactly as `cactus start` does.
 
-**In short:** build the page once, then run `cactus-ui`:
+**In short:** install it once, then run `cactus-ui`:
 
 ```bash
-(cd ui/web && npm install && npm run build)   # from the repository root; Node.js 20.19 or 22.12+, npm
-cactus-ui                                     # starts the server and opens the browser, signed in
+./install.sh --ui      # from the repository root: the server, the page and cactus-ui
+cactus-ui              # starts the server and opens the browser, signed in
 ```
 
 ## Starting the Web UI
 
-[Installing Cactus](getting-started.md#step-1-install-cactus) installs the server and `cactus-ui`; the page and the extension need Node.js with npm (Node 22 or later to package the extension). Without the page build, the address shows only the API's JSON.
+The Web UI is optional: [the installer](getting-started.md#step-1-install-cactus) asks at the end, and `--ui` installs it without asking. It adds the server's Python packages (`.[ui]`), builds the page (Node.js 20.19 or 22.12 and later; with an older one, Node.js 22 from npm for the build) and links `cactus-ui`. By hand: `venv/bin/pip install -e '.[ui]'`, then `(cd ui/web && npm ci && npm run build)`. Without the page build, the address shows only the API's JSON. The [VS Code extension](#the-vs-code-extension) needs the server, and is a step of its own (Node 22 or later to package it).
 
 `cactus-ui` starts the server if needed and opens the browser, signed in. The first start creates a desktop shortcut that does the same. Closing the browser stops neither the server nor its sessions. At start, the server ends any session whose process was killed; while it runs, it runs the [schedule](cli.md#the-schedule) and, with `channel.commands`, your cactus chat's commands.
 

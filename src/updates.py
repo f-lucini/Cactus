@@ -368,19 +368,35 @@ def update(config: Config, assume_yes: bool = False, ask: Callable[[str], str] =
 
 def reinstall(root: Path) -> None:
     """The package's dependencies, and the Web UI's page when it was built, from the files just checked out."""
-    print("Installing the Python package...")
-    if subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", f"{root}[ui]"]).returncode != 0:
-        print(f"pip failed: run it again with {sys.executable} -m pip install -e '{root}[ui]'")
     web = root / "ui" / "web"
+    # The Web UI's server packages only where it was installed (./install.sh --ui).
+    target = f"{root}[ui]" if (web / "dist").is_dir() else str(root)
+    print("Installing the Python package...")
+    if subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-e", target]).returncode != 0:
+        print(f"pip failed: run it again with {sys.executable} -m pip install -e '{target}'")
     if (web / "dist").is_dir():
         print("Building the Web UI (npm ci: the versions of the lock file)...")
+        # Vite needs Node.js 20.19 or 22.12 and later: an older one builds with Node.js 22 from npm.
+        node = [] if node_builds_ui() else ["npx", "-y", "-p", "node@22", "--"]
         try:
-            ok = all(subprocess.run(command, cwd=web).returncode == 0 for command in (["npm", "ci"], ["npm", "run", "build"]))
+            ok = all(subprocess.run([*node, *command], cwd=web).returncode == 0
+                     for command in (["npm", "ci"], ["npm", "run", "build"]))
         except OSError:
             ok = False
         if not ok:
             print(f"The Web UI was not rebuilt: run (cd {web} && npm ci && npm run build), "
                   f"with Node.js 20.19 or 22.12 and later (Vite's)")
+
+
+def node_builds_ui() -> bool:
+    """Whether the host's Node.js builds the Web UI (Vite 8: 20.19 or 22.12 and later)."""
+    try:
+        version = subprocess.run(["node", "-p", "process.versions.node"], capture_output=True, text=True,
+                                 timeout=10).stdout.strip()
+        major, minor = (int(part) for part in version.split(".")[:2])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return major >= 23 or (major == 22 and minor >= 12) or (major == 20 and minor >= 19)
 
 
 def main(argv: Optional[list[str]] = None) -> int:

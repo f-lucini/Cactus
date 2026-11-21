@@ -22,7 +22,7 @@ cd ~/cactus                 # the folder you installed Cactus from
 2. **Fetches the release tags** from the repository you cloned. Refuses a tag that changed since your last fetch, or a release that does not follow from your commit (your own commits, another branch): merge or rebase that one [by hand](#by-hand).
 3. **Checks** that the newest tag is signed, under its own name, by a key in `.github/release-signers` **of the version you have now**.
 4. **Shows** the version, changes, commit count and notes, and asks.
-5. **On `y`**, moves your branch to the release, reinstalls the Python package and, if you built it, rebuilds the Web UI with `npm ci`.
+5. **On `y`**, moves your branch to the release, reinstalls the Python package and, if you installed the Web UI, its server's packages and its page (`npm ci`; with a Node.js older than 20.19, Node.js 22 from npm).
 
 Container images rebuild when next needed. Not installed from a git checkout? Update it the way you installed it.
 
@@ -34,8 +34,8 @@ git show HEAD:.github/release-signers > /tmp/cactus-signers        # the signers
 git -c gpg.ssh.allowedSignersFile=/tmp/cactus-signers verify-tag v0.3.0
 git log --oneline HEAD..v0.3.0                                      # what changes
 git merge --ff-only v0.3.0
-venv/bin/pip install -e '.[ui]'
-(cd ui/web && npm ci && npm run build)
+venv/bin/pip install -e .                                           # '.[ui]' with the Web UI
+(cd ui/web && npm ci && npm run build)                              # with the Web UI
 ```
 
 **Going back**: `git checkout v0.2.0`, then the last two commands. An older release warns about config keys it does not know.
@@ -46,7 +46,7 @@ Sessions now scope your own credentials with `sts:GetScopedCredentials` by defau
 
 - **To keep the role** where you deployed it: keep `role_name` (no longer defaulting to `CactusAgentRole`: write it) and `roles` in the configuration; the deployed role and its trust work as they are. Your permission set keeps `sts:AssumeRole`, `sts:SetSourceIdentity` and the role's inline-policy actions for revocation. `readonly` is AWS's `ReadOnlyAccess` there, as before.
 - **To move to scoped credentials**: remove `role_name` and `roles`. Your permission set needs `sts:GetScopedCredentials` ([Your permissions](aws-setup.md#your-permissions)); without it a start stops with *sts:GetScopedCredentials was refused*. The default session policy is `readonly`, Cactus's compact read-only policy, instead of AWS's `ReadOnlyAccess`, which is far over the 2,048 characters a scoped session takes: a config that names `ReadOnlyAccess` or `ViewOnlyAccess` stops at start, name `readonly`. Grants saved with *Always* share those characters; a start that says they no longer fit names them. The role stacks `cactus setup` deployed (`cactus-<role name>`, and their StackSets in the management account) are then unused: delete them in CloudFormation (a StackSet's instances first).
-- **Either way**: `no_role` and `remote.instance_profile` / `remote.credentials` are ignored, with a warning that names them: remove them, and the remote instances' role stack (`cactus-remote`), which nothing uses. `-r`, `-n` and `-p PROFILE:ROLE` or `/n` are gone (`-s role_name=ROLE` names a role for one session); `-p PROFILE=POLICY` is unchanged. `cactus setup` no longer deploys the role: [A cactus role](aws-setup.md#a-cactus-role) says how. The Athena stack (`cactus-athena-audit`) and the companion's (`cactus-companion`) are still used.
+- **Either way**: `no_role` and `remote.instance_profile` / `remote.credentials` are ignored, with a warning that names them: remove them, and the remote instances' role stack (`cactus-remote`), which nothing uses. `-r ROLE` still names a role for one session; `-n` and `-p PROFILE:ROLE` or `/n` are gone (`roles:` in the configuration names one per profile); `-p PROFILE=POLICY` is unchanged. `cactus setup` no longer deploys the role: [A cactus role](aws-setup.md#a-cactus-role) says how. The Athena stack (`cactus-athena-audit`) and the companion's (`cactus-companion`) are still used.
 - **Sessions recorded before** can still be scanned: their events are found by the keys they recorded.
 
 ## Security
