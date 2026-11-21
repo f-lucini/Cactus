@@ -3,7 +3,7 @@ Browser tests of the Web UI: the real server, started with `cactus-ui` as a
 user would, driven by a real headless Chromium through Playwright's sync API.
 Opt in, like the end-to-end tests:
 
-    pip install -e '.[dev,ui]' playwright
+    pip install -e '.[dev,ui]' 'playwright>=1.65.2'
     python -m playwright install --with-deps chromium
     (cd ui/web && npm ci && npm run build)
     CACTUS_UI_TESTS=1 pytest tests/ui -m ui -v -rs                  # all this machine can run

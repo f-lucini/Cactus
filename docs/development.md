@@ -89,7 +89,7 @@ On Podman, the confinement checks read capabilities as the kernel sees them ([Kn
 **The Web UI** (`tests/ui/`): the real server (temporary home, made-up AWS profiles) in Playwright's Chromium: sign-in and API refusals, every page, the session form, Settings, the documentation, notifications, reports, permissions, and a real `-p none` session. Failures leave screenshots and the console in `CACTUS_UI_ARTIFACTS`.
 
 ```bash
-pip install playwright && python -m playwright install --with-deps chromium
+pip install 'playwright>=1.65.2' && python -m playwright install --with-deps chromium   # earlier ones bundle a vulnerable Node.js
 (cd ui/web && npm ci && npm run build)
 CACTUS_UI_TESTS=1 pytest tests/ui -m "not aws" -v -rs
 ```

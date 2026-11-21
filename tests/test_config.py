@@ -191,14 +191,30 @@ class TestPermissionArg:
     ])
     def test_parts(self, value, parts):
         arg = parse_permission_arg(value)
-        assert (arg.profile, arg.policy) == parts
+        assert (arg.profile, arg.policy) == parts and arg.role is None
+
+    @pytest.mark.parametrize("value, profile, policy, role", [
+        ("dev:TeamRole", "dev", None, "TeamRole"),                       # a cactus role for this profile
+        ("dev:TeamRole=readonly", "dev", "readonly", "TeamRole"),
+        ("dev/n", "dev", None, "own"),                                    # its own role_arn (discouraged)
+        ("dev=readonly/n", "dev", "readonly", "own"),
+        ("acme-*:OrganizationAccountAccessRole/n@mgmt", "acme-*", None,  # from another profile (discouraged)
+         {"role": "OrganizationAccountAccessRole", "source": "mgmt"}),
+    ])
+    def test_role_forms(self, value, profile, policy, role):
+        arg = parse_permission_arg(value)
+        assert (arg.profile, arg.policy, arg.role) == (profile, policy, role)
+
+    def test_permission_roles_and_dash_n(self):
+        from cactus.config import permission_roles
+        assert permission_roles(["dev:R", "prod", "ops/n"]) == {"dev": "R", "ops": "own"}
+        assert permission_roles(["dev:R"], every_own=True) == {"dev": "R", "*": "own"}
+        with pytest.raises(ValueError, match="two roles"):
+            permission_roles(["dev:R", "dev:S"])
 
     @pytest.mark.parametrize("value, message", [
-        # The forms of the versions that assumed a role: said as such, with the form to use instead.
-        ("dev:TeamRole", r"Use -p dev, and for a cactus role -r TeamRole"),
-        ("dev:TeamRole=readonly", r"Use -p dev=readonly, and for a cactus role -r TeamRole"),
-        ("dev/n", r"Use -p dev, and for a cactus role -r ROLE"),
-        ("dev=readonly/n@sso", r"Use -p dev=readonly, and"),
+        ("dev:bad role", "not an IAM role name"),
+        ("dev/n@sso", r"-p dev:ROLE/n@sso"),
         ("../evil", "not a valid profile name"),
         ("dev=", "the policy after '=' is empty"),
     ])

@@ -19,6 +19,7 @@ from cactus.config import (
     Config,
     apply_cli_policies,
     parse_permission_args,
+    permission_roles,
     read_active_org,
 )
 from cactus import timeline
@@ -127,6 +128,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     # `cactus start` without --org, so the UI and the terminal start the same session.
     org = read_active_org() if request.org is None else (request.org or None)
     profiles, permissions = parse_permission_args([] if no_aws else request.permissions)
+    roles = permission_roles([] if no_aws else request.permissions)  # -p PROFILE:ROLE, as the terminal takes it
     config_path = Path(request.config_path) if request.config_path else None
     config = Config.load(
         config_path=config_path,
@@ -135,6 +137,7 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
         cli_overrides={
             # [] is a real override ("no AWS"); None means "leave the config alone".
             "profiles": [] if no_aws else (profiles or None),
+            "roles": roles or None,
             "region": request.region, "ask_access": request.ask_access,
             "escalation_guard": request.escalation_guard, "exfiltration_guard": request.exfiltration_guard,
             "egress": request.egress,

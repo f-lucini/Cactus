@@ -512,7 +512,7 @@ class SecondaryRole:
     external_id: Optional[str] = None
 
 
-def secondary_role(profile: str, choice: Any) -> SecondaryRole:
+def secondary_role(profile: str, choice: Any) -> Optional[SecondaryRole]:
     """
     `roles:` `own` (the profile's own role_arn, assumed from its
     source_profile, as the AWS CLI would, with the session policy added) or
@@ -525,7 +525,9 @@ def secondary_role(profile: str, choice: Any) -> SecondaryRole:
     """
     config = botocore.session.Session(profile=profile).get_scoped_config()
     if choice == OWN_ROLE:
-        if not config.get("role_arn") or not config.get("source_profile") or config.get("mfa_serial"):
+        if not config.get("role_arn"):
+            return None  # no role of its own (an SSO permission set's): its credentials, scoped, as -n always did
+        if not config.get("source_profile") or config.get("mfa_serial"):
             raise SessionError(f"profile {profile!r}: roles `own` needs a role_arn reached from a source_profile, "
                                f"without mfa_serial")
         return SecondaryRole(str(config["role_arn"]), str(config["source_profile"]), config.get("external_id"))
@@ -1284,6 +1286,8 @@ class Session:
         choice = self.config.role_for(profile)
         # The discouraged choices (`own`, {role, source}): the AssumeRole is made from another profile.
         secondary = secondary_role(profile, choice) if choice == OWN_ROLE or isinstance(choice, dict) else None
+        if secondary is None and (choice == OWN_ROLE or isinstance(choice, dict)):
+            choice = None  # `own` on a profile with no role_arn: its own credentials, scoped
         caller = profile_session(secondary.source, self.config.region) if secondary else boto_session
         try:
             identity = sts_client(caller, region).get_caller_identity()

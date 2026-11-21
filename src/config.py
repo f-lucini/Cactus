@@ -1101,6 +1101,10 @@ class Config:
                 # --scan after= / every=, -b tokens= / aws= set their own key; the file
                 # keeps the rest.
                 value = {**data[key], **value}
+            if key == "roles" and isinstance(value, dict):
+                # -p PROFILE:ROLE and -n: checked before the file's entries, which still apply to the rest.
+                file_roles = data.get("roles") if isinstance(data.get("roles"), dict) else {}
+                value = {**value, **{k: v for k, v in file_roles.items() if k not in value}}
             if key in ("extensions", "tools") and isinstance(value, list):
                 existing = data.get(key) or []
                 value = [*(existing if isinstance(existing, list) else [existing]), *value]
@@ -1399,34 +1403,64 @@ def split_profile_prefix(value: str) -> tuple[Optional[str], str]:
 
 @dataclass
 class PermissionArg:
-    """One `-p PROFILE[=POLICY]`."""
+    """One `-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]`."""
 
     profile: str
     policy: Optional[str] = None
+    # What `roles:` would say for the profile: a role name, `own`, or {role, source}; None: not given.
+    role: Any = None
 
 
 def parse_permission_arg(value: str) -> PermissionArg:
     """
-    `-p PROFILE[=POLICY]` -> its parts. The profile part ends at the first
-    '=', so a policy may hold ':' and '=' (ARNs, IAM names).
+    `-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]` -> its parts. The profile part
+    ends at the first '=', so a policy may hold ':' and '=' (ARNs, IAM names).
+    The role forms are `roles:`'s, for one session: `:ROLE` a cactus role;
+    the discouraged ones `/n` (the profile's own role_arn) and
+    `:ROLE/n@SOURCE` (a role of its account, assumed from SOURCE).
 
     Raises:
-        ValueError: a profile part that is not a valid profile glob, or an
-            empty policy.
+        ValueError: a profile part that is not a valid profile glob, an empty
+            policy, or a role or source that is not a name.
     """
-    retired = re.search(r"/n(@[A-Za-z0-9_.-]*)?$", value)
-    profile, sep, policy = (value[:retired.start()] if retired else value).partition("=")
-    if retired or ":" in profile:
-        # The forms of earlier versions: PROFILE:ROLE, and /n[@SOURCE] at the end.
-        kept = profile.partition(":")[0] + (f"={policy}" if sep else "")
-        role = profile.partition(":")[2]
-        raise ValueError(f"-p {value!r}: :ROLE and /n are gone. Use -p {kept}, and for a cactus role "
-                         f"-r {role or 'ROLE'} (every profile) or `roles:` in the config (per profile)")
+    own = re.search(r"/n(@([A-Za-z0-9_.@-]*))?$", value)
+    profile, sep, policy = (value[:own.start()] if own else value).partition("=")
+    profile, colon, role = profile.partition(":")
     if sep and not policy:
         raise ValueError(f"-p {value!r}: the policy after '=' is empty")
     if not PROFILE_GLOB_PATTERN.match(profile):
         raise ValueError(f"-p {value!r}: {profile!r} is not a valid profile name or glob")
-    return PermissionArg(profile, policy or None)
+    if colon and not ROLE_NAME_PATTERN.match(role):
+        raise ValueError(f"-p {value!r}: {role!r} is not an IAM role name")
+    source = own.group(2) if own else None
+    if source is not None and not PROFILE_PATTERN.match(source):
+        raise ValueError(f"-p {value!r}: /n@ takes the name of the profile that assumes the role")
+    if source and not colon:
+        raise ValueError(f"-p {value!r}: /n@{source} assumes a role named in the profile's account: "
+                         f"-p {profile}:ROLE/n@{source}")
+    chosen = {"role": role, "source": source} if source else role if colon else OWN_ROLE if own else None
+    return PermissionArg(profile, policy or None, chosen)
+
+
+def permission_roles(values: list[str], every_own: bool = False) -> dict[str, Any]:
+    """
+    The `roles:` entries of one start's `-p` (in order, checked before the
+    file's), and `-n` as `"*": own` after them: every profile its own role_arn,
+    those with none their credentials scoped.
+
+    Raises:
+        ValueError: two different roles for one profile.
+    """
+    roles: dict[str, Any] = {}
+    for arg in map(parse_permission_arg, values):
+        if arg.role is None:
+            continue
+        if roles.get(arg.profile, arg.role) != arg.role:
+            raise ValueError(f"-p {arg.profile}: two roles given, {roles[arg.profile]!r} and {arg.role!r}")
+        roles[arg.profile] = arg.role
+    if every_own:
+        roles.setdefault("*", OWN_ROLE)
+    return roles
 
 
 def parse_permission_args(values: list[str]) -> tuple[list[str], dict[str, list[str]]]:

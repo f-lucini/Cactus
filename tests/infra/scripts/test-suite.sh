@@ -21,7 +21,7 @@ SUITES=${SUITES:-unit e2e ui ext ext-editors}
 [ -d ~/venv ] || python3 -m venv ~/venv
 # shellcheck source=/dev/null
 . ~/venv/bin/activate
-pip install -q -e '.[dev,ui]' 'coverage>=7.10' playwright > "$OUT/install.log" 2>&1 || { tail "$OUT/install.log"; exit 1; }
+pip install -q -e '.[dev,ui]' 'coverage>=7.10' 'playwright>=1.65.2' > "$OUT/install.log" 2>&1 || { tail "$OUT/install.log"; exit 1; }
 # The browser only: its system libraries come with the machine's setup (root).
 python -m playwright install chromium >> "$OUT/install.log" 2>&1
 

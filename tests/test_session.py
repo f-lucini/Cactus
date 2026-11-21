@@ -499,7 +499,8 @@ class TestLifecycle:
             assert meta.session_policies["dev-a"]["managed"] == [RO]
             assert meta.session_policies["dev-a"]["inline_file"] == str(inline)
             # The session layer: readonly's statement, then the file's.
-            assert [s.get("Sid") for s in meta.session_policies["dev-a"]["inline"]["Statement"]] == [None, "Extra"]
+            assert [s.get("Sid") for s in meta.session_policies["dev-a"]["inline"]["Statement"]] == [
+                None, "Extra", "CactusDenyRescope"]
             assert meta.session_policies["prod-x"]["managed"] == [RO]  # default
             assert meta.caller_arns["prod-x"].startswith("arn:aws:sts::222222222222:assumed-role/")
             assert sorted(meta.access_keys) == ["dev-a", "prod-x"]
@@ -2374,10 +2375,14 @@ class TestSecondaryRoles:
         role = secondary_role("admin", "own")
         assert (role.role_arn, role.source, role.external_id) == ("arn:aws:iam::111111111111:role/Admin", "sso", "x")
 
-    def test_own_needs_a_role_arn_without_mfa(self, monkeypatch):
+    def test_own_without_a_role_arn_is_scoped_and_mfa_is_refused(self, monkeypatch):
+        """-n on an SSO profile: no role of its own, so its credentials, scoped, as -n always did."""
         from cactus.session import secondary_role
         self.config(monkeypatch, {"sso_session": "corp"})
-        with pytest.raises(SessionError, match="needs a role_arn"):
+        assert secondary_role("dev", "own") is None
+        self.config(monkeypatch, {"role_arn": "arn:aws:iam::111111111111:role/A", "source_profile": "s",
+                                  "mfa_serial": "arn:aws:iam::111111111111:mfa/x"})
+        with pytest.raises(SessionError, match="without mfa_serial"):
             secondary_role("dev", "own")
 
     def test_a_role_from_another_profile_takes_the_profile_s_account(self, monkeypatch):

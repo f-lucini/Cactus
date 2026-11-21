@@ -416,8 +416,9 @@ class TestCommands:
         # -r: a cactus role for this session, as main had it (a setting, so Start again keeps it); -n is gone.
         main(["start", str(tmp_path), "-c", str(cfg), "-r", "CactusAgentRole"])
         assert configs[-1].role_for("any") == "CactusAgentRole"
-        assert main(["start", str(tmp_path), "-c", str(cfg), "-n"]) != 0
-        assert "-n is gone" in capsys.readouterr().err
+        # -n and -p PROFILE:ROLE, main's forms: before the file's roles, which still apply to the rest.
+        main(["start", str(tmp_path), "-c", str(cfg), "-n", "-p", "dev:DevRole"])
+        assert configs[-1].roles == {"dev": "DevRole", "*": "own"}
         assert build_parser().parse_args(["start", "ws", "-g", "high"]).escalation_guard == "high"
         args = build_parser().parse_args(["start", "ws", "--agent", "claude-code", "--agent", "codex"])
         assert agent_args(args.agent) == ["claude-code", "codex"]

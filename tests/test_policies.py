@@ -284,7 +284,16 @@ class TestNamedPolicies:
 
     def test_readonly_leaves_room_for_grants(self):
         document, _ = compose_inline(named=readonly_statements())
-        assert INLINE_POLICY_MAX_CHARS - len(document) >= 700
+        assert INLINE_POLICY_MAX_CHARS - len(document) >= 650
+
+    def test_the_agent_cannot_mint_keys_the_host_never_recorded(self):
+        """The session layer is the last: its credentials may not call GetScopedCredentials (a new, unknown key)."""
+        document, _ = compose_inline(named=[{"Effect": "Allow", "Action": "*", "Resource": "*"}])
+        last = json.loads(document)["Statement"][-1]
+        assert last == {"Sid": "CactusDenyRescope", "Effect": "Deny", "Action": "sts:GetScopedCredentials",
+                        "Resource": "*"}
+        role = resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None, role=True)
+        assert json.loads(role.inline_document)["Statement"][-1]["Sid"] == "CactusDenyRescope"
 
     def test_a_managed_policy_is_copied_without_its_sids(self):
         iam = FakeIam({POWER_USER: POWER_USER_DOC})
@@ -346,11 +355,11 @@ class TestInline:
     def test_named_then_custom_then_grants(self):
         grant = {"Sid": "Grant1", "Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}
         document, _ = compose_inline(allow_doc("lambda:*", sid="Custom"), [grant], [{"Effect": "Allow", "Action": "ec2:Describe*", "Resource": "*"}])
-        assert [s.get("Sid") for s in json.loads(document)["Statement"]] == [None, "Custom", "Grant1"]
+        assert [s.get("Sid") for s in json.loads(document)["Statement"]] == [None, "Custom", "Grant1", "CactusDenyRescope"]
 
     def test_single_statement_object_is_accepted(self):
         doc = {"Version": "2012-10-17", "Statement": {"Effect": "Allow", "Action": "s3:*", "Resource": "*"}}
-        assert len(json.loads(compose_inline(doc)[0])["Statement"]) == 1
+        assert len(json.loads(compose_inline(doc)[0])["Statement"]) == 2  # and the re-scoping deny
 
     def test_size_warning_and_limit(self):
         big = allow_doc(*[f"svc:Action{i:04d}" for i in range(95)])
@@ -411,7 +420,8 @@ class TestResolvePolicy:
         resolved = resolve_policy(PolicySpec(managed=["readonly"], inline_file=f), ACCOUNT, None)
         assert resolved.managed_arns == [READONLY]
         assert resolved.inline_file == str(f)
-        assert [s.get("Sid") for s in json.loads(resolved.inline_document)["Statement"]] == [None, "Extra"]
+        assert [s.get("Sid") for s in json.loads(resolved.inline_document)["Statement"]] == [None, "Extra",
+                                                                                              "CactusDenyRescope"]
         assert resolved.to_dict()["managed"] == [READONLY]
         assert [s["Sid"] for s in resolved.to_dict()["guard"][0]["Statement"]] == ["CactusDenyAll", ASSUME_ROLE_DENY_SID]
         assert len(resolved.layers()) == 2 and resolved.layers()[-1] == resolved.inline_document
@@ -434,13 +444,14 @@ class TestResolvePolicy:
         resolved = resolve_policy(PolicySpec(managed=[POWER_USER], inline_file=f), ACCOUNT,
                                   FakeIam({POWER_USER: POWER_USER_DOC}), [grant])
         statements = json.loads(resolved.inline_document)["Statement"]
-        assert [s.get("Sid") for s in statements] == [None, None, "Custom", "Grant1"]
+        assert [s.get("Sid") for s in statements] == [None, None, "Custom", "Grant1", "CactusDenyRescope"]
         assert resolved.grants == [grant] and resolved.custom == allow_doc("lambda:InvokeFunction", sid="Custom")
         assert resolved.to_dict()["grants"] == ["Grant1"]
         assert describe_inline(resolved) == f"{f} + 1 granted statement(s)"
 
         widened = resolved.with_grants([grant, {**grant, "Sid": "Grant2"}])
-        assert [s.get("Sid") for s in json.loads(widened.inline_document)["Statement"]][-2:] == ["Grant1", "Grant2"]
+        assert [s.get("Sid") for s in json.loads(widened.inline_document)["Statement"]][-3:] == [
+            "Grant1", "Grant2", "CactusDenyRescope"]
         assert resolved.grants == [grant]  # the original is untouched
 
     def test_the_data_perimeter_example_fits_next_to_readonly(self):
@@ -517,7 +528,7 @@ class TestCactusRolePolicy:
         policy = resolve_policy(PolicySpec(managed=["readonly", POWER_USER]), ACCOUNT, iam, role=True)
         assert policy.role and policy.managed_arns == [RO, POWER_USER]
         inline = json.loads(policy.inline_document)
-        assert [s.get("Sid") for s in inline["Statement"]] == [ASSUME_ROLE_DENY_SID]  # the denies alone
+        assert [s.get("Sid") for s in inline["Statement"]] == [ASSUME_ROLE_DENY_SID, "CactusDenyRescope"]  # denies alone
         assert iam.read == [(POWER_USER, "v3")]  # read for the checks only; ReadOnlyAccess never
         assert policy.to_dict()["role"] and describe_managed(RO) == "ReadOnlyAccess"
 
@@ -525,7 +536,8 @@ class TestCactusRolePolicy:
         policy = resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None, role=True)
         grant = {"Sid": "Grant1", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::b/*"}
         assert "Grant1" in policy.with_grants([grant]).inline_document
-        assert policy.with_denies([]).inline_document == ""  # nothing inline: the ARNs allow
+        # No guard: only the re-scoping deny inline, the ARNs allow.
+        assert [s["Sid"] for s in json.loads(policy.with_denies([]).inline_document)["Statement"]] == ["CactusDenyRescope"]
 
     def test_an_inline_policy_over_the_limit_names_what_to_do(self):
         big = [{"Sid": f"G{i}", "Effect": "Allow", "Action": "s3:GetObject", "Resource": f"arn:aws:s3:::bucket-{i:04d}/*"}

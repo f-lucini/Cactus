@@ -664,8 +664,12 @@ class TestOriginAndHost:
             "extensions": ["ms-python.python"], "tools": ["jq"],
         }
 
+        # PROFILE:ROLE names a role for that profile, as the terminal's -p does.
         r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["prod:ProdRole"]})
-        assert r.status_code == 400 and "-r ProdRole" in r.json()["detail"]  # said as such
+        assert r.status_code == 202, r.text
+        assert seen["config"].role_for("prod") == "ProdRole" and seen["config"].profiles == ["prod"]
+        r = client.post("/api/sessions", json={"workspace": str(ws), "permissions": ["prod:bad role"]})
+        assert r.status_code == 400 and "not an IAM role name" in r.json()["detail"]
         r = client.post("/api/sessions", json={"workspace": str(ws), "exfiltration_guard": True})
         assert r.status_code == 422  # a level, not a switch
         r = client.post("/api/sessions", json={"workspace": str(ws), "escalation_guard": "extreme"})

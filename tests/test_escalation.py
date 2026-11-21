@@ -99,7 +99,9 @@ class TestCosts:
         ]
         document, _ = compose_inline(custom, grants)
         assert len(document) <= 2048
-        assert sids(json.loads(document)["Statement"]) == ["Custom", "Grant0", "Grant1", "Grant2", "Grant3"]
+        # The guards are elsewhere; only the agent's own re-scoping is denied here, last.
+        assert sids(json.loads(document)["Statement"]) == ["Custom", "Grant0", "Grant1", "Grant2", "Grant3",
+                                                           "CactusDenyRescope"]
 
 
 class TestReservedSid:

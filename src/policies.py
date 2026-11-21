@@ -66,6 +66,13 @@ SCOPE_ACTION = "sts:GetScopedCredentials"
 # The guard layer's own allow: a layer must allow what passes through it, and
 # this one only takes away (its denies); the session layer says what is allowed.
 GUARD_ALLOW = {"Sid": f"{DENY_SID_PREFIX}All", "Effect": "Allow", "Action": "*", "Resource": "*"}
+# Last in the session layer (and in a role's inline policy): the agent's credentials cannot mint new ones.
+# Measured in November 2026: with a broad session policy, the agent could call GetScopedCredentials on
+# its own credentials (DurationSeconds alone adds no layer, so the three-layer limit never stops it) and
+# get an access key the host never recorded, whose calls the activity report, finding a session's events
+# by its keys, would not see. The session layer is the last one: nothing is added on its credentials.
+RESCOPE_DENY = {"Sid": f"{DENY_SID_PREFIX}Rescope", "Effect": "Deny", "Action": SCOPE_ACTION, "Resource": "*"}
+
 # Beside a ceiling, in the first guard layer: the call that adds the next layer on its credentials.
 CEILING_SCOPE_ALLOW = {"Sid": f"{DENY_SID_PREFIX}Scope", "Effect": "Allow", "Action": SCOPE_ACTION, "Resource": "*"}
 
@@ -519,6 +526,7 @@ def compose_inline(
     statements.extend(grants or [])
     if not statements:
         raise PolicyError("the session policy is empty: name a policy (readonly) or an inline file")
+    statements.append(RESCOPE_DENY)
     document = _document(statements)
 
     warnings = []
@@ -550,8 +558,8 @@ def compose_role_inline(
     Raises:
         PolicyError: over the 2,048 characters AssumeRole takes.
     """
-    statements = [*deny_statements, *(_statements(custom) if custom else []), *(grants or [])]
-    document = _document(statements) if statements else ""
+    statements = [*deny_statements, *(_statements(custom) if custom else []), *(grants or []), RESCOPE_DENY]
+    document = _document(statements)
     if len(document) > INLINE_POLICY_MAX_CHARS:
         parts = [(what, len(_document(found))) for what, found in (
             ("Cactus's denies", deny_statements), ("inline file", _statements(custom) if custom else []),
