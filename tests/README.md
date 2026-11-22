@@ -95,6 +95,9 @@ The AWS scenarios check behaviour that does not change between platforms (STS, I
   - The desktop cannot be captured (screen recording needs a permission nobody can give): check windows with `code --status`.
   - Scripts must run on bash 3.2: no associative arrays, no `${var,,}`.
 - **Kiro and Cursor** are installed from their own packages and not signed in. Some of their behaviour (extension hosts, closing the window) differs when signed in: see [Support status](../docs/agents-and-editors.md#support-status) and [Where help is most useful](../docs/contributing.md#where-help-is-most-useful).
+  - Not signed in, they start the session window's extension (which closes the window at stop) late: the Ubuntu checks wait up to a minute for it before stopping, and answer Cursor 3's "close this window?" for as long as the window is there.
+  - **Open (November 2026): Kiro 1.5.11 on Ubuntu** keeps its "trust this host" dialog open after `trust_kiro`'s click and a Return, so it never attaches: the three Kiro checks fail with `windows now: demo - Kiro, Kiro`. The dialog's new layout has to be seen (the Ubuntu desktop is Xvfb: `import -window root` while the check waits) before the click can be fixed. A leftover window of another editor once passed for Kiro's: the markers name each editor now.
+- **The operator's SSO sign-in must last the whole run** (3-4 hours with WSL): the results' presigned URLs and the final destroy use it. Ending earlier stopped the WSL desktop checks and the destroy in November 2026; the machines were then terminated from the AWS CLI's cached credentials, and the rest destroyed with them exported (`aws configure export-credentials --format env`, `-var profile=`).
 
 ## Results
 
