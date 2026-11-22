@@ -2900,6 +2900,25 @@ class TestAgentEditorAndJournal:
         finally:
             session.stop()
 
+    def test_no_ide_starts_even_where_the_editor_s_ssh_entry_cannot_be_written(self, monkeypatch, quiet_host, layout,
+                                                                              workspace, capsys):
+        """WSL without the Windows side (a service, the platform machines' Web UI): with no editor, only a note."""
+        from cactus import sshremote
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        monkeypatch.setattr(sshremote, "start_container", lambda ws, config=None: "c1")
+
+        def no_windows(_key):
+            raise sshremote.SSHRemoteError("cannot find your Windows home directory (USERPROFILE)")
+        monkeypatch.setattr(sshremote, "ensure_ssh_config", no_windows)
+        session = make_session(Config(), workspace, layout, launch_ide=False)
+        session.start()
+        try:
+            assert session.container_id == "c1"
+            assert "Note: no SSH entry for VS Code" in capsys.readouterr().out
+        finally:
+            session.stop()
+
     def test_the_container_starts_from_the_editors_image(self, monkeypatch, quiet_host, layout, workspace, capsys):
         """Its server and the session's extensions installed once (sshremote.ensure_editor_image)."""
         from cactus import sshremote

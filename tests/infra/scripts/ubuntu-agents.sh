@@ -43,6 +43,8 @@ check() {
   fi
   echo "== $agent in $ide ($attach)"
   pkill -f '/usr/share/code/code' ; pkill -f '/usr/share/cursor/cursor'; pkill -f '/usr/share/kiro/kiro'; sleep 3
+  # A window the last check left (Cursor's, still asking to close) must not be taken for this one's.
+  for w in $(wmctrl -l | grep -E 'SSH:|Container' | cut -d' ' -f1); do wmctrl -ic "$w"; done; sleep 1
   # What the last check left (already counted there) must not be taken for this one's.
   docker ps -aq --filter label=cactus.workspace | xargs -r docker rm -f >/dev/null
   PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide,attach=$attach" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
@@ -78,10 +80,21 @@ check() {
   [ "$attach" = ssh ] && [ "$forwarded" != 0 ] && missing="$missing (the host's SSH agent reached the container)"
   extensions=$(docker exec -u vscode "$C" sh -c "ls ~/$server/extensions" 2>/dev/null | grep -v json | tr '\n' ' ')
   echo "extensions in the container: $extensions"
-  echo "session window extension ran: $(docker exec -u vscode "$C" sh -c "grep -rls session-window ~/$server/data/logs/ 2>/dev/null | wc -l")"
+  # The stop closes the window through the session window's extension: give it the minute a session
+  # stays open at least (Cursor and Kiro not signed in start it late), as a user's window would have.
+  ran=0
+  for i in $(seq 1 12); do
+    ran=$(docker exec -u vscode "$C" sh -c "grep -rls session-window ~/$server/data/logs/ 2>/dev/null | wc -l")
+    [ "${ran:-0}" -gt 0 ] && break; sleep 5
+  done
+  echo "session window extension ran: $ran"
   cactus stop ~/ws/demo | tail -1
-  [ "$ide" = cursor ] && confirm_close "$marker"
-  for i in $(seq 1 30); do wmctrl -l | grep -q "$marker" || break; sleep 1; done
+  for i in $(seq 1 30); do
+    wmctrl -l | grep -q "$marker" || break
+    # Cursor 3 asks before closing a window: answered for as long as the window is there.
+    [ "$ide" = cursor ] && [ $((i % 5)) -eq 3 ] && confirm_close "$marker"
+    sleep 1
+  done
   sleep 3
   left=$(wmctrl -l | grep -c "$marker"); containers=$(docker ps -aq --filter label=cactus.workspace | wc -l)
   echo "window gone after ${i}s: $left left; containers left: $containers; missing:${missing:- nothing}"
@@ -90,6 +103,7 @@ check() {
     echo "PASS $agent in $ide ($attach)"
   else
     echo "FAIL $agent in $ide ($attach)"; failed=$((failed + 1))
+    echo "windows now:"; wmctrl -l | cut -d' ' -f5- | sed 's/^/  /'
   fi
 }
 # What the editors ask the user, answered as a user would (xdotool on this desktop): Kiro asks to trust
@@ -99,28 +113,33 @@ trust_kiro() {  # trust_kiro <seconds>: click "Trust and Connect" in Kiro's dial
     for w in $(xdotool search --name '^Kiro$' 2>/dev/null); do
       eval "$(xdotool getwindowgeometry --shell "$w")"
       if [ "$HEIGHT" -lt 400 ]; then
-        xdotool mousemove --sync $((X + WIDTH * 3 / 4)) $((Y + HEIGHT - 17)) click 1; echo "answered Kiro's trust prompt"; return
+        xdotool mousemove --sync $((X + WIDTH * 3 / 4)) $((Y + HEIGHT - 17)) click 1; echo "answered Kiro's trust prompt"
+        # A dialog laid out otherwise (a newer Kiro) is still there: its default button, with the keyboard.
+        sleep 5
+        xdotool search --name '^Kiro$' >/dev/null 2>&1 && xdotool windowactivate --sync "$w" key Return 2>/dev/null \
+          && echo "answered Kiro's trust prompt with Return"
+        return
       fi
     done
     sleep 2
   done
 }
 confirm_close() {  # confirm_close <marker>: Enter on Cursor's "Close this window?" when the window is still there
-  sleep 3
   for w in $(xdotool search --name "$1" 2>/dev/null); do
     xdotool windowactivate --sync "$w" key Return 2>/dev/null && echo "confirmed closing the window"
   done
 }
 failed=0
-check claude-code vscode "SSH:" .vscode-server anthropic.claude-code
-check codex vscode "SSH:" .vscode-server openai.chatgpt
-check claude-code cursor "SSH:" .cursor-server anthropic.claude-code
-check codex cursor "SSH:" .cursor-server openai.chatgpt
-check claude-code kiro "SSH:" .kiro-server anthropic.claude-code
-check codex kiro "SSH:" .kiro-server openai.chatgpt
-check none cursor "SSH:" .cursor-server /etc/cursor/hooks.json
-check none kiro "SSH:" .kiro-server /home/vscode/.kiro/hooks/cactus.json
-check claude-code,codex vscode "SSH:" .vscode-server anthropic.claude-code openai.chatgpt
+# Each editor's own window: "SSH:" alone would take one editor's leftover window for another's.
+check claude-code vscode "SSH:.*Visual Studio Code" .vscode-server anthropic.claude-code
+check codex vscode "SSH:.*Visual Studio Code" .vscode-server openai.chatgpt
+check claude-code cursor "SSH:.*Cursor" .cursor-server anthropic.claude-code
+check codex cursor "SSH:.*Cursor" .cursor-server openai.chatgpt
+check claude-code kiro "SSH:.*Kiro" .kiro-server anthropic.claude-code
+check codex kiro "SSH:.*Kiro" .kiro-server openai.chatgpt
+check none cursor "SSH:.*Cursor" .cursor-server /etc/cursor/hooks.json
+check none kiro "SSH:.*Kiro" .kiro-server /home/vscode/.kiro/hooks/cactus.json
+check claude-code,codex vscode "SSH:.*Visual Studio Code" .vscode-server anthropic.claude-code openai.chatgpt
 check claude-code vscode/dev-container "Dev Container" .vscode-server anthropic.claude-code
 check claude-code cursor/dev-container "Container" .cursor-server anthropic.claude-code
 pkill -f '/usr/share/cursor/cursor'; pkill -f '/usr/share/kiro/kiro'

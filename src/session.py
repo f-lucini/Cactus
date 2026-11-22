@@ -1140,8 +1140,16 @@ class Session:
                                                       self._ssh_editor_settings()))
             if self.config.lock_installs:
                 print(sshremote.lock_extensions(container, editor))
-            for change in sshremote.ensure_ssh_config(sshremote.client_key(self.layout.base)):
-                print(f"SSH: {change}")
+            try:
+                for change in sshremote.ensure_ssh_config(sshremote.client_key(self.layout.base)):
+                    print(f"SSH: {change}")
+            except (sshremote.SSHRemoteError, OSError) as e:
+                # With no editor to open (--ide none, the Web UI's tick, a schedule) the entry is only a
+                # convenience: on WSL without the Windows side (a service, a cron job) it cannot be written,
+                # and the session's shell does not need it.
+                if self.launch_ide:
+                    raise
+                print(f"Note: no SSH entry for {editor.name} ({e}); the session's shell does not need one")
             if self.launch_ide:
                 for change in sshremote.ensure_remote_platform(editor, ssh_host(self.ws_hash)):
                     print(f"{editor.name}: {change}")
