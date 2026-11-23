@@ -1,6 +1,6 @@
 # Using the terminal
 
-Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the same code. `cactus` alone lists the commands; `cactus <command> -h` shows a command's manual, paged like git's when it is taller than the window (`$PAGER`, else `less`; plain text when piped).
+Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the same code. `cactus` alone lists the commands; `cactus <command> -h` shows a command's manual.
 
 <!-- cards -->
 - ⌨️ [Start a session](#starting-a-session): profiles, policies and options in one command.
@@ -63,7 +63,7 @@ The session gets at most what each profile can do itself: Cactus scopes the prof
 | `--egress MODE,KEY=VALUE,…` | [Network](egress.md): `open` or `allowlist`; `allow=`, `deny=`, `undeny=HOST`; `packages=false`; `upstream=http://HOST:PORT`, `upstream_credentials=FILE` (`USER:PASSWORD`); `exfiltration=off\|org\|account`: the [exfiltration guard](egress.md#exfiltration-guard) (default `account` with the allowlist, `off` without) |
 | `--git KEY=VALUE,…` | [Git](#the---git-option) in the container |
 | `--scan KEY=VALUE,…` | `after=MINUTES`: a [report](reports.md) after the session; `every=MINUTES` (5 to 240): reviews while it runs; `0`: off |
-| `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`) |
+| `--policy-file [PROFILE=]PATH` | An inline JSON policy replacing the configuration's, for the matching profiles (all without `PROFILE=`, except those given a saved policy with `-p`) |
 | `--region REGION` | STS region (default: the profile's) |
 | `--org NAME` | [Organization settings](#settings-per-organization) (default: the Web UI's choice; `''`: none) |
 | `--remote` | Run on an EC2 instance, the agent alone on `--task` ([Remote sessions](remote.md)); with `--continue`, the workspace's last conversation, stopping a running session once you confirm |
@@ -78,7 +78,8 @@ The session gets at most what each profile can do itself: Cactus scopes the prof
 - **PROFILE**: a name or glob from `~/.aws/config`. `-p none`: no AWS credentials (with `auth: bedrock`, only the agent's profile); git and the editor still work.
 - **PROFILE** is scoped from its temporary credentials: an SSO permission set, a role it switches to (`role_arn`), a `credential_process`; an IAM user's access keys through a session token of them, which without MFA cannot call IAM ([Your permissions](aws-setup.md#your-permissions)).
 - **=POLICY**: `readonly` or `viewonly` (Cactus's compact read-only and view-only policies), `unrestricted` (no session policy of its own: the guards only; [Cactus's own](session-policies.md#cactuss-own-policies)), `poweruser`, `admin`, a managed policy name or an ARN, or a JSON file of your own (`=~/.cactus/policies/mine.json`, the Web UI's saved policies), never beyond what the profile itself can do. Its document is copied into the session policy, which holds 2,048 characters: AWS's `ReadOnlyAccess`, `ViewOnlyAccess` or `SecurityAudit` never fit. Without it, the configuration's (`readonly` by default).
-- **:ROLE**: a [cactus role](aws-setup.md#a-cactus-role) for this profile only (`-p dev:CactusAgentRole=poweruser`); `:none`, its own credentials scoped, whatever the configuration says. The Web UI's **Credentials and inline policy per profile** sets the same.
+- **:ROLE**: a [cactus role](aws-setup.md#a-cactus-role) for this profile only (`-p dev:CactusAgentRole=poweruser`); `:none`, its own credentials scoped, whatever the configuration says. The Web UI's **Credentials, ceiling and inline policy per profile** sets the same.
+- **Which wins**: what names one profile wins over what is given for all of them. `-p dev:ROLE` over `-r` and `role_name` (but `roles:` in the file over `-r`), `--policy-file dev=…` over the bare `--policy-file`, a `ceiling:` entry for `dev` over its `"*"`. A saved policy (`-p dev=mine.json`) is an inline policy itself: the bare `--policy-file` leaves it alone, and `--policy-file dev=…` beside it is refused.
 
 ### The --git option
 

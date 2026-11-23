@@ -13,7 +13,7 @@ git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus
                           # at the end it asks whether to add the Web UI (--ui: add it, --no-ui: skip)
 ```
 
-The script checks each prerequisite and installs only what is missing; it is safe to run again.
+The script checks each prerequisite and installs only what is missing; it is safe to run again. Every prerequisite can also be installed by hand instead: [Installing by hand](#installing-by-hand).
 
 | | |
 |---|---|

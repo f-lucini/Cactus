@@ -6,10 +6,10 @@ A session reaches only the AWS accounts you choose, with less access than you ha
 - 🧱 [Account isolation](#only-the-accounts-you-choose): never the other accounts and roles your SSO sign-in reaches.
 - 🪪 [The ceiling](#the-ceiling): your permissions, or a narrower limit you set; never more.
 - 🔐 [Session policy](#choosing-a-session-policy): read-only by default, per session and profile; your own policies saved and picked again.
-- 🚫 [Escalation guard](#escalation-guard): no hopping to another role, ever; denies against privilege escalation, proposed at start for admin-capable sessions.
-- 🔌 [AWS through MCP only](#aws-through-mcp-only): the agent reaches AWS only through the AWS MCP Server, never the CLI or an SDK.
-- 🏦 [Data in your accounts](#keeping-data-in-your-accounts): a data perimeter against copies to other accounts inside AWS.
+- 🚫 [Escalation guard](#escalation-guard): never another role; escalation denies proposed for admin-capable sessions.
 - 🗑️ [Deleting resources](#deleting-resources): no delete, terminate or purge, or only of what the agent creates itself.
+- 🏦 [Data in your accounts](#keeping-data-in-your-accounts): a data perimeter against copies to other accounts inside AWS.
+- 🔌 [AWS through MCP only](#aws-through-mcp-only): the agent reaches AWS only through the AWS MCP Server, never the CLI or an SDK.
 
 **In short:** sessions get `readonly`, Cactus's compact read-only policy, by default. Pass `-p PROFILE=POLICY` for one session, or add `policies:` rules to your configuration.
 
@@ -29,9 +29,13 @@ Cactus takes your profile's own temporary credentials and scopes them down with 
 
 ```yaml
 ceiling: poweruser          # or ~/.cactus/policies/ceiling.json
+
+ceiling:                    # or one per profile glob, first match wins; a profile none matches has none
+  "prod-*": readonly
+  "*": poweruser
 ```
 
-For one session: `-s ceiling=…`, or **Ceiling** in the Web UI's start panel (*Options › AWS*); for every session, *Permissions › Configure*.
+For one session: `-s ceiling=…` (a mapping as JSON: `-s 'ceiling={"prod-eu": "readonly"}'`), or in the Web UI's start panel, each profile's **Ceiling**, or with no profile picked, **For the config's profiles** (*Options › AWS*); for every session, *Permissions › Configure*. A ceiling given for one session replaces the configuration's: the start panel adds the configuration's after the profiles you set, so the others keep theirs.
 
 ## Choosing a session policy
 

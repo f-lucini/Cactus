@@ -44,8 +44,6 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 📱 [Telegram](docs/telegram.md): notifications, approvals and AWS sign-in, with voice messages and authenticator codes. *Experimental.*
 - 🖥️ [UI and terminal](docs/ui.md): start sessions, answer requests and read reports in the browser, your editor or [the terminal](docs/cli.md).
 
-Cactus runs on your machine; in AWS it deploys nothing (your permission set needs `sts:GetScopedCredentials`). It works alongside your organization's guardrails, not instead of them, and does not replace a review of the code the agent writes: [Security invariants](docs/design/overview.md#security-invariants).
-
 ## Where to start
 
 <!-- cards -->
@@ -54,9 +52,7 @@ Cactus runs on your machine; in AWS it deploys nothing (your permission set need
 - 🔐 [Session policies](docs/session-policies.md): what a session may do in AWS, how you choose it and how it widens.
 - ⚙️ [Configuration](docs/configuration.md): every setting of the configuration file, with its default value.
 
-Also: [Agents and editors](docs/agents-and-editors.md), [Agent sign-in](docs/sign-in.md), [Platforms and container engines](docs/platforms.md) and [Troubleshooting](docs/troubleshooting.md).
-
-In the Web UI, the help assistant at the bottom of the sidebar answers questions from these pages. How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Development](docs/development.md) and [Contributing](docs/contributing.md). New releases: [Updating](docs/updating.md) (`./install.sh --update` checks the signature and asks first). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).
+How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Contributing](docs/contributing.md). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).
 
 ## Is it vibe coded?
 
