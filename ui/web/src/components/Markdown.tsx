@@ -131,10 +131,22 @@ function renderList(items: ListItem[], key: number, doc: boolean): ReactNode {
 }
 
 // Line icons for the cards, by the emoji the Markdown puts first (GitHub shows
-// the emoji). Another emoji is shown as it is.
+// the emoji), keyed without the variation selector (U+FE0F) that EMOJI leaves
+// out. Every card emoji of the docs needs one: another is shown as it is, and
+// stands out from the green line icons.
 const CARD_ICONS: Record<string, ReactNode> = {
+  // A padlock with its keyhole: the security invariants (🔐 is the session policy's).
+  '🔒': <><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /><path d="M12 14v3" /></>,
+  '🧭': <><circle cx="12" cy="12" r="9" /><path d="M15.5 8.5l-2 5-5 2 2-5z" /></>,
+  // A building with columns: data kept in your accounts.
+  '🏦': <><path d="M3 10l9-6 9 6" /><path d="M5 10v8" /><path d="M10 10v8" /><path d="M14 10v8" /><path d="M19 10v8" /><path d="M3 21h18" /></>,
+  '🔌': <><path d="M9 3v5" /><path d="M15 3v5" /><path d="M6 8h12v3a6 6 0 0 1-12 0z" /><path d="M12 17v4" /></>,
+  '📁': <><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></>,
+  '📋': <><rect x="5" y="4" width="14" height="17" rx="2" /><path d="M9 4V3h6v1" /><path d="M9 10h6" /><path d="M9 14h6" /></>,
+  '🗓': <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18" /><path d="M8 3v4" /><path d="M16 3v4" /></>,
+  '✅': <><circle cx="12" cy="12" r="9" /><path d="M8 12l3 3 5-6" /></>,
   // A bin: deleting resources (the destructive guard).
-  '🗑️': <><path d="M4 7h16" /><path d="M9 7V4h6v3" /><path d="M6 7l1 13h10l1-13" /><path d="M10 11v6" /><path d="M14 11v6" /></>,
+  '🗑': <><path d="M4 7h16" /><path d="M9 7V4h6v3" /><path d="M6 7l1 13h10l1-13" /><path d="M10 11v6" /><path d="M14 11v6" /></>,
   // Two people, one in front: a role worn on someone's behalf (the cactus role).
   '🎭': <><circle cx="9" cy="8" r="3" /><path d="M3 20a6 6 0 0 1 12 0" /><path d="M15 5a3 3 0 0 1 0 6" /><path d="M17 14a6 6 0 0 1 4 6" /></>,
   '🧱': <><path d="M21 8l-9-5-9 5 9 5 9-5z" /><path d="M3 8v8l9 5 9-5V8" /><path d="M12 13v8" /></>,

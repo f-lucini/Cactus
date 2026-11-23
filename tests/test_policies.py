@@ -196,6 +196,20 @@ class TestResolveManaged:
         assert describe_managed("viewonly") == "viewonly (cactus)"
         assert describe_managed("arn:aws:iam::aws:policy/job-function/ViewOnlyAccess") == "ViewOnlyAccess"
 
+    def test_unrestricted_needs_no_iam_and_is_administrator_access_on_a_role(self):
+        """Not narrowed by a policy of its own: the guards and the credentials it comes from decide."""
+        assert resolve_managed(["Unrestricted"], ACCOUNT, None) == ["unrestricted"]
+        assert resolve_managed(["unrestricted"], ACCOUNT, None, role=True) == ["arn:aws:iam::aws:policy/AdministratorAccess"]
+        assert managed_statements(["unrestricted"], None) == [{"Effect": "Allow", "Action": "*", "Resource": "*"}]
+
+    def test_unrestricted_offers_the_escalation_guard_on_both_credentials(self):
+        """Allow * can rewrite IAM: the start offers `medium`, scoped or on a role (where nothing is read from IAM)."""
+        scoped = resolve_policy(PolicySpec(managed=["unrestricted"]), ACCOUNT, None)
+        assert "iam:PassRole" in escalation_actions(scoped)
+        on_role = resolve_policy(PolicySpec(managed=["unrestricted"]), ACCOUNT, None, role=True)
+        assert on_role.managed_arns == ["arn:aws:iam::aws:policy/AdministratorAccess"]
+        assert "iam:PassRole" in escalation_actions(on_role)
+
     @pytest.mark.parametrize("ref", ["admin", "Administrator"])
     def test_admin_is_administrator_access_as_in_setup(self, ref):
         """'Access' appended does not reach AdministratorAccess: `admin` is named."""

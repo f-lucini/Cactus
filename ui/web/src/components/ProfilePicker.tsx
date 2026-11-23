@@ -6,8 +6,10 @@
  * expands the list (the chevron), whose first row selects everything that
  * matches the search. A glob typed in the same bar (dev-*) is added as a
  * pattern. What is selected stays listed below the bar, each with its policy
- * and a remove button, whatever the search says now; with "Role and inline
- * policy per profile", also how its credentials are made and its inline file.
+ * and a remove button, whatever the search says now, and "Unrestricted" for no
+ * session policy of its own; with "Credentials and inline policy per profile",
+ * also how its credentials are made (scoped, or a role: a cactus role, or with
+ * /n the profile's own, from another profile after @) beside its inline file.
  */
 
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -50,20 +52,37 @@ export function parsePermission(perm: string): { profile: string; policy: string
   return { profile, policy: eq >= 0 ? rest.slice(eq + 1) : '', roleMode, roleName: roleName === 'none' ? '' : roleName, source };
 }
 
-/** One -p value for a profile and one of its policies ('' for none), with its role form. */
-export function permissionArg(e: ProfileEntry, policy: string): string {
+/**
+ * One -p value for a profile and one of its policies ('' for none), with its role form. A role chosen with
+ * no name is the config's `role_name` (`defaultRole`), said in the command; with none, the start is refused
+ * first (entryProblem). `/n` without a source is the profile's own role_arn: no name goes with it.
+ */
+export function permissionArg(e: ProfileEntry, policy: string, defaultRole?: string | null): string {
+  const name = e.roleName.trim() || (e.roleMode === 'role' ? defaultRole?.trim() || '' : '');
   const role = e.roleMode === 'none' ? ':none'
-    : (e.roleMode === 'role' || e.roleMode === 'source') && ROLE_NAME.test(e.roleName.trim()) ? `:${e.roleName.trim()}` : '';
-  const own = e.roleMode === 'own' ? '/n'
-    : e.roleMode === 'source' && role && SOURCE_NAME.test(e.source.trim()) ? `/n@${e.source.trim()}` : '';
+    : (e.roleMode === 'role' || e.roleMode === 'source') && ROLE_NAME.test(name) ? `:${name}` : '';
+  const own = e.roleMode === 'own' || (e.roleMode === 'source' && !SOURCE_NAME.test(e.source.trim())) ? '/n'
+    : e.roleMode === 'source' ? `/n@${e.source.trim()}` : '';
   return `${e.name}${role}${policy ? `=${policy}` : ''}${own}`;
 }
 
-const ROLE_OPTIONS: { value: RoleMode; label: string }[] = [
-  { value: 'none', label: 'Your credentials, scoped' },
-  { value: 'role', label: 'A cactus role' },
-  { value: 'own', label: "The profile's own role (/n)" },
-  { value: 'source', label: 'A role assumed from another profile (/n@)' },
+/** What keeps a profile's credentials from being made as chosen, said before the start; null when nothing. */
+export function entryProblem(e: ProfileEntry, defaultRole?: string | null): string | null {
+  const name = e.roleName.trim();
+  if (e.roleMode === 'role' && !name && !defaultRole) return `${e.name}: name the role to assume (no role_name in the config).`;
+  if ((e.roleMode === 'role' || e.roleMode === 'source') && name && !ROLE_NAME.test(name)) return `${e.name}: ${name} is not an IAM role name.`;
+  if (e.roleMode === 'source' && !name) return `${e.name}: name the role of its account that ${e.source.trim()} assumes.`;
+  if (e.roleMode === 'source' && !SOURCE_NAME.test(e.source.trim())) return `${e.name}: ${e.source.trim()} is not a profile name.`;
+  return null;
+}
+
+/** Not narrowed by a session policy of its own (Cactus's `unrestricted`): only the guards apply. */
+export const UNRESTRICTED = 'unrestricted';
+
+// How the credentials are made: scoped from yours, or a role (a cactus role; with /n, the profile's own).
+const CREDENTIAL_OPTIONS = [
+  { value: 'none', label: 'Scoped (your credentials)' },
+  { value: 'role', label: 'Role' },
 ];
 
 const GLOB_CHARS = /[*?[\]!]/;
@@ -270,9 +289,24 @@ export function ProfilePicker({
                   <span style={{ ...s.muted, marginLeft: 8 }}>{host?.region || ''}</span>
                 </div>
                 <div style={{ minWidth: 0 }}>
-                  <DefaultSelect value={e.policy} title={`Session policy for ${e.name} (-p ${e.name}=POLICY)`}
-                    onChange={(v) => (v === NEW_POLICY ? setNewFor(e.name) : update(e.name, { policy: v }))}
-                    configValue={configPolicyFor(e.name, config)} options={choices(e)} />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      {e.policy === UNRESTRICTED ? (
+                        <div style={styles.unrestricted} title="Cactus's unrestricted: an Allow of everything, narrowed by the guards and by the credentials it comes from">
+                          Not narrowed: {(e.roleMode || (config?.role_name ? 'role' : 'none')) === 'none' ? 'your permissions' : "the role's permissions"}, minus the guards
+                        </div>
+                      ) : (
+                        <DefaultSelect value={e.policy} title={`Session policy for ${e.name} (-p ${e.name}=POLICY)`}
+                          onChange={(v) => (v === NEW_POLICY ? setNewFor(e.name) : update(e.name, { policy: v }))}
+                          configValue={configPolicyFor(e.name, config)} options={choices(e)} />
+                      )}
+                    </div>
+                    <label style={styles.flagLabel} title={`No session policy of its own (-p ${e.name}=unrestricted): only the guards narrow it`}>
+                      <input type="checkbox" checked={e.policy === UNRESTRICTED}
+                        onChange={(ev) => update(e.name, { policy: ev.target.checked ? UNRESTRICTED : '' })} />
+                      Unrestricted
+                    </label>
+                  </div>
                   {e.policy === CUSTOM && (
                     <input
                       style={{ ...s.input, ...s.mono, marginTop: 6 }}
@@ -287,39 +321,57 @@ export function ProfilePicker({
                   ✕
                 </button>
 
-                {showAdvanced && <>
-                  <div style={{ minWidth: 0, gridColumn: '2' }}>
-                    <div style={styles.labelRow}>
-                      <label htmlFor={`${id}-role`} style={styles.label}>
-                        Credentials <span style={styles.key}>-p {e.name}:ROLE</span>
-                      </label>
-                    </div>
-                    <DefaultSelect id={`${id}-role`} value={e.roleMode} onChange={(v) => update(e.name, { roleMode: v as RoleMode })}
-                      title={`How ${e.name}'s credentials are made`}
-                      configValue={config?.role_name ? undefined : 'none'}
-                      configLabel={config?.role_name ? `Cactus role ${config.role_name}` : undefined}
-                      options={ROLE_OPTIONS} />
-                    {(e.roleMode === 'role' || e.roleMode === 'source') && (
-                      <div style={{ ...s.row, gap: 6, marginTop: 6 }}>
-                        <input style={{ ...s.input, ...s.mono }} aria-label={`Role name for ${e.name}`}
-                          placeholder={e.roleMode === 'role' ? (config?.role_name || 'CactusAgentRole') : 'OrganizationAccountAccessRole'}
-                          value={e.roleName} onChange={(ev) => update(e.name, { roleName: ev.target.value })} />
-                        {e.roleMode === 'source' && (
-                          <input style={{ ...s.input, ...s.mono }} aria-label={`Profile that assumes the role for ${e.name}`}
-                            placeholder="from profile, e.g. management" value={e.source}
-                            onChange={(ev) => update(e.name, { source: ev.target.value })} />
-                        )}
+                {showAdvanced && (() => {
+                  // The config's choice for it ('' here) is a role when role_name names one.
+                  const kind = (e.roleMode || (config?.role_name ? 'role' : 'none')) === 'none' ? 'none' : 'role';
+                  const profileRole = e.roleMode === 'own' || e.roleMode === 'source';
+                  const problem = entryProblem(e, config?.role_name);
+                  return (
+                    <div style={styles.details}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={styles.labelRow}>
+                          <label htmlFor={`${id}-role`} style={styles.label}>
+                            Credentials <span style={styles.key}>-p {e.name}:ROLE</span>
+                          </label>
+                        </div>
+                        <DefaultSelect id={`${id}-role`} value={e.roleMode === '' ? '' : kind}
+                          onChange={(v) => update(e.name, { roleMode: v as RoleMode })}
+                          title={`How ${e.name}'s credentials are made`}
+                          configValue={config?.role_name ? 'role' : 'none'}
+                          options={CREDENTIAL_OPTIONS.map((o) => (o.value === 'role' && config?.role_name ? { ...o, label: `Role ${config.role_name}` } : o))} />
+                        {kind === 'role' && <>
+                          <input style={{ ...s.input, ...s.mono, marginTop: 6 }} aria-label={`Role name for ${e.name}`}
+                            aria-invalid={Boolean(problem)} disabled={e.roleMode === 'own'}
+                            placeholder={e.roleMode === 'own' ? "the profile's role_arn" : e.roleMode === 'source' ? 'OrganizationAccountAccessRole'
+                              : config?.role_name ? `${config.role_name} (config default)` : 'CactusAgentRole'}
+                            value={e.roleMode === 'own' ? '' : e.roleName}
+                            onChange={(ev) => update(e.name, { roleName: ev.target.value, roleMode: e.roleMode || 'role' })} />
+                          <div style={{ ...s.row, flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+                            <label style={styles.flagLabel} title="The role_arn the profile itself switches to (/n), or, with a profile after @, the role named above assumed from that profile">
+                              <input type="checkbox" checked={profileRole}
+                                onChange={(ev) => update(e.name, { roleMode: ev.target.checked ? (e.source.trim() ? 'source' : 'own') : 'role' })} />
+                              Profile role <span style={styles.key}>/n</span>
+                            </label>
+                            {profileRole && (
+                              <input style={{ ...s.input, ...s.mono, flex: '1 1 140px', width: 'auto' }} aria-label={`Profile that assumes the role for ${e.name}`}
+                                placeholder="@ profile (optional)" value={e.source}
+                                onChange={(ev) => update(e.name, { source: ev.target.value, roleMode: ev.target.value.trim() ? 'source' : 'own' })} />
+                            )}
+                          </div>
+                          {problem && <div style={{ ...s.hint, color: colors.danger }}>{problem}</div>}
+                        </>}
                       </div>
-                    )}
-                    <div style={{ ...styles.labelRow, marginTop: 10 }}>
-                      <label htmlFor={`${id}-inline`} style={styles.label}>
-                        Inline policy <span style={styles.key}>--policy-file</span>
-                      </label>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={styles.labelRow}>
+                          <label htmlFor={`${id}-inline`} style={styles.label}>
+                            Inline policy <span style={styles.key}>--policy-file</span>
+                          </label>
+                        </div>
+                        <InlinePolicyInput id={`${id}-inline`} value={e.inlineFile} onChange={(v) => update(e.name, { inlineFile: v })} title={`Inline policy for ${e.name}`} />
+                      </div>
                     </div>
-                    <InlinePolicyInput id={`${id}-inline`} value={e.inlineFile} onChange={(v) => update(e.name, { inlineFile: v })} title={`Inline policy for ${e.name}`} />
-                  </div>
-                  <span />
-                </>}
+                  );
+                })()}
               </div>
             );
           })}
@@ -385,5 +437,9 @@ const styles: Record<string, CSSProperties> = {
   label: { fontSize: 12.5, fontWeight: 600, color: colors.muted },
   key: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11, fontWeight: 400, color: colors.faint, marginLeft: 4 },
   patternBadge: { ...s.badge, marginLeft: 8, backgroundColor: colors.primaryBg, color: colors.primary },
+  // A profile's credentials and inline policy, side by side under its name and policy.
+  details: { gridColumn: '1 / 3', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', columnGap: 12, rowGap: 10 },
+  flagLabel: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: colors.muted, cursor: 'pointer', whiteSpace: 'nowrap' },
+  unrestricted: { ...s.input, display: 'flex', alignItems: 'center', fontSize: 13, color: colors.muted, backgroundColor: colors.bg, minHeight: 36 },
   remove: { background: 'none', border: 'none', color: colors.muted, cursor: 'pointer', fontSize: 13, padding: '8px 6px', lineHeight: 1 },
 };

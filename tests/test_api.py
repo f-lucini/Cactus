@@ -1715,3 +1715,17 @@ class TestRecentSessions:
             self.record(layout, f"cactus-{i:02d}", f"/w/{i}", f"2026-01-01T10:{i:02d}", {"dev": ["ReadOnlyAccess"]})
         sessions = client.get("/api/sessions").json()
         assert len(sessions) == 10 and sessions[0]["session_id"] == "cactus-14"
+
+    def test_a_combination_removed_from_recent_comes_back_with_a_new_run(self, client, layout):
+        """Removing hides the combination's runs up to then (not the older one under it); nothing is deleted."""
+        self.record(layout, "cactus-a1", "/w/one", "2026-01-01T10:00", {"dev": ["PowerUserAccess"]})
+        self.record(layout, "cactus-a2", "/w/one", "2026-01-02T10:00", {"dev": ["PowerUserAccess"]})
+        self.record(layout, "cactus-b1", "/w/two", "2026-01-03T10:00", {"dev": ["ReadOnlyAccess"]})
+
+        assert client.post("/api/sessions/cactus-a2/hide").status_code == 204
+        assert [s["session_id"] for s in client.get("/api/sessions").json()] == ["cactus-b1"]
+        assert layout.session_dir("cactus-a2").is_dir() and client.get("/api/sessions/cactus-a2").status_code == 200
+
+        self.record(layout, "cactus-a3", "/w/one", "2026-01-04T10:00", {"dev": ["PowerUserAccess"]})
+        assert [s["session_id"] for s in client.get("/api/sessions").json()] == ["cactus-a3", "cactus-b1"]
+        assert client.post("/api/sessions/cactus-zz/hide").status_code == 404

@@ -65,7 +65,7 @@ logging_account:
   athena: {enabled: true, database: cactus_cloudtrail_db, table: cloudtrail_logs, workgroup: cactus-audit}
 ```
 
-`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)). One report: `--athena true|false`. A failed query, or one that finds nothing of the session, falls back to LookupEvents, which live monitoring always uses: data events reach only the report.
+`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)); in the Web UI they are in *Analysis › Configure › CloudTrail events*. One report: `--athena true|false`. A failed query, or one that finds nothing of the session, falls back to LookupEvents, which live monitoring always uses: data events reach only the report.
 
 - **Several organizations**: put each one's `logging_account` in [its configuration file](configuration.md) (`~/.cactus/orgs/<name>.yaml`), and none, or `athena: false`, in those whose sessions use LookupEvents. A session uses the log archive of the configuration it starts with (*Configuration* in the Web UI's start form, `--org`).
 - **One session**: *Options › Analysis and budget › CloudTrail events* (`-s logging_account.athena.enabled=false`), kept for its scans.
@@ -141,6 +141,4 @@ A shrunk, rewritten or deleted transcript is recorded with the lines removed. Ag
 
 > **Warning** With `auth: bedrock` and the `claude` or `codex` engine, the sandbox holds the agent profile's credentials, limited by how you prepared the profile, not by a session policy. It reaches only Bedrock and its model has no tools, so an injection cannot use them. Keep the profile to invoking models ([Using Amazon Bedrock](sign-in.md#using-amazon-bedrock)), or use Nova, which copies nothing.
 
-## How it works
-
-Design: [The analyses](design/overview.md#the-analyses) and [The journal](design/overview.md#the-journal).
+*How it works and why:* [The analyses](design/overview.md#the-analyses) and [The journal](design/overview.md#the-journal).

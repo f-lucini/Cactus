@@ -509,6 +509,19 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
         {aws && !monitorOn && <div style={{ ...s.hint, marginTop: 0, marginBottom: 8, color: colors.warning }}>Live monitoring is off: the AWS budget is not checked.</div>}
         {aws && <div style={{ ...s.hint, marginTop: 0, marginBottom: 8, color: colors.warning }}>AWS budget: {AWS_ESTIMATE_WARNING}</div>}
         <div style={GRID}>
+          <KeyField label="budget.agent_tokens" hint="The agent's tokens per session. Empty: no budget.">
+            {text(['budget', 'agent_tokens'], config.budget.agent_tokens ?? 'none', { type: 'number' })}
+          </KeyField>
+          <KeyField label="budget.aws_usd" hint="Estimated AWS spend per session, by live monitoring. Empty: no budget.">
+            {text(['budget', 'aws_usd'], config.budget.aws_usd ?? 'none', { type: 'number' })}
+          </KeyField>
+          <KeyField label="budget.enforce">
+            {(id) => (
+              <DefaultSelect id={id} value={String(getPath(data, ['budget', 'enforce']) ?? '')} configValue={String(org ? config.budget.enforce ?? false : false)}
+                defaultTag="default" onChange={(v) => set(['budget', 'enforce'], v === '' ? undefined : v === 'true')}
+                options={[{ value: 'false', label: 'Alert me' }, { value: 'true', label: 'Stop and revoke' }]} />
+            )}
+          </KeyField>
           <KeyField label="budget.pricing_profile" hint="Allowed pricing:GetProducts.">
             {text(['budget', 'pricing_profile'], config.budget.pricing_profile || "the session's profiles", { mono: true })}
           </KeyField>

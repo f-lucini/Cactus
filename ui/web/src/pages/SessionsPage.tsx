@@ -126,6 +126,17 @@ export function SessionsPage() {
     }
   };
 
+  /** Takes a finished session's workspace + permissions out of Recent; its report and journal stay in Analysis. */
+  const handleHide = async (sessionId: string) => {
+    try {
+      await api.hideSession(sessionId);
+      if (selectedId === sessionId) setSelectedId(null);
+      loadSessions();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to remove the session from Recent');
+    }
+  };
+
   /** Start a finished session again with the options it was started with (POST /sessions/{id}/restart). */
   const handleRestart = async (sessionId: string, createWorkspace = false) => {
     setRestarting(sessionId);
@@ -237,6 +248,7 @@ export function SessionsPage() {
                   onTimeline={() => setTimelineOf(session)}
                   onRestart={session.workspace ? () => handleRestart(session.session_id) : undefined}
                   onEditRestart={session.workspace ? () => handleEditAndRestart(session.session_id) : undefined}
+                  onHide={() => handleHide(session.session_id)}
                   restarting={restarting === session.session_id}
                 />
               ))}
@@ -377,6 +389,7 @@ function SessionCard({
   onTimeline,
   onRestart,
   onEditRestart,
+  onHide,
   restarting,
 }: {
   session: SessionSummary;
@@ -386,6 +399,8 @@ function SessionCard({
   onTimeline: () => void;
   onRestart?: () => void;
   onEditRestart?: () => void;
+  /** A finished one: out of Recent, its records kept. */
+  onHide?: () => void;
   restarting?: boolean;
 }) {
   const isActive = session.status === 'running' || session.status === 'starting';
@@ -414,6 +429,12 @@ function SessionCard({
       </div>
       <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, marginTop: 10, paddingTop: 10,
         borderTop: `1px solid ${colors.border}` }}>
+        {!isActive && session.status !== 'stopping' && onHide && (
+          <Button kind="link" small onClick={act(onHide)} style={{ marginRight: 'auto' }}
+            title="Removes it from this list until this workspace runs again with the same permissions; its report and journal stay in Analysis">
+            Remove from Recent
+          </Button>
+        )}
         <Button kind="outline" small onClick={act(onTimeline)}
           title="The chat, the AWS calls, the requests and the refusals on one time axis">Timeline</Button>
         <Button kind="outline" small onClick={act(() => openAnalysis(session.session_id))}

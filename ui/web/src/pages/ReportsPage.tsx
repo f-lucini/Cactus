@@ -104,7 +104,7 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
         level, noAnalysis: evidenceOnly || undefined,
         // '' in the bar is its "The session's agent": sent as such, or the file's engine would still run.
         engine: bar.engine === undefined ? undefined : (String(bar.engine) || 'agent') as AnalysisEngine | 'agent',
-        athena: flag(bar.source), notify: flag(bar.notify),
+        notify: flag(bar.notify),
       });
       setNotice(`Scan started for ${sessionId}`);
       const data = await api.getReports();

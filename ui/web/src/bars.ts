@@ -120,25 +120,10 @@ export function guardrailsBar(config: ConfigResponse): BarItem[] {
   ];
 }
 
-/** Live monitoring and the budget: on the Reports page, after the scans' own items. */
-function monitoringItems(config: ConfigResponse): BarItem[] {
-  const b = config.budget;
-  return [
-    withStart(pathItem('every', 'Live checks', ['analysis', 'monitor_minutes'], config.analysis.monitor_minutes,
-      minutes([5, 15, 30, 60], true), toNumber), (v) => ({ monitor_every: Number(v) })),
-    pathItem('notify', 'Notify on danger', ['analysis', 'notify'], config.analysis.notify, ON_OFF, toBool),
-    withStart(pathItem('tokens', 'Token budget', ['budget', 'agent_tokens'], b.agent_tokens ?? '',
-      [{ value: '', label: 'None' }, ...[500_000, 1_000_000, 2_000_000, 5_000_000]
-        .map((n) => ({ value: String(n), label: n >= 1_000_000 ? `${n / 1_000_000}M` : `${n / 1000}k` }))], toNumber),
-      (v) => ({ token_budget: Number(v) || 0 })),
-    withStart(pathItem('aws', 'AWS budget', ['budget', 'aws_usd'], b.aws_usd ?? '',
-      [{ value: '', label: 'None' }, ...[5, 20, 50, 100].map((n) => ({ value: String(n), label: `$${n}` }))], toNumber),
-      (v) => ({ aws_budget: Number(v) || 0 })),
-    pathItem('enforce', 'Over budget', ['budget', 'enforce'], b.enforce,
-      [{ value: 'false', label: 'Alert me' }, { value: 'true', label: 'Stop and revoke' }], toBool),
-  ];
-}
-
+/**
+ * The Reports page: the scans and live monitoring. Where CloudTrail events are read and the budget are set
+ * once rather than per session, so they are in its Configure tab (and the start form), not here.
+ */
 export function reportsBar(config: ConfigResponse, data: Data): BarItem[] {
   const a = config.analysis;
   return [
@@ -149,10 +134,9 @@ export function reportsBar(config: ConfigResponse, data: Data): BarItem[] {
     pathItem('engine', 'Model', ['analysis', 'engine'], String(getPath(data, ['analysis', 'engine']) ?? ''),
       [{ value: '', label: "The session's agent" },
         ...config.defaults.analysis_engines.map((m) => ({ value: m, label: ENGINE_LABELS[m] }))], (v) => v || undefined),
-    // The organization trail through Athena needs the log archive account's profile.
-    ...(config.logging_account.profile ? [pathItem('source', 'CloudTrail events', ['logging_account', 'athena', 'enabled'],
-      config.logging_account.athena.enabled, CLOUDTRAIL_SOURCES, toBool)] : []),
-    ...monitoringItems(config),
+    withStart(pathItem('every', 'Live checks', ['analysis', 'monitor_minutes'], a.monitor_minutes,
+      minutes([5, 15, 30, 60], true), toNumber), (v) => ({ monitor_every: Number(v) })),
+    pathItem('notify', 'Notify on danger', ['analysis', 'notify'], a.notify, ON_OFF, toBool),
   ];
 }
 

@@ -130,6 +130,11 @@ export async function stopSession(sessionId: string): Promise<void> {
   return apiFetch(`/sessions/${sessionId}`, { method: 'DELETE' });
 }
 
+/** Removes a finished session from the Recent list (its records stay, in Analysis). */
+export async function hideSession(sessionId: string): Promise<void> {
+  return apiFetch(`/sessions/${sessionId}/hide`, { method: 'POST' });
+}
+
 // Permissions
 export async function getPermissions(sessionId: string): Promise<PermissionRequestInfo[]> {
   return apiFetch(`/sessions/${sessionId}/permissions`);

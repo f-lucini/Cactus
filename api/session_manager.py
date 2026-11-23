@@ -458,16 +458,56 @@ class SessionManager:
         live.sort(key=newest_first, reverse=True)
         finished.sort(key=newest_first, reverse=True)
         seen = {_combination(s) for s in live}
+        hidden = self._hidden_recent()
         recent: list[SessionSummary] = []
         for summary in finished:
             key = _combination(summary)
-            if key in seen:
+            if key in seen or (summary.start_time or "") <= hidden.get(key, ""):
                 continue
             seen.add(key)
             recent.append(summary)
             if len(recent) == self.RECENT_LIMIT:
                 break
         return live + recent
+
+    # Removed from the Recent list: each (workspace, permissions) combination and the start time of its
+    # latest run then. Its records stay (Analysis lists every session); a later run shows again.
+    HIDDEN_RECENT_FILE = "recent-hidden.json"
+    HIDDEN_RECENT_MAX = 200
+
+    def _hidden_recent(self) -> dict[tuple[str, tuple[str, ...]], str]:
+        """The combinations removed from Recent, with the start time up to which their runs stay out."""
+        try:
+            entries = json.loads((self._layout.base / self.HIDDEN_RECENT_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+        hidden: dict[tuple[str, tuple[str, ...]], str] = {}
+        for entry in entries if isinstance(entries, list) else []:
+            if isinstance(entry, dict) and isinstance(entry.get("until"), str) and isinstance(entry.get("permissions"), list):
+                hidden[(str(entry.get("workspace") or ""), tuple(sorted(map(str, entry["permissions"]))))] = entry["until"]
+        return hidden
+
+    def hide_recent(self, session_id: str) -> bool:
+        """
+        Removes a finished session's combination from the Recent list, with every earlier run of it; nothing
+        is deleted. False when there is no such session. Raises SessionError for a session still running.
+        """
+        with self._lock:
+            managed = self._sessions.get(session_id)
+            if managed and managed.status in (SessionStatus.STARTING, SessionStatus.RUNNING, SessionStatus.STOPPING):
+                raise SessionError("the session is still running: stop it first")
+        summary = next((s for s in self.list_sessions() if s.session_id == session_id), None)
+        if summary is None:
+            return False
+        hidden = self._hidden_recent()
+        hidden[_combination(summary)] = summary.start_time or ""
+        entries = [{"workspace": w, "permissions": list(p), "until": u} for (w, p), u in hidden.items()]
+        path = self._layout.base / self.HIDDEN_RECENT_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(entries[-self.HIDDEN_RECENT_MAX:]))
+        temporary.replace(path)
+        return True
 
     def get_session(self, session_id: str) -> Optional[SessionDetail]:
         """Get detailed information about a session."""

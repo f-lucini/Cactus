@@ -19,13 +19,15 @@ ReadOnlyAccess and ViewOnlyAccess are far too large for that, and a policy
 cannot name every service's reads with one wildcard (`*:Get*` is refused), so
 `readonly` and `viewonly` are Cactus's own compact ones (READONLY_SERVICES):
 the services a build session uses most; anything else is asked for with
-`cactus-perm`. A deny counts the same in any layer, so the denies are packed
-where there is room (pack_layers): every combination of the guards fits.
+`cactus-perm`. `unrestricted` (Allow *) is Cactus's too, so that a session
+narrowed by the guards alone needs no IAM read. A deny counts the same in any
+layer, so the denies are packed where there is room (pack_layers): every
+combination of the guards fits.
 
 A profile on the optional cactus role (`role_name`, `roles`) gets one
 AssumeRole session policy instead (`role=True`): the named policies by ARN
-(PolicyArns, at most ten, no characters spent; `readonly` and `viewonly` are
-AWS's ReadOnlyAccess and ViewOnlyAccess there), and one inline document with
+(PolicyArns, at most ten, no characters spent; Cactus's own are AWS's
+ReadOnlyAccess, ViewOnlyAccess and AdministratorAccess there), and one inline document with
 the tool's denies, the inline file and the grants, 2,048 characters in all;
 denies that do not fit there are scoped onto the role's session instead.
 
@@ -165,11 +167,23 @@ def viewonly_statements() -> list[dict[str, Any]]:
     return [{"Effect": "Allow", "Action": actions, "Resource": "*"}]
 
 
-# Cactus's own compact policies: name -> (their statements, the AWS managed policy a cactus role gets
-# in their place, by ARN, where size costs nothing).
+# `unrestricted`: the session is not narrowed by a policy of its own, only by the guards: what the
+# credentials it comes from allow (your permissions and the ceiling; on a cactus role, the role's).
+# Known locally, so it needs no IAM read, which AdministratorAccess (the same Allow) would.
+UNRESTRICTED = "unrestricted"
+
+
+def unrestricted_statements() -> list[dict[str, Any]]:
+    """The `unrestricted` policy: everything, which the layers before it then narrow."""
+    return [{"Effect": "Allow", "Action": "*", "Resource": "*"}]
+
+
+# Cactus's own policies, known without IAM: name -> (their statements, the AWS managed policy a cactus
+# role gets in their place, by ARN, where size costs nothing).
 CACTUS_POLICIES: dict[str, tuple[Any, str]] = {
     READONLY: (readonly_statements, f"{AWS_MANAGED_PREFIX}ReadOnlyAccess"),
     VIEWONLY: (viewonly_statements, f"{AWS_MANAGED_PREFIX}job-function/ViewOnlyAccess"),
+    UNRESTRICTED: (unrestricted_statements, f"{AWS_MANAGED_PREFIX}AdministratorAccess"),
 }
 ROLE_CACTUS_ARNS = {arn: name for name, (_, arn) in CACTUS_POLICIES.items()}
 
@@ -321,13 +335,13 @@ def select_spec(profile: str, policies: PoliciesConfig) -> PolicySpec:
 
 
 def cactus_policy(ref: str) -> Optional[str]:
-    """The Cactus policy a name stands for (`readonly`, `viewonly`, any case or punctuation), or None."""
+    """The Cactus policy a name stands for (`readonly`, `viewonly`, `unrestricted`, any case or punctuation), or None."""
     name = normalize_policy_name(ref)
     return name if name in CACTUS_POLICIES else None
 
 
 def is_readonly(ref: str) -> bool:
-    """Whether a policy name stands for one of Cactus's own (`readonly`, `viewonly`): no IAM read needed."""
+    """Whether a policy name stands for one of Cactus's own (`readonly`, `viewonly`, `unrestricted`): no IAM read needed."""
     return cactus_policy(ref) is not None
 
 
@@ -798,11 +812,14 @@ def role_policy(spec: PolicySpec, account_id: str, iam_client: Any, custom: Opti
     """
     managed_arns = resolve_managed(spec.managed, account_id, iam_client, role=True)
     warnings: list[str] = []
+    # Cactus's own stand in, for the checks, for the AWS policy the role gets in their place (ReadOnlyAccess
+    # is too large to read for nothing; `unrestricted`'s Allow * is what AdministratorAccess holds).
+    own = [s for a in managed_arns if a in ROLE_CACTUS_ARNS for s in CACTUS_POLICIES[ROLE_CACTUS_ARNS[a]][0]()]
     try:
-        named = managed_statements([a for a in managed_arns if a not in ROLE_CACTUS_ARNS], iam_client) \
-            if iam_client is not None else []
+        named = own + (managed_statements([a for a in managed_arns if a not in ROLE_CACTUS_ARNS], iam_client)
+                       if iam_client is not None else [])
     except PolicyError as e:
-        named = []
+        named = own
         warnings.append(f"the named policies cannot be read ({e}); the checks see only the inline policy")
     if not managed_arns and not any(s.get("Effect") == "Allow" for s in [*(_statements(custom) if custom else []), *grants]):
         raise PolicyError("the session policy contains no Allow statement: nothing would be permitted")

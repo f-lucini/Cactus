@@ -82,7 +82,7 @@ class StartSessionRequest(BaseModel):
     permissions: list[str] = Field(
         default_factory=list,
         description="-p PROFILE[:ROLE][=POLICY][/n[@SOURCE]]: host profiles (name or glob) to include, each with "
-                    "an optional session policy (readonly, viewonly, poweruser, admin, a managed policy's name or "
+                    "an optional session policy (readonly, viewonly, unrestricted, poweruser, admin, a managed policy's name or "
                     "ARN, a saved policy's .json path) its own credentials are scoped down to, and optionally how "
                     "its credentials are made (:ROLE a cactus role, :none scoped); repeat a profile for several "
                     "policies",

@@ -18,7 +18,7 @@ budget:
   pricing_profile: billing   # optional: a host profile allowed pricing:GetProducts
 ```
 
-One session: `-b tokens=500000,aws=5,enforce=true` (`0`: none), or *Options › Analysis and budget* (**Over budget** for `enforce`). *Analysis › Monitoring* in the [Web UI](ui.md) shows the use.
+In the [Web UI](ui.md): *Analysis › Configure*. One session: `-b tokens=500000,aws=5,enforce=true` (`0`: none), or the start panel's *Options › Analysis and budget* (**Over budget** for `enforce`). *Analysis › Monitoring* shows the use.
 
 ## Tokens
 
@@ -57,6 +57,4 @@ Each limit is reported once, in the Web UI and VS Code; a terminal asks (`[s]` s
 - **`enforce` acts on an estimate**, the one decision Cactus takes for you, set by you beforehand.
 - **Hard limits belong in AWS**: AWS Budgets, a monthly [spend limit](https://docs.aws.amazon.com/accounts/latest/reference/create-spend-limit.html) on a project, SCPs and a narrow session policy.
 
-## How it works
-
-Counted on your machine. Design: [The budget](design/overview.md#the-budget).
+*How it works and why:* counted on your machine: [The budget](design/overview.md#the-budget).
