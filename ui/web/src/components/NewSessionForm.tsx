@@ -41,9 +41,10 @@ import type { AnalysisEngine, AwsProfile, ConfigResponse, EgressMode, Escalation
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { ChipRow, type Chip } from './ChipRow';
 import { WhenField } from './WhenPicker';
-import { ATTACH_LABELS, CLOUDTRAIL_SOURCES, chipSettings, type StartChips } from '../bars';
+import { ATTACH_LABELS, CLOUDTRAIL_SOURCES, chipSettings, regionOptions, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
-import { CUSTOM, ProfilePicker, UNRESTRICTED, entryProblem, parsePermission, permissionArg, type ProfileEntry } from './ProfilePicker';
+import { CUSTOM, DEFAULT_ROLE_NAME, ProfilePicker, UNRESTRICTED, configCeilingFor, entryProblem, onRole, parsePermission, permissionArg,
+  type ProfileEntry } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
@@ -245,9 +246,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [gitClone, setGitClone] = useState<'' | 'true' | 'false'>(initialOptions?.git_clone == null ? '' : initialOptions.git_clone ? 'true' : 'false');
   const [gitPushBranches, setGitPushBranches] = useState<string[]>(initialOptions?.git_push_branches || []);
   // A recorded -r ROLE comes back in the Cactus role field; a recorded -n is carried over as it was.
-  const [fieldSettings, setFieldSettings] = useState<SettingValues>(
-    initialOptions?.roles?.[0] && !initialSettings.fields.role_name
-      ? { ...initialSettings.fields, role_name: initialOptions.roles[0] } : initialSettings.fields);
+  // The page bar's instance region is the form's own chip (it is there for "Edit and start again" too).
+  const [fieldSettings, setFieldSettings] = useState<SettingValues>(() => ({
+    ...(typeof chips?.picked?.region === 'string' ? { 'remote.region': chips.picked.region } : {}),
+    ...initialSettings.fields,
+    ...(initialOptions?.roles?.[0] && !initialSettings.fields.role_name ? { role_name: initialOptions.roles[0] } : {}),
+  }));
   const carriedNoRole = initialOptions?.no_role === true;
   // "For all profiles" › Credentials set to Role before a name is typed (with no role_name in the config to use).
   const [allRoleChosen, setAllRoleChosen] = useState(false);
@@ -260,7 +264,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [containerOpen, setContainerOpen] = useState(false);
   const containerId = useId();
   // The chips' choices (the page bar's, then this panel's): `-s` items.
-  const [picked, setPicked] = useState<Record<string, string | string[]>>(chips?.picked ?? {});
+  const [picked, setPicked] = useState<Record<string, string | string[]>>(() => {
+    const { region: _region, ...rest } = chips?.picked ?? {};
+    return rest;
+  });
   // "Schedule" ticked: when it starts.
   const [later, setLater] = useState(false);
   const [when, setWhen] = useState('+1h');
@@ -328,21 +335,39 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             roleMode,
             roleName,
             source,
+            ceiling: '',
           });
         }
       }
 
-      // Handle global policy file (without profile=)
+      // What a start gave every profile (--policy-file PATH, -s role_name=, -r, -s ceiling=) goes on each
+      // profile that has none of its own: with profiles picked, the form sets these per profile only.
       const globalFile = policyFiles.find((f) => !f.includes('='));
-      if (globalFile) {
-        setGlobalPolicyFile(globalFile);
+      const role = initialSettings.fields.role_name ?? initialOptions.roles?.[0];
+      const ceiling = initialSettings.fields.ceiling;
+      let ceilings: Record<string, string | null> | null = null;
+      try {
+        const parsed: unknown = ceiling ? JSON.parse(ceiling) : null;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ceilings = parsed as Record<string, string | null>;
+      } catch {
+        // a policy name or a file: every profile's
       }
+      for (const e of newEntries) {
+        if (globalFile && !e.inlineFile && !e.policy.endsWith('.json')) e.inlineFile = globalFile;
+        if (role && !e.roleMode) Object.assign(e, role === 'none' ? { roleMode: 'none' } : { roleMode: 'role', roleName: role });
+        if (ceilings && e.name in ceilings) e.ceiling = ceilings[e.name] ?? 'none';
+        else if (ceiling && !ceilings) e.ceiling = ceiling;
+      }
+      setFieldSettings((f) => ({ ...f, role_name: undefined, ceiling: undefined }));
 
       setEntries(newEntries);
-      // A profile started with an inline policy or a role of its own shows them.
-      if (newEntries.some((e) => e.inlineFile || e.roleMode)) setProfileDetails(true);
+      // A profile started with an inline policy, a role or a ceiling of its own shows them.
+      if (newEntries.some((e) => e.inlineFile || e.roleMode || e.ceiling)) setProfileDetails(true);
+    } else if (initialOptions?.policy_files?.length) {
+      // No profile picked: the config's, with the inline file every profile got.
+      setGlobalPolicyFile(initialOptions.policy_files.find((f) => !f.includes('=')) || '');
     }
-  }, [initialOptions]);
+  }, [initialOptions, initialSettings]);
 
   const tokenHosts = useMemo(() => Array.from(new Set((config?.git?.credentials || []).map((c) => c.host))), [config]);
 
@@ -363,10 +388,24 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       const policies = e.policy === '' ? [] : e.policy === CUSTOM ? e.custom.split(',').map((x) => x.trim()).filter(Boolean) : [e.policy];
       if (policies.length === 0) permissions.push(permissionArg(e, '', config?.role_name));
       for (const p of policies) permissions.push(permissionArg(e, p, config?.role_name));
-      if (e.inlineFile.trim()) policyFiles.push(`${e.name}=${e.inlineFile.trim()}`);
+      // A saved policy is that profile's inline file already (its field is disabled).
+      if (e.inlineFile.trim() && !e.policy.endsWith('.json')) policyFiles.push(`${e.name}=${e.inlineFile.trim()}`);
     }
-    // "For all profiles" is shown with several profiles (or the config's, none picked here); with one, its own fields.
-    if (globalPolicyFile.trim() && entries.length !== 1) policyFiles.push(globalPolicyFile.trim());
+    // The config's profiles (none picked here) take the fields of "For the config's profiles"; picked ones, their own.
+    if (globalPolicyFile.trim() && entries.length === 0) policyFiles.push(globalPolicyFile.trim());
+    // Ceilings set per profile: `-s ceiling=` is a mapping, these first, then what the config gives the others.
+    const ceilings = entries.filter((e) => e.ceiling && !onRole(e, config));
+    const configCeiling = config?.ceiling;
+    const ceilingItem = entries.length === 0
+      ? (fieldSettings.ceiling ? [`ceiling=${fieldSettings.ceiling}`] : [])
+      : ceilings.length === 0 ? [] : [`ceiling=${JSON.stringify({
+        ...Object.fromEntries(ceilings.map((e) => [e.name, e.ceiling === 'none' ? null : e.ceiling])),
+        ...(typeof configCeiling === 'string' ? { '*': configCeiling } : configCeiling ?? {}),
+        ...Object.fromEntries(ceilings.map((e) => [e.name, e.ceiling === 'none' ? null : e.ceiling])),
+      })}`];
+    // A role chosen for the config's profiles with no name: the config's role_name, else the template's name.
+    const allRole = entries.length === 0 && allRoleChosen && fieldSettings.role_name === undefined && !config?.role_name
+      ? [`role_name=${DEFAULT_ROLE_NAME}`] : [];
     return {
       // A new folder: where it comes back (remote.folders), named; the server makes nothing there until then.
       workspace: workspace.trim(),
@@ -398,14 +437,14 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       config_path: configPath.trim() || null,
       // '' asks for the main config alone; null would mean "the one in use".
       org: org ?? null,
-      settings: [...(chips ? chipSettings(chips, picked) : []), ...otherSettings,
+      settings: [...(chips ? chipSettings(chips, picked) : []), ...otherSettings, ...(noAws ? [] : [...ceilingItem, ...allRole]),
         // Of the usage-limit choices, only this kind of session's: the other one's is left from before a switch.
-        ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined
+        ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined && k !== 'ceiling'
           && (!k.startsWith('resume.') || k === (remote ? 'resume.remote' : 'resume.local'))
           && (k !== 'mcp_only' || mcpOnlyAvailable) && (k !== 'logging_account.athena.enabled' || (logArchive && !noAws))
-          && !(['role_name', 'destructive_guard', 'destructive_tag', 'ceiling'].includes(k) && noAws)
+          && !(['role_name', 'destructive_guard', 'destructive_tag'].includes(k) && noAws)
           && (k !== 'remote.region' || (remote && REGION.test(v.trim())))
-          && (k !== 'role_name' || (ROLE_NAME.test(v.trim()) && entries.length !== 1))
+          && (k !== 'role_name' || (ROLE_NAME.test(v.trim()) && entries.length === 0))
           && (k !== 'destructive_tag' || (DESTRUCTIVE_TAG.test(v.trim())
             && (fieldSettings.destructive_guard || config?.destructive_guard) === 'own'))
           && (k !== 'remote.mobile_signin' || remote) && (k !== 'models' || modelsShown))
@@ -429,7 +468,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, onNewFolder, template,
       egressAllow, egressDeny, egressUndeny, egressPackages, allowlistOn, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials,
       gitTokens, gitSshKey, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
-      chips, picked, mcpOnlyAvailable, logArchive]);
+      chips, picked, mcpOnlyAvailable, logArchive, allRoleChosen]);
 
   // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
   const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org,
@@ -526,8 +565,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     e.preventDefault();
     if (!options.workspace) return;
     setError(null);
-    // A role chosen with no name to assume (nor a role_name in the config): said here, not after a refusal.
-    const problems = noAws ? [] : [...entries.map((x) => entryProblem(x, config?.role_name)), allRoleProblem];
+    // A role name or a profile that is not one: said here, not after a refusal.
+    const problems = noAws ? [] : entries.map((x) => entryProblem(x));
     if (problems.some(Boolean)) {
       setProfileDetails(true);
       setTab('aws');
@@ -651,23 +690,31 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   };
   const resumeKey = remote ? 'resume.remote' : 'resume.local';
   const configFolders = config?.read_only_folders ?? [];
-  // "For all profiles" (none picked here: the config's; or several) › Credentials: the config's (''), scoped
-  // ('none', -s role_name=none) or a role (-s role_name=NAME, the config's role_name when none is typed).
+  // "For the config's profiles" (none picked here) › Credentials: the config's (''), scoped ('none',
+  // -s role_name=none) or a role (-s role_name=NAME: the config's role_name, else the template's, when none is typed).
   const roleSetting = fieldSettings.role_name;
   const allKind: '' | 'none' | 'role' = roleSetting === undefined ? (allRoleChosen ? 'role' : '') : roleSetting === 'none' ? 'none' : 'role';
-  const allRoleShown = entries.length !== 1;
-  const allRoleProblem = allRoleShown && allKind === 'role' && !roleSetting && !config?.role_name
-    ? 'For all profiles: name the role to assume (no role_name in the config).' : null;
+  const allOnRole = allKind === 'role' || (allKind === '' && Boolean(config?.role_name));
+  // With profiles picked, each one's own fields say it all: these would only compete with them.
+  const allShown = entries.length === 0;
+  const [allOpen, setAllOpen] = useState(false);
+  // Whose ceiling applies, for the note above the guards: the role's, or yours (narrowed by a ceiling if set).
+  const everyOnRole = entries.length ? entries.every((e) => onRole(e, config)) : allOnRole;
+  const someOnRole = entries.length ? entries.some((e) => onRole(e, config)) : allOnRole;
+  const ceilingSet = entries.length
+    ? entries.some((e) => !onRole(e, config) && (e.ceiling ? e.ceiling !== 'none' : configCeilingFor(e.name, config)))
+    : Boolean(fieldSettings.ceiling ?? config?.ceiling);
+  const allFields = [roleSetting !== undefined || allRoleChosen, fieldSettings.ceiling, globalPolicyFile.trim()];
+  const allChanged = allFields.filter(Boolean).length;
 
   // What each part changes from the config: its count, and Reset all.
   const modelsChanged = !modelsShown ? 0 : Object.values(models).reduce((n, c) => n + Object.keys(c).length, 0);
   const containerChanged = [extensions.length, tools.length, !launchIde, fieldSettings.agent_cli, fieldSettings.lock_installs,
     fieldSettings.allowed_tools !== undefined, fieldSettings.read_only_folders].filter(Boolean).length;
   const changed: Record<Tab, number> = {
-    aws: (noAws ? [remote && fieldSettings['remote.region']]
-      : [region.trim(), askAccess, escalation, globalPolicyFile.trim(), fieldSettings.mcp_only, fieldSettings.ceiling,
-        remote && fieldSettings['remote.mobile_signin'], remote && fieldSettings['remote.region'], fieldSettings.role_name,
-        fieldSettings.destructive_guard]).filter(Boolean).length,
+    aws: (noAws ? []
+      : [region.trim(), askAccess, escalation, fieldSettings.mcp_only, remote && fieldSettings['remote.mobile_signin'],
+        fieldSettings.destructive_guard, ...(allShown ? allFields : [])]).filter(Boolean).length,
     network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, !noAws && exfiltration,
       fieldSettings['egress.analysis']].filter(Boolean).length,
     git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
@@ -703,6 +750,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // Back to the default when the choice is the default again; none ticked is the editor's own AI.
   const chooseAgents = (next: string[]) => setAgents(next.join(',') === configAgents.join(',') ? [] : next.length === 0 ? ['none'] : next);
   const configTemplate = config?.remote?.template ?? '';
+  // Where a remote session's instance runs (remote.region), apart from its profiles' region: '' is remote.profile's.
+  const configRegion = config?.remote?.region ?? '';
   const sameValue = (a: string | string[], b: string | string[]) => JSON.stringify(a) === JSON.stringify(b);
   const chipList: Chip[] = [
     ...(orgs && orgs.orgs.length > 0 ? [{
@@ -731,7 +780,14 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       options: [...(configTemplate ? [] : [{ value: '', label: 'None' }]), ...templates.map((name) => ({ value: name, label: name }))],
       onChoose: (v: string | string[]) => setTemplate(v === configTemplate ? '' : String(v)),
     }] : []),
-    ...(chips?.items ?? []).map((item) => ({
+    ...(remote ? [{
+      key: 'region', label: 'Instance region', value: fieldSettings['remote.region'] || configRegion, configValue: configRegion,
+      changed: Boolean(fieldSettings['remote.region']) && fieldSettings['remote.region'] !== configRegion,
+      options: [...(config?.remote?.region ? [] : [{ value: '', label: "remote.profile's" }]),
+        ...regionOptions(fieldSettings['remote.region'] || config?.remote?.region)],
+      onChoose: (v: string | string[]) => setField('remote.region', v === configRegion ? undefined : String(v)),
+    }] : []),
+    ...(chips?.items ?? []).filter((item) => item.key !== 'region').map((item) => ({
       key: item.key, label: item.label, value: picked[item.key] ?? item.value, options: item.options, multi: item.multi,
       configValue: Array.isArray(item.value) ? undefined : item.value, changed: item.key in picked,
       onChoose: (v: string | string[]) => setPicked((p) => {
@@ -745,17 +801,6 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const whereNow = remote ? 'remote' : 'local';
   const startLabel = scheduled ? `Schedule ${remote ? 'the remote session' : 'the session'}`
     : remote ? 'Start on the remote instance' : (submitLabel || 'Start session');
-
-  // Where a remote session's instance runs (remote.region), apart from its profiles' region.
-  const instanceRegion = (
-    <Opt label="Instance region" flag="-s remote.region="
-      hint="Needs a network there: Set up in that region (Remote › Configure), or a remote.subnet of it.">
-      {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={fieldSettings['remote.region'] ?? ''}
-        aria-invalid={Boolean(fieldSettings['remote.region']) && !REGION.test(fieldSettings['remote.region']?.trim() || '')}
-        placeholder={`${config?.remote?.region || "remote.profile's"} (config default)`}
-        onChange={(e) => setField('remote.region', e.target.value.trim() || undefined)} />}
-    </Opt>
-  );
 
   // The agent's model and effort: remotely after the chips, locally under the scheduled session's first instruction.
   const modelFields = modelAgents.length > 0 && (
@@ -977,7 +1022,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             {!noAws && entries.length > 0 && (
               <label style={{ ...s.row, gap: 6, cursor: 'pointer', fontSize: 13 }}>
                 <input type="checkbox" checked={profileDetails} onChange={(e) => setProfileDetails(e.target.checked)} />
-                <span>Credentials and inline policy per profile</span>
+                <span>Credentials, ceiling and inline policy per profile</span>
               </label>
             )}
           </div>
@@ -1034,29 +1079,16 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         </div>
 
         <div role="tabpanel" id="launch-panel" aria-labelledby={`launch-tab-${tab}`} style={styles.panel}>
-          {tab === 'aws' && noAws && <>
+          {tab === 'aws' && noAws && (
             <div style={{ ...styles.note, marginBottom: 12 }}>
-              No AWS access: the session gets no profile, so its region, requests and guards do not apply.
+              No AWS access: the session gets no profile, so its region, requests, guards and ceiling do not apply.
             </div>
-            {remote && <div style={styles.gridSelects}>{instanceRegion}</div>}
-          </>}
+          )}
           {tab === 'aws' && !noAws && <>
-            <div style={styles.gridSelects}>
-              <Opt label="Region" flag="--region" hint="The session's profiles' region.">
-                {(id) => <input id={id} style={s.input} placeholder={config?.region || 'from profile'} value={region} onChange={(e) => setRegion(e.target.value)} />}
-              </Opt>
-              {remote && instanceRegion}
-              <Opt label="Ceiling" flag="-s ceiling=" wide
-                hint="Scoped credentials: no policy or grant goes past it. A cactus role's own policy is its ceiling.">
-                {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={fieldSettings.ceiling ?? ''}
-                  placeholder={config?.ceiling ? `${config.ceiling} (config default)` : 'none: your own permissions (config default)'}
-                  onChange={(e) => setField('ceiling', e.target.value.trim() || undefined)} />}
-              </Opt>
-            </div>
-            <div style={{ ...styles.note, marginTop: -6, marginBottom: 12 }}>
-              {(fieldSettings.role_name ?? config?.role_name ?? '').trim() && (fieldSettings.role_name ?? config?.role_name ?? '').trim() !== 'none'
+            <div style={{ ...styles.note, marginBottom: 12 }}>
+              {everyOnRole
                 ? 'The agent works as the cactus role: its own policy is the ceiling, the session policy and the guards narrow it.'
-                : `The agent gets your own permissions, scoped down: ${(fieldSettings.ceiling ?? config?.ceiling) ? 'the ceiling' : 'what you can do'} is the most it gets, the session policy and the guards narrow it.`}
+                : `The agent gets your own permissions, scoped down${someOnRole ? ' (or works as a cactus role)' : ''}: ${ceilingSet ? 'the ceiling' : 'what you can do'} is the most it gets, the session policy and the guards narrow it.`}
             </div>
             <div ref={guardRef} className={attention ? 'attention' : undefined} style={styles.target}>
             <Field label="Escalation guard (-g)">
@@ -1065,7 +1097,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
                   <span>
                     <b>{escalating.join(', ')}</b> {escalating.length > 1 ? 'have' : 'has'} a policy that can rewrite IAM
-                    (roles, policies, <span style={s.mono}>iam:PassRole</span>): the guard is set to <b>medium</b>.
+                    (roles, policies, <span style={s.mono}>iam:PassRole</span>): the guard is set to <b>medium</b>. Its denies
+                    apply to an unrestricted session too: only they stop it.
                   </span>
                 </div>
               )}
@@ -1078,6 +1111,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             </Field>
             </div>
             <div style={styles.gridSelects}>
+              <Opt label="Region" flag="--region" hint="The session's profiles' region.">
+                {(id) => <input id={id} style={s.input} placeholder={config?.region || 'from profile'} value={region} onChange={(e) => setRegion(e.target.value)} />}
+              </Opt>
               <Opt label="Permission requests" flag="-a">
                 {(id) => (
                   <DefaultSelect id={id} value={askAccess} onChange={(v) => setAskAccess(v as '' | 'true' | 'false')}
@@ -1090,12 +1126,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   configValue={String(config?.mcp_only ?? false)} options={ON_OFF} />}
               </Opt>
               <Opt label="Deleting resources" flag="-s destructive_guard=">
-                {(id) => <DefaultSelect id={id} value={noAws ? '' : fieldSettings.destructive_guard || ''}
-                  onChange={(v) => setField('destructive_guard', v)} disabled={noAws}
+                {(id) => <DefaultSelect id={id} value={fieldSettings.destructive_guard || ''}
+                  onChange={(v) => setField('destructive_guard', v)}
                   configValue={config?.destructive_guard ?? 'off'}
                   options={DESTRUCTIVE_OPTIONS} />}
               </Opt>
-              {!noAws && (fieldSettings.destructive_guard || config?.destructive_guard) === 'own' && (
+              {(fieldSettings.destructive_guard || config?.destructive_guard) === 'own' && (
                 <Opt label="Tag at creation (EC2, ELB, EFS)" flag="-s destructive_tag=">
                   {(id) => <input id={id} style={{ ...s.input, ...s.mono }}
                     placeholder={`${config?.destructive_tag || 'cactus-workspace=cactus-<workspace>'} (config default)`}
@@ -1107,37 +1143,58 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 <Opt label="Renew from the phone" flag="-s remote.mobile_signin="
                   hint="A sign-in on the phone renews the credentials; needs the companion paired (Mobile).">
                   {(id) => <DefaultSelect id={id} value={fieldSettings['remote.mobile_signin'] || ''}
-                    onChange={(v) => setField('remote.mobile_signin', v)} disabled={noAws}
+                    onChange={(v) => setField('remote.mobile_signin', v)}
                     configValue={String(config?.remote?.mobile_signin ?? false)} options={ON_OFF} />}
                 </Opt>
               )}
             </div>
-            {allRoleShown && (
-              <div role="group" aria-labelledby="all-profiles-title">
-                <h5 id="all-profiles-title" style={styles.subhead}>{entries.length === 0 ? "For the config's profiles" : 'For all profiles'}</h5>
-                <div style={styles.grid2}>
-                  <Opt label="Credentials" flag="-s role_name=" hint={allRoleProblem ?? undefined}>
-                    {(id) => <>
-                      <DefaultSelect id={id} value={allKind === 'role' && !roleSetting && config?.role_name ? '' : allKind}
-                        configValue={config?.role_name ? 'role' : 'none'}
-                        options={[{ value: 'none', label: 'Scoped (your credentials)' },
-                          { value: 'role', label: config?.role_name ? `Role ${config.role_name}` : 'Role' }]}
-                        onChange={(v) => {
-                          setAllRoleChosen(v === 'role');
-                          setField('role_name', v === 'none' ? 'none' : undefined);
-                        }} />
-                      {(allKind === 'role' || (allKind === '' && config?.role_name)) && (
-                        <input style={{ ...s.input, ...s.mono, marginTop: 6 }} aria-label="Role name for every profile"
-                          aria-invalid={Boolean(allRoleProblem)} value={roleSetting && roleSetting !== 'none' ? roleSetting : ''}
-                          placeholder={config?.role_name ? `${config.role_name} (config default)` : 'CactusAgentRole'}
-                          onChange={(e) => { setAllRoleChosen(true); setField('role_name', e.target.value.trim() || undefined); }} />
-                      )}
-                    </>}
-                  </Opt>
-                  <Opt label="Inline policy" flag="--policy-file">
-                    {(id) => <InlinePolicyInput id={id} value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />}
-                  </Opt>
-                </div>
+            {allShown ? (
+              <div role="group" aria-labelledby="all-profiles-title" style={styles.allProfiles}>
+                <button type="button" id="all-profiles-title" aria-expanded={allOpen} onClick={() => setAllOpen((o) => !o)} style={styles.foldButton}>
+                  <span aria-hidden style={{ fontSize: 9, color: colors.faint }}>{allOpen ? '▾' : '▸'}</span>
+                  For the config's profiles ({configProfiles})
+                  {allChanged > 0 && <span style={styles.tabCount} aria-label={`${allChanged} changed`}>{allChanged}</span>}
+                </button>
+                {allOpen && <>
+                  <div style={{ ...s.hint, margin: '2px 0 10px' }}>
+                    No profile is picked above, so these apply to each of them. A profile the file's <code style={s.mono}>roles:</code> names
+                    keeps its role; pick profiles above to set each one apart.
+                  </div>
+                  <div style={styles.gridSelects}>
+                    <Opt label="Credentials" flag="-s role_name=">
+                      {(id) => <>
+                        <DefaultSelect id={id} value={allKind === 'role' && !roleSetting && config?.role_name ? '' : allKind}
+                          configValue={config?.role_name ? 'role' : 'none'}
+                          options={[{ value: 'none', label: 'Scoped (your credentials)' },
+                            { value: 'role', label: config?.role_name ? `Role ${config.role_name}` : 'Role' }]}
+                          onChange={(v) => {
+                            setAllRoleChosen(v === 'role');
+                            setField('role_name', v === 'none' ? 'none' : undefined);
+                          }} />
+                        {allOnRole && (
+                          <input style={{ ...s.input, ...s.mono, marginTop: 6 }} aria-label="Role name for every profile"
+                            value={roleSetting && roleSetting !== 'none' ? roleSetting : ''}
+                            placeholder={config?.role_name ? `${config.role_name} (config default)` : `${DEFAULT_ROLE_NAME} (template default)`}
+                            onChange={(e) => { setAllRoleChosen(true); setField('role_name', e.target.value.trim() || undefined); }} />
+                        )}
+                      </>}
+                    </Opt>
+                    <Opt label="Ceiling" flag="-s ceiling=">
+                      {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={allOnRole ? '' : fieldSettings.ceiling ?? ''}
+                        disabled={allOnRole} title={allOnRole ? "On a role, the role's own policy is the ceiling" : 'A policy name or ARN, or a JSON file'}
+                        placeholder={allOnRole ? "the role's policy" : typeof config?.ceiling === 'object' && config.ceiling
+                          ? 'per profile (config default)' : `${config?.ceiling || 'none: your permissions'} (config default)`}
+                        onChange={(e) => setField('ceiling', e.target.value.trim() || undefined)} />}
+                    </Opt>
+                    <Opt label="Inline policy" flag="--policy-file">
+                      {(id) => <InlinePolicyInput id={id} value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />}
+                    </Opt>
+                  </div>
+                </>}
+              </div>
+            ) : !profileDetails && (
+              <div style={{ ...s.hint, marginTop: 4 }}>
+                Each profile's credentials, ceiling and inline policy are set in its row under <b>AWS profiles</b>, once the box above the list is ticked.
               </div>
             )}
           </>}
@@ -1487,6 +1544,12 @@ const styles: Record<string, CSSProperties> = {
   },
   note: { fontSize: 12, color: colors.muted, lineHeight: 1.5 },
   subhead: { fontSize: 12.5, fontWeight: 700, color: colors.muted, margin: '4px 0 8px', paddingTop: 10, borderTop: `1px solid ${colors.border}` },
+  // "For the config's profiles": last in the tab, folded.
+  allProfiles: { marginTop: 6, paddingTop: 8, borderTop: `1px solid ${colors.border}` },
+  foldButton: {
+    display: 'inline-flex', alignItems: 'center', gap: 7, background: 'none', border: 'none', padding: '4px 0', cursor: 'pointer',
+    fontSize: 12.5, fontWeight: 700, color: colors.muted, fontFamily: 'inherit',
+  },
 };
 
 /**

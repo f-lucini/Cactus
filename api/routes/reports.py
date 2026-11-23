@@ -71,10 +71,14 @@ def _validate_session_id(session_id: str) -> str:
 )
 def list_reports() -> list[ReportSummary]:
     from cactus.report import report_verdict
-    layout = _get_layout()
+    manager = get_session_manager()
+    layout = manager.layout
+    removed = manager.removed_sessions()
     result: list[ReportSummary] = []
 
-    for meta in list_sessions(layout):
+    for meta in list_sessions(layout, limit=manager.HISTORY_SCAN):
+        if meta.session_id in removed:
+            continue
         session_dir = layout.session_dir(meta.session_id)
         report_path = session_dir / "report.md"
 
@@ -140,6 +144,33 @@ def get_report(session_id: str, include_evidence: bool = False) -> ReportContent
         evidence=evidence,
         generated_at=_mtime_iso(report_path),
     )
+
+
+@router.delete(
+    "/{session_id}",
+    summary="Remove a finished session from Analysis (and Recent)",
+    description="By default its records stay on this computer, listed no more; `delete` deletes them "
+                "(journal, report, logs). The workspace and the agent's home are not touched.",
+    responses={
+        400: {"model": ErrorResponse, "description": "The session is still running, or a scan of it is"},
+        404: {"model": ErrorResponse, "description": "Session not found"},
+    },
+)
+def remove_report(session_id: str, delete: bool = False) -> dict[str, Any]:
+    from cactus.session import SessionError
+
+    session_id = _validate_session_id(session_id)
+    manager = get_session_manager()
+    session_dir = manager.layout.session_dir(session_id)
+    if load_metadata(session_dir) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
+    if scan_in_progress(session_dir):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="a scan of it is running: wait for it")
+    try:
+        deleted = manager.remove_from_analysis([session_id], delete=delete)
+    except SessionError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return {"sessions": [session_id], "deleted": deleted}
 
 
 @router.post(

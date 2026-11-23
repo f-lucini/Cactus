@@ -297,9 +297,20 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
           <KeyField label="destructive_tag" hint="With 'Only what the agent creates': the tag its EC2, ELB and EFS resources get at creation.">
             {text(['destructive_tag'], 'cactus-workspace=cactus-<workspace>', { mono: true })}
           </KeyField>
-          <KeyField label="ceiling" hint="Scoped credentials: no session policy or grant goes past it. A policy name or a JSON file.">
-            {text(['ceiling'], 'none: your own permissions', { mono: true })}
-          </KeyField>
+          {(() => {
+            const ceiling = getPath(data, ['ceiling']);
+            // One per profile glob (ceiling: {glob: policy}): shown, and edited in the file.
+            return ceiling && typeof ceiling === 'object' ? (
+              <KeyField label="ceiling" hint="One per profile glob, first match wins: edit it in the file.">
+                {(id) => <input id={id} style={{ ...s.input, ...s.mono }} disabled
+                  value={Object.entries(ceiling as Record<string, unknown>).map(([g, c]) => `${g}: ${c ?? 'none'}`).join(', ')} />}
+              </KeyField>
+            ) : (
+              <KeyField label="ceiling" hint="Scoped credentials: no session policy or grant goes past it. A policy name or a JSON file; per profile, a mapping in the file.">
+                {text(['ceiling'], 'none: your own permissions', { mono: true })}
+              </KeyField>
+            );
+          })()}
         </div>
       </Section>
 
@@ -616,10 +627,10 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
         </Sub>}
         <More>
           <div style={GRID}>
-            <KeyField label="remote.region" hint="Empty: the profile's.">
-              {text(['remote', 'region'], config.remote.region || "the profile's", { mono: true })}
-            </KeyField>
             {!remoteBar && <>
+              <KeyField label="remote.region" hint="Empty: the profile's.">
+                {text(['remote', 'region'], config.remote.region || "the profile's", { mono: true })}
+              </KeyField>
               <KeyField label="remote.instance_type">
                 {text(['remote', 'instance_type'], config.remote.instance_type, { mono: true })}
               </KeyField>

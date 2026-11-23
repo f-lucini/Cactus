@@ -22,6 +22,7 @@ from cactus.config import (
     permission_roles,
     split_profile_prefix,
 )
+from cactus.policies import select_spec
 
 
 class TestDefaults:
@@ -272,6 +273,27 @@ class TestApplyCliPolicies:
         assert both.rules[0].spec == PolicySpec(managed=["readonly"], inline_file=Path("/p/mine.json"))
         with pytest.raises(ValueError, match="two policy files"):
             apply_cli_policies(PoliciesConfig(), {"dev": ["a.json", "b.json"]}, [])
+
+    def test_a_saved_policy_is_never_replaced_by_an_inline_file(self):
+        """The bare --policy-file (every profile) leaves it alone; one for that profile is refused, not laid over it."""
+        result = apply_cli_policies(PoliciesConfig(), {"dev": ["/p/mine.json"], "ops": ["readonly"]}, ["all.json"])
+        assert select_spec("dev", result).inline_file == Path("/p/mine.json")
+        assert select_spec("ops", result).inline_file == Path("all.json")
+        with pytest.raises(ValueError, match="is a saved policy"):
+            apply_cli_policies(PoliciesConfig(), {"dev": ["/p/mine.json"]}, ["dev=other.json"])
+        same = apply_cli_policies(PoliciesConfig(), {"dev": ["/p/mine.json"]}, ["dev=/p/mine.json"])
+        assert select_spec("dev", same).inline_file == Path("/p/mine.json")
+
+    def test_a_ceiling_per_profile(self):
+        config = Config._from_dict({"ceiling": {"prod-*": "readonly", "sandbox": None, "*": "poweruser"}})
+        assert [config.ceiling_for(p) for p in ("prod-eu", "sandbox", "dev")] == ["readonly", None, "poweruser"]
+        assert config.ceilings == ["readonly", "poweruser"]
+        assert Config._from_dict({"ceiling": "poweruser"}).ceiling_for("any") == "poweruser"
+        assert Config._from_dict({"ceiling": {"dev": "readonly"}}).ceiling_for("prod") is None
+        with pytest.raises(ValueError, match="not a valid profile name or glob"):
+            Config._from_dict({"ceiling": {"bad name": "readonly"}})
+        with pytest.raises(ValueError, match="ceiling: dev must be"):
+            Config._from_dict({"ceiling": {"dev": ["x"]}})
 
     def test_a_role_for_one_profile_and_none_for_scoped(self):
         assert permission_roles(["dev:CactusAgentRole=readonly", "prod:none", "ops/n"]) == {

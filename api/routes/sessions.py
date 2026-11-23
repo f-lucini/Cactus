@@ -32,6 +32,7 @@ from ..models import (
     RevocationResult,
     PermissionRequestInfo,
     PermissionResponseRequest,
+    RemoveRequest,
     RestartSessionRequest,
     SessionDetail,
     SessionSummary,
@@ -373,23 +374,25 @@ def stop_session(session_id: str) -> None:
 
 @router.post(
     "/{session_id}/hide",
-    status_code=status.HTTP_204_NO_CONTENT,
     summary="Remove a finished session from the Recent list",
     description="Its workspace and permissions combination leaves the Recent list, with the earlier runs of it, "
-                "until it runs again. Nothing is deleted: its record, journal and report stay in Analysis.",
+                "until it runs again. By default nothing is deleted: their records, journals and reports stay in "
+                "Analysis. `analysis` takes those runs out of Analysis too; `delete` deletes their records.",
     responses={
         400: {"model": ErrorResponse, "description": "The session is still running"},
         404: {"model": ErrorResponse, "description": "Session not in the list"},
     },
 )
-def hide_session(session_id: str) -> None:
+def hide_session(session_id: str, request: Optional[RemoveRequest] = None) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
+    request = request or RemoveRequest()
     try:
-        found = get_session_manager().hide_recent(session_id)
+        outcome = get_session_manager().hide_recent(session_id, analysis=request.analysis, delete=request.delete)
     except SessionError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-    if not found:
+    if outcome is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
+    return outcome
 
 
 @router.get(

@@ -389,6 +389,14 @@ class SessionSummary(BaseModel):
     guard_raised: dict[str, list[str]] = {}
     # A live session's resume (resume.json, src/limits.py): a usage limit's, or an instruction the user scheduled.
     resume: Optional[dict[str, Any]] = None
+    # In Recent: the runs of its workspace + permissions it stands for (itself and the earlier ones listed no more).
+    runs: int = 1
+
+
+class RemoveRequest(BaseModel):
+    """What a removal from a list takes with it: the list alone, Analysis too, or the records on disk."""
+    analysis: bool = Field(False, description="Take the session (and the runs it stands for) out of Analysis too")
+    delete: bool = Field(False, description="Delete their records from this computer: journal, report, logs")
 
 
 class PermissionRequestInfo(BaseModel):
@@ -558,11 +566,11 @@ class ConfigResponse(BaseModel):
     lock_installs: bool = False
     # AWS only through the AWS MCP Server (policies.MCP_ONLY_DENY).
     mcp_only: bool = False
-    # The optional cactus role (role_name for every profile, roles per profile glob), the ceiling, and the
-    # destructive guard (off, on, own) and its tag.
+    # The optional cactus role (role_name for every profile, roles per profile glob), the ceiling (one, or
+    # per profile glob), and the destructive guard (off, on, own) and its tag.
     role_name: Optional[str] = None
     roles: dict[str, Any] = {}
-    ceiling: Optional[str] = None
+    ceiling: Union[str, dict[str, Optional[str]], None] = None
     destructive_guard: str = "off"
     destructive_tag: Optional[str] = None
     editor: Optional[str]

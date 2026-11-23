@@ -12,6 +12,8 @@ built), so each runs as a job in a thread of this server: the page polls
 are the same text `cactus start --remote` and `cactus stop` print.
 """
 
+import json
+import shutil
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -23,9 +25,12 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from cactus.config import Config, Layout
+from cactus.credentials import atomic_write
 from cactus.remote import (
     OPEN_STATUSES,
     REMOTE_ID_PATTERN,
+    STATUS_DESTROYED,
+    STATUS_FAILED,
     STATUS_FETCHED,
     RemoteError,
     StillRunning,
@@ -46,7 +51,7 @@ from cactus.remote import (
     retrieve,
 )
 
-from ..models import StartSessionRequest
+from ..models import RemoveRequest, StartSessionRequest
 
 router = APIRouter(prefix="/remote", tags=["remote"])
 
@@ -296,8 +301,10 @@ def list_remote() -> list[dict[str, Any]]:
         reap_launches(_layout(), say=lambda _: None)  # a start that died (its server killed): failed, not launching
     except Exception:  # nosec B110: the list is shown whatever; Clean up and the next start try again
         pass
+    hidden = set(_hidden(_layout()))
     states = list_states(_layout())
     known = {s.id for s in states}
+    states = [s for s in states if s.id not in hidden]
     with _lock:
         jobs = {k: asdict(v) for k, v in _jobs.items()}
         running = {k for k, v in _jobs.items() if v.running}
@@ -368,6 +375,54 @@ def destroy_remote(remote_id: str) -> dict[str, Any]:
     _checked(remote_id)
     _run(remote_id, "destroy", lambda say: destroy(layout, remote_id, say=say) or {})
     return {"remote_id": remote_id, "status": "destroying"}
+
+
+# Remote sessions taken off the list, their directory kept: ids.
+HIDDEN_FILE = "remote-hidden.json"
+HIDDEN_MAX = 2000
+
+
+def _hidden(layout: Layout) -> list[str]:
+    try:
+        entries = json.loads((layout.base / HIDDEN_FILE).read_text())
+    except (OSError, ValueError):
+        return []
+    return [e for e in entries if isinstance(e, str)] if isinstance(entries, list) else []
+
+
+@router.post("/{remote_id}/remove",
+             summary="Take a terminated (or failed) remote session off the list; Analysis and its records optionally")
+def remove_remote(remote_id: str, request: RemoveRequest) -> dict[str, Any]:
+    from cactus.session import SessionError
+
+    from ..session_manager import get_session_manager
+
+    layout = _layout()
+    state = load_state(layout, _checked(remote_id))
+    with _lock:
+        current = _jobs.get(remote_id)
+        if current and current.running:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{remote_id} is busy ({current.action})")
+    if not (state.status == STATUS_DESTROYED or (state.status == STATUS_FAILED and not state.instance_id)):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="its instance may still exist: terminate it first")
+    deleted: list[str] = []
+    if state.session_id and (request.analysis or request.delete):
+        try:
+            deleted = get_session_manager().remove_from_analysis([state.session_id], delete=request.delete)
+        except SessionError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    directory = layout.remote_dir(remote_id)
+    if request.delete and not directory.is_symlink():
+        # Its state and logs; the work it brought back stays in the folder's shadow repository.
+        shutil.rmtree(directory, ignore_errors=True)
+        with _lock:
+            _jobs.pop(remote_id, None)
+    else:
+        hidden = [i for i in _hidden(layout) if i != remote_id] + [remote_id]
+        layout.ensure_dirs(layout.base)
+        atomic_write(layout.base / HIDDEN_FILE, json.dumps(hidden[-HIDDEN_MAX:]), 0o600)
+    return {"remote_id": remote_id, "sessions": [state.session_id] if state.session_id else [], "deleted": deleted}
 
 
 def _remote_session() -> Any:

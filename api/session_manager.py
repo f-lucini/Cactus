@@ -40,6 +40,7 @@ from cactus.session import (
     Session,
     SessionError,
     SessionMetadata,
+    delete_session_records,
     load_metadata,
     list_sessions as core_list_sessions,
     permission_summary,
@@ -459,10 +460,17 @@ class SessionManager:
         finished.sort(key=newest_first, reverse=True)
         seen = {_combination(s) for s in live}
         hidden = self._hidden_recent()
+        removed = self.removed_sessions()
         recent: list[SessionSummary] = []
         for summary in finished:
             key = _combination(summary)
-            if key in seen or (summary.start_time or "") <= hidden.get(key, ""):
+            if summary.session_id in removed or (summary.start_time or "") <= hidden.get(key, ""):
+                continue
+            if key in seen:
+                # An earlier run of one listed: counted on it (Remove from Recent takes them all).
+                listed = next((r for r in recent if _combination(r) == key), None)
+                if listed:
+                    listed.runs += 1
                 continue
             seen.add(key)
             recent.append(summary)
@@ -474,6 +482,9 @@ class SessionManager:
     # latest run then. Its records stay (Analysis lists every session); a later run shows again.
     HIDDEN_RECENT_FILE = "recent-hidden.json"
     HIDDEN_RECENT_MAX = 200
+    # Removed from Analysis too (and so from Recent), their records kept: session ids.
+    REMOVED_FILE = "sessions-removed.json"
+    REMOVED_MAX = 5000
 
     def _hidden_recent(self) -> dict[tuple[str, tuple[str, ...]], str]:
         """The combinations removed from Recent, with the start time up to which their runs stay out."""
@@ -487,27 +498,69 @@ class SessionManager:
                 hidden[(str(entry.get("workspace") or ""), tuple(sorted(map(str, entry["permissions"]))))] = entry["until"]
         return hidden
 
-    def hide_recent(self, session_id: str) -> bool:
-        """
-        Removes a finished session's combination from the Recent list, with every earlier run of it; nothing
-        is deleted. False when there is no such session. Raises SessionError for a session still running.
-        """
+    def removed_sessions(self) -> set[str]:
+        """The sessions removed from Analysis (and Recent) whose records were kept."""
+        try:
+            entries = json.loads((self._layout.base / self.REMOVED_FILE).read_text())
+        except (OSError, ValueError):
+            return set()
+        return {e for e in entries if isinstance(e, str)} if isinstance(entries, list) else set()
+
+    def _write_list(self, name: str, entries: list[Any]) -> None:
+        path = self._layout.base / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(entries))
+        temporary.replace(path)
+
+    def _refuse_live(self, session_id: str) -> None:
         with self._lock:
             managed = self._sessions.get(session_id)
             if managed and managed.status in (SessionStatus.STARTING, SessionStatus.RUNNING, SessionStatus.STOPPING):
                 raise SessionError("the session is still running: stop it first")
+
+    def remove_from_analysis(self, session_ids: list[str], delete: bool = False) -> list[str]:
+        """
+        Takes sessions out of Analysis and Recent: their records are kept and only listed no more, or, with
+        `delete`, deleted from this computer (journal, report, logs: delete_session_records). Returns the
+        ones deleted. Raises SessionError for a session still running, before anything changes.
+        """
+        from .routes.reports import scan_in_progress  # the routes import this module
+
+        for session_id in session_ids:
+            self._refuse_live(session_id)
+            if delete and scan_in_progress(self._layout.session_dir(session_id)):
+                raise SessionError(f"a scan of {session_id} is running: wait for it")
+        deleted =[sid for sid in session_ids if delete and delete_session_records(self._layout, sid)]
+        kept = [sid for sid in session_ids if sid not in deleted]
+        if kept:
+            removed = self.removed_sessions()
+            self._write_list(self.REMOVED_FILE, sorted(removed | set(kept))[-self.REMOVED_MAX:])
+        return deleted
+
+    def hide_recent(self, session_id: str, analysis: bool = False, delete: bool = False) -> Optional[dict[str, Any]]:
+        """
+        Removes a finished session's combination from the Recent list, with every earlier run of it. With
+        `analysis` those runs leave Analysis too, and with `delete` their records are deleted from this
+        computer. None when there is no such session. Raises SessionError for a session still running.
+        """
+        self._refuse_live(session_id)
         summary = next((s for s in self.list_sessions() if s.session_id == session_id), None)
         if summary is None:
-            return False
+            return None
+        key = _combination(summary)
+        runs = [session_id]
+        if analysis or delete:
+            # Every run that leaves Recent with it: the earlier ones of the same combination.
+            runs += [meta.session_id for meta in core_list_sessions(self._layout, limit=self.HISTORY_SCAN)
+                     if meta.session_id != session_id and (meta.start_time or "") <= (summary.start_time or "")
+                     and (meta.workspace_path or "", tuple(sorted(permission_summary(meta)))) == key]
+        deleted = self.remove_from_analysis(runs, delete=delete) if analysis or delete else []
         hidden = self._hidden_recent()
-        hidden[_combination(summary)] = summary.start_time or ""
+        hidden[key] = summary.start_time or ""
         entries = [{"workspace": w, "permissions": list(p), "until": u} for (w, p), u in hidden.items()]
-        path = self._layout.base / self.HIDDEN_RECENT_FILE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(entries[-self.HIDDEN_RECENT_MAX:]))
-        temporary.replace(path)
-        return True
+        self._write_list(self.HIDDEN_RECENT_FILE, entries[-self.HIDDEN_RECENT_MAX:])
+        return {"sessions": runs if analysis or delete else [session_id], "deleted": deleted}
 
     def get_session(self, session_id: str) -> Optional[SessionDetail]:
         """Get detailed information about a session."""

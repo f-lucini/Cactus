@@ -1317,7 +1317,7 @@ class Session:
             print(f"[{profile}] caller: {identity['Arn']}" + (f", cactus role {role_name}" if role_name else ""))
 
         # iam:GetPolicy/GetPolicyVersion read the named policies (all but `readonly`), and a named ceiling.
-        ceiling_ref = self.config.ceiling if not role_name else None
+        ceiling_ref = self.config.ceiling_for(profile) if not role_name else None
         named_ceiling = bool(ceiling_ref) and not ceiling_ref.endswith(".json") and not is_readonly(ceiling_ref)
         iam = boto_session.client("iam") if named_ceiling or any(not is_readonly(r) for r in spec.managed) else None
         try:
@@ -1327,7 +1327,7 @@ class Session:
                                     ceiling=ceiling)
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
-        if role_name and self.config.ceiling:
+        if role_name and self.config.ceiling_for(profile):
             policy.warnings.append("ceiling: not applied on a cactus role, whose own policy is the ceiling")
 
         role = None
@@ -3176,6 +3176,28 @@ def list_sessions(layout: Layout, limit: int = 10) -> list[SessionMetadata]:
                 found.append(metadata)
     found.sort(key=lambda m: m.start_time, reverse=True)
     return found[:limit]
+
+
+def delete_session_records(layout: Layout, session_id: str) -> bool:
+    """
+    Deletes a finished session's records from this computer: its meta.json, journal, report, requests log
+    and budget (its whole directory). The workspace and the agent's home are not touched. False when there
+    was nothing to delete.
+
+    Raises:
+        SessionError: the session still runs, or its directory is not a plain one.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", session_id):  # a name in the sessions directory, no path
+        raise SessionError(f"{session_id!r} is not a session id")
+    if any(active.get("session_id") == session_id for active, _ in live_sessions(layout)):
+        raise SessionError(f"{session_id} is still running: stop it first")
+    directory = layout.session_dir(session_id)
+    if directory.is_symlink():
+        raise SessionError(f"{directory} is a symbolic link: not deleted")
+    if not directory.is_dir():
+        return False
+    shutil.rmtree(directory)
+    return True
 
 
 def _now() -> str:

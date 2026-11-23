@@ -882,7 +882,8 @@ class Config:
     roles: dict[str, Any] = field(default_factory=dict)
     # A ceiling of Cactus's own (a named policy or a JSON file) under the user's permissions: on scoped
     # credentials, the first guard layer allows only it, so no grant goes beyond it. None: Allow *.
-    ceiling: Optional[str] = None
+    # A mapping gives each profile glob its own (None: none), first match wins, as `roles` does.
+    ceiling: Union[str, dict[str, Optional[str]], None] = None
     # Deny deleting (destructive.py): off, on, or own (all but what the agent created; `tagged` reads as own).
     destructive_guard: str = "off"
     # With `own`: the tag (key=value) of the EC2, ELB and EFS resources the agent may delete. None: cactus-workspace=<marker>.
@@ -1024,6 +1025,18 @@ class Config:
             if fnmatch.fnmatchcase(profile, pattern):
                 return role
         return self.role_name
+
+    def ceiling_for(self, profile: str) -> Optional[str]:
+        """The ceiling of a (concrete) host profile: `ceiling:` itself, or its mapping's first match."""
+        if not isinstance(self.ceiling, dict):
+            return self.ceiling
+        return next((ref for pattern, ref in self.ceiling.items() if fnmatch.fnmatchcase(profile, pattern)), None)
+
+    @property
+    def ceilings(self) -> list[str]:
+        """Every ceiling `ceiling:` names, for the profiles it applies to."""
+        refs = self.ceiling.values() if isinstance(self.ceiling, dict) else [self.ceiling]
+        return [ref for ref in refs if ref]
 
     def keep_git_tokens(self, hosts: Iterable[str]) -> None:
         """
@@ -1360,12 +1373,28 @@ def _parse_roles(value: Any) -> dict[str, Any]:
     return roles
 
 
-def _parse_ceiling(value: Any) -> Optional[str]:
-    """`ceiling:` - a named policy (as in a session policy) or a JSON policy file; null for none."""
-    if value is None or value == "":
+def _parse_ceiling(value: Any) -> Union[str, dict[str, Optional[str]], None]:
+    """
+    `ceiling:` - a named policy (as in a session policy) or a JSON policy file; null for none. Or a mapping of
+    profile globs to one of those (null: none for them), first match wins, as `roles:` (a profile no glob
+    matches has none).
+    """
+    if isinstance(value, dict):
+        ceilings: dict[str, Optional[str]] = {}
+        for pattern, ref in value.items():
+            if not isinstance(pattern, str) or not PROFILE_GLOB_PATTERN.match(pattern):
+                raise ValueError(f"ceiling: {pattern!r} is not a valid profile name or glob")
+            ceilings[pattern] = _parse_ceiling_ref(ref, f"ceiling: {pattern}")
+        return ceilings
+    return _parse_ceiling_ref(value, "ceiling")
+
+
+def _parse_ceiling_ref(value: Any, where: str) -> Optional[str]:
+    if value is None or value == "" or (isinstance(value, str) and value.strip().lower() == "none"):
         return None
     if not isinstance(value, str) or not (POLICY_REF_PATTERN.match(value) or value.endswith(".json")):
-        raise ValueError("ceiling must be null, a policy name or ARN, or the path of a JSON policy file")
+        raise ValueError(f"{where} must be null, a policy name or ARN, or the path of a JSON policy file "
+                         f"(or, for ceiling, a mapping of profile globs to one of those)")
     return value
 
 
@@ -1501,9 +1530,13 @@ def apply_cli_policies(
     file; a profile without one falls through to the file's rules and default.
     Inline files are laid over the policy a profile ends up with (the bare form
     over every profile), replacing the file's `inline` for it if there was one.
+    A policy saved as a file and named with -p is that profile's inline file
+    already: the bare form leaves it alone (the profile's own choice wins), and
+    a --policy-file for that same profile is refused rather than replacing it.
     The user's own permissions stay the ceiling either way.
     """
     rules = []
+    saved: dict[str, Path] = {}
     for profile, refs in managed.items():
         # A policy that is a JSON file (`-p dev=~/.cactus/policies/mine.json`, a policy saved in the Web UI):
         # that profile's inline file, with no named policy unless one is given too.
@@ -1513,6 +1546,8 @@ def apply_cli_policies(
         spec = parse_policy_spec({"managed": [ref for ref in refs if not ref.endswith(".json")],
                                   "inline": files[0] if files else None}, f"-p {profile}=")
         rules.append(PolicyRule(match=[profile], spec=spec))
+        if spec.inline_file:
+            saved[profile] = spec.inline_file
     overrides: dict[str, Path] = {}
     everyone: Optional[Path] = None
     for value in inline_files:
@@ -1527,6 +1562,12 @@ def apply_cli_policies(
             raise ValueError(f"--policy-file: two inline files for {profile}; one is allowed")
         else:
             overrides[profile] = Path(path).expanduser()
+    for profile, path in saved.items():
+        if overrides.get(profile, path) != path:
+            raise ValueError(f"-p {profile}={path} is a saved policy, an inline policy itself: drop "
+                             f"--policy-file {profile}={overrides[profile]}, or put both in one file")
+    # The saved ones first: a glob or the bare form must not replace them (first match wins).
+    overrides = {**saved, **overrides}
     if everyone is not None:
         overrides["*"] = everyone
     return PoliciesConfig(

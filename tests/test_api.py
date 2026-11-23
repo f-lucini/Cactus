@@ -1722,10 +1722,58 @@ class TestRecentSessions:
         self.record(layout, "cactus-a2", "/w/one", "2026-01-02T10:00", {"dev": ["PowerUserAccess"]})
         self.record(layout, "cactus-b1", "/w/two", "2026-01-03T10:00", {"dev": ["ReadOnlyAccess"]})
 
-        assert client.post("/api/sessions/cactus-a2/hide").status_code == 204
+        assert {s["session_id"]: s["runs"] for s in client.get("/api/sessions").json()} == {"cactus-b1": 1, "cactus-a2": 2}
+        response = client.post("/api/sessions/cactus-a2/hide")
+        assert response.status_code == 200 and response.json() == {"sessions": ["cactus-a2"], "deleted": []}
         assert [s["session_id"] for s in client.get("/api/sessions").json()] == ["cactus-b1"]
         assert layout.session_dir("cactus-a2").is_dir() and client.get("/api/sessions/cactus-a2").status_code == 200
+        # Still in Analysis: only Recent leaves it out.
+        assert {"cactus-a1", "cactus-a2"} <= {r["session_id"] for r in client.get("/api/reports").json()}
 
         self.record(layout, "cactus-a3", "/w/one", "2026-01-04T10:00", {"dev": ["PowerUserAccess"]})
         assert [s["session_id"] for s in client.get("/api/sessions").json()] == ["cactus-a3", "cactus-b1"]
         assert client.post("/api/sessions/cactus-zz/hide").status_code == 404
+
+    def test_removed_from_analysis_too_its_earlier_runs_with_it(self, client, layout):
+        self.record(layout, "cactus-a1", "/w/one", "2026-01-01T10:00", {"dev": ["PowerUserAccess"]})
+        self.record(layout, "cactus-a2", "/w/one", "2026-01-02T10:00", {"dev": ["PowerUserAccess"]})
+        self.record(layout, "cactus-b1", "/w/two", "2026-01-03T10:00", {"dev": ["ReadOnlyAccess"]})
+
+        response = client.post("/api/sessions/cactus-a2/hide", json={"analysis": True})
+        assert response.status_code == 200 and sorted(response.json()["sessions"]) == ["cactus-a1", "cactus-a2"]
+        assert [r["session_id"] for r in client.get("/api/reports").json()] == ["cactus-b1"]
+        # Kept on disk: listed no more.
+        assert layout.session_dir("cactus-a1").is_dir() and layout.session_dir("cactus-a2").is_dir()
+
+    def test_deleted_from_disk_on_request_only(self, client, layout):
+        self.record(layout, "cactus-a1", "/w/one", "2026-01-01T10:00", {"dev": ["PowerUserAccess"]})
+        self.record(layout, "cactus-a2", "/w/one", "2026-01-02T10:00", {"dev": ["PowerUserAccess"]})
+        (layout.session_dir("cactus-a2") / "journal").mkdir()
+        (layout.session_dir("cactus-a2") / "report.md").write_text("# report\n")
+
+        response = client.post("/api/sessions/cactus-a2/hide", json={"analysis": True, "delete": True})
+        assert response.status_code == 200 and sorted(response.json()["deleted"]) == ["cactus-a1", "cactus-a2"]
+        assert not layout.session_dir("cactus-a1").exists() and not layout.session_dir("cactus-a2").exists()
+        assert client.get("/api/reports").json() == [] and client.get("/api/sessions").json() == []
+
+    def test_a_running_session_is_neither_removed_nor_deleted(self, client, layout, monkeypatch):
+        import cactus.session as core
+
+        self.record(layout, "cactus-a1", "/w/one", "2026-01-01T10:00", {"dev": ["PowerUserAccess"]})
+        monkeypatch.setattr(core, "live_sessions", lambda _layout, exclude=None: [({"session_id": "cactus-a1"}, None)])
+        assert client.delete("/api/reports/cactus-a1?delete=true").status_code == 400
+        assert layout.session_dir("cactus-a1").is_dir()
+
+    def test_analysis_removes_one_session_and_keeps_or_deletes_it(self, client, layout):
+        self.record(layout, "cactus-a1", "/w/one", "2026-01-01T10:00", {"dev": ["PowerUserAccess"]})
+        self.record(layout, "cactus-a2", "/w/one", "2026-01-02T10:00", {"dev": ["PowerUserAccess"]})
+
+        assert client.delete("/api/reports/cactus-a2").json() == {"sessions": ["cactus-a2"], "deleted": []}
+        assert [r["session_id"] for r in client.get("/api/reports").json()] == ["cactus-a1"]
+        # Recent shows the run before it, which stands for itself alone now.
+        assert [(s["session_id"], s["runs"]) for s in client.get("/api/sessions").json()] == [("cactus-a1", 1)]
+        assert layout.session_dir("cactus-a2").is_dir()
+
+        assert client.delete("/api/reports/cactus-a1?delete=true").json()["deleted"] == ["cactus-a1"]
+        assert not layout.session_dir("cactus-a1").exists()
+        assert client.delete("/api/reports/cactus-zz").status_code == 404

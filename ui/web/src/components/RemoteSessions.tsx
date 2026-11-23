@@ -21,6 +21,7 @@ import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'reac
 import * as api from '../api';
 import { agentList, agentsAndEditor } from '../cli';
 import { SessionTimeline } from './SessionTimeline';
+import { RemoveDialog } from './RemoveDialog';
 import { WhenPicker } from './WhenPicker';
 import type { RemoteRow, ScheduleJob, StartSessionOptions } from '../types';
 import { Button, Modal, Pill, baseName, colors, formatDate, s, shortTime, toneColor, type Tone } from '../ui';
@@ -94,6 +95,8 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
   // The card whose timeline is open: its records came back to this computer, so the host reads them as a local session's.
   const [timeline, setTimeline] = useState<RemoteRow | null>(null);
   const [busy, setBusy] = useState(false);
+  // A terminated (or failed) session being taken off the list: the dialog asks what goes with it.
+  const [removing, setRemoving] = useState<RemoteRow | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -196,6 +199,10 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
               <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, marginTop: 10, paddingTop: 10,
                 borderTop: `1px solid ${colors.border}` }}>
                 <div style={{ ...s.row, gap: 4, fontSize: 12.5, minWidth: 0 }}>
+                  {!job?.running && (row.status === 'destroyed' || (row.status === 'failed' && !row.instance_id)) && (
+                    <Button kind="link" small onClick={() => setRemoving(row)}
+                      title="Takes it off this list; asks whether Analysis and its records on disk go too">Remove</Button>
+                  )}
                   {row.scheduled && (
                     <>
                       <span style={{ color: colors.info }}>Continues at {shortTime(row.scheduled.at)} (set from {row.scheduled.by})</span>
@@ -314,6 +321,17 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
         <Modal title={`Timeline · ${baseName(timeline.workspace) || timeline.id}`} onClose={() => setTimeline(null)} width={1100}>
           <SessionTimeline sessionId={timeline.session_id} />
         </Modal>
+      )}
+      {removing && (
+        <RemoveDialog title={`Remove ${baseName(removing.workspace) || removing.id}?`} offerAnalysis={Boolean(removing.session_id)}
+          intro={removing.session_id
+            ? <>Its card leaves this list. Its records came back to this computer, for Analysis: they stay unless you tick below.</>
+            : <>Its card leaves this list. Its records never came back, so Analysis has nothing of it; deleting removes its card's state and log.</>}
+          onConfirm={async (removal) => {
+            await api.removeRemote(removing.id, removal);
+            await load();
+          }}
+          onClose={() => setRemoving(null)} />
       )}
       {asking?.action === 'stop' && (
         <Modal title="Stop the session and bring its work back?" onClose={() => setAsking(null)} width={520}>

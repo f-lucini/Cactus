@@ -46,6 +46,8 @@ export interface SessionSummary {
   guard_raised?: Record<string, string[]>;
   /** A live session's resume: after its usage limit, or an instruction the user scheduled. */
   resume?: ResumeState | null;
+  /** In Recent: the runs of its workspace + permissions it stands for (itself and the earlier ones). */
+  runs?: number;
 }
 
 export interface PermissionStatement {
@@ -598,8 +600,8 @@ export interface ConfigResponse {
   /** The optional cactus role, for every profile (null: scoped credentials) and per profile glob. */
   role_name?: string | null;
   roles?: Record<string, unknown>;
-  /** A ceiling of Cactus's own under the user's permissions (a named policy or a JSON file). */
-  ceiling?: string | null;
+  /** A ceiling of Cactus's own under the user's permissions (a named policy or a JSON file), or one per profile glob. */
+  ceiling?: string | Record<string, string | null> | null;
   /** Deny deleting: off, on, or own (all but what the agent creates). */
   destructive_guard?: 'off' | 'on' | 'own';
   /** With own: the tag (key=value) the agent's EC2, ELB and EFS resources get at creation; null: cactus-workspace. */

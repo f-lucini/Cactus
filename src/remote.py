@@ -1350,8 +1350,14 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
         if rule.spec.inline_file:
             rule.spec.inline_file = ship(rule.spec.inline_file, secret=False)
     policies.inline_overrides = {k: ship(v, secret=False) for k, v in policies.inline_overrides.items()}
-    if remote.ceiling and remote.ceiling.endswith(".json"):  # a named ceiling is looked up there, as policies are
-        remote.ceiling = str(ship(Path(remote.ceiling), secret=False))
+    # A named ceiling is looked up there, as policies are; a file goes with the session (each, per profile).
+    def shipped_ceiling(ref: Optional[str]) -> Optional[str]:
+        return str(ship(Path(ref), secret=False)) if ref and ref.endswith(".json") else ref
+
+    if isinstance(remote.ceiling, dict):
+        remote.ceiling = {pattern: shipped_ceiling(ref) for pattern, ref in remote.ceiling.items()}
+    else:
+        remote.ceiling = shipped_ceiling(remote.ceiling)
     for credential in remote.git.credentials:
         if credential.from_host:
             # Asked of this computer's git now, and sent like a token file: the instance never asks anyone.

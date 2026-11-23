@@ -44,6 +44,34 @@ def saved_state(layout, remote_id="r20300101-000000-abcdef"):
     return remote_id
 
 
+def test_a_terminated_session_leaves_the_list_and_on_request_analysis_and_the_disk(client, layout):
+    from cactus.remote import STATUS_DESTROYED, load_state
+    from cactus.session import SessionMetadata, save_metadata
+
+    live = saved_state(layout)
+    assert client.post(f"/api/remote/{live}/remove", json={}).status_code == 400  # its instance may still be there
+
+    for remote_id, session_id in (("r20300101-000000-aaaaaa", "cactus-r1"), ("r20300101-000000-bbbbbb", "cactus-r2")):
+        saved_state(layout, remote_id)
+        state = load_state(layout, remote_id)
+        state.status, state.session_id = STATUS_DESTROYED, session_id
+        state.save(layout)
+        save_metadata(SessionMetadata(session_id=session_id, start_time="2030-01-01T10:00", end_time="2030-01-01T11:00",
+                                      workspace_path="/w/proj"), layout.session_dir(session_id))
+
+    # Off the list alone: its directory and its records stay, still in Analysis.
+    assert client.post("/api/remote/r20300101-000000-aaaaaa/remove", json={}).json()["deleted"] == []
+    assert "r20300101-000000-aaaaaa" not in {r["id"] for r in client.get("/api/remote").json()}
+    assert layout.remote_dir("r20300101-000000-aaaaaa").is_dir()
+    assert "cactus-r1" in {r["session_id"] for r in client.get("/api/reports").json()}
+
+    # Everything: Analysis no more, its records and its directory deleted.
+    removed = client.post("/api/remote/r20300101-000000-bbbbbb/remove", json={"analysis": True, "delete": True}).json()
+    assert removed["deleted"] == ["cactus-r2"] and not layout.session_dir("cactus-r2").exists()
+    assert not layout.remote_dir("r20300101-000000-bbbbbb").exists()
+    assert "cactus-r2" not in {r["session_id"] for r in client.get("/api/reports").json()}
+
+
 def test_a_remote_start_runs_as_a_job(client, monkeypatch, tmp_path):
     seen = {}
 

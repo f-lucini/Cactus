@@ -88,6 +88,7 @@ destructive_guard: off
 
 # A ceiling of your own under your permissions: a policy name or a JSON file
 # that no session policy or grant goes past (scoped credentials). null: none.
+# Per profile: a mapping of globs, first match wins, e.g. {"prod-*": readonly, "*": poweruser}.
 ceiling: null
 
 # ============================================================================

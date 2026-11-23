@@ -318,31 +318,41 @@ def test_a_custom_policy_is_saved_and_listed_for_every_profile(session_form, ser
     assert saved.exists()
 
 
-def test_role_and_inline_policy_per_profile_and_for_all(session_form, expect):
+def test_role_ceiling_and_inline_policy_per_profile_and_for_all(session_form, expect):
     page = session_form
     command = open_advanced(page)
-    select_profiles(page, "ui-dev")
     launch_tab(page, "AWS")
-    # With one profile there is nothing "for all profiles": its own fields say it.
-    expect(page.get_by_role("heading", name="For all profiles")).to_have_count(0)
-    page.get_by_text("Credentials and inline policy per profile").click()
+    # No profile picked: the config's ones get the folded fields at the bottom of the tab.
+    page.get_by_role("button", name=re.compile(r"^For the config's profiles")).click()
+    expect(field(page, "Inline policy (--policy-file)")).to_be_visible()
+    select_profiles(page, "ui-dev")
+    # With profiles picked, their own fields say it all: nothing for all of them that could disagree.
+    expect(page.get_by_role("button", name=re.compile(r"^For the config's profiles"))).to_have_count(0)
+    page.get_by_text("Credentials, ceiling and inline policy per profile").click()
     credentials = page.get_by_title("How ui-dev's credentials are made")
     credentials.select_option(label="Role")
-    # A role with no name (and no role_name in the config) is said before the start, not passed as scoped.
-    expect(page.get_by_text("ui-dev: name the role to assume")).to_be_visible()
-    page.get_by_label("Role name for ui-dev").fill("CactusAgentRole")
+    # A role with no name (and no role_name in the config) is the template's CactusAgentRole, said in the command.
     expect(command).to_contain_text("-p ui-dev:CactusAgentRole")
+    # On a role, the role's policy is the ceiling: the field is there, greyed.
+    expect(page.locator("input[id$='ui-dev-ceiling']")).to_be_disabled()
+    page.get_by_label("Role name for ui-dev").fill("AgentRole")
+    expect(command).to_contain_text("-p ui-dev:AgentRole")
     page.get_by_text("Profile role").click()
     expect(command).to_contain_text("-p ui-dev/n")
     page.get_by_label("Profile that assumes the role for ui-dev").fill("ui-prod")
-    expect(command).to_contain_text("-p ui-dev:CactusAgentRole/n@ui-prod")
+    expect(command).to_contain_text("-p ui-dev:AgentRole/n@ui-prod")
     credentials.select_option(label="Scoped (your credentials) (config default)")
     expect(command).not_to_contain_text("ui-dev:")
+    page.locator("input[id$='ui-dev-ceiling']").fill("readonly")
+    expect(command).to_contain_text('ceiling={"ui-dev":"readonly"}')
     page.get_by_text("Unrestricted", exact=True).click()
     expect(command).to_contain_text("-p ui-dev=unrestricted")
+    # "Apply to all profiles": what is filled in on ui-dev goes to ui-prod, whose fields are then not its own.
     select_profiles(page, "ui-prod")
-    expect(page.get_by_role("heading", name="For all profiles")).to_be_visible()
-    expect(field(page, "Inline policy (--policy-file)")).to_be_visible()
+    page.get_by_text("Apply to all profiles").first.click()
+    expect(command).to_contain_text("-p ui-prod=unrestricted")
+    expect(command).to_contain_text('"ui-prod":"readonly"')
+    expect(page.locator("input[id$='ui-prod-ceiling']")).to_be_disabled()
 
 
 def test_deleting_resources_and_its_tag(session_form, expect):
@@ -366,8 +376,8 @@ def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, wat
     saved = server.home / ".cactus" / "policies" / "ui-test-policy.json"
     keep_files(saved)
     command = open_advanced(page)
-    select_profiles(page, "ui-dev", "ui-prod")  # "For all profiles" is shown with several
-    launch_tab(page, "AWS")
+    launch_tab(page, "AWS")  # no profile picked: the config's, in the folded fields at the bottom
+    page.get_by_role("button", name=re.compile(r"^For the config's profiles")).click()
     label = "Inline policy (--policy-file)"
     field(page, label).get_by_title("Paste a policy document instead of choosing a file").click()
     modal = page.get_by_role("dialog", name="Inline policy for every profile")

@@ -23,6 +23,7 @@ import { localBar, startPanel, type StartChips } from '../bars';
 import { discardDraft, getDraft, useReopen } from '../drafts';
 import { PermissionRequestCard } from '../components/PermissionRequestCard';
 import { SessionTimeline } from '../components/SessionTimeline';
+import { RemoveDialog } from '../components/RemoveDialog';
 import { agentsAndEditor, cliCommand } from '../cli';
 
 const STATUS_COLORS: Record<string, string> = {
@@ -60,6 +61,8 @@ export function SessionsPage() {
   const [continuing, setContinuing] = useState<{ sessionId: string; task: string; busy: boolean; error: string | null } | null>(null);
   // The session whose timeline a card opened.
   const [timelineOf, setTimelineOf] = useState<SessionSummary | null>(null);
+  // A finished session being removed from Recent: the dialog asks what goes with it.
+  const [removing, setRemoving] = useState<SessionSummary | null>(null);
   // What the schedule holds: reloaded when the panel sets something there.
   const [scheduleKey, setScheduleKey] = useState(0);
   const [note, setNote] = useState<string | null>(null);
@@ -126,15 +129,14 @@ export function SessionsPage() {
     }
   };
 
-  /** Takes a finished session's workspace + permissions out of Recent; its report and journal stay in Analysis. */
-  const handleHide = async (sessionId: string) => {
-    try {
-      await api.hideSession(sessionId);
-      if (selectedId === sessionId) setSelectedId(null);
-      loadSessions();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to remove the session from Recent');
-    }
+  /**
+   * Takes a finished session's workspace + permissions out of Recent, once the dialog says what goes with
+   * it: by default its report and journal stay in Analysis.
+   */
+  const handleHide = async (session: SessionSummary, removal: api.Removal) => {
+    await api.hideSession(session.session_id, removal);
+    if (selectedId === session.session_id) setSelectedId(null);
+    loadSessions();
   };
 
   /** Start a finished session again with the options it was started with (POST /sessions/{id}/restart). */
@@ -248,7 +250,7 @@ export function SessionsPage() {
                   onTimeline={() => setTimelineOf(session)}
                   onRestart={session.workspace ? () => handleRestart(session.session_id) : undefined}
                   onEditRestart={session.workspace ? () => handleEditAndRestart(session.session_id) : undefined}
-                  onHide={() => handleHide(session.session_id)}
+                  onHide={() => setRemoving(session)}
                   restarting={restarting === session.session_id}
                 />
               ))}
@@ -298,6 +300,16 @@ export function SessionsPage() {
         <Modal title={`Timeline · ${baseName(timelineOf.workspace)}`} onClose={() => setTimelineOf(null)} width={1100}>
           <SessionTimeline sessionId={timelineOf.session_id} />
         </Modal>
+      )}
+
+      {removing && (
+        <RemoveDialog title={`Remove ${baseName(removing.workspace)} from Recent?`} offerAnalysis
+          intro={<>
+            It leaves Recent until this workspace runs again with the same permissions
+            {(removing.runs ?? 1) > 1 ? <>, with the {(removing.runs ?? 1) - 1} earlier run{(removing.runs ?? 1) > 2 ? 's' : ''} it stands for (the same choices apply to them)</> : ''}.
+            Nothing else changes unless you tick below.
+          </>}
+          onConfirm={(removal) => handleHide(removing, removal)} onClose={() => setRemoving(null)} />
       )}
 
       {confirmRestart && (
@@ -431,7 +443,7 @@ function SessionCard({
         borderTop: `1px solid ${colors.border}` }}>
         {!isActive && session.status !== 'stopping' && onHide && (
           <Button kind="link" small onClick={act(onHide)} style={{ marginRight: 'auto' }}
-            title="Removes it from this list until this workspace runs again with the same permissions; its report and journal stay in Analysis">
+            title="Removes it from this list until this workspace runs again with the same permissions; asks whether Analysis and its records on disk go too">
             Remove from Recent
           </Button>
         )}

@@ -131,8 +131,30 @@ export async function stopSession(sessionId: string): Promise<void> {
 }
 
 /** Removes a finished session from the Recent list (its records stay, in Analysis). */
-export async function hideSession(sessionId: string): Promise<void> {
-  return apiFetch(`/sessions/${sessionId}/hide`, { method: 'POST' });
+/** What a removal from a list takes with it: Analysis too (`analysis`), and the records on disk (`delete`). */
+export interface Removal {
+  analysis: boolean;
+  delete: boolean;
+}
+
+export interface Removed {
+  sessions: string[];
+  deleted: string[];
+}
+
+/** A finished session's workspace + permissions out of Recent, with the runs it stands for; Analysis and the disk optionally. */
+export async function hideSession(sessionId: string, removal: Removal = { analysis: false, delete: false }): Promise<Removed> {
+  return apiFetch(`/sessions/${sessionId}/hide`, { method: 'POST', body: JSON.stringify(removal) });
+}
+
+/** A finished session out of Analysis (and Recent); its records deleted from disk with `remove`. */
+export async function removeReport(sessionId: string, remove: boolean): Promise<Removed> {
+  return apiFetch(`/reports/${sessionId}${remove ? '?delete=true' : ''}`, { method: 'DELETE' });
+}
+
+/** A terminated remote session off the list; Analysis and the disk optionally. */
+export async function removeRemote(remoteId: string, removal: Removal): Promise<Removed> {
+  return apiFetch(`/remote/${remoteId}/remove`, { method: 'POST', body: JSON.stringify(removal) });
 }
 
 // Permissions

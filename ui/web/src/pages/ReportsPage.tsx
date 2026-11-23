@@ -19,6 +19,7 @@ import { ReportView } from '../components/ReportView';
 import { MonitoringTab } from '../components/MonitoringTab';
 import { verdictTone } from '../report';
 import { agentsAndEditor } from '../cli';
+import { RemoveDialog } from '../components/RemoveDialog';
 
 /** `#/reports/<session id>`: the report open in the page, so a reload or a link keeps it. */
 function idFromHash(): string | null {
@@ -48,6 +49,9 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
   const [filter, setFilter] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // A finished session being removed from Analysis: the dialog asks whether its records go too.
+  const [removing, setRemoving] = useState<ReportSummary | null>(null);
+  const scanning = (r: ReportSummary) => Boolean(r.scan && ['queued', 'running'].includes(r.scan.status));
 
   const setSelectedId = (id: string) => {
     setSelectedIdState(id);
@@ -167,11 +171,28 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
               {shown.map((report) => (
                 <SessionItem key={report.session_id} report={report} selected={report.session_id === selectedId}
                   onSelect={() => setSelectedId(report.session_id)} generating={generating === report.session_id}
-                  onScan={() => handleGenerate(report.session_id)} />
+                  onScan={() => handleGenerate(report.session_id)}
+                  onRemove={report.end_time && !scanning(report) ? () => setRemoving(report) : undefined} />
               ))}
             </ul>
           )}
         </div>
+        {removing && (
+          <RemoveDialog title={`Remove ${baseName(removing.workspace)} from Analysis?`} offerAnalysis={false}
+            intro={<>
+              Session <code style={s.mono}>{removing.session_id}</code> ({formatDate(removing.start_time)}) is listed here
+              and in Recent no more; its records stay on this computer unless you tick below.
+            </>}
+            onConfirm={async (removal) => {
+              await api.removeReport(removing.session_id, removal.delete);
+              if (selectedId === removing.session_id) {
+                setSelectedIdState(null);
+                window.history.replaceState(null, '', '#/reports');
+              }
+              setReports(await api.getReports());
+            }}
+            onClose={() => setRemoving(null)} />
+        )}
 
         <div style={{ ...s.card, minHeight: 400, minWidth: 0 }} aria-live="polite" aria-busy={contentLoading}>
           {selected?.scan && <ScanProblem scan={selected.scan} />}
@@ -196,9 +217,10 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
   );
 }
 
-/** A session in the list: its workspace and verdict, when it ran, and its scan. */
-function SessionItem({ report, selected, onSelect, generating, onScan }: {
+/** A session in the list: its workspace and verdict, when it ran, and its scan; a finished one can be removed. */
+function SessionItem({ report, selected, onSelect, generating, onScan, onRemove }: {
   report: ReportSummary; selected: boolean; onSelect: () => void; generating: boolean; onScan: () => void;
+  onRemove?: () => void;
 }) {
   const who = agentsAndEditor(report.agents, report.ide);
   return (
@@ -223,10 +245,16 @@ function SessionItem({ report, selected, onSelect, generating, onScan }: {
             {report.scan?.analysis_error ? '⚠️ ' : ''}Scanned {formatDate(report.report_generated_at)}{report.scan?.analysis_error ? ', the analysis failed' : ''}
           </span>
         ) : <span />}
-        <Button small kind={report.has_report ? 'secondary' : 'outline'} disabled={generating} onClick={onScan}
-          aria-label={`${report.has_report ? 'Scan again' : 'Scan'} ${baseName(report.workspace)}`}>
-          {generating ? '…' : report.has_report ? 'Scan again' : 'Scan'}
-        </Button>
+        <span style={{ ...s.row, gap: 4, flexShrink: 0 }}>
+          {onRemove && (
+            <Button small kind="link" onClick={onRemove} aria-label={`Remove ${baseName(report.workspace)}`}
+              title="Out of Analysis and Recent; asks whether its records on disk go too">Remove</Button>
+          )}
+          <Button small kind={report.has_report ? 'secondary' : 'outline'} disabled={generating} onClick={onScan}
+            aria-label={`${report.has_report ? 'Scan again' : 'Scan'} ${baseName(report.workspace)}`}>
+            {generating ? '…' : report.has_report ? 'Scan again' : 'Scan'}
+          </Button>
+        </span>
       </div>
     </li>
   );

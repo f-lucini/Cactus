@@ -65,6 +65,16 @@ export function localBar(config: ConfigResponse, data: Data): BarItem[] {
   ];
 }
 
+// Regions offered for the remote instances (remote.region); one set in the file is listed too. Each needs a network
+// there: Set up in that region, or a remote.subnet of it.
+export const REMOTE_REGIONS = ['us-east-1', 'us-east-2', 'us-west-2', 'ca-central-1', 'eu-west-1', 'eu-west-2', 'eu-west-3',
+  'eu-central-1', 'eu-south-1', 'eu-north-1', 'ap-southeast-1', 'ap-southeast-2', 'ap-northeast-1', 'ap-south-1', 'sa-east-1'];
+
+/** The remote instances' region item: the page bar's, and the start panel's chip of its own. */
+export function regionOptions(current: string | null | undefined): BarOption[] {
+  return [...new Set([...(current ? [current] : []), ...REMOTE_REGIONS])].map((r) => ({ value: r, label: r }));
+}
+
 export function remoteBar(config: ConfigResponse): BarItem[] {
   const r = config.remote;
   if (!r.profile) return [];
@@ -74,6 +84,8 @@ export function remoteBar(config: ConfigResponse): BarItem[] {
     ...(templates.length ? [withStart(pathItem('template', 'Template', ['remote', 'template'], r.template ?? '',
       [{ value: '', label: 'None' }, ...templates.map((t) => ({ value: t, label: t }))], (v) => v || undefined),
       (v) => ({ template: String(v) || null }))] : []),
+    pathItem('region', 'Instance region', ['remote', 'region'], r.region ?? '',
+      [...(r.region ? [] : [{ value: '', label: "remote.profile's" }]), ...regionOptions(r.region)], (v) => v || undefined),
     pathItem('instance', 'Instance type', ['remote', 'instance_type'], r.instance_type,
       ['t3.medium', 't3.large', 't3.xlarge', 'm7i.large', 'm7i.xlarge'].map((t) => ({ value: t, label: t }))),
     pathItem('spot', 'Capacity', ['remote', 'spot'], r.spot, [{ value: 'true', label: 'Spot' }, { value: 'false', label: 'On demand' }], toBool),
