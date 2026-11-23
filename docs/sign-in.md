@@ -56,6 +56,4 @@ The [analyses](reports.md#which-model-runs-the-analyses) on an agent sign in as 
 - **Model logins, not AWS access**: a Kiro Identity Center token is scoped to Kiro (Amazon Q and CodeWhisperer). Nothing else from your `~/.aws` reaches the container, and no AWS CLI SSO token. Kiro's replies are not journaled ([why](agents-and-editors.md#the-editors-own-ai)).
 - **The Bedrock profile reaches the container with all its permissions**, not narrowed by a session policy, and keeps working after you revoke the session.
 
-## How it works
-
-Design: [Signing in once](design/container.md#signing-in-once).
+*How it works and why:* [Signing in once](design/container.md#signing-in-once).

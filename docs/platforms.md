@@ -114,6 +114,4 @@ docker rm <id>
 - **colima file ownership**: any container user can write shared files, except read-only mounts.
 - **Reaching the host**: on Docker Desktop and colima (`host.lima.internal`, `host.docker.internal`), containers reach your `127.0.0.1`, where the API's [token](design/overview.md#the-web-ui-and-its-tokens) keeps them out.
 
-## How it works
-
-Design: [The same session everywhere](design/container.md#the-same-session-everywhere).
+*How it works and why:* [The same session everywhere](design/container.md#the-same-session-everywhere).

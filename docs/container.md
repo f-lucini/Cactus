@@ -107,6 +107,4 @@ It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI any
 - **The lock is the agents' own policy**: each enforces it in its managed settings, read-only in the container; what an agent does not check (Kiro's workspace MCP file, Cursor's servers) is listed above.
 - **`allowed_tools` covers hooked calls only**: the editor's own AI has weaker hooks ([The editor's own AI](agents-and-editors.md#the-editors-own-ai)).
 
-## How it works
-
-The host writes the container's configuration, read-only inside. Design: [The container](design/container.md#the-container).
+*How it works and why:* the host writes the container's configuration, read-only inside: [The container](design/container.md#the-container).

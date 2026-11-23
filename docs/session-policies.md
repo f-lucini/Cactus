@@ -4,7 +4,7 @@ A session reaches only the AWS accounts you choose, with less access than you ha
 
 <!-- cards -->
 - 🧱 [Account isolation](#only-the-accounts-you-choose): never the other accounts and roles your SSO sign-in reaches.
-- 🪪 [Your permissions, scoped down](#your-permissions-are-the-ceiling): the session never does more than you can.
+- 🪪 [The ceiling](#the-ceiling): your permissions, or a narrower limit you set; never more.
 - 🔐 [Session policy](#choosing-a-session-policy): read-only by default, per session and profile; your own policies saved and picked again.
 - 🚫 [Escalation guard](#escalation-guard): no hopping to another role, ever; denies against privilege escalation, proposed at start for admin-capable sessions.
 - 🔌 [AWS through MCP only](#aws-through-mcp-only): the agent reaches AWS only through the AWS MCP Server, never the CLI or an SDK.
@@ -13,11 +13,13 @@ A session reaches only the AWS accounts you choose, with less access than you ha
 
 **In short:** sessions get `readonly`, Cactus's compact read-only policy, by default. Pass `-p PROFILE=POLICY` for one session, or add `policies:` rules to your configuration.
 
+**The name.** *Session policy* is what Cactus calls the policy you choose for a session's profile, whatever its credentials. AWS has a name for each way: with scoped credentials (the default) it becomes a **scope-down policy** of `GetScopedCredentials`, one of the session's layers ([how they stack](#how-permissions-are-decided)); on a [cactus role](aws-setup.md#a-cactus-role) it is an AWS **session policy** of `AssumeRole`, in the strict sense. What it allows is the same either way.
+
 ## Only the accounts you choose
 
 A session gets only the profiles you name (`-p`, or `profiles:`), each as a container profile of the same name with its own short-lived credentials. Your `~/.aws` and SSO login stay on your machine: the agent cannot reach your other accounts, nor assume another role ([several accounts](cli.md#working-with-several-accounts)).
 
-## Your permissions are the ceiling
+## The ceiling
 
 ![Your SSO access, narrowed to the chosen accounts: your permission set is the ceiling, STS scopes it down with Cactus's guard layer and the session layer, grants add to the session layer, denies always win](images/cactus-permissions.png)
 
@@ -28,6 +30,8 @@ Cactus takes your profile's own temporary credentials and scopes them down with 
 ```yaml
 ceiling: poweruser          # or ~/.cactus/policies/ceiling.json
 ```
+
+For one session: `-s ceiling=…`, or **Ceiling** in the Web UI's start panel (*Options › AWS*); for every session, *Permissions › Configure*.
 
 ## Choosing a session policy
 
@@ -55,13 +59,27 @@ policies:
       inline: ~/.cactus/policies/dev-extra.json
 ```
 
-**Names**: `readonly` and `viewonly`, Cactus's own; an ARN; an AWS managed policy name (paths included), else a customer managed one in that account; or a short form, `poweruser`, `admin` (`Access` added, case and punctuation ignored). Ambiguous names stop the start. Lookups need `iam:GetPolicy`, `iam:GetPolicyVersion` and `iam:ListPolicies`: the policy's document is read and copied into the session policy, since `GetScopedCredentials` takes inline policies only.
+**Names**: `readonly`, `viewonly` and `unrestricted`, [Cactus's own](#cactuss-own-policies); an ARN; an AWS managed policy name (paths included), else a customer managed one in that account; or a short form, `poweruser`, `admin` (`Access` added, case and punctuation ignored). Ambiguous names stop the start. Lookups need `iam:GetPolicy`, `iam:GetPolicyVersion` and `iam:ListPolicies`: the policy's document is read and copied into the session policy, since `GetScopedCredentials` takes inline policies only.
 
-**2,048 characters in all**: the named policies, the inline file and the grants share one session policy of 2,048 characters (whitespace and statement ids dropped). AWS's `ReadOnlyAccess` (about 100,000 characters), `ViewOnlyAccess` and `SecurityAudit` can never fit: that is why Cactus has its own. `readonly` allows the read actions (`Describe*`, `Get*`, `List*` and the like) of about thirty common services, minus reads of secret values. `viewonly` allows only what there is and how it is set up (`Describe*`, `List*`, CloudTrail's event history), never what it holds: no object, item, log event, parameter value or query result. Anything else the agent [asks for](permission-requests.md).
+**Copied as they are**: an AWS or customer managed policy you name is read from IAM and its statements copied, unchanged, into the session policy (only the statement ids and whitespace are dropped). So it allows exactly what the managed policy allows, and its name means what it says.
 
-**On a [cactus role](aws-setup.md#a-cactus-role)**: the named policies go to `AssumeRole` by ARN, up to ten of any size, and `readonly` and `viewonly` are AWS's `ReadOnlyAccess` and `ViewOnlyAccess`; the 2,048 characters are left to Cactus's denies, the inline file and the grants.
+**2,048 characters in all**: the named policies, the inline file and the grants share one session policy of 2,048 characters. AWS's `ReadOnlyAccess` (about 100,000 characters), `ViewOnlyAccess` and `SecurityAudit` can never fit: that is why Cactus has [its own](#cactuss-own-policies), under other names. Anything else the agent [asks for](permission-requests.md).
+
+**On a [cactus role](aws-setup.md#a-cactus-role)**: the named policies go to `AssumeRole` by ARN, up to ten of any size, and Cactus's own become AWS's; the 2,048 characters are left to Cactus's denies, the inline file and the grants.
 
 **Inline**: a JSON policy ([example](../examples/policies/dev-extra.json)) from a rule's `inline:` or `--policy-file [PROFILE=]PATH` (which replaces the rule's). Checked locally. A rule with no `Allow` is an error.
+
+## Cactus's own policies
+
+Three policies Cactus writes itself, known without reading IAM. The first two are compact stand-ins for AWS managed policies too large for scoped credentials: their names differ from AWS's on purpose, because they do not allow the same.
+
+| Name | What it allows | Compared with AWS's | On a cactus role |
+|---|---|---|---|
+| `readonly` (default) | The read actions (`Describe*`, `Get*`, `List*`, and a few such as `dynamodb:Query`, `logs:FilterLogEvents`) of 33 common services: EC2, S3, Lambda, CloudWatch and its logs, DynamoDB, RDS, ECS, ECR, EKS, SNS, SQS, CloudFormation, IAM, KMS, SSM, API Gateway, EventBridge, Step Functions, Route 53, ELB, Auto Scaling, CloudFront, ACM, Secrets Manager (no secret values), CloudTrail, Athena, Glue, ElastiCache, CodeBuild, Bedrock, Organizations, tagging | `ReadOnlyAccess` lists specific actions of every service (about 100,000 characters). `readonly` covers fewer services, by wildcard verbs: a read of a service it leaves out is [asked for](permission-requests.md) | `ReadOnlyAccess` |
+| `viewonly` | Only what there is and how it is set up: the same services' `Describe*` and `List*`, CloudTrail's event history and `s3:GetBucketLocation`. Never what it holds: no object, item, log event, parameter value or query result | `ViewOnlyAccess` (the job function) is a long list of actions of its own; `viewonly` is `readonly` without `Get*`, `Query` and the like | `ViewOnlyAccess` |
+| `unrestricted` | Everything (`Allow *`): no session policy of its own, so only the guards, a [ceiling](#the-ceiling) and the credentials it comes from narrow it. **Unrestricted** in the Web UI. It allows IAM changes, so the [escalation guard](#escalation-guard) at `medium` is offered | `AdministratorAccess` holds the same statement; `unrestricted` needs no IAM read | `AdministratorAccess` |
+
+Why compact: a scope-down policy is inline only, 2,048 characters, shared with the inline file and the grants. A wildcard verb per service keeps `readonly` near 1,300 characters and `viewonly` near 900, leaving room for the rest; the price is fewer services than AWS's, which a request adds as needed.
 
 ## Keeping data in your accounts
 
@@ -164,6 +182,4 @@ Each layer is a `GetScopedCredentials` call on the credentials of the one before
 
 STS takes three layers of 2,048 characters each. The session layer holds the named policies, the inline file and the grants together. The guards' denies fill the guard layers first, and only what does not fit there goes in the session layer's free room: a deny counts the same in any layer. Every combination of the options in the start form fits (`readonly` with the escalation guard at `high`, the exfiltration guard, `own` for deleting, `mcp_only` and a remote host's denies leave about 120 characters for grants; `poweruser` about 1,000). A `ceiling` takes a layer's room of its own: with the largest guards it may not fit, and the start says so. STS also limits the whole session token, which Cactus shows as a percentage, warning above 80%. Short of space, prefer a narrower policy of your own to a broad named one, or a [cactus role](aws-setup.md#a-cactus-role), where named policies cost no characters and guards that do not fit its inline policy are scoped onto its session (the services that refuse scoped credentials are then out of reach).
 
-## How it works
-
-STS enforces every layer on every call. Design: [AWS access](design/overview.md#aws-access).
+*How it works and why:* STS enforces every layer on every call: [AWS access](design/overview.md#aws-access).

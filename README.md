@@ -2,7 +2,7 @@
 
 **Coding Agents Cloud Temporary User Sessions.** Run Claude Code or Codex, in VS Code, Cursor or Kiro, inside an isolated container, with short-lived AWS credentials limited to the access the task needs, and a record of everything it did.
 
-![A Cactus session: your computer decides the access and keeps the record; the agent runs in a container with 30-minute credentials scoped down from yours, and reaches only allowed hosts](docs/images/cactus-session.png)
+![A Cactus session: your computer decides the access, answers just-in-time requests, applies the guards and the budget, and keeps the journal; the agent runs in a container with 30-minute credentials scoped down from yours, scoped git tokens, and reaches only allowed hosts](docs/images/cactus-session.png)
 
 ## Why you need it
 
@@ -60,7 +60,7 @@ In the Web UI, the help assistant at the bottom of the sidebar answers questions
 
 ## Is it vibe coded?
 
-Coding agents write the code; architecture and design reviews are not left to them. Each change starts from a written design and is steered as it is built. Extensive tests and up-to-date design documents make the result reviewable by its behaviour, without reading every line. Every change also gets a security review, with static analysis of the code and its dependencies, checked against the threat model of the container that keeps the agent away from your machine.
+Coding agents write the code; architecture and design reviews are not left to them. Each change starts from a written design and is steered as it is built. Extensive tests and up-to-date design documents make the result reviewable by its behaviour, without reading every line. Every change also gets a security review and static analysis of the code and its dependencies, against a threat model of the use case: untrusted code acting with your cloud access.
 
 ## License
 

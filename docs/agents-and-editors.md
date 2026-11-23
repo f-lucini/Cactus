@@ -124,6 +124,4 @@ With `ask_access` (the default), every AI in the session, an agent or the editor
 
 Limiting the agent's tools and MCP servers (`allowed_tools`): [Agent tools](container.md#limiting-the-agents-tools). When the agent reaches its plan's usage limit: [Limits and scheduling](usage-limits.md).
 
-## How it works
-
-Design: [Agents](design/container.md#agents), [Editors](design/container.md#editors) and [Usage limits](design/overview.md#usage-limits).
+*How it works and why:* [Agents](design/container.md#agents), [Editors](design/container.md#editors) and [Usage limits](design/overview.md#usage-limits).

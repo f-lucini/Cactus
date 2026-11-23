@@ -319,6 +319,4 @@ In the account of `remote.profile`:
 | KMS | `CreateKey`, `TagResource`, `CreateAlias` (a kept key), `DescribeKey`; Clean up: `DeleteAlias`. The key's own policy gives you the rest |
 | SSM | `ssm:GetParameter` on Debian's public image parameters (read only) |
 
-## How it works
-
-The whole Cactus host moves to the instance, reached only by SSH through the endpoint. Details, and why no Systems Manager: [Remote design](design/remote.md).
+*How it works and why:* the whole Cactus host moves to the instance, reached only by SSH through the endpoint, without Systems Manager: [Remote design](design/remote.md).

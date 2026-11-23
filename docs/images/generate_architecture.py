@@ -12,7 +12,8 @@ rendering each page in a browser and a screenshot of it at 2x. Passing the file
 to the viewer, in `data-mxgraph='{"xml": ..., "page": n}'`, the ampersands of
 the XML have to be escaped once more: the HTML parser unescapes the attribute
 before the viewer parses it, and a label's `&lt;br&gt;` would reach it as a tag
-and cut the diagram short.
+and cut the diagram short. Give that element a size (min-width, min-height):
+the viewer draws only an element on screen, and an empty one has none.
 
 Labels are placed by hand here, so keep each one inside the box it belongs to:
 the account boxes are as wide as their longest label, and an icon whose label
@@ -146,27 +147,36 @@ BR = "<br>"
 
 
 def session():
-    """One session at a glance: who decides, where the agent runs, what reaches AWS and the internet."""
-    p = Page("Session", 1200, 480, font=15)
-    p.box(COMPUTER, 160, 0, 560, 470, "Your computer")
-    p.box(group("group_account", "#CD2264"), 760, 0, 420, 220, "AWS account")
-    you = p.icon("user", 60, 100, f"You{BR}Web UI · IDE ·{BR}terminal · Telegram")
-    host = p.icon("laptop", 390, 110, f"cactus{BR}decides access, keeps the journal,{BR}reports and alerts", at="top")
-    sts = p.icon("sts", 860, 112, f"STS{BR}GetScopedCredentials", at="top")
-    policy = p.icon("policy", 1000, 114, f"guards, session policy{BR}+ grants you approve")
-    trail = p.icon("trail", 1120, 106, "CloudTrail", at="top")
-    p.box(CONTAINER, 180, 250, 510, 200, "Container")
-    agent = p.icon("agent", 390, 290, f"coding agent{BR}Claude Code · Codex", at="left")
-    proxy = p.icon("proxy", 600, 350, f"egress proxy{BR}allowlist")
-    net = p.icon("internet", 860, 350, "allowed hosts")
+    """
+    One session at a glance: who decides, where the agent runs, what reaches AWS and the internet, and the
+    main features on each side: requests, guards, journal and budget on the host; git and the allowlist in
+    the container. The middle of the feature row is left to the host-container edge and its label.
+    """
+    p = Page("Session", 1400, 640, font=15)
+    p.box(COMPUTER, 160, 0, 740, 630, "Your computer")
+    p.box(group("group_account", "#CD2264"), 940, 0, 440, 270, "AWS account")
+    you = p.icon("user", 60, 152, f"You{BR}Web UI · IDE ·{BR}terminal · Telegram")
+    host = p.icon("laptop", 530, 150, f"cactus{BR}decides access, keeps the record,{BR}reports and live alerts", at="top")
+    sts = p.icon("sts", 1040, 152, f"STS{BR}GetScopedCredentials", at="top")
+    policy = p.icon("policy", 1180, 154, f"guards, session policy{BR}+ grants you approve")
+    trail = p.icon("trail", 1320, 146, "CloudTrail", at="top")
+    p.icon("request", 255, 290, f"just-in-time requests:{BR}you approve")
+    p.icon("deny", 405, 290, f"guards: escalation,{BR}deleting, data")
+    p.icon("journal", 680, 288, f"journal: each call{BR}recorded first")
+    p.icon("budget", 830, 284, f"budget: tokens,{BR}AWS spend")
+    p.box(CONTAINER, 180, 400, 700, 210, "Container")
+    agent = p.icon("agent", 530, 430, f"coding agent{BR}Claude Code · Codex", at="left")
+    p.icon("git", 290, 500, f"git: scoped tokens,{BR}clone mode")
+    proxy = p.icon("proxy", 760, 490, f"egress proxy{BR}allowlist")
+    net = p.icon("internet", 1040, 490, "allowed hosts")
     p.edge(you, host, "approve · alerts", "startArrow=block;startFill=1;")
     p.edge(host, sts, f"your credentials, scoped down{BR}→ 30-minute credentials", "startArrow=block;startFill=1;")
     p.edge(sts, policy, "", "dashed=1;endArrow=none;")
-    p.edge(agent, host, f"↓ credentials, read-only{BR}↑ requests · each call{BR}recorded first", "exitX=0.5;exitY=0;entryX=0.5;entryY=1;startArrow=block;startFill=1;")
-    p.edge(agent, proxy, "all traffic", "exitX=0.5;exitY=1;entryX=0;entryY=0.5;", [(390, 374)])
+    p.edge(agent, host, f"credentials ↓{BR}requests ↑", "exitX=0.5;exitY=0;entryX=0.5;entryY=1;startArrow=block;startFill=1;")
+    p.edge(agent, proxy, "all traffic", "exitX=0.5;exitY=1;entryX=0;entryY=0.5;", [(530, 514)])
     p.edge(proxy, net, "allowed only")
     p.edge(trail, host, "the session's events → report", "exitX=0.5;exitY=1;entryX=1;entryY=0.85;",
-           [(1120, 196), (470, 196), (470, 151)])
+           [(1320, 240), (610, 240), (610, 191)])
     return p
 
 

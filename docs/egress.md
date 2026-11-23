@@ -139,6 +139,4 @@ A refused connection gets HTTP `403` with the reason (`example.org is not reacha
 - **Copies inside AWS bypass the proxy**: keep the [exfiltration guard](#exfiltration-guard) on (with `open`, set it yourself), or add a [data perimeter](session-policies.md#keeping-data-in-your-accounts). Presigned URLs, or keys the agent was handed, look like any AWS call.
 - **A tool that ignores `HTTPS_PROXY`** gets no connection.
 
-## How it works
-
-The container's only route out is the session's proxy container. Design: [The network allowlist](design/container.md#the-network-allowlist).
+*How it works and why:* the container's only route out is the session's proxy container: [The network allowlist](design/container.md#the-network-allowlist).

@@ -95,6 +95,4 @@ A remote session whose run ended can carry on its conversation on its instance, 
 - **`resume.local` acts without asking**: off by default; you can still move or cancel it.
 - **A scheduled session starts with nobody at the computer**: with the access its options give, which you chose when scheduling.
 
-## How it works
-
-The limit is read on your machine from the journal, with no model call. Design: [Usage limits](design/overview.md#usage-limits).
+*How it works and why:* the limit is read on your machine from the journal, with no model call: [Usage limits](design/overview.md#usage-limits).

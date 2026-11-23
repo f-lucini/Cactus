@@ -105,6 +105,4 @@ Each action writes new credentials at once and deletes the old files, but STS ca
 - **`a` and `*.domain` reach further**: prefer `y` and exact hosts.
 - **An allowed host is a way out for data**, as well as in.
 
-## How it works
-
-Design: [How the agent asks for permissions](design/overview.md#how-the-agent-asks-for-permissions), [Taking access back](design/overview.md#taking-access-back).
+*How it works and why:* [How the agent asks for permissions](design/overview.md#how-the-agent-asks-for-permissions), [Taking access back](design/overview.md#taking-access-back).

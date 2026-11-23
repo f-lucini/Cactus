@@ -154,6 +154,4 @@ They are read from your global git config at start (unset ones skipped), before 
 - **Extensions you add** can ask your editor for an account you are signed in to; the editor asks once (*Accounts › Manage Trusted Extensions* takes it back). Cactus names them at start: add only trusted ones.
 - **Limits**: with the allowlist, only port 443. The report sees pushes only in the chat; the review cannot tell a push from a fetch, and misses `git push <url>`. Two sessions on one repository are found by their tokens' `remotes` ([Several sessions](cli.md#several-sessions-at-once)).
 
-## How it works
-
-A credential helper serves only the listed tokens. Design: [Git](design/container.md#git).
+*How it works and why:* a credential helper serves only the listed tokens: [Git](design/container.md#git).

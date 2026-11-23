@@ -122,6 +122,4 @@ Before every button that opens it, your computer checks the page is the one it s
 | *That address is from another sign-in* | Use the address of the companion's last sign-in, or *Open the sign-in again* |
 | *This sign-in has expired* | Over 15 minutes passed: tap *Sign in* again |
 
-## How it works
-
-Computer and instances poll Telegram: no webhook or listener. [The mobile channel](design/remote.md#the-mobile-channel), [Commands in the cactus chat](design/remote.md#commands-in-the-cactus-chat), [Signing in on the mobile device](design/remote.md#signing-in-on-the-mobile-device), [Its hosting](design/remote.md#its-hosting).
+*How it works and why:* computer and instances poll Telegram, with no webhook or listener: [the mobile channel](design/remote.md#the-mobile-channel), [commands in the cactus chat](design/remote.md#commands-in-the-cactus-chat), [signing in on the mobile device](design/remote.md#signing-in-on-the-mobile-device), [its hosting](design/remote.md#its-hosting).

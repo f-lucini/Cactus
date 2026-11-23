@@ -2,12 +2,12 @@
 
 Nothing has to be deployed for a session. The agent gets **your own credentials, scoped down** on your computer with [`sts:GetScopedCredentials`](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetScopedCredentials.html): the same identity as your AWS sign-in, narrowed by the session's [policy](session-policies.md) and Cactus's guards, for half an hour at a time. Your own permissions in each account are the ceiling: a session can never do more than you can.
 
-Where that is not enough, an optional **cactus role** can be deployed and named for some profiles or all: the agent then works as that role instead ([A cactus role](#a-cactus-role)).
+**Instead of scoped credentials, you can set up a role** for some profiles or all: deploy the **cactus role** in their accounts and name it in the configuration, and the agent works as that role, with the same policies and guards ([A cactus role](#a-cactus-role)). It gives what scoped credentials cannot: a ceiling set by whoever deploys it, revocation of one session, and an identity of the agent's own in CloudTrail ([the differences](#scoped-credentials-or-a-role)).
 
 <!-- cards -->
 - 🪪 [Your permissions](#your-permissions): what your permission set needs.
 - 🔍 [The Athena table](#the-athena-table): reports over the organization trail, every account and region.
-- 🧭 [Limits to know](#limits-to-know): what scoped credentials cannot do, what to do instead, and when a role is the answer.
+- 🧭 [Scoped credentials or a role](#scoped-credentials-or-a-role): where they differ, and when a role is the answer.
 - 🎭 [A cactus role](#a-cactus-role): deploying it and naming it in the configuration.
 
 ## Your permissions
@@ -64,24 +64,25 @@ The stack keeps its results bucket (`cactus-athena-results-<account>-<region>`) 
 
 A setup file has `profile`, `region`, `athena` (`profile`, `cloudtrail_bucket`, `organization_id`; optional `region`, `cloudtrail_prefix`, `kms_key_arn`, `database`, `table`, `workgroup`, `stack_name`) and `client.org`: [examples/setup/athena.yaml](../examples/setup/athena.yaml). `cactus setup remote` options: [Using the terminal](cli.md#setting-up-aws).
 
-## Limits to know
+## Scoped credentials or a role
 
-What scoped credentials give with nothing deployed, and what only a [cactus role](#a-cactus-role) gives. Facts about AWS here come from AWS's [GetScopedCredentials reference](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetScopedCredentials.html), its [IAM guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_getscopedcredentials.html) and [launch post](https://aws.amazon.com/blogs/security/scope-down-permissions-of-existing-sessions-using-aws-sts-getscopedcredentials/) (November 2026): check them there before relying on them.
+Only where they differ; everything else (requests, guards, deleting resources, your sign-in, reports, the Web UI) works the same.
 
-| | Scoped credentials (default, nothing to set up) | A cactus role (deployed per account) |
+| | Scoped credentials (default) | A cactus role |
 |---|---|---|
-| **Ceiling** | Yes, set by you: `ceiling:` (a named policy or a JSON file) is a layer of its own, and layers intersect, so no session policy or grant goes past it. Under it, your own permissions | Yes, set by whoever deploys the role (its policy and boundary), whatever your own permissions or configuration |
-| **Revocation of one session** | **No.** Scoped credentials share your session's issue time (`aws:TokenIssueTime`), so nothing revokes them apart from your own session. Taking access back withdraws them from the container at once; a copy someone took works until it expires: 30 minutes at most, which Cactus says | Yes: revoked in IAM at once (Revoke in the Web UI, a grant taken back, the budget's `enforce`, `/revoke` on the phone), your own session and other sessions untouched |
-| **Telling the agent from you in CloudTrail** | **By access key only.** The credentials keep your principal ARN, role session name, session tags and source identity, and none can be added or changed (no session id, tag or name of their own); the issuing event's description, `cactus <session id>`, is written by the caller. Cactus records every key it issues, and the report follows each key from the `GetScopedCredentials` event that issued it (`responseElements.credentials.accessKeyId`) to the calls made with it (`userIdentity.accessKeyId`), as AWS's post describes ([Reports](reports.md)). The agent cannot mint a key of its own to step outside that: its credentials are denied `sts:GetScopedCredentials`, `AssumeRole` and, with the escalation guard, IAM access keys. An alert keyed on a principal cannot tell them apart | By principal: each session is its own role session, `assumed-role/<role>/session-<id>`, with you as source identity |
-| **Policy size** | Three layers of 2,048 characters, inline only: a named policy is read and copied in, so AWS's `ReadOnlyAccess`, `ViewOnlyAccess` and `SecurityAudit` never fit. `readonly` and `viewonly`, Cactus's compact policies, and tight statements ([iam-policy-autopilot](session-policies.md) with `--max-policy-size 2048`) fit; the guards' denies fit beside them in every combination ([Size limits](session-policies.md#size-limits)) | Named policies by ARN, up to ten, of any size (`readonly` and `viewonly` are AWS's `ReadOnlyAccess` and `ViewOnlyAccess` there); your file and the grants share the inline 2,048 characters with the guards, which are scoped onto the role's session when they do not fit (the services in the next row then refuse it) |
-| **Services** | All but a few: Amazon MemoryDB, AWS Quick, Amazon CloudSearch, Neptune before 1.2.0.0 and some OpenSearch software releases refuse them (a newer Neptune engine or OpenSearch release works) | All |
-| **Your sign-in** | Renewed every 15 minutes, never past your own credentials. Half an hour before your SSO login ends, the terminal, the Web UI and the VS Code extension say so, with **Sign in**: `aws sso login` runs on your computer and the session renews as soon as you approve it. Unsigned, the credentials lapse with yours | The same: AssumeRole needs your sign-in; each issue lasts 30 minutes |
-| **IAM user profiles** | Scoped from a session token of the keys: without MFA it cannot call IAM, so neither can the agent | The role is assumed with the keys: the role's permissions apply, IAM included |
-| **Deleting resources** | `destructive_guard` ([Session policies](session-policies.md#deleting-resources)) | The same |
+| **Setup** | None | The role deployed in each account |
+| **Ceiling** | Your permissions, or a narrower `ceiling:` you set | The role's policy, set by whoever deploys it |
+| **Revoking one session** | Not in AWS: the files are withdrawn at once, a copy works until it expires (30 minutes at most) | Revoked in IAM at once, your other sessions untouched |
+| **The agent in CloudTrail** | Your identity: told apart by the access keys Cactus issued, which the report follows | A role session of its own, `session-<id>`, with you as source identity |
+| **Named policies** | Copied into 2,048 characters: AWS's `ReadOnlyAccess` never fits, hence [Cactus's own](session-policies.md#cactuss-own-policies) | Up to ten by ARN, any size |
+| **Services** | All but a few (MemoryDB, AWS Quick, CloudSearch, older Neptune and some OpenSearch releases) | All |
+| **IAM user profiles** | No IAM calls without MFA | IAM as the role allows |
+
+Facts about AWS here are from the [GetScopedCredentials guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_getscopedcredentials.html) (November 2026): check them there before relying on them.
 
 ## A cactus role
 
-Optional, per profile. The agent works as an IAM role of the profile's account, assumed on your computer with your credentials (`sts:AssumeRole`), with the session policy and with you as source identity. Use it where the [table above](#limits-to-know) says a role is the answer; everything else (requests, guards, reports, the Web UI) works the same.
+Optional, per profile. The agent works as an IAM role of the profile's account, assumed on your computer with your credentials (`sts:AssumeRole`), with the session policy and with you as source identity. Use it where the [table above](#scoped-credentials-or-a-role) says a role is the answer; everything else (requests, guards, reports, the Web UI) works the same.
 
 **Deploy** [templates/cactus-agent-role.yaml](../templates/cactus-agent-role.yaml) in each account where sessions should use it. IAM is global: one region is enough. In one account:
 
@@ -124,7 +125,7 @@ roles:
 cactus start -r CactusAgentRole .        # or -s role_name=CactusAgentRole
 ```
 
-In the Web UI: **Settings › AWS access › Cactus role**, or the start panel's **Cactus role** for one session.
+In the Web UI: **Settings › AWS access › Cactus role**, or for one session the start panel's **Credentials** (*Role*), per profile or for all.
 
 **Your permissions**, besides the [usual ones](#your-permissions): [cactus-role-user-policy.json](../examples/identity-center/cactus-role-user-policy.json), `sts:AssumeRole` and `sts:SetSourceIdentity` on the role, and `iam:GetRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` on it for revocation. A revocation writes a deny for that one session into the role's inline policy `CactusRevokedSessions`; each start tidies away the entries that can no longer match. Without the IAM actions a revocation still withdraws the files, and says that a copy stays valid until it expires (30 minutes at most).
 
@@ -145,6 +146,4 @@ roles:
 
 For one session, as earlier versions wrote it: `-n` (every profile with a `role_arn` its own role, the others scoped), `-p PROFILE/n` (that profile's own role), `-p PROFILE:ROLE/n@SOURCE` (`ROLE` of the profile's account, from `SOURCE`); `-p PROFILE:ROLE` alone names a cactus role for that profile. Named policies are best given by ARN there (a name is looked up with the source profile's IAM). Revocation works when the role may change its own inline policies (as `OrganizationAccountAccessRole` can): Cactus assumes it without the session policy, under another session name, to write the deny.
 
-## How it works
-
-Why it is built this way: [AWS access](design/overview.md#aws-access).
+*How it works and why:* [AWS access](design/overview.md#aws-access).
