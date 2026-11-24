@@ -41,6 +41,8 @@ export interface SessionSummary {
   ide?: string | null;
   /** How the editor attached: ssh, or dev-container (its bridges to this computer). */
   attach?: AttachWay | null;
+  /** Started with its editor (not --ide none): Reopen editor can open it again. */
+  launch_ide?: boolean;
   error?: string | null;
   /** profile -> IAM escalation actions it could use: the escalation guard was raised to medium at start. */
   guard_raised?: Record<string, string[]>;

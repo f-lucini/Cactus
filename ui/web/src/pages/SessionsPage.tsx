@@ -417,6 +417,16 @@ function SessionCard({
 }) {
   const isActive = session.status === 'running' || session.status === 'starting';
   const state = stateOf(session);
+  // Reopen editor: asked of the session's own process, which opens the window within seconds.
+  const [reopening, setReopening] = useState(false);
+  const [reopenError, setReopenError] = useState<string | null>(null);
+  const reopenEditor = () => {
+    setReopening(true);
+    setReopenError(null);
+    api.reopenEditor(session.session_id)
+      .catch((e) => setReopenError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setTimeout(() => setReopening(false), 4000));
+  };
   // The card selects the session; its buttons act without selecting it.
   const act = (what: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); what(); };
   return (
@@ -430,10 +440,16 @@ function SessionCard({
       <div style={{ ...s.row, flexWrap: 'wrap', gap: 6 }}>
         <strong style={{ fontSize: 15 }}>{baseName(session.workspace)}</strong>
         <Pill tone={state.tone} live={state.live}>{session.status}</Pill>
-        {session.has_pending_permissions && <Pill tone="warning">permission request</Pill>}
+        {session.has_pending_permissions && (
+          // To the Permissions page, where it is answered; the card itself is not selected.
+          <a href="#/permissions/requests" onClick={(e) => e.stopPropagation()} title="Answer it on the Permissions page" style={{ textDecoration: 'none' }}>
+            <Pill tone="warning">permission request</Pill>
+          </a>
+        )}
         <GuardRaisedBadge guardRaised={session.guard_raised} />
       </div>
       <div style={{ ...s.hint, marginTop: 4, ...(session.status === 'error' ? { color: colors.danger } : {}) }}>{state.line}</div>
+      {reopenError && <div style={{ ...s.hint, marginTop: 4, color: colors.danger }}>Reopen editor: {reopenError}</div>}
       <PermissionChips permissions={session.permissions} />
       <div style={{ fontSize: 12, color: colors.faint, marginTop: 6 }}>
         {agentsAndEditor(session.agents, session.ide) && <>{agentsAndEditor(session.agents, session.ide)} · </>}
@@ -451,6 +467,12 @@ function SessionCard({
           title="The chat, the AWS calls, the requests and the refusals on one time axis">Timeline</Button>
         <Button kind="outline" small onClick={act(() => openAnalysis(session.session_id))}
           title="Its report, a scan of its CloudTrail events, its alerts">Analysis</Button>
+        {session.status === 'running' && session.launch_ide !== false && (
+          <Button kind="outline" small onClick={act(reopenEditor)} disabled={reopening}
+            title="The editor window again on the same container, after it was closed: closing it does not stop the session">
+            {reopening ? 'Opening…' : 'Reopen editor'}
+          </Button>
+        )}
         {isActive && <Button small kind="danger" onClick={act(onStop)}>Stop</Button>}
         {!isActive && session.status !== 'stopping' && onRestart && (
           <>

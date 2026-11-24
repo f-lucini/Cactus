@@ -130,6 +130,11 @@ export async function stopSession(sessionId: string): Promise<void> {
   return apiFetch(`/sessions/${sessionId}`, { method: 'DELETE' });
 }
 
+/** Opens the editor again on a running session whose window was closed (the session's own process does it). */
+export async function reopenEditor(sessionId: string): Promise<void> {
+  return apiFetch(`/sessions/${sessionId}/editor`, { method: 'POST' });
+}
+
 /** Removes a finished session from the Recent list (its records stay, in Analysis). */
 /** What a removal from a list takes with it: Analysis too (`analysis`), and the records on disk (`delete`). */
 export interface Removal {

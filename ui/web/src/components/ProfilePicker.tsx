@@ -13,9 +13,11 @@
  * ceiling and its inline file. A field that cannot apply (a ceiling on a role,
  * an inline file beside a saved policy, which is one) is shown but disabled.
  *
- * "Apply to all profiles", ticked on one profile, gives every other one the
- * fields filled in on it, and keeps them in step while it stays ticked: on the
- * others those fields are disabled, so no two choices for one profile disagree.
+ * What the start form's "For all profiles" gives every profile (`shared`) is
+ * each row's default, shown as such: a field filled in on a row takes
+ * precedence for that profile, as on the command line (-p PROFILE:ROLE over
+ * -s role_name=, --policy-file PROFILE=PATH over --policy-file PATH, a
+ * ceiling mapping's own entry over its "*").
  */
 
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -135,23 +137,25 @@ export function configCeilingFor(name: string, config: ConfigResponse | null): s
   return match?.[1] || null;
 }
 
-/** Whether a profile works as a role (its own choice, else the config's role_name): its ceiling is the role's. */
-export function onRole(e: ProfileEntry, config: ConfigResponse | null): boolean {
-  return (e.roleMode || (config?.role_name ? 'role' : 'none')) !== 'none';
+/** What "For all profiles" gives every profile with no choice of its own ('' each: the config's). */
+export interface SharedChoices {
+  policy: string;
+  roleKind: '' | 'none' | 'role';
+  roleName: string;
+  ceiling: string;
+  inlineFile: string;
+}
+
+/**
+ * Whether a profile works as a role (its own choice, else what "For all profiles" chose, else the config's
+ * role_name): its ceiling is the role's.
+ */
+export function onRole(e: ProfileEntry, config: ConfigResponse | null, allKind: SharedChoices['roleKind'] = ''): boolean {
+  return (e.roleMode || allKind || (config?.role_name ? 'role' : 'none')) !== 'none';
 }
 
 export function newEntry(name: string, pattern = false): ProfileEntry {
   return { name, pattern, policy: '', custom: '', inlineFile: '', roleMode: '', roleName: '', source: '', ceiling: '' };
-}
-
-/** The fields filled in on a profile, which "Apply to all profiles" gives the others. */
-function filledFields(e: ProfileEntry): Partial<ProfileEntry> {
-  return {
-    ...(e.policy ? { policy: e.policy, custom: e.custom } : {}),
-    ...(e.roleMode ? { roleMode: e.roleMode, roleName: e.roleName, source: e.source } : {}),
-    ...(e.ceiling ? { ceiling: e.ceiling } : {}),
-    ...(e.inlineFile.trim() ? { inlineFile: e.inlineFile } : {}),
-  };
 }
 
 /** The basename of a saved policy's path, without .json. */
@@ -165,29 +169,25 @@ export function ProfilePicker({
   onChange: setEntries,
   config,
   showAdvanced,
+  shared,
 }: {
   hostProfiles: AwsProfile[];
   entries: ProfileEntry[];
   onChange: (entries: ProfileEntry[]) => void;
   config: ConfigResponse | null;
   showAdvanced: boolean;
+  /** "For all profiles": each row's default, which the row's own choice overrides. */
+  shared?: SharedChoices;
 }) {
   // The label of each profile's inline policy points at an id made from it.
   const baseId = useId();
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
-  // The profile whose filled fields every other one follows ("Apply to all profiles"), while it is listed.
-  const [leaderName, setLeaderName] = useState<string | null>(null);
-  const leader = entries.length > 1 ? entries.find((e) => e.name === leaderName) ?? null : null;
-  const shared = leader ? filledFields(leader) : {};
-  const follow = (list: ProfileEntry[], name: string | null): ProfileEntry[] => {
-    const from = list.find((e) => e.name === name);
-    return from ? list.map((e) => (e === from ? e : { ...e, ...filledFields(from) })) : list;
-  };
-  const onChange = (list: ProfileEntry[]) => setEntries(follow(list, leader ? leaderName : null));
-  // A field another profile gives this one: shown, not editable here.
-  const lockedOn = (e: ProfileEntry, field: keyof ProfileEntry) => Boolean(leader && e.name !== leader.name && field in shared);
+  const onChange = setEntries;
+  // A row's default: "For all profiles" when it chose, else the config's.
+  const ALL = 'all profiles';
+  const sharedRoleName = shared?.roleKind === 'role' ? shared.roleName.trim() : '';
 
   useEffect(() => {
     if (!open) return;
@@ -338,14 +338,15 @@ export function ProfilePicker({
                           Not narrowed: {onRole(e, config) ? "the role's permissions" : 'your permissions'}, minus the guards
                         </div>
                       ) : (
-                        <DefaultSelect value={e.policy} title={lockedOn(e, 'policy') ? `From ${leader?.name}` : `Session policy for ${e.name} (-p ${e.name}=POLICY)`}
+                        <DefaultSelect value={e.policy} title={`Session policy for ${e.name} (-p ${e.name}=POLICY)`}
                           onChange={(v) => (v === NEW_POLICY ? setNewFor(e.name) : update(e.name, { policy: v }))}
-                          disabled={lockedOn(e, 'policy')} configValue={configPolicyFor(e.name, config)} options={choices(e)} />
+                          configValue={shared?.policy || configPolicyFor(e.name, config)} defaultTag={shared?.policy ? ALL : undefined}
+                          options={choices(e)} />
                       )}
                     </div>
-                    <label style={{ ...styles.flagLabel, ...(lockedOn(e, 'policy') ? styles.off : {}) }}
+                    <label style={styles.flagLabel}
                       title={`No session policy of its own (-p ${e.name}=unrestricted): only the guards narrow it`}>
-                      <input type="checkbox" checked={e.policy === UNRESTRICTED} disabled={lockedOn(e, 'policy')}
+                      <input type="checkbox" checked={e.policy === UNRESTRICTED}
                         onChange={(ev) => update(e.name, { policy: ev.target.checked ? UNRESTRICTED : '' })} />
                       Unrestricted
                     </label>
@@ -355,7 +356,7 @@ export function ProfilePicker({
                       style={{ ...s.input, ...s.mono, marginTop: 6 }}
                       aria-label={`Custom policies for ${e.name}`}
                       placeholder="readonly, arn:aws:iam::123456789012:policy/Mine"
-                      value={e.custom} disabled={lockedOn(e, 'policy')}
+                      value={e.custom}
                       onChange={(ev) => update(e.name, { custom: ev.target.value })}
                     />
                   )}
@@ -366,11 +367,9 @@ export function ProfilePicker({
 
                 {showAdvanced && (() => {
                   // The config's choice for it ('' here) is a role when role_name names one.
-                  const kind = onRole(e, config) ? 'role' : 'none';
+                  const kind = onRole(e, config, shared?.roleKind) ? 'role' : 'none';
                   const profileRole = e.roleMode === 'own' || e.roleMode === 'source';
                   const problem = entryProblem(e);
-                  const credentialsLocked = lockedOn(e, 'roleMode');
-                  const from = leader ? `From ${leader.name} (Apply to all profiles)` : undefined;
                   // A saved policy is an inline policy itself: a second one would replace it (the start refuses it).
                   const savedPolicy = e.policy.endsWith('.json');
                   const configCeiling = configCeilingFor(e.name, config);
@@ -382,30 +381,34 @@ export function ProfilePicker({
                             Credentials <span style={styles.key}>-p {e.name}:ROLE</span>
                           </label>
                         </div>
-                        <div style={styles.credentials}>
+                        <div style={{ ...styles.credentials, ...(profileRole ? { flexWrap: 'nowrap' } : {}) }}>
                           <DefaultSelect id={`${id}-role`} value={e.roleMode === '' ? '' : kind}
-                            onChange={(v) => update(e.name, { roleMode: v as RoleMode })} disabled={credentialsLocked}
-                            title={credentialsLocked ? from : `How ${e.name}'s credentials are made`}
-                            configValue={config?.role_name ? 'role' : 'none'} style={{ ...s.input, width: 'auto', flex: '0 1 220px' }}
-                            options={CREDENTIAL_OPTIONS.map((o) => (o.value === 'role' && config?.role_name ? { ...o, label: `Role ${config.role_name}` } : o))} />
+                            onChange={(v) => update(e.name, { roleMode: v as RoleMode })}
+                            title={`How ${e.name}'s credentials are made`}
+                            configValue={shared?.roleKind || (config?.role_name ? 'role' : 'none')} defaultTag={shared?.roleKind ? ALL : undefined}
+                            style={{ ...s.input, width: 'auto', flex: profileRole ? '0 1 170px' : '0 1 220px', minWidth: 110 }}
+                            options={CREDENTIAL_OPTIONS.map((o) => (o.value === 'role' && (sharedRoleName || config?.role_name)
+                              ? { ...o, label: `Role ${sharedRoleName || config?.role_name}` } : o))} />
                           {kind === 'role' && <>
-                            <input style={{ ...s.input, ...s.mono, flex: '1 1 150px', width: 'auto', minWidth: 0 }} aria-label={`Role name for ${e.name}`}
-                              aria-invalid={Boolean(problem)} disabled={e.roleMode === 'own' || credentialsLocked}
-                              title={e.roleMode === 'own' ? "The role_arn the profile itself switches to: no name here" : from}
-                              placeholder={e.roleMode === 'own' ? "the profile's role_arn" : e.roleMode === 'source' ? 'OrganizationAccountAccessRole'
+                            {/* With /n the name box shrinks, so the @ profile box fits on the same line. */}
+                            <input style={{ ...s.input, ...s.mono, flex: profileRole ? '1 1 90px' : '1 1 150px', width: 'auto', minWidth: 60 }}
+                              aria-label={`Role name for ${e.name}`}
+                              aria-invalid={Boolean(problem)} disabled={e.roleMode === 'own'}
+                              title={e.roleMode === 'own' ? "The role_arn the profile itself switches to: no name here" : undefined}
+                              placeholder={e.roleMode === 'own' ? 'role_arn' : e.roleMode === 'source' ? 'OrganizationAccountAccessRole'
+                                : sharedRoleName ? `${sharedRoleName} (${ALL})`
                                 : config?.role_name ? `${config.role_name} (config default)` : `${DEFAULT_ROLE_NAME} (template default)`}
                               value={e.roleMode === 'own' ? '' : e.roleName}
                               onChange={(ev) => update(e.name, { roleName: ev.target.value, roleMode: e.roleMode || 'role' })} />
-                            <label style={{ ...styles.flagLabel, ...(credentialsLocked ? styles.off : {}) }}
+                            <label style={styles.flagLabel}
                               title="Not a cactus role: the role_arn the profile itself switches to (/n), or, with a profile after @, the role named here assumed from that profile">
-                              <input type="checkbox" checked={profileRole} disabled={credentialsLocked}
+                              <input type="checkbox" checked={profileRole}
                                 onChange={(ev) => update(e.name, { roleMode: ev.target.checked ? (e.source.trim() ? 'source' : 'own') : 'role' })} />
                               Profile role <span style={styles.key}>/n</span>
                             </label>
                             {profileRole && (
-                              <input style={{ ...s.input, ...s.mono, flex: '0 1 130px', width: 'auto', minWidth: 0 }} aria-label={`Profile that assumes the role for ${e.name}`}
+                              <input style={{ ...s.input, ...s.mono, flex: '1 1 90px', width: 'auto', minWidth: 60 }} aria-label={`Profile that assumes the role for ${e.name}`}
                                 placeholder="@ profile" title="Optional: the profile that assumes the role (/n@PROFILE)" value={e.source}
-                                disabled={credentialsLocked}
                                 onChange={(ev) => update(e.name, { source: ev.target.value, roleMode: ev.target.value.trim() ? 'source' : 'own' })} />
                             )}
                           </>}
@@ -419,10 +422,11 @@ export function ProfilePicker({
                           </label>
                         </div>
                         <input id={`${id}-ceiling`} style={{ ...s.input, ...s.mono }} list={`${id}-ceilings`}
-                          value={kind === 'role' ? '' : e.ceiling} disabled={kind === 'role' || lockedOn(e, 'ceiling')}
-                          title={kind === 'role' ? "On a role, the role's own policy is the ceiling" : lockedOn(e, 'ceiling') ? from
+                          value={kind === 'role' ? '' : e.ceiling} disabled={kind === 'role'}
+                          title={kind === 'role' ? "On a role, the role's own policy is the ceiling"
                             : 'The most this profile may get, whatever the session policy and the grants: a policy name or ARN, a JSON file, or none'}
-                          placeholder={kind === 'role' ? "the role's policy" : `${configCeiling ?? 'none: your permissions'} (config default)`}
+                          placeholder={kind === 'role' ? "the role's policy" : shared?.ceiling ? `${shared.ceiling} (${ALL})`
+                            : `${configCeiling ?? 'none: your permissions'} (config default)`}
                           onChange={(ev) => update(e.name, { ceiling: ev.target.value.trim() })} />
                         <datalist id={`${id}-ceilings`}>
                           {['none', ...policyOptions.filter((p) => p.value !== UNRESTRICTED).map((p) => p.value), ...saved.map((p) => p.path)]
@@ -436,22 +440,10 @@ export function ProfilePicker({
                           </label>
                         </div>
                         <InlinePolicyInput id={`${id}-inline`} value={savedPolicy ? '' : e.inlineFile} onChange={(v) => update(e.name, { inlineFile: v })}
-                          disabled={savedPolicy || lockedOn(e, 'inlineFile')}
-                          title={savedPolicy ? 'The saved policy chosen is an inline policy itself'
-                            : lockedOn(e, 'inlineFile') && from ? from : `Inline policy for ${e.name}`} />
+                          disabled={savedPolicy}
+                          placeholder={!savedPolicy && shared?.inlineFile.trim() ? `${shared.inlineFile.trim()} (${ALL})` : undefined}
+                          title={savedPolicy ? 'The saved policy chosen is an inline policy itself' : `Inline policy for ${e.name}`} />
                       </div>
-                      {entries.length > 1 && (
-                        <label style={{ ...styles.flagLabel, gridColumn: '1 / -1', justifySelf: 'end' }}
-                          title="Every other profile gets the fields filled in here (session policy, credentials, ceiling, inline policy) while this stays ticked; the ones left empty stay their own">
-                          <input type="checkbox" checked={leader?.name === e.name}
-                            onChange={(ev) => {
-                              const name = ev.target.checked ? e.name : null;
-                              setLeaderName(name);
-                              setEntries(follow(entries, name));
-                            }} />
-                          Apply to all profiles
-                        </label>
-                      )}
                     </div>
                   );
                 })()}
@@ -523,8 +515,6 @@ const styles: Record<string, CSSProperties> = {
   // A profile's credentials and inline policy, side by side under its name and policy.
   details: { gridColumn: '1 / 3', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', columnGap: 12, rowGap: 10 },
   flagLabel: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: colors.muted, cursor: 'pointer', whiteSpace: 'nowrap' },
-  // A flag that cannot change here: greyed.
-  off: { opacity: 0.5, cursor: 'not-allowed' },
   // How the credentials are made, the role's name and /n [@ profile]: one line while it fits.
   credentials: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   unrestricted: { ...s.input, display: 'flex', alignItems: 'center', fontSize: 13, color: colors.muted, backgroundColor: colors.bg, minHeight: 36 },

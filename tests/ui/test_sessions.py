@@ -322,12 +322,12 @@ def test_role_ceiling_and_inline_policy_per_profile_and_for_all(session_form, ex
     page = session_form
     command = open_advanced(page)
     launch_tab(page, "AWS")
-    # No profile picked: the config's ones get the folded fields at the bottom of the tab.
-    page.get_by_role("button", name=re.compile(r"^For the config's profiles")).click()
+    # "For all profiles", folded at the bottom of the tab: the config's profiles with none picked, the picked ones after.
+    page.get_by_role("button", name=re.compile(r"^For all profiles \(the config's")).click()
     expect(field(page, "Inline policy (--policy-file)")).to_be_visible()
+    expect(field(page, "Region (--region)")).to_be_visible()
     select_profiles(page, "ui-dev")
-    # With profiles picked, their own fields say it all: nothing for all of them that could disagree.
-    expect(page.get_by_role("button", name=re.compile(r"^For the config's profiles"))).to_have_count(0)
+    expect(page.get_by_role("button", name=re.compile(r"^For all profiles \(1 picked\)"))).to_be_visible()
     page.get_by_text("Credentials, ceiling and inline policy per profile").click()
     credentials = page.get_by_title("How ui-dev's credentials are made")
     credentials.select_option(label="Role")
@@ -347,12 +347,14 @@ def test_role_ceiling_and_inline_policy_per_profile_and_for_all(session_form, ex
     expect(command).to_contain_text('ceiling={"ui-dev":"readonly"}')
     page.get_by_text("Unrestricted", exact=True).click()
     expect(command).to_contain_text("-p ui-dev=unrestricted")
-    # "Apply to all profiles": what is filled in on ui-dev goes to ui-prod, whose fields are then not its own.
+    # "For all profiles": every profile's default, the row's own choice first (the mapping's "*" after it).
     select_profiles(page, "ui-prod")
-    page.get_by_text("Apply to all profiles").first.click()
-    expect(command).to_contain_text("-p ui-prod=unrestricted")
-    expect(command).to_contain_text('"ui-prod":"readonly"')
-    expect(page.locator("input[id$='ui-prod-ceiling']")).to_be_disabled()
+    field(page, "Ceiling (-s ceiling=)").locator("input").fill("viewonly")
+    expect(command).to_contain_text('ceiling={"ui-dev":"readonly","*":"viewonly"}')
+    expect(page.locator("input[id$='ui-prod-ceiling']")).to_have_attribute("placeholder", "viewonly (all profiles)")
+    field(page, "Session policy (-p PROFILE=)").locator("select").select_option(value="readonly")
+    expect(command).to_contain_text("-p ui-dev=unrestricted")
+    expect(command).to_contain_text("-p ui-prod=readonly")
 
 
 def test_deleting_resources_and_its_tag(session_form, expect):
@@ -377,7 +379,7 @@ def test_policy_json_modal_saves_a_policy_file(session_form, server, expect, wat
     keep_files(saved)
     command = open_advanced(page)
     launch_tab(page, "AWS")  # no profile picked: the config's, in the folded fields at the bottom
-    page.get_by_role("button", name=re.compile(r"^For the config's profiles")).click()
+    page.get_by_role("button", name=re.compile(r"^For all profiles")).click()
     label = "Inline policy (--policy-file)"
     field(page, label).get_by_title("Paste a policy document instead of choosing a file").click()
     modal = page.get_by_role("dialog", name="Inline policy for every profile")
@@ -540,6 +542,7 @@ def test_form_sends_what_its_command_says(session_form, server, expect, watch, t
     command = open_advanced(page)
 
     launch_tab(page, "AWS")
+    page.get_by_role("button", name=re.compile(r"^For all profiles")).click()  # the region is every profile's
     page.get_by_label("Region (--region)", exact=True).fill("eu-central-1")
     launch_tab(page, "Container")
     page.get_by_role("checkbox", name=re.compile(r"^Do not open the editor")).check()

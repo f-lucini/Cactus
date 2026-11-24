@@ -32,6 +32,8 @@ const PACKAGE_NAME = /^[a-z0-9][a-z0-9+.-]{1,63}$/;
 const IAM_ACTION = /^[a-zA-Z0-9-]{1,64}:[a-zA-Z0-9]{1,128}$/;
 // git.push_branches: a branch name or glob (config.py, PUSH_BRANCH_PATTERN).
 const BRANCH_GLOB = /^[A-Za-z0-9._*?][A-Za-z0-9._/*?-]{0,199}$/;
+// A folder path a mount can carry (config.py parse_read_only_folders: no comma, no quote).
+const FOLDER_PATH = /^[^,"\n\r]{1,1024}$/;
 // allowed_tools: a tool name as the agents' hooks give it, or a glob (config.py, AGENT_TOOL_PATTERN).
 const TOOL_NAME = /^[A-Za-z0-9_.:*?[\]-]{1,128}$/;
 // What switching the list on starts from: Claude Code's file and shell tools.
@@ -51,7 +53,8 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
   requests: { title: 'Permission requests', doc: 'permission-requests', page: '#/permissions/configure',
     paths: [['ask_access'], ['editor'], ['policy_validation']] },
   agents: { title: 'Agent, editor and container', doc: 'agents-and-editors', page: '#/sessions/configure',
-    paths: [['agent'], ['ide'], ['attach'], ['auth'], ['extensions'], ['tools'], ['agent_cli'], ['lock_installs'], ['models']] },
+    paths: [['agent'], ['ide'], ['attach'], ['auth'], ['extensions'], ['tools'], ['agent_cli'], ['lock_installs'], ['models'],
+      ['read_only_folders']] },
   network: { title: 'Network', doc: 'egress', page: '#/guardrails/network', paths: [['egress']] },
   git: { title: 'Git', doc: 'git', page: '#/guardrails/git', paths: [['git']] },
   tools: { title: "Agent's tools", doc: 'container#limiting-the-agents-tools', page: '#/guardrails/tools', paths: [['allowed_tools']] },
@@ -82,7 +85,7 @@ export const KEY_TITLES: Record<string, string> = {
   'policy_validation.check_access_not_granted': 'Check access not granted', 'policy_validation.critical_actions': 'Critical actions',
   agent: 'Coding agents', ide: 'Editor', attach: 'Attach with', 'auth.mode': 'Sign-in', 'auth.agent_profile': 'Bedrock profile',
   'auth.region': 'Bedrock region', 'auth.model': 'Model', extensions: 'Extensions', tools: 'Tools in the image',
-  agent_cli: 'Agent CLI in the terminal', lock_installs: 'Lock installs',
+  agent_cli: 'Agent CLI in the terminal', lock_installs: 'Lock installs', read_only_folders: 'Read-only folders',
   'egress.mode': 'Network', 'egress.packages': 'Package registries', 'egress.analysis': 'Confine the analysis sandbox',
   'egress.exfiltration_guard': 'Exfiltration guard',
   'egress.allow': 'Allowed hosts', 'egress.deny': 'Denied hosts', 'egress.upstream': 'Upstream proxy', 'egress.upstream_credentials': 'Upstream proxy sign-in',
@@ -411,6 +414,14 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
               {(id) => <BuiltInList id={id} fixed={d.builtin_tools} fixedTitle="Built in" removable={d.removable_tools || []}
                 list={asList(data.tools)} onChange={(v) => set(['tools'], v)}
                 placeholder="e.g. jq" pattern={PACKAGE_NAME} hint="an Ubuntu package name" />}
+            </KeyField>
+          </div>
+          <div style={GRID}>
+            <KeyField label="read_only_folders"
+              hint="Other repositories or docs every session's agent may read, at /read-only/<name>; never your home or its ~/.aws, ~/.ssh.">
+              {(id) => <ListEditor id={id} fixed={[]} value={asList(data.read_only_folders)}
+                onChange={(v) => set(['read_only_folders'], v.length ? v : undefined)}
+                placeholder="/home/me/work/shared-lib" pattern={FOLDER_PATH} hint="a folder path" split={false} />}
             </KeyField>
           </div>
         </Sub>

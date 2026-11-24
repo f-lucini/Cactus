@@ -7,7 +7,7 @@
  * running sessions' budgets (MonitoringTab).
  */
 
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import * as api from '../api';
 import type { AnalysisEngine, ReportContent, ReportLevel, ReportSummary, ScanStatus } from '../types';
 import { Button, PageHeader, PageTabs, baseName, colors, formatDate, s, useHashTab } from '../ui';
@@ -29,12 +29,22 @@ function idFromHash(): string | null {
 
 const TABS = ['reports', 'monitoring', 'configure'] as const;
 
+/** Go to a session's report; the same address again still scrolls to it (no hashchange of its own). */
+export function openReportLink(id: string): void {
+  const target = `#/reports/${id}`;
+  if (window.location.hash === target) window.dispatchEvent(new HashChangeEvent('hashchange'));
+  else window.location.hash = target;
+}
+
 /** `refreshKey`: bumped by a live-monitor alert; `alerts`: the unread ones, counted on the Monitoring tab. */
 export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: number; alerts?: number }) {
   const tab = useHashTab(TABS);
   const store = useConfig();
   const [reports, setReports] = useState<ReportSummary[]>([]);
   const [selectedId, setSelectedIdState] = useState<string | null>(idFromHash);
+  // A report reached by a link (an alert's "Open report", a reload): scrolled to once it is shown.
+  const [scrollTo, setScrollTo] = useState<string | null>(idFromHash);
+  const reportRef = useRef<HTMLDivElement>(null);
   const [content, setContent] = useState<ReportContent | null>(null);
   const [loading, setLoading] = useState(true);
   const [contentLoading, setContentLoading] = useState(false);
@@ -63,12 +73,15 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
   useEffect(() => {
     const onHash = () => {
       const id = idFromHash();
-      if (id) setSelectedIdState(id);
+      if (id) {
+        setSelectedIdState(id);
+        setScrollTo(id);
+      }
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
-  const openReport = (id: string) => { window.location.hash = `#/reports/${id}`; };
+  const openReport = openReportLink;
 
   // Load reports list on mount and periodically; more often while a scan runs, to show how it ends.
   const busy = reports.some((r) => r.scan && ['queued', 'running'].includes(r.scan.status));
@@ -99,6 +112,15 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
       .catch(() => setContent(null))
       .finally(() => setContentLoading(false));
   }, [selectedId, finishedAt]);
+
+  // The linked report in view: its row in the list, and the report itself (below the list on a narrow window).
+  const shownId = content?.session_id;
+  useEffect(() => {
+    if (!scrollTo || loading || (shownId !== scrollTo && contentLoading)) return;
+    document.querySelector(`[data-report-id="${CSS.escape(scrollTo)}"]`)?.scrollIntoView({ block: 'nearest' });
+    reportRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    setScrollTo(null);
+  }, [scrollTo, loading, shownId, contentLoading]);
 
   const handleGenerate = async (sessionId: string) => {
     setGenerating(sessionId);
@@ -194,7 +216,7 @@ export function ReportsPage({ refreshKey = 0, alerts = 0 }: { refreshKey?: numbe
             onClose={() => setRemoving(null)} />
         )}
 
-        <div style={{ ...s.card, minHeight: 400, minWidth: 0 }} aria-live="polite" aria-busy={contentLoading}>
+        <div ref={reportRef} style={{ ...s.card, minHeight: 400, minWidth: 0, scrollMarginTop: 12 }} aria-live="polite" aria-busy={contentLoading}>
           {selected?.scan && <ScanProblem scan={selected.scan} />}
           {contentLoading && !content ? (
             <div style={s.empty}>Loading report…</div>
@@ -224,7 +246,7 @@ function SessionItem({ report, selected, onSelect, generating, onScan, onRemove 
 }) {
   const who = agentsAndEditor(report.agents, report.ide);
   return (
-    <li style={{ ...s.card, padding: 0, marginBottom: 8, overflow: 'hidden', borderColor: selected ? colors.primary : colors.border, backgroundColor: selected ? colors.primaryBg : colors.surface }}>
+    <li data-report-id={report.session_id} style={{ ...s.card, padding: 0, marginBottom: 8, overflow: 'hidden', borderColor: selected ? colors.primary : colors.border, backgroundColor: selected ? colors.primaryBg : colors.surface }}>
       <button type="button" className="report-item" onClick={onSelect} aria-current={selected ? 'true' : undefined} style={styles.item}>
         <span style={{ ...s.row, justifyContent: 'space-between', width: '100%', alignItems: 'flex-start' }}>
           <strong style={{ fontSize: 14, minWidth: 0, overflowWrap: 'anywhere' }}>{baseName(report.workspace)}</strong>

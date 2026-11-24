@@ -13,7 +13,7 @@ import { SessionsPage } from './pages/SessionsPage';
 import { RemotePage } from './pages/RemotePage';
 import { PermissionsPage } from './pages/PermissionsPage';
 import { GuardrailsPage } from './pages/GuardrailsPage';
-import { ReportsPage } from './pages/ReportsPage';
+import { ReportsPage, openReportLink } from './pages/ReportsPage';
 import { MobilePage } from './pages/MobilePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { DocsPage } from './pages/DocsPage';
@@ -278,7 +278,7 @@ export function App() {
         )}
         {/* Shows only when an alert is unread; Analysis › Monitoring lists them itself. */}
         {!alertsListed && (
-          <NotificationBanner refreshKey={alertsVersion} onOpenReports={(id) => { window.location.hash = `#/reports/${id}`; }} />
+          <NotificationBanner refreshKey={alertsVersion} onOpenReports={openReportLink} />
         )}
         {/* Shows only when a newer release is known and not dismissed. */}
         {page !== 'updates' && <UpdateBanner />}
