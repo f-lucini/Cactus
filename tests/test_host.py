@@ -53,6 +53,9 @@ class TestWindowsHome:
         monkeypatch.setattr(host, "_run", lambda cmd, cwd=None: seen.append((cmd[0], cwd)) or answers[cmd[0]])
         assert host.windows_home() == Path("/mnt/c/Users/tester")
         assert ("cmd.exe", "/mnt/c") in seen
+        seen.clear()
+        assert host.windows_home() == Path("/mnt/c/Users/tester") and seen == []  # asked once per process
+        host._windows_profile.cache_clear()
         answers["cmd.exe"] = "%USERPROFILE%"  # cmd.exe leaves an unset variable as it is
         monkeypatch.setattr(host, "Path", lambda p: Path("/nonexistent"))
         assert host.windows_home() is None

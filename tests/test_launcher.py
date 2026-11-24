@@ -226,6 +226,20 @@ class TestEditors:
             a[0], 0, stdout="1.1.14\nf694ef1b025756b1ae27ae7c3d9ed4215b0160fe\nx64\n", stderr=""))
         assert launcher.editor_version(launcher.KIRO) == ("1.1.14", "f694ef1b025756b1ae27ae7c3d9ed4215b0160fe")  # a commit hash  # pragma: allowlist secret
 
+    def test_editor_version_is_asked_once_per_start(self, monkeypatch):
+        """Three steps of a start ask it, each a Windows program on WSL: kept a few minutes, then asked again."""
+        runs = []
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
+        monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: runs.append(a[0]) or subprocess.CompletedProcess(
+            a[0], 0, stdout="1.100.0\n" + "a" * 40 + "\nx64\n", stderr=""))
+        now = [1000.0]
+        monkeypatch.setattr(launcher.time, "monotonic", lambda: now[0])
+        assert launcher.editor_version(launcher.VSCODE) == launcher.editor_version(launcher.VSCODE) == ("1.100.0", "a" * 40)
+        assert len(runs) == 1
+        now[0] += launcher.VERSION_CACHE_SECONDS + 1  # an editor updated since: seen at the next start
+        launcher.editor_version(launcher.VSCODE)
+        assert len(runs) == 2
+
     def test_editor_named(self):
         assert launcher.editor_named(None) is launcher.VSCODE and launcher.editor_named("kiro") is launcher.KIRO
         with pytest.raises(ValueError, match="ide must be one of"):

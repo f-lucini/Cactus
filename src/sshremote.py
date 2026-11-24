@@ -244,6 +244,11 @@ def ensure_ssh_config(key: Path, ssh_dir: Optional[Path] = None) -> list[str]:
 # (Remote - SSH does, Cursor's takes only host names).
 PLATFORM_PROMPT = {"vscode": ("Code", True), "cursor": ("Cursor", False)}
 REMOTE_PLATFORM = "remote.SSH.remotePlatform"
+# The SSH extension's wait for the first connection (its default: 15 seconds). On WSL the first one
+# starts ssh.exe, wsl.exe and `docker exec` cold, each scanned by an endpoint protection on a corporate
+# machine: "connecting with SSH timed out", where Retry, with all of it warm, works.
+CONNECT_TIMEOUT = "remote.SSH.connectTimeout"
+CONNECT_TIMEOUT_SECONDS = 60
 
 
 def ensure_remote_platform(editor: Editor, host: str, home: Optional[Path] = None) -> list[str]:
@@ -251,9 +256,12 @@ def ensure_remote_platform(editor: Editor, host: str, home: Optional[Path] = Non
     On WSL, tell the editor on Windows that cactus's hosts are Linux, in its
     user settings (remote.SSH.remotePlatform): its SSH extension otherwise
     asks for each new host, and waits until you answer. VS Code gets one
-    `cactus-*` entry, Cursor the session's host. The settings are changed only
-    when they are plain JSON: a file with comments is the user's to edit, and
-    the line to add is printed instead.
+    `cactus-*` entry, Cursor the session's host. A connect timeout under
+    CONNECT_TIMEOUT_SECONDS (or none: the extension's 15 seconds) is raised
+    to it, for the first connection's cold start; a longer one the user set
+    is kept. The settings are changed only when they are plain JSON: a file
+    with comments is the user's to edit, and the lines to add are printed
+    instead.
 
     Returns:
         What was changed, or what to add by hand, for the terminal.
@@ -267,7 +275,8 @@ def ensure_remote_platform(editor: Editor, host: str, home: Optional[Path] = Non
         return []
     settings = home / "AppData" / "Roaming" / folder / "User" / "settings.json"
     by_hand = [f'{editor.name} asks the remote platform: choose Linux, or add "{REMOTE_PLATFORM}": '
-               f'{{"{key}": "linux"}} to its user settings ({settings})']
+               f'{{"{key}": "linux"}} and "{CONNECT_TIMEOUT}": {CONNECT_TIMEOUT_SECONDS} to its user settings '
+               f'({settings})']
     try:
         text = settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
         current = json.loads(text) if text.strip() else {}
@@ -276,15 +285,22 @@ def ensure_remote_platform(editor: Editor, host: str, home: Optional[Path] = Non
     platforms = current.get(REMOTE_PLATFORM, {}) if isinstance(current, dict) else None
     if not isinstance(platforms, dict):
         return by_hand
-    if platforms.get(key) == "linux" or (not wildcard and platforms.get("cactus-*") == "linux"):
+    changes = []
+    if not (platforms.get(key) == "linux" or (not wildcard and platforms.get("cactus-*") == "linux")):
+        current[REMOTE_PLATFORM] = {**platforms, key: "linux"}
+        changes.append(f'"{REMOTE_PLATFORM}": {{"{key}": "linux"}}, so {editor.name} does not ask')
+    timeout = current.get(CONNECT_TIMEOUT)
+    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout < CONNECT_TIMEOUT_SECONDS:
+        current[CONNECT_TIMEOUT] = CONNECT_TIMEOUT_SECONDS
+        changes.append(f'"{CONNECT_TIMEOUT}": {CONNECT_TIMEOUT_SECONDS}, so the first connection has time to start')
+    if not changes:
         return []
-    current[REMOTE_PLATFORM] = {**platforms, key: "linux"}
     try:
         settings.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(settings, json.dumps(current, indent=4, ensure_ascii=False) + "\n", 0o644)
     except OSError:
         return by_hand
-    return [f'added "{REMOTE_PLATFORM}": {{"{key}": "linux"}} to {settings}, so {editor.name} does not ask']
+    return [f"added {change} (in {settings})" for change in changes]
 
 # Windows' OpenSSH, as the editors run it; what it says of a file other accounts may open.
 WINDOWS_SSH = "ssh.exe"

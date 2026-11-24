@@ -8,6 +8,7 @@ on Windows), native Linux and macOS (colima, Docker Desktop). Native Windows
 is not: there cactus runs inside WSL.
 """
 
+import functools
 import os
 import platform
 import re
@@ -174,14 +175,10 @@ def windows_home() -> Optional[Path]:
     """
     if detect_platform() != WSL:
         return None
-    # USERPROFILE is not passed into WSL by default, and wslvar comes with wslu,
-    # which not every distro has: then Windows itself is asked, through interop.
-    profile = (os.environ.get("USERPROFILE", "").strip() or _run(["wslvar", "USERPROFILE"])
-               or _run(["cmd.exe", "/d", "/c", "echo %USERPROFILE%"], cwd="/mnt/c").replace("%USERPROFILE%", ""))
-    if profile:
-        converted = _run(["wslpath", "-u", profile])
-        if converted:
-            return Path(converted)
+    try:
+        return Path(_windows_profile(os.environ.get("USERPROFILE", "").strip()))
+    except _NotFound:
+        pass
     # Last resort: the one Windows user with a Claude login. Several candidates
     # mean several people on this machine, and guessing would be wrong.
     users = Path("/mnt/c/Users")
@@ -191,6 +188,28 @@ def windows_home() -> Optional[Path]:
     except OSError:
         return None
     return found[0] if len(found) == 1 else None
+
+
+@functools.lru_cache(maxsize=4)
+def _windows_profile(from_environment: str) -> str:
+    """
+    USERPROFILE as a WSL path, or "". Asked of Windows once per process: a
+    start needs it several times (logins, the SSH entry, the editor's
+    settings), and each answer starts a Windows program through interop.
+    Only an answer is kept: a failed lookup is tried again next time.
+    """
+    # USERPROFILE is not passed into WSL by default, and wslvar comes with wslu,
+    # which not every distro has: then Windows itself is asked, through interop.
+    profile = (from_environment or _run(["wslvar", "USERPROFILE"])
+               or _run(["cmd.exe", "/d", "/c", "echo %USERPROFILE%"], cwd="/mnt/c").replace("%USERPROFILE%", ""))
+    converted = _run(["wslpath", "-u", profile]) if profile else ""
+    if not converted:
+        raise _NotFound  # nothing cached: lru_cache keeps only what returns
+    return converted
+
+
+class _NotFound(Exception):
+    pass
 
 
 def _run(command: list[str], cwd: Optional[str] = None) -> str:

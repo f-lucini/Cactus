@@ -110,7 +110,21 @@ class TestEntry:
         assert sshremote.ensure_remote_platform(VSCODE, "cactus-ba9876543210", tmp_path) == []  # once
         sshremote.ensure_remote_platform(CURSOR, "cactus-0123456789ab", tmp_path)  # a new file
         cursor = tmp_path / "AppData" / "Roaming" / "Cursor" / "User" / "settings.json"
-        assert json.loads(cursor.read_text()) == {"remote.SSH.remotePlatform": {"cactus-0123456789ab": "linux"}}
+        assert json.loads(cursor.read_text()) == {"remote.SSH.remotePlatform": {"cactus-0123456789ab": "linux"},
+                                                  "remote.SSH.connectTimeout": 60}
+
+    def test_the_first_connection_gets_time_to_start(self, monkeypatch, tmp_path):
+        """A connect timeout under a minute (the extension's 15 seconds) is raised; a longer one of the user's is kept."""
+        from cactus.launcher import VSCODE
+        monkeypatch.setattr(sshremote, "detect_platform", lambda: WSL)
+        code = tmp_path / "AppData" / "Roaming" / "Code" / "User" / "settings.json"
+        code.parent.mkdir(parents=True)
+        code.write_text('{"remote.SSH.remotePlatform": {"cactus-*": "linux"}, "remote.SSH.connectTimeout": 15}')
+        assert sshremote.ensure_remote_platform(VSCODE, "cactus-0123456789ab", tmp_path) == [
+            f'added "remote.SSH.connectTimeout": 60, so the first connection has time to start (in {code})']
+        code.write_text('{"remote.SSH.remotePlatform": {"cactus-*": "linux"}, "remote.SSH.connectTimeout": 120}')
+        assert sshremote.ensure_remote_platform(VSCODE, "cactus-0123456789ab", tmp_path) == []
+        assert json.loads(code.read_text())["remote.SSH.connectTimeout"] == 120
 
     def test_settings_with_comments_are_left_to_the_user(self, monkeypatch, tmp_path):
         from cactus.launcher import KIRO, VSCODE

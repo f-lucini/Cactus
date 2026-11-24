@@ -87,6 +87,18 @@ def no_host_active_org(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def no_cached_host_lookups():
+    """What a start keeps for its next steps (the Windows home, the editor's version): each test asks again."""
+    from cactus import host, launcher
+
+    host._windows_profile.cache_clear()
+    launcher._VERSION_CACHE.clear()
+    yield
+    host._windows_profile.cache_clear()
+    launcher._VERSION_CACHE.clear()
+
+
+@pytest.fixture(autouse=True)
 def no_window_close_wait(monkeypatch):
     """The grace the session window gets to close itself is real time: none in tests."""
     monkeypatch.setattr(session_module, "WINDOW_CLOSE_GRACE", 0)

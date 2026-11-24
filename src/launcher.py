@@ -385,12 +385,22 @@ def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE, ws_hash: 
     return True, f"{editor.name} opened in the devcontainer."
 
 
+# editor_version's answers, per command, for a few minutes: one start asks three times (the image, the
+# editor's image, the server in the container), and on WSL each asks a Windows program, seconds apiece.
+# Kept short so an editor updated between two starts of a long-running Web UI is seen at the next one.
+_VERSION_CACHE: dict[str, tuple[float, tuple[Optional[str], Optional[str]]]] = {}
+VERSION_CACHE_SECONDS = 300
+
+
 def editor_version(editor: Editor) -> tuple[Optional[str], Optional[str]]:
     """(version, commit) of the editor on the host, from `<command> --version`; (None, None) if it cannot run."""
     env = editor_cli_env()
     command = editor_command(editor, env)
     if command is None:
         return None, None
+    cached = _VERSION_CACHE.get(command)
+    if cached and time.monotonic() - cached[0] < VERSION_CACHE_SECONDS:
+        return cached[1]
     try:
         result = subprocess.run([command, "--version"], capture_output=True, text=True, encoding="utf-8",
                                 errors="replace", timeout=60, env=env)
@@ -400,6 +410,7 @@ def editor_version(editor: Editor) -> tuple[Optional[str], Optional[str]]:
     if result.returncode != 0 or len(lines) < 2:
         return None, None
     commit = lines[1] if len(lines[1]) == 40 and all(c in "0123456789abcdef" for c in lines[1]) else None
+    _VERSION_CACHE[command] = (time.monotonic(), (lines[0], commit))
     return lines[0], commit
 
 
