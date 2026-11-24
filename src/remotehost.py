@@ -22,8 +22,8 @@ instance, as a systemd unit, from start to shutdown:
    last message (`channel.agent_replies`) or only that it finished. The
    agent ends its final message with `CACTUS: DONE` when the whole task is
    done (context.remote_turn_lines);
-4. permission requests on the channel, by risk: low (no warning, the checks
-   found nothing) with a button; high only with a code from the
+4. permission requests on the channel, by risk: low (no warning, and the
+   checks, when on, found nothing) with a button; high only with a code from the
    authenticator app (`channel.totp`), sent in reply to the request's message
    or as `/approve r<n> <code>`, never by a button and never without the code
    (requestchat.py, shared with local sessions' chats).

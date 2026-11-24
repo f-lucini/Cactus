@@ -166,9 +166,9 @@ Each session has its own chat, with a [session bot](telegram.md#session-bots-mad
 | `/allow t<n>`, `/always t<n>`, `/deny t<n>` | Answer tool call `t<n>` (or its buttons) |
 | `/resume [HH:MM \| +2h \| now \| off]` | When the agent resumes after its [usage limit](#when-the-agent-reaches-its-usage-limit) |
 
-**Permission requests**: one with no warning whose checks found nothing is low risk: its button approves it. Any other is high risk and needs your authenticator code (`/approve r1 123456`, or reply with it), which approves only that request.
+**Permission requests**: one with no [warning](permission-requests.md) (a wildcard, a sensitive action, no expected calls) is low risk, its button approves it; with the checks on, Access Analyzer and the AI review must also have found nothing. Any other is high risk and needs your authenticator code (`/approve r1 123456`, or reply with it), which approves only that request.
 
-- **With `analysis.auto_minutes: 0`** (default) the checks are off, so every AWS request is high risk; without an authenticator, it can only be denied from the phone.
+- **With `analysis.auto_minutes: 0`** (default) the checks are off: the warnings alone decide. A high-risk request, without an authenticator, can only be denied from the phone.
 - **Five wrong codes** and the session takes no more; a missing code, or one already used in its 30 seconds, does not count: wait for the next. Messages carrying a code are deleted.
 - **Too long to show, or partly masked**: only *Deny* from the phone; answer it at your computer, or let the agent ask for less. A request's reason and expected calls come last, cut to 300 characters each.
 

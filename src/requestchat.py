@@ -5,8 +5,8 @@ its instance (remotehost.py), a local session's on this computer
 
 Each request is shown with what an answer applies to, by risk:
 
-- low (no warning, and the checks ran and found nothing): Approve and Deny
-  buttons;
+- low (no deterministic warning, and, with the checks on, Access Analyzer
+  and the AI review found nothing): Approve and Deny buttons;
 - high: denied by a button, approved only with a code from the authenticator
   app (`channel.totp`), sent in reply to the request's message or as
   `/approve r<n> <code>`; without an authenticator it cannot be approved from
@@ -214,12 +214,12 @@ class RequestAnswers:
             return None
         warnings = check_request(request)
         checks = self.request_checks(incoming, state, request, warnings)
-        # Low risk needs the checks to have run and found nothing: with them off, nothing vouches for it.
-        risky = warnings or not session.checks_enabled or not checks.clean or checks.errors
+        # High risk: a deterministic warning (wildcards, sensitive actions, no expected calls), or, with the checks
+        # on (Access Analyzer, the AI review), a finding or a check that could not run. With them off, the
+        # deterministic warnings alone decide.
+        risky = warnings or (session.checks_enabled and (not checks.clean or checks.errors))
         if warnings:
             reason = first_warning(warnings, request.notes)
-        elif not session.checks_enabled:
-            reason = "the checks on requests are off (analysis.auto_minutes), so nothing vouches for it"
         else:
             reason = (checks.describe() or checks.errors or [""])[0] if risky else ""
         summary, explained = phone_summary(request, state.account_id, warnings, checks.describe(),
@@ -234,7 +234,9 @@ class RequestAnswers:
         what = "AWS access" if pending.kind == "aws" else "network access"
         deny = self.buttons.issue("deny", request_id)
         if pending.tier == "low":
-            head = f"{pending.alias} · {what}, low risk (no warning; the checks found nothing)."
+            checked = ("" if pending.kind != "aws" else "; the checks found nothing" if self.session.checks_enabled
+                       else "; Access Analyzer and the AI review are off")
+            head = f"{pending.alias} · {what}, low risk (no warning{checked})."
             if not self.buttons_shown:
                 head += f"\n/approve {pending.alias}, /deny {pending.alias}"
             buttons = [("Approve", self.buttons.issue("approve", request_id)), ("Deny", deny)]

@@ -281,12 +281,14 @@ class TestRequests:
         h.scan_requests()
         assert "HIGH RISK" in h.client.sent[-1][0]
 
-    def test_checks_off_make_it_high_risk(self, host):
+    def test_checks_off_leave_the_warnings_to_decide(self, host):
+        """Without Access Analyzer and the AI review, a request with no deterministic warning is low risk."""
         h = host()
-        h.session = FakeSession([incoming("req-7")])
+        h.session = FakeSession([incoming("req-7"), incoming("req-17", statement("s3:*", "*"))])
         h.session.checks_enabled = False
         h.scan_requests()
-        assert "HIGH RISK" in h.client.sent[-1][0] and "checks on requests are off" in h.client.sent[-1][0]
+        assert "low risk (no warning; Access Analyzer and the AI review are off)" in h.client.sent[-2][0]
+        assert "HIGH RISK: statement 1: wildcard action" in h.client.sent[-1][0]
 
     def test_network_request(self, host):
         h = host()

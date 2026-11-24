@@ -175,7 +175,7 @@ When the work is back, or the instance gone, the computer replaces the bot's tok
 ### A transport, not an authority
 
 - **Who is read:** only the paired account, in its private chat.
-- **Approvals by risk:** a low-risk request by a button whose random nonce names the request as shown; a high-risk one only with an authenticator code (seed made on the computer, never sent through the channel), and only until five wrong codes.
+- **Approvals by risk:** a low-risk request (no deterministic warning, and, when the checks are on, no finding from Access Analyzer or the AI review) by a button whose random nonce names the request as shown; a high-risk one only with an authenticator code (seed made on the computer, never sent through the channel), and only until five wrong codes.
 - **One code, one request:** the code replies to the request's message, or names it (`r1`, never reused), so it cannot approve one that arrived meanwhile. One seed serves every session, so every message carrying a code is deleted; a missing or reused code does not count as wrong. Taking access away works from the channel alone.
 - **What was shown is what is approved:** what an answer applies to comes first (profile, statements or hosts, warnings, findings); the agent's reason and calls follow, cut to 300 characters. What does not fit, or what a credential mask hides (a key's BEGIN line masks all that follows, which the agent can place), can only be denied from the phone. `NotAction`/`NotResource` show as such. Times are the computer's time zone.
 - **The agent's words:** control characters removed, dotted names and IPs defanged, slashes made inert, credentials masked; the agent is told its replies go there.
