@@ -95,7 +95,7 @@ Each is a pull request of its own; for a large one, open an issue first to agree
 - **The destructive guard**: `own` by name for more services (each one checked: a name in the ARN, never renamed, no name of the agent's on someone else's resource), by tag where AWS adds a `CreateAction` key to tagging (today EC2, ELB, EFS), and a ceiling with the largest guards, which may not fit three layers ([Deleting resources](session-policies.md#deleting-resources)).
 - **Saved policies in the Web UI**: renaming and deleting them from the start form (today a file in `~/.cactus/policies` to remove by hand).
 - **Continuing remote sessions** while the computer is off, without giving anything in AWS the disk key ([Carrying a session on](design/remote.md#carrying-a-session-on)).
-- **Remote sessions and Telegram** (experimental), run for real: Kiro's and Cursor's CLIs on the instance, the session bots and the companion on a real mobile device, Set up's network, NAT gateway and image; a local session's chat (`channel.notify`) on a real phone, and one for a session started in a terminal (whose prompt answers alone today); whether the Spot service's use of the disk key can be narrowed ([Remote design](design/remote.md)).
+- **Remote sessions and Telegram** (experimental), run for real: Kiro's and Cursor's CLIs on the instance, the session bots and the companion on a real mobile device, Set up's network, NAT gateway and image; a local session's chat (`channel.notify`) on a real phone; whether the Spot service's use of the disk key can be narrowed ([Remote design](design/remote.md)).
 
 ## Reporting a vulnerability
 

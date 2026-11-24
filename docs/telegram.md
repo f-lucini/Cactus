@@ -43,7 +43,7 @@ With `channel.notify: true` (*Mobile*, in the bar, or one session's `-s channel.
 - **Its alerts**: the live monitor, the budget, an expired sign-in, a usage limit; the monitor's and the budget's with *Revoke AWS credentials* and *End the session*. Nothing that needs no answer (a login renewed, credentials rotated).
 - **`/status`, `/stop`, `/revoke`, `/help`.** Text typed there never reaches the agent: its instructions are typed in the editor.
 
-A session started in a terminal answers its requests at the terminal's prompt and gets no chat. Its bot's token stays on your computer: it is kept, not replaced, when the session ends.
+**Current limit:** a session started in a terminal (`cactus start`) gets no chat: its requests are answered only at the terminal's prompt. Start it from the Web UI or VS Code to answer from the phone. A session bot's token stays on your computer: it is kept, not replaced, when the session ends.
 
 ## Commands in your cactus chat
 
