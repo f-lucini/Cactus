@@ -187,6 +187,10 @@ Resources:
   # not filter on region (which regions the agent used is not taken from the
   # session's records), so the enum is every commercial region: one missing
   # hides its events, one that never logs costs nothing (an empty prefix).
+  # Not `injected`: the query would have to name the regions, and the only
+  # ones the host may trust are every region the account has enabled - the
+  # same logs, so the same bytes scanned, for an extra lookup per account and
+  # a full list kept here anyway for when that lookup is refused.
   # Days are the S3 folders, the finest cut the trail's layout allows: the
   # date a file was published, so a query reaches past its window's last day.
   GlueTable:
