@@ -237,6 +237,59 @@ CURSOR = """
 """
 
 
+# A native <select>'s open list is drawn by the system, never in a headless screenshot: the page draws one of
+# its own under the control, with the same options and groups, the wanted one marked, and takes it away after.
+OPEN_LIST = """
+(select, wanted) => {
+  const rect = select.getBoundingClientRect();
+  const list = document.createElement('div');
+  list.id = 'media-list';
+  const width = Math.max(rect.width, 260);
+  Object.assign(list.style, {position: 'fixed', left: Math.min(rect.left, window.innerWidth - width - 8) + 'px',
+    top: (rect.bottom + 2) + 'px', width: width + 'px', maxHeight: '300px', overflowY: 'auto', zIndex: 2147483646,
+    background: '#1f2328', color: '#e6edf3', border: '1px solid #5a636d', borderRadius: '6px',
+    boxShadow: '0 8px 24px rgba(0,0,0,.55)', font: '13px system-ui, sans-serif', padding: '4px 0'});
+  let hit = null;
+  const row = (text, header, chosen) => {
+    const item = document.createElement('div');
+    item.textContent = text;
+    Object.assign(item.style, {padding: header ? '6px 10px 2px' : '4px 10px 4px 18px', whiteSpace: 'nowrap',
+      fontWeight: header ? '700' : '400', color: header ? '#9aa4ae' : 'inherit',
+      background: chosen ? '#2f81f7' : 'transparent'});
+    list.appendChild(item);
+    return item;
+  };
+  for (const child of select.children) {
+    const options = child.tagName === 'OPTGROUP' ? [...child.children] : [child];
+    if (child.tagName === 'OPTGROUP') row(child.label, true, false);
+    for (const o of options) {
+      const item = row(o.textContent, false, o.value === wanted || o.textContent === wanted);
+      if (o.value === wanted || o.textContent === wanted) hit = item;
+    }
+  }
+  document.documentElement.appendChild(list);
+  if (hit) list.scrollTop = hit.offsetTop - 120;
+}
+"""
+
+
+def choose(page, select, wanted: str, frame: str) -> Path:
+    """Open the list (drawn), point at `wanted` (a value or a label), take a frame, then choose it for real."""
+    point(page, select, 0.8)
+    select.evaluate(OPEN_LIST, wanted)
+    item = page.locator("#media-list > div", has_text=re.compile(rf"^{re.escape(wanted)}")).first
+    box = item.bounding_box()
+    page.mouse.move(box["x"] + min(box["width"] * 0.4, 120), box["y"] + box["height"] / 2, steps=14)
+    page.wait_for_timeout(250)
+    taken = shot(page, frame)
+    page.evaluate("document.getElementById('media-list').remove()")
+    if select.locator(f"option[value={json.dumps(wanted)}]").count():
+        select.select_option(wanted)
+    else:
+        select.select_option(label=wanted)
+    return taken
+
+
 def point(page, target, dx: float = 0.5, dy: float = 0.5) -> None:
     """The mouse moved to `target` (a fraction of its box), in steps, as a hand would."""
     target.scroll_into_view_if_needed()
@@ -334,21 +387,21 @@ def main() -> None:
             policy = page.locator("select").filter(has=page.locator("option[value='AdministratorAccess']")).first
             point(page, policy)
             frames.append(shot(page, "frame-start-3.png"))
-            policy.select_option("AdministratorAccess")
+            frames.append(choose(page, policy, "AdministratorAccess", "frame-start-4.png"))
             page.get_by_text(re.compile(r"has a policy that can rewrite IAM")).wait_for()
             page.wait_for_timeout(2600)  # the panel scrolls to the guard and marks it for a moment
             point(page, page.get_by_text(re.compile(r"has a policy that can rewrite IAM")), 0.6)
-            frames.append(shot(page, "frame-start-4.png"))
-            deleting = page.get_by_label(re.compile(r"^Deleting resources"))
-            point(page, deleting)
-            deleting.select_option(label="Denied")
-            page.wait_for_timeout(400)
             frames.append(shot(page, "frame-start-5.png"))
+            deleting = page.get_by_label(re.compile(r"^Deleting resources"))
+            frames.append(choose(page, deleting, "Denied", "frame-start-6.png"))
+            page.wait_for_timeout(400)
+            point(page, deleting, 0.8)
+            frames.append(shot(page, "frame-start-7.png"))
             toggle = page.locator("summary", has_text=re.compile(r"^Command$"))
             point(page, toggle, 0.3)
             toggle.click()
             page.wait_for_timeout(400)
-            frames.append(shot(page, "frame-start-6.png"))
+            frames.append(shot(page, "frame-start-8.png"))
             gif(frames, "ui-start-session.gif")
 
             # Permissions, then Analysis: a request approved, its grant, the sessions analysed and a report.
