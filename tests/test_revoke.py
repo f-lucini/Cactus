@@ -102,8 +102,8 @@ class TestConcurrentWrites:
         client, stubber = self.iam()
         other = revoke_statement("claude-other", NOW)
         mine = revoke_statement("claude-me", NOW)
-        get = {"RoleName": "CactusRole", "PolicyName": "CactusRevokedSessions"}
-        policy = {"RoleName": "CactusRole", "PolicyName": "CactusRevokedSessions"}
+        get = {"RoleName": "CactusRole", "PolicyName": "RevokedSessions"}
+        policy = {"RoleName": "CactusRole", "PolicyName": "RevokedSessions"}
         stubber.add_client_error("get_role_policy", "NoSuchEntity", expected_params=get)
         stubber.add_response("put_role_policy", {})
         # The other session's write landed in between, without this session's entry.
@@ -121,7 +121,7 @@ class TestConcurrentWrites:
         import pytest
         from cactus.revoke import WRITE_ATTEMPTS, RevokeError, revoke_older_credentials
         client, stubber = self.iam()
-        policy = {"RoleName": "CactusRole", "PolicyName": "CactusRevokedSessions",
+        policy = {"RoleName": "CactusRole", "PolicyName": "RevokedSessions",
                   "PolicyDocument": self.document(revoke_statement("claude-other", NOW))}
         for _ in range(WRITE_ATTEMPTS):
             stubber.add_response("get_role_policy", dict(policy))  # boto3 decodes the document in place

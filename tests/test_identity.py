@@ -20,7 +20,7 @@ USER_ARN = "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Dev_0123456789
 KEY = "ASIASESSIONKEY1"
 
 
-def issue_event(key=KEY, arn=USER_ARN, description="cactus cactus-0123", error=None):
+def issue_event(key=KEY, arn=USER_ARN, description="0123", error=None):
     """A GetScopedCredentials event as CloudTrail records it (the shape measured in November 2026)."""
     event = {
         "eventName": "GetScopedCredentials", "eventSource": "sts.amazonaws.com",
@@ -39,17 +39,17 @@ def issue_event(key=KEY, arn=USER_ARN, description="cactus cactus-0123", error=N
 
 class TestReadIssue:
     def test_the_event_that_issued_a_session_key(self):
-        record = read_issue(issue_event(), {KEY}, "cactus cactus-0123")
+        record = read_issue(issue_event(), {KEY}, "0123")
         assert record == IssueRecord(caller_arn=USER_ARN, caller_principal_id="AROAEXAMPLE:jane.doe",
-                                     description="cactus cactus-0123", access_key_id=KEY,
+                                     description="0123", access_key_id=KEY,
                                      time="2026-11-20T17:47:43Z", failed=False)
 
     def test_a_key_of_another_session_is_not_this_ones(self):
         """Anyone may write the same description: a successful issue counts only by its key."""
-        assert read_issue(issue_event(key="ASIAOTHER1"), {KEY}, "cactus cactus-0123") is None
+        assert read_issue(issue_event(key="ASIAOTHER1"), {KEY}, "0123") is None
 
     def test_a_failed_issue_is_found_by_its_description(self):
-        record = read_issue(issue_event(error="AccessDenied"), {KEY}, "cactus cactus-0123")
+        record = read_issue(issue_event(error="AccessDenied"), {KEY}, "0123")
         assert record is not None and record.failed and record.access_key_id is None
 
     def test_other_events_are_ignored(self):
@@ -61,10 +61,10 @@ class TestReadIssue:
         event = {**issue_event(), "eventName": "AssumeRole",
                  "requestParameters": {"roleArn": "arn:aws:iam::123456789012:role/CactusAgentRole",
                                        "roleSessionName": "session-0123", "sourceIdentity": "jane.doe"}}
-        record = read_issue(event, {KEY}, ["cactus cactus-0123", "session-0123"])
+        record = read_issue(event, {KEY}, ["0123", "session-0123"])
         assert record.caller_arn == USER_ARN and record.description == "session-0123"
         failed = read_issue({**event, "errorCode": "AccessDenied", "responseElements": None}, {KEY},
-                            ["cactus cactus-0123", "session-0123"])
+                            ["0123", "session-0123"])
         assert failed is not None and failed.failed
 
     def test_what_cloudtrail_recorded_is_clipped(self):
@@ -103,7 +103,7 @@ class TestResolve:
         assert identity.origin == ORIGIN_HOST_RECORD and not identity.trusted and identity.user == "jane.doe"
 
     def test_failed_issues_identify_nobody(self):
-        identity = resolve_identity([read_issue(issue_event(error="AccessDenied"), set(), "cactus cactus-0123")])
+        identity = resolve_identity([read_issue(issue_event(error="AccessDenied"), set(), "0123")])
         assert identity.origin == ORIGIN_UNKNOWN and identity.user is None
 
 
@@ -137,7 +137,7 @@ def test_collect_looks_up_issues_by_name_and_keeps_the_sessions():
     trail = FakeTrail([page])
     start = datetime(2026, 11, 20, 17, 0, tzinfo=timezone.utc)
     records, warnings = collect_issue_events(lambda profile, region: trail, [("default", "eu-west-1")], {KEY},
-                                             "cactus cactus-0123", start, start)
+                                             "0123", start, start)
     assert [r.access_key_id for r in records] == [KEY] and warnings == []
     assert trail.calls[0]["LookupAttributes"] == [{"AttributeKey": "EventName",
                                                    "AttributeValue": "GetScopedCredentials"}]

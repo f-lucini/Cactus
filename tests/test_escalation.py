@@ -8,6 +8,7 @@ from cactus.escalation import (
     ASSUME_ROLE_DENY,
     ASSUME_ROLE_DENY_SID,
     DENY_SID_PREFIX,
+    ESCALATION_SID_PREFIX,
     deny_chars,
     inline_deny_statements,
     level_costs,
@@ -35,7 +36,7 @@ class TestInlineDenyStatements:
     def test_each_level_is_one_statement_that_includes_assume_role(self):
         for level in ("low", "medium", "high"):
             statements = inline_deny_statements(level, enabled=True)
-            assert sids(statements) == [f"{DENY_SID_PREFIX}{level.capitalize()}"]
+            assert sids(statements) == [f"{ESCALATION_SID_PREFIX}{level.capitalize()}"]
             assert "sts:AssumeRo*" in statements[0]["Action"]
             assert statements[0]["Effect"] == "Deny" and statements[0]["Resource"] == "*"
 
@@ -101,13 +102,18 @@ class TestCosts:
         assert len(document) <= 2048
         # The guards are elsewhere; only the agent's own re-scoping is denied here, last.
         assert sids(json.loads(document)["Statement"]) == ["Custom", "Grant0", "Grant1", "Grant2", "Grant3",
-                                                           "CactusDenyRescope"]
+                                                           "DenyRescope"]
 
 
 class TestReservedSid:
-    def test_recognises_the_deny_namespace(self):
-        assert reserved_sid(ASSUME_ROLE_DENY_SID)
-        assert reserved_sid(f"{DENY_SID_PREFIX}Anything")
+    def test_reserves_the_tools_own_sids_by_name(self):
+        import cactus.policies  # noqa: F401  (these register the guards' Sids, as at any start)
+        import cactus.remote  # noqa: F401
+
+        for sid in (ASSUME_ROLE_DENY_SID, f"{ESCALATION_SID_PREFIX}Medium", "DenyRescope", "AllowScope",
+                    "DenyOutsideMcp", "DenyDestroyOwn", "DenyExfilWrite", "DenyRemoteHost"):
+            assert reserved_sid(sid), sid
+        assert not reserved_sid(f"{DENY_SID_PREFIX}Anything")  # a user's own DenySomething stays theirs
         assert not reserved_sid("Grant123")
         assert not reserved_sid(None)
 

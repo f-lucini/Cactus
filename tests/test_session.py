@@ -233,10 +233,10 @@ class TestLifecycle:
         session.start()
         try:
             inline = session._states[0].policy.deny_statements
-            assert [s["Sid"] for s in inline] == ["CactusDenyMedium"]
+            assert [s["Sid"] for s in inline] == ["DenyEscalationMedium"]
             assert "iam:PassRole" in inline[0]["Action"] and "sts:AssumeRo*" in inline[0]["Action"]
             meta = load_metadata(session.session_dir)
-            assert meta.session_policies["default"]["guard"][-1]["Statement"][-1]["Sid"] == "CactusDenyMedium"
+            assert meta.session_policies["default"]["guard"][-1]["Statement"][-1]["Sid"] == "DenyEscalationMedium"
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
@@ -251,12 +251,12 @@ class TestLifecycle:
         session.start()
         try:
             inline = session._states[0].policy.deny_statements
-            assert [s.get("Sid") for s in inline] == ["CactusDenyAssumeRole", "CactusDenyExfilWrite", None, None]
+            assert [s.get("Sid") for s in inline] == ["DenyAssumeRole", "DenyExfilWrite", None, None]
             assert inline[1]["Condition"] == {"StringNotEquals": {"aws:ResourceAccount": "123456789012",
                                                                   "aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
             meta = load_metadata(session.session_dir)
             assert meta.start_options["exfiltration_guard"] == "org"
-            assert any(s.get("Sid") == "CactusDenyExfilWrite"
+            assert any(s.get("Sid") == "DenyExfilWrite"
                        for layer in meta.session_policies["default"]["guard"] for s in layer["Statement"])
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
@@ -270,7 +270,7 @@ class TestLifecycle:
         session.start()
         try:
             sids = [s.get("Sid") for s in session._states[0].policy.deny_statements]
-            assert sids == ["CactusDenyMedium", "CactusDenyExfilWrite", None, None]
+            assert sids == ["DenyEscalationMedium", "DenyExfilWrite", None, None]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
@@ -286,12 +286,12 @@ class TestLifecycle:
             inline = state.policy.deny_statements
             # Everything but the call that adds the session layer on the guard layer's credentials, made by the
             # host directly (no MCP key on it): denied, it would leave the session without credentials.
-            assert inline[-1] == {"Sid": "CactusDenyOutsideMcp", "Effect": "Deny",
+            assert inline[-1] == {"Sid": "DenyOutsideMcp", "Effect": "Deny",
                                   "NotAction": "sts:GetScopedCredentials", "Resource": "*",
                                   "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false",
                                                                  "aws:IsMcpServiceAction": "false",
                                                                  "aws:ViaAWSService": "false"}}}
-            assert len(state.policy.layers()) == 2 and "CactusDenyOutsideMcp" in state.policy.layers()[0]
+            assert len(state.policy.layers()) == 2 and "DenyOutsideMcp" in state.policy.layers()[0]
             context = layout.context_dir(session.session_id)
             server = json.loads((context / "managed-mcp.json").read_text())["mcpServers"]["aws-mcp"]
             assert server["command"] == "mcp-proxy-for-aws-cli"
@@ -312,7 +312,7 @@ class TestLifecycle:
         session.start()
         try:
             sids = [s["Sid"] for s in session._states[0].policy.deny_statements]
-            assert "CactusDenyOutsideMcp" not in sids
+            assert "DenyOutsideMcp" not in sids
             context = layout.context_dir(session.session_id)
             assert not (context / "managed-mcp.json").exists()
             assert "aws-mcp" not in (context / CONTEXT_FILE).read_text()
@@ -342,7 +342,7 @@ class TestLifecycle:
         session.start()
         try:
             sids = [s["Sid"] for s in session._states[0].policy.deny_statements]
-            assert sids == ["CactusDenyMedium", "CactusDenyOutsideMcp"]
+            assert sids == ["DenyEscalationMedium", "DenyOutsideMcp"]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             session.stop()
@@ -368,7 +368,7 @@ class TestLifecycle:
         use_sts(monkeypatch, sts)
         other.start()
         try:
-            assert "CactusRemoteHost" not in layers_text(other._states[0])
+            assert "DenyRemoteHost" not in layers_text(other._states[0])
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000001")
             other.stop()
@@ -400,7 +400,7 @@ class TestLifecycle:
         session.start()
         try:
             inline = session._states[0].policy.deny_statements
-            assert [s["Sid"] for s in inline] == ["CactusDenyMedium"]
+            assert [s["Sid"] for s in inline] == ["DenyEscalationMedium"]
             assert load_metadata(session.session_dir).guard_raised == {"default": ["iam:PassRole", "iam:CreateRole"]}
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000003")
@@ -448,7 +448,7 @@ class TestLifecycle:
             assert "iam:PassRole" not in layers_text(session._states[0])
             assert load_metadata(session.session_dir).guard_raised == {}
             inline = session._states[0].policy.deny_statements
-            assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole"]
+            assert [s["Sid"] for s in inline] == ["DenyAssumeRole"]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000004")
             session.stop()
@@ -461,7 +461,7 @@ class TestLifecycle:
         session.start()
         try:
             inline = session._states[0].policy.deny_statements
-            assert [s["Sid"] for s in inline] == ["CactusDenyAssumeRole"]
+            assert [s["Sid"] for s in inline] == ["DenyAssumeRole"]
             assert "iam:PassRole" not in layers_text(session._states[0])
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000002")
@@ -500,7 +500,7 @@ class TestLifecycle:
             assert meta.session_policies["dev-a"]["inline_file"] == str(inline)
             # The session layer: readonly's statement, then the file's.
             assert [s.get("Sid") for s in meta.session_policies["dev-a"]["inline"]["Statement"]] == [
-                None, "Extra", "CactusDenyRescope"]
+                None, "Extra", "DenyRescope"]
             assert meta.session_policies["prod-x"]["managed"] == [RO]  # default
             assert meta.caller_arns["prod-x"].startswith("arn:aws:sts::222222222222:assumed-role/")
             assert sorted(meta.access_keys) == ["dev-a", "prod-x"]
@@ -603,8 +603,8 @@ class TestLifecycle:
             first, second = asked
             assert 600 < first["DurationSeconds"] <= 15 * 60 - 60  # what the host has left, less a margin
             assert "DurationSeconds" not in second  # the session layer inherits the guard layer's end
-            assert first["ScopedSessionDescription"] == second["ScopedSessionDescription"] == f"cactus {session.session_id}"
-            assert '"Action":"*"' in first["Policy"] and "CactusDenyAssumeRole" in first["Policy"]
+            assert first["ScopedSessionDescription"] == second["ScopedSessionDescription"] == session.session_id.removeprefix("cactus-")
+            assert '"Action":"*"' in first["Policy"] and "DenyAssumeRole" in first["Policy"]
             assert "s3:Get*" in second["Policy"]
             stubber.assert_no_pending_responses()
         finally:
@@ -2280,7 +2280,7 @@ class TestCactusRole:
             assert state.role.source_identity == "jane.doe"
             # readonly is AWS's ReadOnlyAccess there, by ARN; the inline part holds the denies alone.
             assert state.role.policy_arns == ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
-            assert "CactusDeny" in state.role.inline_policy and "s3:Get*" not in state.role.inline_policy
+            assert "DenyAssumeRole" in state.role.inline_policy and "s3:Get*" not in state.role.inline_policy
             assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAROLE00000000"
             meta = load_metadata(session.session_dir)
             assert meta.roles == {"default": state.role.role_arn} and meta.source_identities == {"default": "jane.doe"}
@@ -2309,10 +2309,10 @@ class TestCactusRole:
         try:
             state = session._states[0]
             layers = state.policy.layers()
-            assert 1 <= len(layers) <= 3 and "CactusDenyDestroyOwn" in "".join(layers)
-            assert "CactusDenyRescope" in layers[-1]
+            assert 1 <= len(layers) <= 3 and "DenyDestroyOwn" in "".join(layers)
+            assert "DenyRescope" in layers[-1]
             # The inline policy keeps only what lets the host add those layers.
-            assert "CactusDenyDestroyOwn" not in state.role.inline_policy
+            assert "DenyDestroyOwn" not in state.role.inline_policy
             assert "sts:GetScopedCredentials" in state.role.inline_policy
             assert state.credentials.access_key_id == f"ASIASCOPEDROLE0{len(layers) - 1}"
             assert load_metadata(session.session_dir).source_identities == {"default": "jane.doe"}
@@ -2340,7 +2340,7 @@ class TestCactusRole:
         try:
             warnings = session.revoke_credentials()
             assert warnings == [] and session.credentials_revoked
-            document = json.loads(iam.policies[("CactusAgentRole", "CactusRevokedSessions")])
+            document = json.loads(iam.policies[("CactusAgentRole", "RevokedSessions")])
             [statement] = document["Statement"]
             assert statement["Condition"]["StringLike"]["aws:userid"] == f"*:{session._states[0].role.session_name}"
             assert "aws:TokenIssueTime" in statement["Condition"]["DateLessThan"]
@@ -2358,7 +2358,7 @@ class TestCactusRole:
             assert "Grant100" in session._states[0].role.inline_policy
             warnings = session.remove_grants(["100"])
             assert warnings == [] and "Grant100" not in session._states[0].role.inline_policy
-            assert ("CactusAgentRole", "CactusRevokedSessions") in iam.policies
+            assert ("CactusAgentRole", "RevokedSessions") in iam.policies
             stubber.assert_no_pending_responses()
         finally:
             session.stop()
@@ -2438,11 +2438,11 @@ class TestGuardsInTheSession:
         session.start()
         try:
             state = session._states[0]
-            assert "CactusDenyDestroyAll" in layers_text(state)
+            assert "DenyDestroyAll" in layers_text(state)
             assert '"Action":"*"' not in state.policy.guard_layers()[0]  # the ceiling, not Allow *
             instructions = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
             assert "destructive guard" in instructions and "A ceiling set by the user" in instructions
-            assert f"cactus-workspace=cactus-{session.ws_hash[:8]}" in destructive_lines("own", session.ws_hash)[0]
+            assert f"workspace=workspace-{session.ws_hash[:8]}" in destructive_lines("own", session.ws_hash)[0]
             stubber.assert_no_pending_responses()
         finally:
             session.stop()

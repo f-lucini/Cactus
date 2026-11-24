@@ -6,9 +6,9 @@ session's denies (policies.pack_layers). `destructive_guard`:
 - `on`: the destructive actions of the services an agent session uses most
   (DESTRUCTIVE_ACTIONS) are denied, whoever makes the call.
 - `own`: the same, except what the agent created: resources whose name holds
-  the workspace's marker (`cactus-<8 hex>`, MARKER), EC2, Elastic Load
-  Balancing and EFS resources tagged at their creation (`cactus-workspace=
-  <marker>`, or the tag the user chose: `destructive_tag`), and whatever
+  the workspace's marker (`workspace-<8 hex>`, `marker`), EC2, Elastic Load
+  Balancing and EFS resources tagged at their creation (`workspace=<marker>`,
+  or the tag the user chose: `destructive_tag`), and whatever
   CloudFormation deletes while changing a stack named with the marker.
   (`tagged`, its name in 0.2.0, still means `own`.)
 
@@ -54,9 +54,11 @@ rules, DynamoDB TTL, KMS key deletion.
 import re
 from typing import Any, Optional
 
-from .escalation import DENY_SID_PREFIX, deny_chars
+from .escalation import DENY_SID_PREFIX, deny_chars, reserve
 
 DESTRUCTIVE_SID_PREFIX = f"{DENY_SID_PREFIX}Destroy"
+DESTRUCTIVE_ALL_SID = reserve(f"{DESTRUCTIVE_SID_PREFIX}All")
+DESTRUCTIVE_OWN_SID = reserve(f"{DESTRUCTIVE_SID_PREFIX}Own")
 
 DESTRUCTIVE_OFF = "off"
 DESTRUCTIVE_ON = "on"
@@ -65,7 +67,8 @@ DESTRUCTIVE_LEVELS = (DESTRUCTIVE_OFF, DESTRUCTIVE_ON, DESTRUCTIVE_OWN)
 # Its name in 0.2.0, read as `own`.
 LEGACY_LEVELS = {"tagged": DESTRUCTIVE_OWN}
 
-TAG_KEY = "cactus-workspace"
+# Generic on purpose, like the marker: names and tags stay on the resources and in CloudTrail.
+TAG_KEY = "workspace"
 SAMPLE_WORKSPACE = "0123456789ab"
 CLOUDFORMATION = "cloudformation.amazonaws.com"
 # A tag the user may choose: `key=value`, IAM's tag characters, not one of AWS's or cactus's own.
@@ -116,12 +119,12 @@ CREATE_ACTION_KEYS = {"ec2:CreateAction": ["CreateTags"], "elasticloadbalancing:
 
 
 def marker(workspace: str) -> str:
-    """What the names of the agent's resources start with: `cactus-` and the workspace hash's first 8 characters."""
-    return f"cactus-{workspace[:8]}"
+    """What the names of the agent's resources start with: `workspace-` and the workspace hash's first 8 characters."""
+    return f"workspace-{workspace[:8]}"
 
 
 def parse_tag(value: Optional[str], workspace: str) -> tuple[str, str]:
-    """`destructive_tag` (`key=value`) -> (key, value); unset: `cactus-workspace=<marker>`."""
+    """`destructive_tag` (`key=value`) -> (key, value); unset: `workspace=<marker>`."""
     if not value:
         return TAG_KEY, marker(workspace)
     found = TAG_PATTERN.match(value.strip())
@@ -144,13 +147,13 @@ def destructive_deny(level: str, workspace: str, tag: Optional[str] = None) -> l
     if level == DESTRUCTIVE_OFF:
         return []
     if level == DESTRUCTIVE_ON:
-        return [{"Sid": f"{DESTRUCTIVE_SID_PREFIX}All", "Effect": "Deny",
+        return [{"Sid": DESTRUCTIVE_ALL_SID, "Effect": "Deny",
                  "Action": [*DESTRUCTIVE_ACTIONS, *STACK_DELETES], "Resource": "*"}]
     key, value = parse_tag(tag, workspace)
     direct = {"StringNotEquals": {"aws:CalledViaFirst": CLOUDFORMATION}}
     return [
         # Named resources and stacks: denied unless CloudFormation makes the call or the name carries the marker.
-        {"Sid": f"{DESTRUCTIVE_SID_PREFIX}Own", "Effect": "Deny", "Action": [*NAMED_ACTIONS, *STACK_CHANGES],
+        {"Sid": DESTRUCTIVE_OWN_SID, "Effect": "Deny", "Action": [*NAMED_ACTIONS, *STACK_CHANGES],
          "NotResource": f"arn:*:*:*:*:*{marker(workspace)}*", "Condition": direct},
         # No Sids from here: they cost characters, and the first one names the guard.
         {"Effect": "Deny", "Action": RENAMED_ACTIONS, "Resource": "*", "Condition": direct},
@@ -175,9 +178,9 @@ def destructive_deny(level: str, workspace: str, tag: Optional[str] = None) -> l
 def destructive_level(statements: list[dict[str, Any]]) -> str:
     """The level of the guard's statements among the tool's denies (`off` without them)."""
     sids = {s.get("Sid") for s in statements}
-    if f"{DESTRUCTIVE_SID_PREFIX}All" in sids:
+    if DESTRUCTIVE_ALL_SID in sids:
         return DESTRUCTIVE_ON
-    if f"{DESTRUCTIVE_SID_PREFIX}Own" in sids:
+    if DESTRUCTIVE_OWN_SID in sids:
         return DESTRUCTIVE_OWN
     return DESTRUCTIVE_OFF
 

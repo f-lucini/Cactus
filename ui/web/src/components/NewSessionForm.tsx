@@ -1134,7 +1134,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               {(fieldSettings.destructive_guard || config?.destructive_guard) === 'own' && (
                 <Opt label="Tag at creation (EC2, ELB, EFS)" flag="-s destructive_tag=">
                   {(id) => <input id={id} style={{ ...s.input, ...s.mono }}
-                    placeholder={`${config?.destructive_tag || 'cactus-workspace=cactus-<workspace>'} (config default)`}
+                    placeholder={`${config?.destructive_tag || 'workspace=workspace-<workspace>'} (config default)`}
                     value={fieldSettings.destructive_tag ?? ''} onChange={(e) => setField('destructive_tag', e.target.value || undefined)}
                     aria-invalid={Boolean(fieldSettings.destructive_tag) && !DESTRUCTIVE_TAG.test(fieldSettings.destructive_tag?.trim() || '')} />}
                 </Opt>

@@ -96,6 +96,7 @@ from .config import (
 )
 from .companion import b64u
 from .credentials import atomic_write
+from .escalation import reserve
 from .launcher import ATTACH_DEV_CONTAINER
 
 OS_USER = "admin"  # Debian's cloud images
@@ -129,6 +130,8 @@ END_MARGIN = timedelta(minutes=5)
 # The tag every instance and volume of a remote session carries: what the
 # session policy's deny names when the session works in the instances' account.
 REMOTE_TAG = "cactus:remote"
+# The first of those denies (instance_deny_statements): a name that says what it does, like the guards'.
+REMOTE_HOST_SID = reserve("DenyRemoteHost")
 
 STATUS_LAUNCHING = "launching"
 STATUS_LAUNCHED = "launched"
@@ -1184,7 +1187,7 @@ def instance_deny_statements() -> list[dict[str, Any]]:
     from .deploy import COMPANION_STACK
 
     return [
-        {"Sid": "CactusRemoteHost", "Effect": "Deny",
+        {"Sid": REMOTE_HOST_SID, "Effect": "Deny",
          "Action": ["ec2:*", "ec2-instance-connect:*", "kms:*", "cloudfront:*"], "Resource": "*",
          "Condition": {"Null": {f"aws:ResourceTag/{REMOTE_TAG}": "false"}}},
         # No Sids on the others: the session's denies share three layers, and the first names these.

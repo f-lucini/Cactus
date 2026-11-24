@@ -315,10 +315,10 @@ class TestNamedPolicies:
         """The session layer is the last: its credentials may not call GetScopedCredentials (a new, unknown key)."""
         document, _ = compose_inline(named=[{"Effect": "Allow", "Action": "*", "Resource": "*"}])
         last = json.loads(document)["Statement"][-1]
-        assert last == {"Sid": "CactusDenyRescope", "Effect": "Deny", "Action": "sts:GetScopedCredentials",
+        assert last == {"Sid": "DenyRescope", "Effect": "Deny", "Action": "sts:GetScopedCredentials",
                         "Resource": "*"}
         role = resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None, role=True)
-        assert json.loads(role.inline_document)["Statement"][-1]["Sid"] == "CactusDenyRescope"
+        assert json.loads(role.inline_document)["Statement"][-1]["Sid"] == "DenyRescope"
 
     def test_a_managed_policy_is_copied_without_its_sids(self):
         iam = FakeIam({POWER_USER: POWER_USER_DOC})
@@ -380,7 +380,7 @@ class TestInline:
     def test_named_then_custom_then_grants(self):
         grant = {"Sid": "Grant1", "Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}
         document, _ = compose_inline(allow_doc("lambda:*", sid="Custom"), [grant], [{"Effect": "Allow", "Action": "ec2:Describe*", "Resource": "*"}])
-        assert [s.get("Sid") for s in json.loads(document)["Statement"]] == [None, "Custom", "Grant1", "CactusDenyRescope"]
+        assert [s.get("Sid") for s in json.loads(document)["Statement"]] == [None, "Custom", "Grant1", "DenyRescope"]
 
     def test_single_statement_object_is_accepted(self):
         doc = {"Version": "2012-10-17", "Statement": {"Effect": "Allow", "Action": "s3:*", "Resource": "*"}}
@@ -404,7 +404,7 @@ class TestGuardLayers:
         assert statements[1] == ASSUME_ROLE_DENY and ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRo*"]
 
     def test_denies_that_do_not_fit_one_layer_take_a_second(self):
-        denies = [{"Sid": f"CactusDenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(40)],
+        denies = [{"Sid": f"DenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(40)],
                    "Resource": "*"} for i in range(3)]
         layers = guard_layers(denies)
         assert len(layers) == 2 and all(len(layer) <= INLINE_POLICY_MAX_CHARS for layer in layers)
@@ -412,28 +412,28 @@ class TestGuardLayers:
 
     def test_then_the_session_layer_s_free_room(self):
         """A deny counts the same in any layer: what the guard layers cannot hold goes beside the session's."""
-        denies = [{"Sid": f"CactusDenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(60)],
+        denies = [{"Sid": f"DenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(60)],
                    "Resource": "*"} for i in range(3)]
         session = [{"Effect": "Allow", "Action": "s3:Get*", "Resource": "*"}]
         layers = pack_layers(denies, None, session)
         assert len(layers) == 3 and all(len(layer) <= INLINE_POLICY_MAX_CHARS for layer in layers)
         last = json.loads(layers[-1])["Statement"]
-        assert last[0] == session[0] and last[-1]["Sid"] == "CactusDenyRescope" and len(last) == 3
+        assert last[0] == session[0] and last[-1]["Sid"] == "DenyRescope" and len(last) == 3
         # Every action of every deny is still denied somewhere.
         packed = [s for layer in layers for s in json.loads(layer)["Statement"] if s["Effect"] == "Deny"]
         assert {a for s in packed for a in s["Action"] if a.startswith("svc:")} == {
             f"svc:Action{j:04d}" for j in range(60)}
 
     def test_a_deny_too_long_for_any_room_left_is_cut_in_two(self):
-        big = {"Sid": "CactusDenyBig", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(150)],
+        big = {"Sid": "DenyBig", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(150)],
                "Resource": "*"}
         layers = guard_layers([big])
         halves = [json.loads(layer)["Statement"][1] for layer in layers]
-        assert len(layers) == 2 and halves[0]["Sid"] == "CactusDenyBig" and "Sid" not in halves[1]
+        assert len(layers) == 2 and halves[0]["Sid"] == "DenyBig" and "Sid" not in halves[1]
         assert halves[0]["Action"] + halves[1]["Action"] == big["Action"]
 
     def test_denies_beyond_three_layers_are_refused(self):
-        denies = [{"Sid": f"CactusDenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(80)],
+        denies = [{"Sid": f"DenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(80)],
                    "Resource": "*"} for i in range(4)]
         with pytest.raises(PolicyError, match="do not fit.*lower a guard"):
             pack_layers(denies, None, [{"Effect": "Allow", "Action": "s3:Get*", "Resource": "*"}])
@@ -468,7 +468,7 @@ class TestResolvePolicy:
         assert resolved.managed_arns == [READONLY]
         assert resolved.inline_file == str(f)
         assert [s.get("Sid") for s in json.loads(resolved.inline_document)["Statement"]] == [None, "Extra",
-                                                                                              "CactusDenyRescope"]
+                                                                                              "DenyRescope"]
         assert resolved.to_dict()["managed"] == [READONLY]
         assert [s.get("Sid") for s in resolved.to_dict()["guard"][0]["Statement"]] == [None, ASSUME_ROLE_DENY_SID]
         assert len(resolved.layers()) == 2 and resolved.layers()[-1] == resolved.inline_document
@@ -491,14 +491,14 @@ class TestResolvePolicy:
         resolved = resolve_policy(PolicySpec(managed=[POWER_USER], inline_file=f), ACCOUNT,
                                   FakeIam({POWER_USER: POWER_USER_DOC}), [grant])
         statements = json.loads(resolved.inline_document)["Statement"]
-        assert [s.get("Sid") for s in statements] == [None, None, "Custom", "Grant1", "CactusDenyRescope"]
+        assert [s.get("Sid") for s in statements] == [None, None, "Custom", "Grant1", "DenyRescope"]
         assert resolved.grants == [grant] and resolved.custom == allow_doc("lambda:InvokeFunction", sid="Custom")
         assert resolved.to_dict()["grants"] == ["Grant1"]
         assert describe_inline(resolved) == f"{f} + 1 granted statement(s)"
 
         widened = resolved.with_grants([grant, {**grant, "Sid": "Grant2"}])
         assert [s.get("Sid") for s in json.loads(widened.inline_document)["Statement"]][-3:] == [
-            "Grant1", "Grant2", "CactusDenyRescope"]
+            "Grant1", "Grant2", "DenyRescope"]
         assert resolved.grants == [grant]  # the original is untouched
 
     def test_the_data_perimeter_example_fits_next_to_readonly(self):
@@ -575,7 +575,7 @@ class TestCactusRolePolicy:
         policy = resolve_policy(PolicySpec(managed=["readonly", POWER_USER]), ACCOUNT, iam, role=True)
         assert policy.role and policy.managed_arns == [RO, POWER_USER]
         inline = json.loads(policy.inline_document)
-        assert [s.get("Sid") for s in inline["Statement"]] == [ASSUME_ROLE_DENY_SID, "CactusDenyRescope"]  # denies alone
+        assert [s.get("Sid") for s in inline["Statement"]] == [ASSUME_ROLE_DENY_SID, "DenyRescope"]  # denies alone
         assert iam.read == [(POWER_USER, "v3")]  # read for the checks only; ReadOnlyAccess never
         assert policy.to_dict()["role"] and describe_managed(RO) == "ReadOnlyAccess"
 
@@ -584,7 +584,7 @@ class TestCactusRolePolicy:
         grant = {"Sid": "Grant1", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::b/*"}
         assert "Grant1" in policy.with_grants([grant]).inline_document
         # No guard: only the re-scoping deny inline, the ARNs allow.
-        assert [s["Sid"] for s in json.loads(policy.with_denies([]).inline_document)["Statement"]] == ["CactusDenyRescope"]
+        assert [s["Sid"] for s in json.loads(policy.with_denies([]).inline_document)["Statement"]] == ["DenyRescope"]
 
     def test_an_inline_policy_over_the_limit_names_what_to_do(self):
         big = [{"Sid": f"G{i}", "Effect": "Allow", "Action": "s3:GetObject", "Resource": f"arn:aws:s3:::bucket-{i:04d}/*"}

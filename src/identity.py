@@ -12,7 +12,7 @@ user is comes from what AWS itself recorded:
      `userIdentity` is the *host* principal STS authenticated - the human's
      SSO session - and its `responseElements` carry the key the session then
      used. CloudTrail writes both; nothing inside the container can influence
-     either. (Its ScopedSessionDescription, `cactus <session id>`, is chosen by
+     either. (Its ScopedSessionDescription, the session id, is chosen by
      the caller, so it only helps find the event; it proves nothing.)
 
      A profile on the optional cactus role gets its keys from sts:AssumeRole

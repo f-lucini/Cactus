@@ -295,7 +295,7 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
             )}
           </KeyField>
           <KeyField label="destructive_tag" hint="With 'Only what the agent creates': the tag its EC2, ELB and EFS resources get at creation.">
-            {text(['destructive_tag'], 'cactus-workspace=cactus-<workspace>', { mono: true })}
+            {text(['destructive_tag'], 'workspace=workspace-<workspace>', { mono: true })}
           </KeyField>
           {(() => {
             const ceiling = getPath(data, ['ceiling']);

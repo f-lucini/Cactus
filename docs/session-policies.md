@@ -129,7 +129,7 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 `mcp_only: true` (off by default; `-s mcp_only=true` for one session, or *Options › AWS* in the Web UI) leaves the agent one way to AWS: the [AWS MCP Server](https://docs.aws.amazon.com/agent-toolkit/latest/userguide/getting-started-aws-mcp-server.html). Every profile's guard layer gets one more deny, on every request that does not come through an AWS managed MCP server (the `aws:ViaAWSMCPService` key), apart from the server's check of its own action (`aws:IsMcpServiceAction`) and what a service does on the session's behalf after such a request (`aws:ViaAWSService`, S3 decrypting with KMS, say):
 
 ```json
-{"Sid": "CactusDenyOutsideMcp", "Effect": "Deny", "Action": "*", "Resource": "*",
+{"Sid": "DenyOutsideMcp", "Effect": "Deny", "Action": "*", "Resource": "*",
  "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false", "aws:IsMcpServiceAction": "false",
                                 "aws:ViaAWSService": "false"}}}
 ```
@@ -151,10 +151,10 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 | `on` (**Denied**) | Nothing listed, CloudFormation stacks included: it says what to delete and you do it |
 | `own` (**Only what the agent creates**) | What it created itself: resources named with the workspace's marker, EC2, ELB and EFS resources tagged at creation, and the stacks named with the marker, with what is in them |
 
-**With `own`**, the agent's instructions give it the workspace's marker, `cactus-` and eight characters of the workspace's hash (`cactus-1a2b3c4d`), and it starts the name of what it creates with it:
+**With `own`**, the agent's instructions give it the workspace's marker, `workspace-` and eight characters of the workspace's hash (`workspace-1a2b3c4d`), and it starts the name of what it creates with it:
 
 - **By name**: S3 buckets, Lambda functions, DynamoDB tables, SQS queues, SNS topics, log groups, ECR repositories, ECS and EKS clusters, secrets, SSM parameters, EventBridge rules, Step Functions, ElastiCache, Kinesis, Backup vaults, Auto Scaling groups. A name is given at creation and is part of the resource's ARN, which IAM checks: a resource that is not the agent's never carries the marker, and these services cannot rename one.
-- **By tag**: EC2 (instances, volumes, security groups, snapshots...), Elastic Load Balancing and EFS, whose ARNs hold ids, not names. The tag is `cactus-workspace=<marker>`, or one you choose (**Tag at creation** in the Web UI, `destructive_tag: key=value`), and it counts only when given at creation (`TagSpecifications`, Terraform's `default_tags`): putting it on something that exists is denied. These are the services where IAM tells a tag given at creation from one added later (a `CreateAction` condition key, in AWS's Service Reference). A tag of your own that existing resources already carry makes them deletable too.
+- **By tag**: EC2 (instances, volumes, security groups, snapshots...), Elastic Load Balancing and EFS, whose ARNs hold ids, not names. The tag is `workspace=<marker>`, or one you choose (**Tag at creation** in the Web UI, `destructive_tag: key=value`), and it counts only when given at creation (`TagSpecifications`, Terraform's `default_tags`): putting it on something that exists is denied. These are the services where IAM tells a tag given at creation from one added later (a `CreateAction` condition key, in AWS's Service Reference). A tag of your own that existing resources already carry makes them deletable too.
 - **Through its stacks**: a CloudFormation or CDK stack named with the marker can be updated and deleted, by any means (`cdk deploy`, `aws cloudformation deploy`, SAM, Terraform's `aws_cloudformation_stack`), and CloudFormation removes its resources with the session's own credentials, which AWS marks (`aws:CalledVia`). RDS and IAM, which can rename a resource, and KMS keys, Route 53 zones, CloudFront distributions and API Gateway APIs, whose ARNs hold ids, are deleted only this way.
 
 What keeps the agent to its own: changing or deleting a stack not named with the marker is denied; importing existing resources into a stack and moving them between stacks (stack refactoring) are denied; deleting through an S3 access point or a Lambda alias, the two ARNs where the agent's name can sit on someone else's resource, is denied.

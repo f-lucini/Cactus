@@ -604,7 +604,7 @@ export interface ConfigResponse {
   ceiling?: string | Record<string, string | null> | null;
   /** Deny deleting: off, on, or own (all but what the agent creates). */
   destructive_guard?: 'off' | 'on' | 'own';
-  /** With own: the tag (key=value) the agent's EC2, ELB and EFS resources get at creation; null: cactus-workspace. */
+  /** With own: the tag (key=value) the agent's EC2, ELB and EFS resources get at creation; null: workspace=<marker>. */
   destructive_tag?: string | null;
   editor: string | null;
   extensions: string[];

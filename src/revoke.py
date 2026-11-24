@@ -17,7 +17,7 @@ of a role session is `<role id>:<session name>`, and the session name is
 workspaces - are not touched. Credentials issued after the cutoff (the ones
 the session was just given) are not touched either.
 
-All the entries live in one inline policy on the role, CactusRevokedSessions.
+All the entries live in one inline policy on the role, RevokedSessions.
 Role chaining caps a session at one hour, so an entry older than that denies
 nothing any more. Each write drops those, and every session start tidies the
 roles it assumes (`prune_expired`): expired entries go, and the policy itself
@@ -48,11 +48,11 @@ from typing import Any, Callable, Iterator, Optional
 
 from botocore.exceptions import ClientError
 
-REVOKE_POLICY_NAME = "CactusRevokedSessions"
+REVOKE_POLICY_NAME = "RevokedSessions"
 # Role chaining caps a session at one hour; a few minutes of margin for clock skew.
 TOKEN_LIFETIME = timedelta(hours=1, minutes=5)
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-# Writes of CactusRevokedSessions until this session's entry stays in it.
+# Writes of RevokedSessions until this session's entry stays in it.
 WRITE_ATTEMPTS = 3
 
 
@@ -98,7 +98,7 @@ def issued_at(expiration: datetime, duration_seconds: int) -> datetime:
 @contextmanager
 def role_lock(base: Path, role_arn: str) -> Iterator[None]:
     """
-    Hold the computer's lock on the role's CactusRevokedSessions while it is
+    Hold the computer's lock on the role's RevokedSessions while it is
     read, changed and written: two sessions here (a revocation, a start's
     tidying) never write over each other's entries.
     """
@@ -152,7 +152,7 @@ def merged_statements(
 
 def prune_expired(iam: Any, role_name: str, now: Optional[datetime] = None) -> str:
     """
-    Drop the entries of the role's CactusRevokedSessions that deny nothing any
+    Drop the entries of the role's RevokedSessions that deny nothing any
     more, and delete the policy when none is left.
 
     Returns:
@@ -221,7 +221,7 @@ def revoke_older_credentials(iam: Any, role_name: str, session_name: str, cutoff
 
 
 def _read_statements(iam: Any, role_name: str) -> list[dict[str, Any]]:
-    """The statements of the role's CactusRevokedSessions, [] when there is none (RevokeError if unreadable)."""
+    """The statements of the role's RevokedSessions, [] when there is none (RevokeError if unreadable)."""
     try:
         document = iam.get_role_policy(RoleName=role_name, PolicyName=REVOKE_POLICY_NAME)["PolicyDocument"]
     except ClientError as e:

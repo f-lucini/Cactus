@@ -365,9 +365,10 @@ def scope_description(session_id: str) -> str:
     with every GetScopedCredentials call, so the issue of a session's keys can
     be told from the user's other scoped sessions. It proves nothing about who
     ran the session (the caller writes it): that comes from the call's own
-    userIdentity (identity.py).
+    userIdentity (identity.py). The session's id alone, without the `cactus-`
+    prefix: nothing in what AWS records needs to name the tool.
     """
-    return f"cactus {session_id}"
+    return session_id.removeprefix("cactus-")
 
 
 def sts_client(boto_session: Any, region: str) -> Any:
@@ -2705,14 +2706,14 @@ class Session:
             return state.boto_session.client("iam")
         extra = {"ExternalId": state.role.external_id} if state.role.external_id else {}
         issued = sts_client(state.boto_session, state.region).assume_role(
-            RoleArn=state.role.role_arn, RoleSessionName=f"cactus-host-{self.session_id.removeprefix('cactus-')}",
+            RoleArn=state.role.role_arn, RoleSessionName=f"host-{self.session_id.removeprefix('cactus-')}",
             **extra)["Credentials"]
         return boto3.Session(aws_access_key_id=issued["AccessKeyId"], aws_secret_access_key=issued["SecretAccessKey"],
                              aws_session_token=issued["SessionToken"], region_name=state.region).client("iam")
 
     def _prune_revocations(self, state: ProfileState) -> None:
         """
-        Tidy the role's CactusRevokedSessions before using it: entries of
+        Tidy the role's RevokedSessions before using it: entries of
         earlier revocations deny nothing once their credentials have expired,
         and the policy goes when none is left. Best effort, with the user's own
         credentials: a start never fails because of it, and a user without

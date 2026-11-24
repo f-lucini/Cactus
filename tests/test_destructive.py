@@ -34,7 +34,7 @@ class TestLevels:
         own, renamed, tagged, retag, aliases, imports, refactor = destructive_deny("own", "abc123def456")
         cfn = {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com"}}
         assert own["NotResource"] == f"arn:*:*:*:*:*{marker('abc123def456')}*" and own["Condition"] == cfn
-        assert marker("abc123def456") == "cactus-abc123de"
+        assert marker("abc123def456") == "workspace-abc123de"
         for action in ("s3:DeleteBucket", "lambda:DeleteFunction", "sqs:PurgeQueue", "cloudformation:DeleteStack",
                        "cloudformation:ExecuteChangeSet", "cloudformation:DeleteStackSet",
                        "cloudformation:ImportStacksToStackSet"):
@@ -57,7 +57,7 @@ class TestLevels:
         _, _, tagged, retag, *_ = destructive_deny("own", "abc123def456")
         assert {a.split(":")[0] for a in tagged["Action"]} == {"ec2", "elasticloadbalancing", "elasticfilesystem"}
         assert tagged["Condition"] == {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com",
-                                                           f"aws:ResourceTag/{TAG_KEY}": "cactus-abc123de"}}
+                                                           f"aws:ResourceTag/{TAG_KEY}": "workspace-abc123de"}}
         assert "ec2:CreateTags" in retag["Action"] and "elasticloadbalancing:AddTags" in retag["Action"]
         assert retag["Condition"]["ForAnyValue:StringEquals"] == {"aws:TagKeys": [TAG_KEY]}
         assert retag["Condition"]["StringEqualsIfExists"]["ec2:CreateAction"] == ["CreateTags"]
@@ -92,14 +92,14 @@ class TestLevels:
         # On a cactus role, what does not fit its inline policy is scoped onto its session.
         inline = compose_role_inline(denies)
         assert inline.layers and len(inline.layers) <= 3
-        assert json.loads(inline.layers[-1])["Statement"][-1]["Sid"] == "CactusDenyRescope"
+        assert json.loads(inline.layers[-1])["Statement"][-1]["Sid"] == "DenyRescope"
         assert "sts:GetScopedCredentials" in inline.document
 
     def test_the_agent_is_told(self):
         assert destructive_lines("off", "ws") == []
         assert "denied" in destructive_lines("on", "ws")[0]
         own = destructive_lines("own", "abc123def456")[0]
-        assert "`cactus-abc123de`" in own and f"`{TAG_KEY}=cactus-abc123de`" in own
+        assert "`workspace-abc123de`" in own and f"`{TAG_KEY}=workspace-abc123de`" in own
 
     def test_the_policy_table_names_it(self):
         policy = resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None,

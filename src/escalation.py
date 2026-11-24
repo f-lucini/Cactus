@@ -48,16 +48,27 @@ Sources: hackingthe.cloud IAM privilege-escalation notes, Rhino Security Labs'
 import json
 from typing import Any
 
-# Sids live in one reserved namespace so a user inline policy cannot collide with
-# them and the tool can recognise its own statements.
-DENY_SID_PREFIX = "CactusDeny"
+# The Sids say what a statement does, and nothing about the tool: CloudTrail
+# records the session policy with every credential it issues. Each one is
+# reserved by its exact name (`reserve`), so a user inline policy cannot
+# collide with them while its own `DenySomething` stays allowed.
+DENY_SID_PREFIX = "Deny"
+ESCALATION_SID_PREFIX = f"{DENY_SID_PREFIX}Escalation"
+RESERVED_SIDS: set[str] = set()
+
+
+def reserve(sid: str) -> str:
+    """A Sid of the tool's own statements, reserved from user policies (`reserved_sid`)."""
+    RESERVED_SIDS.add(sid)
+    return sid
+
 
 # The session levels, weakest first.
 ESCALATION_LEVELS_ORDER = ("off", "low", "medium", "high")
 
 
 def _deny(sid: str, actions: list[str]) -> dict[str, Any]:
-    return {"Sid": f"{DENY_SID_PREFIX}{sid}", "Effect": "Deny", "Action": list(actions), "Resource": "*"}
+    return {"Sid": reserve(sid), "Effect": "Deny", "Action": list(actions), "Resource": "*"}
 
 
 # Always present, at every level and even when the guard is off: the agent must
@@ -67,7 +78,7 @@ def _deny(sid: str, actions: list[str]) -> dict[str, Any]:
 # a principal of an organization's management or delegated account).
 ASSUME_ROLE_ACTIONS = ["sts:AssumeRo*"]
 ASSUME_ROLE_DENY_SID = f"{DENY_SID_PREFIX}AssumeRole"
-ASSUME_ROLE_DENY = _deny("AssumeRole", ASSUME_ROLE_ACTIONS)
+ASSUME_ROLE_DENY = _deny(ASSUME_ROLE_DENY_SID, ASSUME_ROLE_ACTIONS)
 
 
 # --- level low --------------------------------------------------------------
@@ -126,9 +137,9 @@ HIGH_ACTIONS = MEDIUM_ACTIONS + [
 ]
 
 _LEVEL_STATEMENTS: dict[str, list[dict[str, Any]]] = {
-    "low": [_deny("Low", LOW_ACTIONS)],
-    "medium": [_deny("Medium", MEDIUM_ACTIONS)],
-    "high": [_deny("High", HIGH_ACTIONS)],
+    "low": [_deny(f"{ESCALATION_SID_PREFIX}Low", LOW_ACTIONS)],
+    "medium": [_deny(f"{ESCALATION_SID_PREFIX}Medium", MEDIUM_ACTIONS)],
+    "high": [_deny(f"{ESCALATION_SID_PREFIX}High", HIGH_ACTIONS)],
 }
 
 
@@ -156,8 +167,8 @@ def inline_deny_statements(level: str, enabled: bool) -> list[dict[str, Any]]:
 
 
 def reserved_sid(sid: Any) -> bool:
-    """True for a Sid in the tool's own deny namespace (reserved from user policies)."""
-    return isinstance(sid, str) and sid.startswith(DENY_SID_PREFIX)
+    """True for a Sid of the tool's own statements (reserved from user policies)."""
+    return isinstance(sid, str) and sid in RESERVED_SIDS
 
 
 # --- effective IAM privileges ------------------------------------------------
@@ -232,7 +243,8 @@ def _unconditional_everywhere(statement: dict[str, Any]) -> bool:
 def guard_level(deny_statements: list[dict[str, Any]]) -> str:
     """`off`, `low`, `medium` or `high`: the level a set of the tool's deny statements stands for."""
     for statement in deny_statements:
-        sid = str(statement.get("Sid", "")).removeprefix(DENY_SID_PREFIX).lower()
-        if sid in _LEVEL_STATEMENTS:
-            return sid
+        sid = str(statement.get("Sid", ""))
+        level = sid.removeprefix(ESCALATION_SID_PREFIX).lower()
+        if sid.startswith(ESCALATION_SID_PREFIX) and level in _LEVEL_STATEMENTS:
+            return level
     return "off"

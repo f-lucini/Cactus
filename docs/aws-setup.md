@@ -127,7 +127,7 @@ cactus start -r CactusAgentRole .        # or -s role_name=CactusAgentRole
 
 In the Web UI: **Settings › AWS access › Cactus role**, or for one session the start panel's **Credentials** (*Role*), per profile or for all.
 
-**Your permissions**, besides the [usual ones](#your-permissions): [cactus-role-user-policy.json](../examples/identity-center/cactus-role-user-policy.json), `sts:AssumeRole` and `sts:SetSourceIdentity` on the role, and `iam:GetRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` on it for revocation. A revocation writes a deny for that one session into the role's inline policy `CactusRevokedSessions`; each start tidies away the entries that can no longer match. Without the IAM actions a revocation still withdraws the files, and says that a copy stays valid until it expires (30 minutes at most).
+**Your permissions**, besides the [usual ones](#your-permissions): [cactus-role-user-policy.json](../examples/identity-center/cactus-role-user-policy.json), `sts:AssumeRole` and `sts:SetSourceIdentity` on the role, and `iam:GetRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` on it for revocation. A revocation writes a deny for that one session into the role's inline policy `RevokedSessions`; each start tidies away the entries that can no longer match. Without the IAM actions a revocation still withdraws the files, and says that a copy stays valid until it expires (30 minutes at most).
 
 If AWS refuses `sts:SetSourceIdentity` (a trust policy of your own that grants it in a statement conditioned on `sts:RoleSessionName`, which is absent when AWS checks that action), the session starts without a source identity and the report names you from the `AssumeRole` event instead.
 

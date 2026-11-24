@@ -45,10 +45,11 @@ layer's 2,048 characters, not the session policy's.
 
 from typing import Any
 
-from .escalation import DENY_SID_PREFIX, deny_chars
+from .escalation import DENY_SID_PREFIX, deny_chars, reserve
 
 # The statements' Sids share this prefix, so the policy table can tell them apart.
 EXFILTRATION_SID_PREFIX = f"{DENY_SID_PREFIX}Exfil"
+EXFILTRATION_WRITE_SID = reserve(f"{EXFILTRATION_SID_PREFIX}Write")
 
 # `egress.exfiltration_guard`: off, writes within the organization, writes within the account.
 EXFILTRATION_OFF = "off"
@@ -97,7 +98,7 @@ def exfiltration_deny(account_id: str, level: str = EXFILTRATION_ACCOUNT) -> lis
     if level == EXFILTRATION_ORG:
         outside["aws:ResourceOrgID"] = "${aws:PrincipalOrgID}"
     return [
-        {"Sid": f"{EXFILTRATION_SID_PREFIX}Write", "Effect": "Deny", "Action": list(WRITE_ACTIONS), "Resource": "*",
+        {"Sid": EXFILTRATION_WRITE_SID, "Effect": "Deny", "Action": list(WRITE_ACTIONS), "Resource": "*",
          "Condition": {"StringNotEquals": outside}},
         # No Sids on the others: the session's denies share three layers, and the first names the guard.
         {"Effect": "Deny", "Action": list(SHARE_ACTIONS), "Resource": "*"},
@@ -119,7 +120,7 @@ def exfiltration_costs() -> dict[str, int]:
 def exfiltration_level(statements: list[dict[str, Any]]) -> str:
     """The level of the guard's statements among the tool's denies (`off` without them)."""
     for statement in statements:
-        if statement.get("Sid") == f"{EXFILTRATION_SID_PREFIX}Write":
+        if statement.get("Sid") == EXFILTRATION_WRITE_SID:
             keys = next(iter(statement.get("Condition", {}).values()), {})
             return EXFILTRATION_ORG if "aws:ResourceOrgID" in keys else EXFILTRATION_ACCOUNT
     return EXFILTRATION_OFF

@@ -83,7 +83,7 @@ class TestEscalationGuard:
         policy = load_metadata(session.layout.session_dir(session.session_id)).session_policies[PROFILE]
         assert f"Grant{request_id}" in policy["grants"], policy["grants"]
         denies = {s.get("Sid"): s for layer in policy["guard"] for s in layer["Statement"] if s["Effect"] == "Deny"}
-        assert "CactusDenyLow" in denies and "iam:*AccessKey" in denies["CactusDenyLow"]["Action"], list(denies)
+        assert "DenyEscalationLow" in denies and "iam:*AccessKey" in denies["DenyEscalationLow"]["Action"], list(denies)
 
         result = session.aws(PROFILE, call)
         assert result.returncode != 0

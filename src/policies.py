@@ -47,7 +47,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from .config import MAX_MANAGED_POLICIES, PROFILE_PATTERN, PoliciesConfig, PolicySpec
 from .credentials import MAX_SCOPE_LAYERS, atomic_write
 from .escalation import (ASSUME_ROLE_DENY, ASSUME_ROLE_DENY_SID, DENY_SID_PREFIX, ESCALATION_ACTIONS,
-                         broad_iam_actions, guard_level, reserved_sid, statement_matches)
+                         broad_iam_actions, guard_level, reserve, reserved_sid, statement_matches)
 from .destructive import DESTRUCTIVE_OFF, destructive_level
 from .exfiltration import EXFILTRATION_OFF, exfiltration_level
 
@@ -76,10 +76,10 @@ GUARD_ALLOW = {"Effect": "Allow", "Action": "*", "Resource": "*"}
 # its own credentials (DurationSeconds alone adds no layer, so the three-layer limit never stops it) and
 # get an access key the host never recorded, whose calls the activity report, finding a session's events
 # by its keys, would not see. The session layer is the last one: nothing is added on its credentials.
-RESCOPE_DENY = {"Sid": f"{DENY_SID_PREFIX}Rescope", "Effect": "Deny", "Action": SCOPE_ACTION, "Resource": "*"}
+RESCOPE_DENY = {"Sid": reserve(f"{DENY_SID_PREFIX}Rescope"), "Effect": "Deny", "Action": SCOPE_ACTION, "Resource": "*"}
 
 # Beside a ceiling, in the first guard layer: the call that adds the next layer on its credentials.
-CEILING_SCOPE_ALLOW = {"Sid": f"{DENY_SID_PREFIX}Scope", "Effect": "Allow", "Action": SCOPE_ACTION, "Resource": "*"}
+CEILING_SCOPE_ALLOW = {"Sid": reserve("AllowScope"), "Effect": "Allow", "Action": SCOPE_ACTION, "Resource": "*"}
 
 # The always-on role-assumption deny (plus, when the escalation guard is on,
 # the richer level sets), from escalation.py.
@@ -100,7 +100,7 @@ DEFAULT_DENY_STATEMENTS = [ASSUME_ROLE_DENY]
 # sts:GetScopedCredentials is left out: the host calls it directly on a guard
 # layer's credentials to add the next layer, and this deny would refuse that
 # call. Whoever holds the session's credentials can only narrow them with it.
-MCP_ONLY_SID = f"{DENY_SID_PREFIX}OutsideMcp"
+MCP_ONLY_SID = reserve(f"{DENY_SID_PREFIX}OutsideMcp")
 MCP_ONLY_DENY = {"Sid": MCP_ONLY_SID, "Effect": "Deny", "NotAction": "sts:GetScopedCredentials", "Resource": "*",
                  "Condition": {"BoolIfExists": {"aws:ViaAWSMCPService": "false", "aws:IsMcpServiceAction": "false",
                                                 "aws:ViaAWSService": "false"}}}

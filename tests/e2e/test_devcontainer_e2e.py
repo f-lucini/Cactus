@@ -70,7 +70,7 @@ class TestCredentialsInsideContainer:
         # The guard layer: Allow * and the always-on deny; an account that runs remote instances adds the
         # denies that keep the agent off them.
         sids = {s.get("Sid") for layer in policy["guard"] for s in layer["Statement"]}
-        assert {None, "CactusDenyAssumeRole"} <= sids <= {None, "CactusDenyAssumeRole", "CactusRemoteHost"}, sids
+        assert {None, "DenyAssumeRole"} <= sids <= {None, "DenyAssumeRole", "DenyRemoteHost"}, sids
         assert "s3:Get*" in policy["inline"]["Statement"][0]["Action"]
         assert meta.access_keys[PROFILE][0] == meta.access_key_ids[0]
 

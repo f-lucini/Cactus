@@ -181,7 +181,7 @@ Resources:
       #
       # Why it matters: cactus revokes a session's older credentials FROM THE
       # HOST, with the user's own Identity Center credentials, by writing a Deny
-      # into an inline policy of this role (CactusRevokedSessions, see
+      # into an inline policy of this role (RevokedSessions, see
       # src/revoke.py). So the users' permission set - not this role, which
       # needs no IAM permission at all - holds iam:PutRolePolicy on this role.
       # With the boundary, and with the deny below as a managed policy
@@ -199,7 +199,7 @@ Resources:
   # hop to another role and leave its session policy behind (PowerUserAccess
   # does not exclude STS, so without it any role trusting the account would be
   # reachable), nor change this role or its managed policies: rewriting them
-  # would drop these denies or the revocation entries (CactusRevokedSessions),
+  # would drop these denies or the revocation entries (RevokedSessions),
   # or widen the ceiling, and a ceiling that allows IAM would otherwise allow
   # that. The users' own revocations run with their credentials, not the
   # role's, so they are not affected. Everything else about privilege

@@ -8,7 +8,7 @@ CACTUS_E2E_PROFILE, which trusts that profile's principal. Skipped otherwise.
 AWS usage: sts:AssumeRole on that role with the `readonly` session policy
 (AWS's ReadOnlyAccess on a role), reads from inside the container, one denied
 sts:AssumeRole hop, and the revocation's inline policy on the role
-(CactusRevokedSessions), which the session's next start tidies away once its
+(RevokedSessions), which the session's next start tidies away once its
 entries have expired.
 
     CACTUS_E2E=1 CACTUS_E2E_ROLE=CactusAgentRole pytest tests/e2e/test_cactus_role_e2e.py -v -s
