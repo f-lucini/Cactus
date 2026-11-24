@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cactus import remotehost, totp
+from cactus import remotehost, requestchat, totp
 from cactus.channel import ChannelStore, Event, Messenger, Pairing
 from cactus.config import Config
 from cactus.permissions import Incoming, parse_request
@@ -354,7 +354,7 @@ class TestRequests:
         """S8: NotAction is every action but those: never shown as if it were Action."""
         request = SimpleNamespace(profile="dev", reason="r", expected_calls=[], statements=[
             {"Effect": "Allow", "NotAction": ["iam:*"], "NotResource": "arn:aws:s3:::b"}])
-        summary, _ = remotehost.phone_summary(request, "123456789012", [], [], [])
+        summary, _ = requestchat.phone_summary(request, "123456789012", [], [], [])
         assert "Allow NOT actions: iam:* on NOT resources: arn:aws:s3:::b" in summary
 
     def test_a_network_requests_hosts_come_first(self, host):
@@ -819,7 +819,7 @@ class TestCodes:
         h = host(channel={"totp": True})
         h.session = FakeSession([incoming("req-7", statement("iam:PassRole", "*"))])
         h.scan_requests()
-        for _ in range(remotehost.MAX_CODE_FAILURES):
+        for _ in range(requestchat.MAX_CODE_FAILURES):
             h.on_event(Event(kind="text", text="/approve 7 000000"))
         assert "takes no more codes" in h.client.sent[-1][0] and "/revoke" in h.client.sent[-1][0]
         import time as clock
@@ -834,7 +834,7 @@ class TestCodes:
         h.on_event(Event(kind="text", text="/approve r9 123456", message_id="40"))  # no such request
         h.on_event(Event(kind="text", text="/approve r1 123456", message_id="41"))  # low risk: no code needed
         h.on_event(Event(kind="text", text="12345", message_id="42", reply_to=h.sent["2"].message_id))  # mistyped
-        h.code_failures = remotehost.MAX_CODE_FAILURES
+        h.code_failures = requestchat.MAX_CODE_FAILURES
         h.on_event(Event(kind="text", text="/approve r2 123456", message_id="43"))  # after the lockout
         assert h.client.deleted == ["40", "41", "42", "43"]
         off = host(channel={"totp": False})
@@ -848,7 +848,7 @@ class TestCodes:
         h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*")),
                                  incoming("req-3", statement("iam:PassRole", "*"))])
         h.scan_requests()
-        for _ in range(remotehost.MAX_CODE_FAILURES + 1):
+        for _ in range(requestchat.MAX_CODE_FAILURES + 1):
             h.on_event(Event(kind="text", text="/approve r1"))
         assert h.code_failures == 0 and "approve it with a code" in h.client.sent[-1][0]
         code = totp.code_at(SEED, int(time.time()) // totp.STEP_SECONDS)

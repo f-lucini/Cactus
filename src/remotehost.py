@@ -25,7 +25,8 @@ instance, as a systemd unit, from start to shutdown:
 4. permission requests on the channel, by risk: low (no warning, the checks
    found nothing) with a button; high only with a code from the
    authenticator app (`channel.totp`), sent in reply to the request's message
-   or as `/approve r<n> <code>`, never by a button and never without the code.
+   or as `/approve r<n> <code>`, never by a button and never without the code
+   (requestchat.py, shared with local sessions' chats).
    Without a channel nobody can answer, and a request
    gets the answer a session with no terminal gets;
 5. the session ends at /stop, after `remote.idle_minutes` with no new input,
@@ -38,7 +39,6 @@ instance, as a systemd unit, from start to shutdown:
 
 """
 
-import hashlib
 import json
 import os
 import posixpath
@@ -58,7 +58,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import totp
 from .agents import CLAUDE_EFFORTS, CODEX_EFFORTS, KIRO_EFFORTS
 from .channel import (CHAT_RULES, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
                       looks_like_signin_secret, message, shown_whole, untrusted)
@@ -68,6 +67,7 @@ from .journal import ASK_SECONDS, EDIT_TOOLS, written_files
 from .config import Config, Layout
 from .devcontainer import PERM_COMMAND
 from .credentials import atomic_write
+from .requestchat import CODE, Pending, RequestAnswers
 from .remote import END_MARGIN, HISTORY_BRANCH, PACKAGE_DIR, PYTHON, RESULT_BRANCH, SNAPSHOT_BRANCH, decode
 
 CONTAINER_USER = "vscode"
@@ -84,14 +84,6 @@ DONE_REASON = "the agent finished the task"
 SIGN_IN_LEAD = timedelta(minutes=20)
 SIGN_IN_CHECK_SECONDS = 60
 SIGN_IN_ASK_AGAIN_SECONDS = 30 * 60
-# A permission request's id is its number (permissions.py: req-<n>.json); typed with or without "req-".
-REQUEST_ID = re.compile(r"^(?:req-)?(\d{1,20})$")
-# What the chat calls a request: r1, r2... in the order shown, never reused in a session (typed on a phone).
-REQUEST_ALIAS = re.compile(r"^r(\d{1,6})$")
-CODE = re.compile(r"^\d{6}$")
-# Wrong authenticator codes a session takes before it stops taking any: whoever holds the chat could
-# otherwise try codes until one matches.
-MAX_CODE_FAILURES = 5
 VOICE_CONFIRM_SECONDS = 15 * 60
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")
 ACCOUNT_ID = re.compile(r"^\d{12}$")
@@ -119,9 +111,6 @@ CLAUDE_ALLOW = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                                                               "device"}})
 ASK_SHOWN_CHARS = 1500
 ASK_ID = re.compile(r"^t(\d{1,6})$")
-# A request's reason and its expected calls, each, as the phone shows them: after what an answer applies to,
-# so the agent's own words cannot push that out of the message.
-SUMMARY_TEXT_CHARS = 300
 
 HELP = ("Text: the agent's next instruction.\n"
         "/status, /stop (end it), /revoke (its AWS access, for good), /signin\n"
@@ -423,76 +412,6 @@ def tool_label(tool: str) -> str:
     return re.sub(r"[^\w.:-]", "", tool)[:30] or "this tool"
 
 
-def _short(text: str) -> str:
-    return text if len(text) <= SUMMARY_TEXT_CHARS else text[:SUMMARY_TEXT_CHARS].rstrip() + " [... cut]"
-
-
-def _explained(request: Any) -> str:
-    """The agent's reason and expected calls, each cut to SUMMARY_TEXT_CHARS."""
-    lines = [f"Why: {_short(request.reason)}"]
-    if request.expected_calls:
-        lines.append("Calls: " + _short("; ".join(request.expected_calls)))
-    return "\n".join(lines)
-
-
-def phone_summary(request: Any, account: str, warnings: list[str], analyzer: list[str],
-                  removing: list[str]) -> tuple[str, str]:
-    """
-    A permission request as a phone shows it, without the terminal's frame,
-    in two parts: what an answer applies to (the profile, one statement per
-    line, what it gives back) with the warnings and the checks' findings,
-    which must be shown whole for it to be approved there; then the
-    agent's reason and calls, cut. All of it is the agent's text, shown as
-    such by the caller.
-    """
-    lines = [f"Profile {request.profile} (account {account})"]
-
-    def listed(statement: dict[str, Any], key: str) -> str:
-        # NotAction and NotResource say the opposite: every one but those.
-        parts = []
-        for name, label in ((key, ""), ("Not" + key, f"NOT {key.lower()}s: ")):
-            if name in statement:
-                value = statement[name]
-                parts.append(label + (", ".join(map(str, value)) if isinstance(value, list) else str(value)))
-        return " and ".join(parts)
-
-    for statement in request.statements:
-        line = f"{statement.get('Effect', 'Allow')} {listed(statement, 'Action')} on {listed(statement, 'Resource')}"
-        if statement.get("Condition"):
-            line += " if " + json.dumps(statement["Condition"], separators=(",", ":"))
-        lines.append(line)
-    lines += [f"Gives back: {r}" for r in removing] + [f"! {w}" for w in warnings] + [f"* {a}" for a in analyzer]
-    return "\n".join(lines), _explained(request)
-
-
-def phone_network_summary(request: Any, warnings: list[str]) -> tuple[str, str]:
-    """A network request as a phone shows it: the hosts (HTTPS) and the warnings, then why, as phone_summary."""
-    lines = ["Hosts (HTTPS): " + ", ".join(request.hosts)] + [f"! {w}" for w in warnings]
-    return "\n".join(lines), _explained(request)
-
-
-def first_warning(warnings: list[str], notes: list[str]) -> str:
-    """The warning a request's header shows: the checks' own before the notes on how it was written."""
-    return next((w for w in warnings if w not in notes), warnings[0] if warnings else "")
-
-
-@dataclass
-class Pending:
-    """A permission request shown on the channel: what was shown is what an answer applies to."""
-
-    incoming: Any
-    kind: str  # "aws" or "network"
-    tier: str  # "low" or "high"
-    summary: str  # what an answer applies to: approved only when the chat shows all of it
-    checks: Any = None
-    message_id: Optional[str] = None
-    reason: str = ""
-    digest: str = ""
-    alias: str = ""  # r<n>: what the chat calls it
-    explained: str = ""  # the agent's reason and calls, cut
-    whole: bool = True  # the summary shown in full: otherwise it can only be denied here
-
-
 def _attempt(action: Callable[[], Any]) -> Any:
     """
     One step of a session's end, whose failure is printed and stops none
@@ -506,15 +425,10 @@ def _attempt(action: Callable[[], Any]) -> Any:
         return None
 
 
-def _eof(_prompt: str) -> str:
-    """No one to answer on: what a session with no terminal says."""
-    raise EOFError
-
-
 # --- the host ------------------------------------------------------------------
 
 
-class RemoteHost:
+class RemoteHost(RequestAnswers):
     """One remote session on its instance."""
 
     def __init__(self, bundle_path: Path, layout: Optional[Layout] = None,
@@ -1153,28 +1067,6 @@ class RemoteHost:
         else:
             self.send(f"Unknown command.\n\n{HELP}")
 
-    def on_request_reply(self, event: Event) -> bool:
-        """
-        A reply to a permission request's own message: a code approves that
-        request (and no other), "deny" or "no" denies it. The request is the
-        one the reply points at, so a request shown later cannot take the code.
-        False when the reply is to another message (it goes to the agent).
-        """
-        request_id = next((rid for rid, p in self.sent.items() if p.message_id == event.reply_to), None)
-        if request_id is None:
-            return False
-        answer = event.text.strip()
-        if CODE.match(answer):
-            self.answer(request_id, approve=True, code=answer, message_id=event.message_id)
-        elif answer.lower().lstrip("/") in ("deny", "no", "n"):
-            self.answer(request_id, approve=False, code=None)
-        else:
-            if answer.isdigit():
-                self.forget_code(event.message_id)  # a code mistyped is still most of one
-            self.send(f"{self.sent[request_id].alias}: reply with a code from your authenticator app to approve it, "
-                      f"or deny it.")
-        return True
-
     # --- voice messages -------------------------------------------------------------
 
     def on_voice(self, event: Event) -> None:
@@ -1761,187 +1653,6 @@ class RemoteHost:
         self.start_turn(self.config.resume.message or DEFAULT_MESSAGE)
 
     # --- permission requests ---------------------------------------------------------
-
-    def scan_requests(self) -> None:
-        channel = self.session._channel if self.session else None
-        if channel is None:
-            return
-        for incoming in channel.pending():
-            if incoming.id in self.sent:
-                continue
-            if self.messenger is None:
-                self.session._handle_request(incoming, _eof)  # nobody to ask: refused as with no terminal
-                continue
-            pending = self.classify(incoming)
-            if pending is not None:
-                self.sent[incoming.id] = pending
-                self.show(pending)
-
-    def classify(self, incoming: Any) -> Optional[Pending]:
-        """What the request is and how risky; None when the session answered it at once (unreadable, git push)."""
-        from .permissions import (TYPE_GIT_PUSH, TYPE_NETWORK, RequestError, check_network_request, check_request,
-                                  request_type)
-        from .policies import PolicyError
-        from .session import describe_grant
-
-        session = self.session
-        kind = request_type(incoming.data)
-        digest = hashlib.sha256(json.dumps(incoming.data, sort_keys=True, default=str).encode()).hexdigest()[:12]
-        try:
-            if kind == TYPE_GIT_PUSH:
-                raise RequestError("no git push in a remote session")
-            if kind == TYPE_NETWORK:
-                request = session.prepare_network_request(incoming)
-                warnings = check_network_request(request)
-                summary, explained = phone_network_summary(request, warnings)
-                return Pending(incoming, "network", "high" if warnings else "low", summary,
-                               reason=first_warning(warnings, request.notes), digest=digest, explained=explained)
-            request, state, removed, _candidate = session.prepare_request(incoming)
-        except (RequestError, PolicyError):
-            session._handle_request(incoming, _eof)  # returned to the agent as it cannot be applied
-            return None
-        warnings = check_request(request)
-        checks = session._check_policy(state, request.statements, request, warnings)
-        # Low risk needs the checks to have run and found nothing: with them off, nothing vouches for it.
-        risky = warnings or not session.checks_enabled or not checks.clean or checks.errors
-        if warnings:
-            reason = first_warning(warnings, request.notes)
-        elif not session.checks_enabled:
-            reason = "the checks on requests are off (analysis.auto_minutes), so nothing vouches for it"
-        else:
-            reason = (checks.describe() or checks.errors or [""])[0] if risky else ""
-        summary, explained = phone_summary(request, state.account_id, warnings, checks.describe(),
-                                           [describe_grant(g) for g in removed])
-        return Pending(incoming, "aws", "high" if risky else "low", summary, checks=checks, reason=str(reason),
-                       digest=digest, explained=explained)
-
-    def show(self, pending: Pending) -> None:
-        request_id = pending.incoming.id
-        self._request_count += 1
-        pending.alias = f"r{self._request_count}"
-        what = "AWS access" if pending.kind == "aws" else "network access"
-        deny = self.buttons.issue("deny", request_id)
-        if pending.tier == "low":
-            head = f"{pending.alias} · {what}, low risk (no warning; the checks found nothing)."
-            if not self.buttons_shown:
-                head += f"\n/approve {pending.alias}, /deny {pending.alias}"
-            buttons = [("Approve", self.buttons.issue("approve", request_id)), ("Deny", deny)]
-        elif self.totp_on:
-            head = (f"{pending.alias} · {what}, HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
-                    f"To approve, reply to this message with a code from your authenticator app (cactus).")
-            buttons = [("Deny", deny)]
-        else:
-            head = (f"{pending.alias} · {what}, HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
-                    "No authenticator app is set up, so it cannot be approved from here: deny it, or leave it waiting.")
-            buttons = [("Deny", deny)]
-        if pending.tier == "high" and not self.buttons_shown:
-            head += f"\n/deny {pending.alias}"
-        body = "Asked by the agent:\n" + untrusted("\n".join(p for p in (pending.summary, pending.explained) if p))
-        text = message(head, body)
-        # Approved only as shown: when the message cannot carry every statement (or host) and warning, or masks
-        # part of them, the agent may have made it so, and it can only be denied here.
-        pending.whole = shown_whole(pending.summary, text)
-        if not pending.whole:
-            self.buttons.revoke(request_id)
-            deny = self.buttons.issue("deny", request_id)
-            buttons = [("Deny", deny)]
-            head = (f"{pending.alias} · {what}: too long to show here in full, so it cannot be approved from the "
-                    f"mobile device. Deny it (the agent can ask for less), or leave it waiting."
-                    + ("" if self.buttons_shown else f"\n/deny {pending.alias}"))
-            text = message(head, body)
-        pending.message_id = self.send(text, buttons)
-
-    def forget_code(self, message_id: Optional[str]) -> None:
-        """
-        A message that carries a code, deleted whatever becomes of it (a
-        request unknown, low risk or not approvable here): the authenticator's
-        seed is the same for every remote session, each of which remembers
-        only the codes it took itself.
-        """
-        messenger = self.messenger
-        if message_id and messenger:
-            self._quietly(lambda: messenger.delete(message_id))
-
-    def check_code(self, code: str) -> str:
-        """
-        "ok" (taken: not again in this session), "used" (right, but its time
-        step was taken already: not a wrong code, the next one will do), or
-        "wrong".
-        """
-        seed = self.store.totp_seed()
-        if not seed:
-            return "wrong"
-        last = self.store.totp_last_step()
-        step = totp.verify(seed, code, last)
-        if step is not None:
-            self.store.save_totp_step(step)
-            return "ok"
-        if last is not None and (earlier := totp.verify(seed, code)) is not None and earlier <= last:
-            return "used"
-        return "wrong"
-
-    def request_of(self, name: str) -> Optional[str]:
-        """The waiting request a name means: its alias (r1), or its own id (with or without req-)."""
-        alias = REQUEST_ALIAS.match(name.lower())
-        if alias:
-            return next((rid for rid, p in self.sent.items() if p.alias == f"r{alias.group(1)}"), None)
-        found = REQUEST_ID.match(name)
-        return found.group(1) if found and found.group(1) in self.sent else None
-
-    def answer(self, name: str, approve: bool, code: Optional[str], message_id: Optional[str] = None) -> None:
-        if code:
-            self.forget_code(message_id)  # the code does not stay in the chat, whatever the answer
-        request_id = self.request_of(name)
-        if request_id is None:
-            self.send(f"No request {untrusted(name, 30)[2:]} is waiting.")
-            return
-        pending = self.sent[request_id]
-        used_code = False
-        if approve and not pending.whole:
-            self.send(f"{pending.alias} is too long to show here in full: it cannot be approved from the mobile "
-                      f"device, only denied.")
-            return
-        if approve and pending.tier == "high":
-            if not self.totp_on:
-                self.send(f"{pending.alias} is high risk: it cannot be approved from the mobile device.")
-                return
-            if self.code_failures >= MAX_CODE_FAILURES:
-                self.send(f"{pending.alias} is high risk, and this session takes no more codes after "
-                          f"{MAX_CODE_FAILURES} wrong ones: /deny it, or answer it at your computer.")
-                return
-            if not code or not CODE.match(code):
-                # Not a try at a code: a slip, not counted against the session.
-                self.send(f"{pending.alias} is high risk: approve it with a code from your authenticator app, "
-                          f"in reply to its message (or /approve {pending.alias} <code>).")
-                return
-            verdict = self.check_code(code)
-            if verdict == "used":
-                self.send("That code was already used: nothing was approved. Wait for the next one in your "
-                          "authenticator app (a new one every 30 seconds).")
-                return
-            if verdict != "ok":
-                self.code_failures += 1
-                self.log_decision(action="wrong-code", request=request_id, channel_user=self.channel_user)
-                left = MAX_CODE_FAILURES - self.code_failures
-                self.send("That code is wrong or expired: nothing was approved."
-                          + (f" {left} more wrong codes and this session takes none." if left else
-                             " This session takes no more codes: if you did not type them, someone else holds "
-                             "this chat; /revoke takes the session's AWS access away."))
-                return
-            used_code = True
-        answer = "y" if approve else "n"
-        if pending.kind == "aws":
-            self.session._handle_request(pending.incoming, lambda _prompt: answer, checks=pending.checks)
-        else:
-            self.session._handle_request(pending.incoming, lambda _prompt: answer)
-        del self.sent[request_id]
-        self.buttons.revoke(request_id)
-        messenger = self.messenger
-        if pending.message_id and messenger and messenger.supports_buttons:
-            self._quietly(lambda: messenger.clear_buttons(pending.message_id))
-        self.log_decision(action="approve" if approve else "deny", request=request_id, tier=pending.tier,
-                          kind=pending.kind, digest=pending.digest, code=used_code, channel_user=self.channel_user)
-        self.send(f"{pending.alias}: {'approved for this session' if approve else 'denied'}.")
 
     def forward_alerts(self) -> None:
         for alert in self.session.drain_alerts():
