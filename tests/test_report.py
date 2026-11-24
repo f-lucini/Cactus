@@ -181,8 +181,8 @@ class TestTranscript:
 
 class TestCloudTrail:
     def test_recent_only_until_cloudtrail_settles(self):
-        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=5)) == {"minutes_since_end": 5, "settle_minutes": 15}
-        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=15)) is None
+        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=3)) == {"minutes_since_end": 3, "settle_minutes": 5}
+        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=5)) is None
         assert cloudtrail_recent(meta(end_time=None), now=END + timedelta(days=2))["minutes_since_end"] == 0  # running
 
     def test_normalise(self):
@@ -585,11 +585,11 @@ class TestRunReport:
         """CloudTrail may not show the last calls yet: said in the report and to the model, not left as a gap."""
         layout, m = prepared
         m.start_time = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
-        m.end_time = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
+        m.end_time = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
         save_metadata(m, layout.session_dir(m.session_id))
         run_report(m.session_id, Config(), layout, analyze=False)
         evidence = json.loads((layout.session_dir(m.session_id) / "evidence.json").read_text())
-        assert evidence["findings"]["cloudtrail_recent"]["minutes_since_end"] in (3, 4)
+        assert evidence["findings"]["cloudtrail_recent"]["minutes_since_end"] in (1, 2)
         assert evidence["findings"]["cloudtrail_failures"] == []  # a delay, not a failed lookup
         report = (layout.session_dir(m.session_id) / "report.md").read_text()
         assert "CloudTrail may not show its last calls yet" in report and "scan again in" in report

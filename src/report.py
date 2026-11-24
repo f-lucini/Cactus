@@ -75,7 +75,7 @@ REPORT_STAGES = {
 CLOUDTRAIL_DELAY = timedelta(minutes=30)
 # A scan this soon after the session's last moment may miss its last calls: not delivered yet is not
 # "not done", so the report says to scan again rather than calling a chat/CloudTrail gap a discrepancy.
-CLOUDTRAIL_SETTLE = timedelta(minutes=15)
+CLOUDTRAIL_SETTLE = timedelta(minutes=5)
 CLOUDTRAIL_GLOBAL_REGION = "us-east-1"
 CLOUDTRAIL_MIN_INTERVAL = 0.5  # LookupEvents is limited to 2 requests/second (per region)
 CLOUDTRAIL_PARALLEL = 8  # regions looked up at once: each region has its own rate limit
