@@ -211,6 +211,40 @@ def mock(page, *, pending: bool = True, status: str = "running", saved: bool = T
     return state
 
 
+# Headless Chromium draws no mouse pointer: an arrow of the page's own follows the real mouse events, and
+# shrinks while a button is held, so the animations show where each click lands.
+CURSOR = """
+(() => {
+  const add = () => {
+    if (document.getElementById('media-cursor')) return;
+    const c = document.createElement('div');
+    c.id = 'media-cursor';
+    c.innerHTML = '<svg width="32" height="32" viewBox="0 0 24 24"><path d="M4 2l6.5 19 2.6-7.6L21 11z" '
+      + 'fill="#ffffff" stroke="#111111" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+    Object.assign(c.style, {position: 'fixed', left: (window.__mx ?? -40) + 'px', top: (window.__my ?? -40) + 'px',
+      zIndex: 2147483647, pointerEvents: 'none', transform: 'translate(-4px, -2px)',
+      filter: 'drop-shadow(0 1px 2px rgba(0,0,0,.5))', transition: 'transform 80ms'});
+    document.documentElement.appendChild(c);
+    document.addEventListener('mousemove', (e) => {
+      window.__mx = e.clientX; window.__my = e.clientY;
+      c.style.left = e.clientX + 'px'; c.style.top = e.clientY + 'px';
+    }, true);
+    document.addEventListener('mousedown', () => { c.style.transform = 'translate(-4px, -2px) scale(.8)'; }, true);
+    document.addEventListener('mouseup', () => { c.style.transform = 'translate(-4px, -2px)'; }, true);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', add); else add();
+})();
+"""
+
+
+def point(page, target, dx: float = 0.5, dy: float = 0.5) -> None:
+    """The mouse moved to `target` (a fraction of its box), in steps, as a hand would."""
+    target.scroll_into_view_if_needed()
+    box = target.bounding_box()
+    page.mouse.move(box["x"] + box["width"] * dx, box["y"] + box["height"] * dy, steps=18)
+    page.wait_for_timeout(250)
+
+
 def shot(page, name: str) -> Path:
     path = OUT / name
     page.screenshot(path=str(path))
@@ -266,41 +300,55 @@ def main() -> None:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             context = browser.new_context(viewport=VIEWPORT, color_scheme="light")
+            context.add_init_script(CURSOR)
             page = context.new_page()
             mock(page, pending=False, status="stopped", saved=False)
 
             # Starting a session: the panel, a profile, a broader policy that raises the escalation guard,
-            # deleting denied, and the command.
+            # deleting denied, and the command. Each step points at what it changes first.
             page.goto(server.signed_in_url("sessions"))
             page.get_by_text("Connected", exact=True).wait_for()
-            page.get_by_role("button", name="New session").click()
-            page.get_by_role("heading", name="New local session").wait_for()
-            page.wait_for_timeout(600)
+            page.mouse.move(640, 420)
+            new = page.get_by_role("button", name="New session")
+            point(page, new)
             frames = [shot(page, "frame-start-0.png")]
-            page.get_by_placeholder("/home/me/project").fill(WORKSPACE)
-            page.wait_for_timeout(900)
+            new.click()
+            page.get_by_role("heading", name="New local session").wait_for()
+            workspace = page.get_by_placeholder("/home/me/project")
+            point(page, workspace, 0.3)
+            workspace.click()
+            workspace.fill(WORKSPACE)
+            page.wait_for_timeout(700)
             frames.append(shot(page, "frame-start-1.png"))
             bar = page.get_by_placeholder(re.compile(r"host profiles|a profile name"))
+            point(page, bar, 0.2)
+            bar.click()
             bar.fill("dev")
-            page.locator("label").filter(has=page.get_by_text("dev", exact=True)).locator("input[type=checkbox]").check()
-            bar.press("Escape")
-            page.wait_for_timeout(500)
+            pick = page.locator("label").filter(has=page.get_by_text("dev", exact=True)).locator("input[type=checkbox]")
+            point(page, pick)
             frames.append(shot(page, "frame-start-2.png"))
+            pick.check()
+            bar.press("Escape")
+            page.wait_for_timeout(400)
             # AdministratorAccess can rewrite IAM: the panel opens AWS and raises the escalation guard to medium.
             policy = page.locator("select").filter(has=page.locator("option[value='AdministratorAccess']")).first
+            point(page, policy)
+            frames.append(shot(page, "frame-start-3.png"))
             policy.select_option("AdministratorAccess")
             page.get_by_text(re.compile(r"has a policy that can rewrite IAM")).wait_for()
             page.wait_for_timeout(2600)  # the panel scrolls to the guard and marks it for a moment
-            frames.append(shot(page, "frame-start-3.png"))
-            deleting = page.get_by_label(re.compile(r"^Deleting resources"))
-            deleting.select_option(label="Denied")
-            deleting.scroll_into_view_if_needed()
-            page.wait_for_timeout(500)
+            point(page, page.get_by_text(re.compile(r"has a policy that can rewrite IAM")), 0.6)
             frames.append(shot(page, "frame-start-4.png"))
-            toggle = page.locator("summary", has_text=re.compile(r"^Command$"))
-            toggle.click()
+            deleting = page.get_by_label(re.compile(r"^Deleting resources"))
+            point(page, deleting)
+            deleting.select_option(label="Denied")
             page.wait_for_timeout(400)
             frames.append(shot(page, "frame-start-5.png"))
+            toggle = page.locator("summary", has_text=re.compile(r"^Command$"))
+            point(page, toggle, 0.3)
+            toggle.click()
+            page.wait_for_timeout(400)
+            frames.append(shot(page, "frame-start-6.png"))
             gif(frames, "ui-start-session.gif")
 
             # Permissions, then Analysis: a request approved, its grant, the sessions analysed and a report.
@@ -309,28 +357,35 @@ def main() -> None:
             page.goto(server.signed_in_url("permissions/requests"))
             page.get_by_text("Connected", exact=True).wait_for()
             page.get_by_test_id("permission-request").wait_for()
-            page.wait_for_timeout(600)
+            page.mouse.move(700, 300)
+            point(page, page.get_by_text(re.compile(r"^Task: publish the nightly")).first, 0.4)
             frames = [shot(page, "frame-review-0.png")]
-            page.get_by_role("button", name="Approve (this session)").scroll_into_view_if_needed()
-            page.wait_for_timeout(300)
+            approve = page.get_by_role("button", name="Approve (this session)")
+            point(page, approve)
             frames.append(shot(page, "frame-review-1.png"))
-            page.get_by_role("button", name="Approve (this session)").click()
+            approve.click()
             page.get_by_text("No pending requests").wait_for()
-            page.get_by_text("Granted to running sessions").scroll_into_view_if_needed()
-            page.wait_for_timeout(600)
+            granted = page.get_by_text("Granted to running sessions")
+            granted.scroll_into_view_if_needed()
+            point(page, page.get_by_text("s3:PutObject → arn:aws:s3:::shop-api-reports/nightly/*"), 0.3)
             frames.append(shot(page, "frame-review-2.png"))
-            page.goto(server.signed_in_url("reports"))
+            analysis = page.get_by_role("link", name=re.compile(r"^Analysis")).first
+            point(page, analysis)
+            analysis.click()
             page.get_by_text("infra-sandbox").first.wait_for()
-            page.wait_for_timeout(800)
+            card = page.get_by_text("shop-api").first
+            point(page, card, 1.6)
             frames.append(shot(page, "frame-review-3.png"))
-            page.get_by_text("shop-api").first.click()
+            card.click()
             page.get_by_text(re.compile(r"published the report")).first.wait_for()
-            page.wait_for_timeout(900)
+            point(page, page.get_by_text(re.compile(r"published the report")).first, 0.5)
             frames.append(shot(page, "frame-review-4.png"))
             page.get_by_text(re.compile(r"High-impact actions")).last.scroll_into_view_if_needed()
-            page.wait_for_timeout(600)
+            point(page, page.get_by_text(re.compile(r"^Task: publish the nightly")).last, 0.3)
             frames.append(shot(page, "frame-review-5.png"))
             gif(frames, "ui-permissions-analysis.gif", seconds=2.2)
+            context.close()
+            context = browser.new_context(viewport=VIEWPORT, color_scheme="light")
 
             # A running session: the request in the Web UI, the grants and what the agent gave back.
             page = context.new_page()
