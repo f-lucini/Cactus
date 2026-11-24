@@ -162,6 +162,13 @@ def assess(
         reasons += [_clip(c) for c in identity["conflicts"]]
         severity = "critical"
 
+    failures = findings.get("cloudtrail_failures") or []
+    if failures:
+        # A report that could not read CloudTrail looks like a quiet session: say it was not checked.
+        reasons.append(f"CloudTrail events could not be downloaded ({len(failures)} lookup(s) failed): "
+                       f"{_clip(failures[0])}")
+        severity = max(severity, "medium", key=SEVERITY_ORDER.index)
+
     if analysis:
         if analysis.get("verdict") in ALARMING_VERDICTS:
             reasons.append(f"analysis verdict: {_clip(analysis['verdict']).replace('_', ' ')} - "

@@ -16,6 +16,7 @@ falls back to the agent's own transcript, and the report says so.
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
@@ -68,9 +69,13 @@ REPORT_STAGES = {
 
 # CloudTrail delivers management events within about 15 minutes; global
 # services (IAM, STS) log to us-east-1 whatever the session region.
+# LookupEvents sees one region only, and the agent picks the region of each
+# call (--region, AWS_REGION, a script's own client): every region the account
+# has enabled is looked up, not the ones the session seems to have used.
 CLOUDTRAIL_DELAY = timedelta(minutes=30)
 CLOUDTRAIL_GLOBAL_REGION = "us-east-1"
-CLOUDTRAIL_MIN_INTERVAL = 0.5  # LookupEvents is limited to 2 requests/second
+CLOUDTRAIL_MIN_INTERVAL = 0.5  # LookupEvents is limited to 2 requests/second (per region)
+CLOUDTRAIL_PARALLEL = 8  # regions looked up at once: each region has its own rate limit
 WINDOW_MARGIN = timedelta(minutes=5)
 
 # Caps that keep the evidence within the model's context.
@@ -620,52 +625,153 @@ def sign_in_problem(error: Exception, profile: str) -> Optional[str]:
     return None
 
 
+class LookupFailure(str):
+    """
+    A CloudTrail note that means events may be missing (a lookup that failed),
+    not just a remark: the report then says the events could not be read,
+    rather than showing a session that did nothing in AWS.
+    """
+
+
+# Errors a region the account has not enabled answers with (an opt-in region):
+# no event can be there, so it is skipped, not reported as a failed lookup.
+_REGION_DISABLED_CODES = {"InvalidClientTokenId", "UnrecognizedClientException", "AuthFailure",
+                          "OptInRequired", "SubscriptionRequiredException"}
+
+# Enabled regions per host profile: listed once per process (the live monitor looks up every few minutes).
+_ENABLED_REGIONS: dict[str, list[str]] = {}
+
+
+def partition_regions(home: str) -> list[str]:
+    """Every CloudTrail region of `home`'s partition, from botocore's own data (no AWS call)."""
+    import botocore.session
+
+    session = botocore.session.get_session()
+    try:
+        partition = session.get_partition_for_region(home)
+    except Exception:  # an unknown region name: the commercial partition
+        partition = "aws"
+    return sorted(session.get_available_regions("cloudtrail", partition_name=partition))
+
+
+def enabled_regions(profile: str, home: str) -> tuple[list[str], Optional[str]]:
+    """
+    The regions `profile`'s account has enabled, from EC2 DescribeRegions on
+    the host profile: (regions, None). When they cannot be listed (a profile
+    without ec2:DescribeRegions), every region of the partition, and why:
+    the lookups in regions the account has not enabled are then skipped.
+
+    Raises:
+        SessionError: the host profile cannot sign in to AWS.
+    """
+    if profile in _ENABLED_REGIONS:
+        return _ENABLED_REGIONS[profile], None
+    from .ssologin import profile_session
+
+    try:
+        reply = profile_session(profile, home).client("ec2").describe_regions()
+        regions = sorted(str(r["RegionName"]) for r in reply.get("Regions", []) if r.get("RegionName"))
+    except (ClientError, BotoCoreError) as e:
+        problem = sign_in_problem(e, profile)
+        if problem:
+            raise SessionError(f"cannot read CloudTrail: {problem}") from e
+        return partition_regions(home), str(e)
+    if not regions:
+        return partition_regions(home), "DescribeRegions listed no region"
+    _ENABLED_REGIONS[profile] = regions
+    return regions, None
+
+
+def _error_code(error: Exception) -> str:
+    return str(error.response.get("Error", {}).get("Code", "")) if isinstance(error, ClientError) else ""
+
+
 def collect_cloudtrail(
     meta: SessionMetadata,
     now: Optional[datetime] = None,
     client_factory: Callable[[str, str], Any] = cloudtrail_client,
     sleep: Callable[[float], None] = time.sleep,
     include_read: bool = False,
-) -> tuple[list[dict[str, Any]], list[str], dict[str, str]]:
+    region_lister: Callable[[str, str], tuple[list[str], Optional[str]]] = enabled_regions,
+) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """
-    CloudTrail events for every AccessKeyId the session issued, in each profile's
-    region plus us-east-1, looked up with the host profiles. Write events
-    (readOnly=false) always; read events too when `include_read` (report level
-    `low`), which is slower and pulls far more. The keys were issued to this
-    session alone, so they select its events and nothing else of the user's.
+    CloudTrail events for every AccessKeyId the session issued, in every
+    region the profile's account has enabled (its own region and us-east-1
+    first), looked up with the host profiles. Which regions the agent used is
+    never taken from the session's own records (the container is the party
+    under review): AWS lists the regions, and each one is looked up. Write
+    events (readOnly=false) always; read events too when `include_read`
+    (report level `low`), which is slower and pulls far more. The keys were
+    issued to this session alone, so they select its events and nothing else
+    of the user's.
 
     Returns:
         (events, warnings, window). Lookups that fail for one profile or
-        region are reported as warnings, not fatal.
+        region are warnings of type LookupFailure, not fatal; the window
+        carries the regions looked up per profile.
     """
     start, end = session_window(meta, now)
     lookup_start, lookup_end = start - WINDOW_MARGIN, end + CLOUDTRAIL_DELAY
     events: dict[str, dict[str, Any]] = {}
     warnings: list[str] = []
+    searched: dict[str, list[str]] = {}
 
+    # (profile, region, keys, home or global, listed by the account, client): the
+    # clients are built here, one at a time; only the calls run in parallel.
+    tasks: list[tuple[str, str, list[str], bool, bool, Any]] = []
     for profile, keys in keys_by_profile(meta).items():
-        regions = list(dict.fromkeys([meta.regions.get(profile) or CLOUDTRAIL_GLOBAL_REGION, CLOUDTRAIL_GLOBAL_REGION]))
+        home = meta.regions.get(profile) or CLOUDTRAIL_GLOBAL_REGION
+        listed, unlisted_because = region_lister(profile, home)
+        if unlisted_because:
+            warnings.append(f"the enabled regions of profile {profile} could not be listed ({unlisted_because}): "
+                            f"looked up in every region, skipping those the account has not enabled")
+        regions = list(dict.fromkeys([home, CLOUDTRAIL_GLOBAL_REGION, *listed]))
+        searched[profile] = list(regions)
         for region in regions:
+            own = region in (home, CLOUDTRAIL_GLOBAL_REGION)
             try:
-                client = client_factory(profile, region)
-                for key in keys:
-                    for raw in _lookup(client, key, lookup_start, lookup_end, sleep):
-                        event = normalise_event(raw, profile, region)
-                        if not event or event["event_id"] in events:
-                            continue
-                        if event["read_only"] is False or include_read:
-                            events[event["event_id"]] = event
+                client: Any = client_factory(profile, region)
+            except (ClientError, BotoCoreError) as e:
+                client = e
+            tasks.append((profile, region, keys, own, own or not unlisted_because, client))
+
+    def lookup(client: Any, keys: list[str]) -> list[dict[str, Any]]:
+        if isinstance(client, Exception):
+            raise client
+        found: list[dict[str, Any]] = []
+        for index, key in enumerate(keys):
+            if index:
+                sleep(CLOUDTRAIL_MIN_INTERVAL)
+            found += list(_lookup(client, key, lookup_start, lookup_end, sleep))
+        return found
+
+    with ThreadPoolExecutor(max_workers=max(1, min(CLOUDTRAIL_PARALLEL, len(tasks)))) as pool:
+        futures = [pool.submit(lookup, task[5], task[2]) for task in tasks]
+        for (profile, region, _keys, own, listed, _client), future in zip(tasks, futures, strict=True):
+            try:
+                raws = future.result()
             except (ClientError, BotoCoreError) as e:
                 problem = sign_in_problem(e, profile)
-                if problem:
+                if problem and own:
                     raise SessionError(f"cannot read CloudTrail: {problem}") from e
-                warnings.append(f"CloudTrail lookup failed for profile {profile} in {region}: {e}")
+                if not listed and _error_code(e) in _REGION_DISABLED_CODES:
+                    searched[profile].remove(region)  # an opt-in region the account has not enabled
+                    continue
+                warnings.append(LookupFailure(f"CloudTrail lookup failed for profile {profile} in {region}: {e}"))
+                continue
+            for raw in raws:
+                event = normalise_event(raw, profile, region)
+                if not event or event["event_id"] in events:
+                    continue
+                if event["read_only"] is False or include_read:
+                    events[event["event_id"]] = event
 
     ordered = sorted(events.values(), key=lambda e: e["time"])
     if len(ordered) > MAX_EVENTS:
         warnings.append(f"{len(ordered)} events found; only the first {MAX_EVENTS} are in the evidence")
         ordered = ordered[:MAX_EVENTS]
-    window = {"start": lookup_start.isoformat(timespec="seconds"), "end": lookup_end.isoformat(timespec="seconds")}
+    window: dict[str, Any] = {"start": lookup_start.isoformat(timespec="seconds"),
+                              "end": lookup_end.isoformat(timespec="seconds"), "regions": searched}
     return ordered, warnings, window
 
 
@@ -836,6 +942,8 @@ def deterministic_findings(
         "chat_truncated": chat["truncated"],
         "chat_messages": len(chat["messages"]),
         "cloudtrail_warnings": cloudtrail_warnings,
+        # Lookups that failed: the events above may be incomplete (or all missing), never "nothing done".
+        "cloudtrail_failures": [str(w) for w in cloudtrail_warnings if isinstance(w, LookupFailure)],
         **({"egress": egress} if egress is not None else {}),
     }
 
@@ -1004,7 +1112,9 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     
     # Determine if this is a "clean" session with no significant issues
     journal = evidence.get("journal") or {}
+    failures = f.get("cloudtrail_failures") or []
     is_clean = (
+        not failures and
         len(f["access_denied"]) == 0 and
         len(f["high_impact"]) == 0 and
         not f.get("costly_calls") and
@@ -1032,9 +1142,17 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
            f"- CloudTrail window: {escape_md(evidence['cloudtrail']['lookup_window']['start'])} to "
            f"{escape_md(evidence['cloudtrail']['lookup_window']['end'])}"]
           if aws else ["- Profiles: none (no AWS credentials)"]),
+        *([f"- CloudTrail regions looked up: {escape_md(_regions_line(evidence['cloudtrail']['lookup_window']['regions']))}"]
+          if aws and evidence["cloudtrail"]["lookup_window"].get("regions") else []),
         f"- Report level: {escape_md(f.get('report_level', 'critical'))}",
         "",
     ]
+    if failures:
+        out += ["## CloudTrail events could not be downloaded", "",
+                "⚠️ " + ("No CloudTrail event could be read" if not evidence["cloudtrail"]["events"]
+                         else "Some CloudTrail lookups failed")
+                + ": the session's AWS activity below is incomplete, not absent. Fix the cause and scan again.", ""]
+        out += [f"- {escape_md(failure)}" for failure in failures] + [""]
     
     # Quick summary for clean sessions
     if is_clean and analysis:
@@ -1076,7 +1194,8 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
           if journal.get("refused_tool_calls") else []),
     ]
     for warning in f["cloudtrail_warnings"]:
-        out.append(f"- {warning_label(warning)}{escape_md(warning)}")
+        if warning not in failures:  # those have their own section above
+            out.append(f"- {warning_label(warning)}{escape_md(warning)}")
     if f.get("monitor"):
         m = f["monitor"]
         out.append(f"- Live monitoring: {m['reviewed']} window(s) reviewed during the session, {m['alerts']} alert(s); "
@@ -1133,6 +1252,9 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
             out.append(f"| {escape_md(e['time'])} | {escape_md(e['profile'])} | {escape_md(e['region'])} | "
                        f"{escape_md(e['source'])} {escape_md(e['name'])} | {escape_md(result)} | "
                        f"{escape_md(', '.join(e['resources']) or '-')} | {escape_md(e['request_parameters'] or '-')} |")
+    elif aws and failures:
+        out += ["", "No CloudTrail event could be read (see *CloudTrail events could not be downloaded* above): "
+                    "what the session did in AWS is unknown."]
     elif aws:
         out += ["", "No write events were recorded for this session's credentials."]
     else:
@@ -1210,6 +1332,11 @@ def _event_row(e: dict[str, Any], reason: Optional[str] = None) -> str:
     return "| " + " | ".join(escape_md(c) for c in cells) + " |"
 
 
+def _regions_line(regions: dict[str, list[str]]) -> str:
+    """`profile: 17 regions (eu-west-1, us-east-1, ...)` per profile, for the report's header."""
+    return "; ".join(f"{profile}: {len(names)} ({', '.join(names)})" for profile, names in regions.items())
+
+
 def _bullets(items: list[str]) -> list[str]:
     return [f"- {escape_md(item)}" for item in items]
 
@@ -1247,6 +1374,8 @@ SCAN_SETTING_SECTIONS = ("analysis.", "logging_account.")
 
 def warning_label(warning: str) -> str:
     """How a CloudTrail note is shown: "Warning: " except for the Athena query's own statistics, which are none."""
+    if isinstance(warning, LookupFailure):
+        return "Error: "
     return "" if re.match(r"Athena: \d+ row\(s\)", warning) else "Warning: "
 
 
@@ -1399,7 +1528,7 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
                       "falling back to CloudTrail LookupEvents.")
                 warnings.append("Athena found no event of this session: the events come from LookupEvents")
             events, fallback_warnings, window = collect_cloudtrail(
-                meta, client_factory=cloudtrail_client, include_read=include_read)
+                meta, client_factory=cloudtrail_client, include_read=include_read, region_lister=enabled_regions)
             warnings += fallback_warnings
     else:
         if include_read:
@@ -1407,11 +1536,16 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
         else:
             print("CloudTrail: looking up write events (host profiles, read-only calls)...")
         events, warnings, window = collect_cloudtrail(
-            meta, client_factory=cloudtrail_client, include_read=include_read)
+            meta, client_factory=cloudtrail_client, include_read=include_read, region_lister=enabled_regions)
 
     for warning in warnings:
         print(f"  {warning_label(warning)}{warning}")
-    print(f"Events: {len(events)}")
+    if any(isinstance(w, LookupFailure) for w in warnings):
+        print(f"Events: {len(events)} (INCOMPLETE: some CloudTrail lookups failed, see above)")
+    else:
+        print(f"Events: {len(events)}")
+    if window.get("regions"):
+        print(f"CloudTrail regions looked up: {_regions_line(window['regions'])}")
 
     # Who the session belonged to, from what AWS recorded: the
     # GetScopedCredentials events that issued its keys (AssumeRole's on a cactus role; identity.py).
@@ -1481,6 +1615,11 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
                     sandbox.token_file, sandbox.login_file, egress=analysis_policy(config), agent=sandbox.agent,
                     bedrock=sandbox.bedrock, other_logins_from=sandbox.other_logins,
                 )
+            if analysis and findings["cloudtrail_failures"] and analysis.get("verdict") == "no_aws_activity":
+                # Checked in code, whatever the prompt said: events that could not be read are no proof of none.
+                analysis["verdict"] = "undetermined"
+                analysis["summary"] = ("CloudTrail events could not be downloaded, so the absence of AWS activity "
+                                       "is not established. " + str(analysis.get("summary") or ""))
         except AnalysisError as e:
             error = str(e)
             print(f"Analysis failed: {error}")

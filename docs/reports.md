@@ -30,8 +30,9 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 | `low` | Also over-broad or unrelated reads |
 
 - **Automatically**: `analysis.auto_minutes: 5` scans that long after each session (default `0`: off; one session: `--scan after=5`, or *Options › Analysis and budget*). It logs to `auto-report.log` and also turns on the [checks on permission requests](permission-requests.md#checks-before-you-answer). 0 events found: raise the delay.
-- **Permissions**: your own profiles read CloudTrail (`cloudtrail:LookupEvents`). The first scan builds the analysis sandbox image.
+- **Permissions**: your own profiles read CloudTrail (`cloudtrail:LookupEvents`) in every region their account has enabled, listed with `ec2:DescribeRegions` (without it, every region, skipping those not enabled). The agent chooses the region of each call, so none is left out. The first scan builds the analysis sandbox image.
 - **No AWS credentials** (`-p none`): with `auto_minutes` set, scanned as soon as it ends; otherwise the stop prints the `cactus scan` command. The report covers the chat, commands, tool calls, requests and refused connections.
+- **Events that could not be downloaded** (a lookup refused in a region, an Athena table missing with no fallback that works): the report opens with *CloudTrail events could not be downloaded* and each reason, never as a session that did nothing; the verdict is then *undetermined* rather than *no AWS activity*, and a notification says so.
 - **A failed scan** says why, usually an expired sign-in (`aws sso login --profile <name>`, then scan again), in `cactus scan`, *Analysis*, the timeline and VS Code. If only the model analysis failed, the report is still written, with the reason on top.
 
 ### When the settings apply
@@ -52,11 +53,11 @@ A scan does not depend on the start: run one on any session, finished or still r
 - **The chat**, from the [journal](#the-chat-journal). For the editor's own AI, prompts and tool calls only ([why](agents-and-editors.md#the-editors-own-ai)).
 - **The analysis**, by a model: each discrepancy between request and actions, with its severity; dangerous actions, resources against AWS best practices, attempts to get around the limits, suspected prompt injection, [rewritten transcripts](#a-transcript-changed-after-the-fact).
 
-Next to it: `evidence.json` (what the analysis saw) and `observed-policy.json` (the successful actions as an `Allow` policy, a start for a narrower session policy). The Web UI's *Analysis* lists them by verdict (filter by workspace, profile or verdict) and opens each on its verdict and the findings *To review*, most severe first; **Markdown**, **Copy** and **Download .md** give the file, `#/reports/<session id>` reopens it.
+Next to it: `evidence.json` (what the analysis saw) and `observed-policy.json` (the successful actions as an `Allow` policy, a start for a narrower session policy). The Web UI's *Analysis* lists them by verdict (filter by workspace, profile or verdict) and opens each on its verdict and the findings *To review*, most severe first; **Markdown**, **Copy** and **Download .md** give the file, `#/reports/<session id>` reopens it (an alert's **Open report** too, scrolled to it).
 
 ### Events from Athena
 
-`LookupEvents`, the default, sees management events only, for 90 days, in the session's regions. Athena on the organization trail (a profile reading its bucket in the log archive account) adds data events when the trail records them, every region, any age.
+`LookupEvents`, the default, sees management events only, for 90 days, in each region the account has enabled, looked up one by one. Athena on the organization trail (a profile reading its bucket in the log archive account) adds data events when the trail records them, every region, any age.
 
 ```yaml
 logging_account:

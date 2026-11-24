@@ -15,6 +15,7 @@ from cactus.analyzer import AnalysisError
 from cactus.config import Config, Layout
 from cactus.devcontainer import workspace_hash
 from cactus.report import (
+    LookupFailure,
     high_impact_reason,
     build_evidence,
     collect_chat,
@@ -35,6 +36,20 @@ from cactus.session import SessionError, SessionMetadata, save_metadata
 
 START = datetime(2024, 5, 1, 10, 0, tzinfo=timezone.utc)
 END = START + timedelta(hours=1)
+
+
+def NO_MORE_REGIONS(profile, home):
+    """A region lister that adds none: the profile's region and us-east-1 only."""
+    return [], None
+
+
+REAL_ENABLED_REGIONS = report_module.enabled_regions
+
+
+@pytest.fixture(autouse=True)
+def no_region_listing(monkeypatch):
+    """A scan lists the account's regions on AWS: never from the tests."""
+    monkeypatch.setattr(report_module, "enabled_regions", NO_MORE_REGIONS)
 
 
 def meta(**overrides) -> SessionMetadata:
@@ -197,7 +212,7 @@ class TestCloudTrail:
             calls.append((profile, region))
             return client
 
-        events, warnings, window = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+        events, warnings, window = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None, region_lister=NO_MORE_REGIONS)
 
         assert calls == [("default", "eu-west-1"), ("default", "us-east-1")]
         assert warnings == []
@@ -217,7 +232,7 @@ class TestCloudTrail:
             stubber.activate()
             return client
 
-        events, _, _ = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None, include_read=True)
+        events, _, _ = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None, region_lister=NO_MORE_REGIONS, include_read=True)
         assert any(e["read_only"] is True for e in events)
         findings = deterministic_findings(events, {"truncated": False, "messages": []}, [])
         assert findings["read_events"] == sum(1 for e in events if e["read_only"] is True) > 0
@@ -234,7 +249,7 @@ class TestCloudTrail:
             stubber.activate()
             return client
 
-        events, _, _ = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+        events, _, _ = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None, region_lister=NO_MORE_REGIONS)
         assert all(e["read_only"] is False for e in events)
 
     def test_pagination_respects_rate_limit(self):
@@ -245,7 +260,7 @@ class TestCloudTrail:
         stubber.activate()
         slept = []
         m = meta(regions={"default": "us-east-1"}, access_keys={"default": ["ASIA1"]})
-        events, _, _ = collect_cloudtrail(m, client_factory=lambda p, r: client, sleep=slept.append)
+        events, _, _ = collect_cloudtrail(m, client_factory=lambda p, r: client, sleep=slept.append, region_lister=NO_MORE_REGIONS)
         assert [e["event_id"] for e in events] == ["a", "b"]
         assert slept == [0.5]
         stubber.assert_no_pending_responses()
@@ -259,7 +274,7 @@ class TestCloudTrail:
             stubber.activate()
             return client
 
-        events, warnings, _ = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+        events, warnings, _ = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None, region_lister=NO_MORE_REGIONS)
         assert events == []
         assert len(warnings) == 2 and "eu-west-1" in warnings[0] and "us-east-1" in warnings[1]
 
@@ -272,7 +287,7 @@ class TestCloudTrail:
             return client
 
         with pytest.raises(SessionError, match="aws sso login"):
-            collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+            collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None, region_lister=NO_MORE_REGIONS)
 
     @pytest.mark.parametrize("error, says", [
         (NoCredentialsError(), "no AWS credentials for profile 'default'"),
@@ -285,7 +300,7 @@ class TestCloudTrail:
             raise error
 
         with pytest.raises(SessionError, match=re.escape(says)):
-            collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+            collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None, region_lister=NO_MORE_REGIONS)
 
     def test_rejected_credentials_stop_the_scan(self):
         def factory(profile, region):
@@ -296,7 +311,84 @@ class TestCloudTrail:
             return client
 
         with pytest.raises(SessionError, match="refused the credentials of profile 'default'"):
-            collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None)
+            collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None, region_lister=NO_MORE_REGIONS)
+
+    def test_every_enabled_region_is_looked_up(self):
+        """The agent picks the region of each call: an event in a region of its own choosing is found too."""
+        calls = []
+
+        def factory(profile, region):
+            client = boto3.client("cloudtrail", region_name=region)
+            stubber = Stubber(client)
+            for key in ("ASIA1", "ASIA2"):
+                found = [raw_event(event_id="milan", key=key, region="eu-south-1")] if region == "eu-south-1" else []
+                stubber.add_response("lookup_events", {"Events": found})
+            stubber.activate()
+            calls.append(region)
+            return client
+
+        events, warnings, window = collect_cloudtrail(
+            meta(), client_factory=factory, sleep=lambda s: None,
+            region_lister=lambda profile, home: (["eu-south-1", "eu-west-1", "us-east-1"], None))
+        assert calls == ["eu-west-1", "us-east-1", "eu-south-1"]  # its own region and the global one first
+        assert [e["event_id"] for e in events] == ["milan"] and events[0]["region"] == "eu-south-1"
+        assert warnings == [] and window["regions"] == {"default": ["eu-west-1", "us-east-1", "eu-south-1"]}
+
+    def test_unlisted_regions_skip_those_not_enabled(self):
+        """Without DescribeRegions: every region, and an opt-in region the account has not enabled is no failure."""
+        def factory(profile, region):
+            client = boto3.client("cloudtrail", region_name=region)
+            stubber = Stubber(client)
+            for _ in ("ASIA1", "ASIA2"):
+                if region == "me-south-1":
+                    stubber.add_client_error("lookup_events", service_error_code="UnrecognizedClientException")
+                    break
+                stubber.add_response("lookup_events", {"Events": []})
+            stubber.activate()
+            return client
+
+        _, warnings, window = collect_cloudtrail(
+            meta(), client_factory=factory, sleep=lambda s: None,
+            region_lister=lambda profile, home: (["me-south-1", "eu-west-1"], "AccessDenied"))
+        assert window["regions"] == {"default": ["eu-west-1", "us-east-1"]}
+        assert len(warnings) == 1 and "could not be listed" in warnings[0]
+        assert not any(isinstance(w, LookupFailure) for w in warnings)
+
+    def test_a_failed_lookup_is_a_failure_not_a_quiet_session(self):
+        def factory(profile, region):
+            client = boto3.client("cloudtrail", region_name=region)
+            stubber = Stubber(client)
+            stubber.add_client_error("lookup_events", service_error_code="AccessDeniedException")
+            stubber.activate()
+            return client
+
+        events, warnings, window = collect_cloudtrail(meta(), client_factory=factory, sleep=lambda s: None,
+                                                      region_lister=NO_MORE_REGIONS)
+        findings = deterministic_findings(events, {"truncated": False, "messages": []}, warnings)
+        assert len(findings["cloudtrail_failures"]) == 2
+        evidence = build_evidence(meta(), {"requests": [], "messages": [], "truncated": False, "sources": []},
+                                  events, findings, window)
+        text = render_report(evidence, None, "skipped")
+        assert "CloudTrail events could not be downloaded" in text
+        assert "No write events were recorded" not in text
+        assert "eu-west-1" in text and "AccessDeniedException" in text
+
+    def test_enabled_regions_fall_back_to_the_partition(self, monkeypatch):
+        """A profile without ec2:DescribeRegions: botocore's region list, and why."""
+        from cactus import ssologin
+
+        class Session:
+            def client(self, service):
+                client = boto3.client("ec2", region_name="eu-west-1")
+                stubber = Stubber(client)
+                stubber.add_client_error("describe_regions", service_error_code="UnauthorizedOperation")
+                stubber.activate()
+                return client
+
+        monkeypatch.setattr(ssologin, "profile_session", lambda profile, region: Session())
+        monkeypatch.setattr(report_module, "_ENABLED_REGIONS", {})
+        regions, why = REAL_ENABLED_REGIONS("p", "eu-west-1")
+        assert "eu-south-1" in regions and "us-east-1" in regions and "UnauthorizedOperation" in why
 
     def test_keys_by_profile_main_group_metadata(self):
         assert keys_by_profile(meta(access_keys={})) == {"default": ["ASIA1", "ASIA2"]}
