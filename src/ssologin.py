@@ -206,6 +206,23 @@ def sso_profile(profile: str, full_config: dict[str, Any]) -> Optional[str]:
     return name if settings.get("sso_session") or settings.get("sso_start_url") else None
 
 
+def sso_region(profile: str, full_config: dict[str, Any]) -> Optional[str]:
+    """
+    The region of `profile`'s SSO sign-in (its sso-session's, or the legacy
+    profile's own `sso_region`, after source_profile), or None. A profile
+    with no `region` of its own works there rather than in us-east-1: it is
+    where the user's IAM Identity Center lives, the region they chose.
+    """
+    name = sso_profile(profile, full_config)
+    if name is None:
+        return None
+    settings = full_config.get("profiles", {}).get(name, {})
+    session_name = settings.get("sso_session")
+    if session_name:
+        return full_config.get("sso_sessions", {}).get(session_name, {}).get("sso_region") or None
+    return settings.get("sso_region") or None
+
+
 def start_sso_login(profile: str, full_config: dict[str, Any], aws: str = "aws") -> dict[str, str]:
     """
     `aws sso login --no-browser` for the SSO login behind `profile`, on the

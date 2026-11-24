@@ -420,7 +420,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="after=MIN (when the session ends), every=MIN (while it runs)")
     start.add_argument("--policy-file", action="append", metavar="[PROFILE=]PATH",
                        help="inline JSON policy, for the matching profiles or all")
-    start.add_argument("--region", metavar="REGION", help="STS region (default: each profile's)")
+    start.add_argument("--region", metavar="REGION", help="STS region (default: each profile's, else its SSO sign-in's, else us-east-1)")
     start.add_argument("--org", metavar="NAME",
                        help="organization settings (default: the Web UI's choice; '' for the main config alone)")
     start.add_argument("--remote", action="store_true",

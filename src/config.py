@@ -2734,6 +2734,10 @@ class Layout:
         """Written by `cactus stop`, read by the session's process (or the Web UI's server); host only."""
         return self.session_dir(session_id) / "stop-requested"
 
+    def editor_request_file(self, session_id: str) -> Path:
+        """Written by the Web UI's Reopen editor, read by the session's process; host only."""
+        return self.session_dir(session_id) / "editor-requested"
+
     def egress_dir(self, session_id: str) -> Path:
         """The egress proxy's allowlist and decision log (egress.py); never mounted into the work container."""
         return self.session_dir(session_id) / "egress"

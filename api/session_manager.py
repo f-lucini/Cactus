@@ -681,7 +681,9 @@ class SessionManager:
         """The agents and the editor a session ran with, from its record ({} before it has one)."""
         if meta is None:
             return {}
-        return {"agents": [agent.name for agent in session_agents(meta)], "ide": meta.ide, "attach": meta.attach}
+        return {"agents": [agent.name for agent in session_agents(meta)], "ide": meta.ide, "attach": meta.attach,
+                # Started with its editor (not --ide none): the one Reopen editor can give back.
+                "launch_ide": (meta.start_options or {}).get("launch_ide", True) is not False}
 
     def _get_profiles(self, managed: ManagedSession) -> list[str]:
         if managed.session:
@@ -784,6 +786,7 @@ class SessionManager:
             # answered through the API, the Claude login is kept in sync here.
             while not managed._stop_event.is_set():
                 session._sync_login()
+                session.handle_editor_request()
                 # The live monitor's alerts: the UI offers the revocation the
                 # terminal would ask about (Session.handle_alerts).
                 for alert in session.drain_alerts():

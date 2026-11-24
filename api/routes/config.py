@@ -71,6 +71,7 @@ from cactus.config import (
 from cactus.agents import AGENTS, AUTH_LOGIN, AUTH_MODES, DEFAULT_AGENT
 from cactus.launcher import DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, attached
 from cactus.credentials import atomic_write
+from cactus.ssologin import sso_region
 from cactus.escalation import level_costs
 from cactus.exfiltration import EXFILTRATION_LEVELS, exfiltration_costs
 from cactus.destructive import destructive_costs
@@ -655,10 +656,10 @@ def list_profiles() -> list[dict[str, Any]]:
     for name in sorted(profiles):
         info = {"name": name}
 
-        # Try to get region from profile
+        # The profile's region, else its SSO sign-in's: the one a session uses when none is chosen.
         try:
             session = boto3.Session(profile_name=name)
-            info["region"] = session.region_name
+            info["region"] = session.region_name or sso_region(name, session._session.full_config)
         except BotoCoreError:
             pass
 

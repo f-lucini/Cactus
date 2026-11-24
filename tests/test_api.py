@@ -17,7 +17,7 @@ from api.launcher import _is_our_server, get_running_pid, start_server_backgroun
 from api.models import SessionStatus, WSEventType
 from api.security import is_allowed_origin
 from api.session_manager import ManagedSession, SessionManager
-from cactus.session import SessionError, load_metadata
+from cactus.session import SessionError, SessionMetadata, load_metadata
 
 from cactus.host import detached
 
@@ -1432,6 +1432,32 @@ class TestSessionManager:
         assert events[-1].type == WSEventType.SESSION_STOPPED
         assert not (session.aws_dir / "default.json").exists()
         assert manager.stop_session(sid) is False
+
+    def test_reopen_editor_is_done_by_the_sessions_own_loop(self, monkeypatch, quiet_host, layout, workspace):
+        """Reopen editor: the request file, picked up within a second; nothing to open for a session with no editor."""
+        import cactus.session as session_module
+
+        opened = []
+        monkeypatch.setattr(session_module, "open_in_devcontainer",
+                            lambda folder, editor, ws_hash: opened.append(folder) or (True, "opened"))
+        manager, sid, _, _ = self.start(monkeypatch, layout, workspace, issues=1)
+        try:
+            session = self.session(manager, sid)
+            request = layout.editor_request_file(sid)
+            request.write_text("")
+            assert wait_for(lambda: not request.exists())
+            assert opened == []  # started with --ide none: its container was never prepared for an editor
+            session.launch_ide = True
+            request.write_text("")
+            assert wait_for(lambda: opened == [session.folder])
+        finally:
+            manager.stop_session(sid)
+
+    def test_the_list_says_whether_a_session_has_an_editor_to_reopen(self, layout):
+        """From the start's record: `cactus start --ide none` and the Web UI's tick record launch_ide false."""
+        meta = SessionMetadata(session_id="cactus-0123456789abcdef", start_time="2026-01-01T00:00:00+00:00", start_options={"launch_ide": False})
+        assert SessionManager._agents_and_editor(meta)["launch_ide"] is False
+        assert SessionManager._agents_and_editor(SessionMetadata(session_id="cactus-0123456789abcdef", start_time="2026-01-01T00:00:00+00:00"))["launch_ide"] is True
 
     def test_a_network_request_is_shown_and_answered(self, monkeypatch, quiet_host, layout, workspace):
         from cactus.config import EgressConfig

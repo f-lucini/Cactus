@@ -154,7 +154,7 @@ from .permissions import (
 from .channel import ChannelError, ChannelStore, NotificationForwarder
 from .channel import connect as connect_channel
 from .policycheck import CheckOutcome, client_for_profile, run_checks
-from .ssologin import LoginWatch, profile_session
+from .ssologin import LoginWatch, profile_session, sso_region
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
     MCP_ONLY_DENY,
@@ -180,6 +180,14 @@ SSO_EXPIRED_CODES = {"ExpiredToken", "ExpiredTokenException"}
 
 class SessionError(Exception):
     """A user-facing error: message only, no traceback."""
+
+
+def _sso_region_of(boto_session: Any, profile: str) -> Optional[str]:
+    """The region of the profile's SSO sign-in (ssologin.sso_region), or None (not SSO, or unreadable)."""
+    try:
+        return sso_region(profile, boto_session._session.full_config)
+    except (AttributeError, BotoCoreError):
+        return None
 
 
 def _sso_expired(error: Exception) -> bool:
@@ -1099,15 +1107,39 @@ class Session:
         if self.launch_ide:
             if self.editor.attach != ATTACH_SSH:
                 self._warn_bridges()
-            opened, message = open_in_devcontainer(self.folder, self.editor, self.ws_hash)
-            print(message)
-            if not opened:
-                # Said where the user looks, not only on a terminal nobody may be watching (the Web UI's server).
-                lines = [line.strip() for line in message.splitlines() if line.strip()]
-                publish(Notification(session_id=self.session_id, severity="medium", kind="editor",
-                                     title=f"{self.editor.name} did not open on the session",
-                                     reasons=lines[:6], workspace=self.workspace_path),
-                        self.layout.notifications)
+            self._launch_editor()
+
+    def _launch_editor(self) -> bool:
+        """The editor window on the container (prepared already); a failure is said as a notification too."""
+        opened, message = open_in_devcontainer(self.folder, self.editor, self.ws_hash)
+        print(message)
+        if not opened:
+            # Said where the user looks, not only on a terminal nobody may be watching (the Web UI's server).
+            lines = [line.strip() for line in message.splitlines() if line.strip()]
+            publish(Notification(session_id=self.session_id, severity="medium", kind="editor",
+                                 title=f"{self.editor.name} did not open on the session",
+                                 reasons=lines[:6], workspace=self.workspace_path),
+                    self.layout.notifications)
+        return opened
+
+    def handle_editor_request(self) -> None:
+        """
+        The Web UI's Reopen editor: the window again on the same container,
+        after the user closed it. Closing the window ends nothing (the agent
+        may still be working, and a window reload closes it too), so the
+        session runs until it is stopped; this gives the window back without
+        a stop and a new start. A session started with no editor has none to
+        reopen: its container and extensions were never prepared for one.
+        """
+        request = self.layout.editor_request_file(self.session_id)
+        if not request.exists():
+            return
+        request.unlink(missing_ok=True)
+        if not self.launch_ide or self._stopped:
+            print("Reopen editor: this session was started with no editor (--ide none).")
+            return
+        print(f"Reopening {self.editor.name} on the session...")
+        self._launch_editor()
 
     def _warn_bridges(self) -> None:
         """
@@ -1189,6 +1221,7 @@ class Session:
                 if self._channel:
                     self.handle_requests()
                 self.handle_alerts()
+                self.handle_editor_request()
                 self._sync_login()
                 time.sleep(1)
         except KeyboardInterrupt:
@@ -1294,7 +1327,8 @@ class Session:
         with the profile's own credentials.
         """
         boto_session = profile_session(profile, self.config.region)
-        region = boto_session.region_name or "us-east-1"
+        # No --region, no `region:` in the file, none on the profile: its SSO sign-in's region, not us-east-1.
+        region = boto_session.region_name or _sso_region_of(boto_session, profile) or "us-east-1"
         choice = self.config.role_for(profile)
         # The discouraged choices (`own`, {role, source}): the AssumeRole is made from another profile.
         secondary = secondary_role(profile, choice) if choice == OWN_ROLE or isinstance(choice, dict) else None

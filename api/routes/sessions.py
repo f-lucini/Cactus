@@ -27,6 +27,7 @@ from cactus import timeline
 from cactus.session import SessionError, SessionMetadata, option_settings, start_options
 
 from ..models import (
+    SessionStatus,
     ContinueRemoteRequest,
     ErrorResponse,
     RevocationResult,
@@ -351,6 +352,26 @@ def get_timeline(session_id: str) -> SessionTimeline:
     return SessionTimeline(**timeline.build(manager.layout, meta, pending),
                            scanning=scan_in_progress(manager.layout.session_dir(session_id)),
                            scan_error=scan.error if scan and scan.status == "failed" else None)
+
+
+@router.post(
+    "/{session_id}/editor",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Open the editor again on a running session",
+    description="For a window the user closed: the session's own process (this server or a terminal) opens it "
+                "within seconds, on the same container. A session started with no editor has none to open.",
+    responses={404: {"model": ErrorResponse, "description": "Session not found or not running"}},
+)
+def reopen_editor(session_id: str) -> dict[str, str]:
+    from cactus.credentials import atomic_write
+
+    session_id = _validate_session_id(session_id)
+    manager = get_session_manager()
+    detail = manager.get_session(session_id)
+    if detail is None or detail.status != SessionStatus.RUNNING:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found or not running")
+    atomic_write(manager.layout.editor_request_file(session_id), "", 0o600)
+    return {"status": "opening"}
 
 
 @router.delete(

@@ -383,6 +383,7 @@ class SessionSummary(BaseModel):
     agents: list[str] = []
     ide: Optional[str] = None
     attach: Optional[str] = None  # ssh or dev-container
+    launch_ide: bool = True  # started with its editor (not --ide none)
     error: Optional[str] = None  # why the session failed to start or stop
     # profile -> IAM escalation actions its effective permissions allowed, for
     # the profiles whose escalation guard was raised to medium at start.

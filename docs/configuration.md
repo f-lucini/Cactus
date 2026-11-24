@@ -17,7 +17,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `default_profile` | none | Also written as the container's `[default]`; without it, commands name their profile |
 | `role_name` | none | A [cactus role](aws-setup.md#a-cactus-role) assumed in every profile's account instead of scoping your credentials. CLI: `-s role_name=ROLE` |
 | `roles` | `{}` | Per profile glob, first match wins: a cactus role, or `null` for scoped credentials ([other values](aws-setup.md#other-roles-not-recommended)) |
-| `region` | each profile's | STS region (a regional endpoint: `us-east-1` when the profile names none), and the container profiles' region. CLI: `--region` |
+| `region` | each profile's | STS region (a regional endpoint), and the container profiles' region. A profile that names none uses its SSO sign-in's region (`sso_region`), else `us-east-1`. CLI: `--region` |
 
 ## 2. Session policies
 

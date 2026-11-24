@@ -128,3 +128,16 @@ def test_the_rotator_keeps_going_when_the_watch_fails():
     time.sleep(0.1)
     rotator.stop()
     assert len(calls) > 1
+
+
+def test_sso_region_of_a_profile_without_a_region():
+    """A profile with no region of its own: its sso-session's (or legacy sso_region), after source_profile."""
+    from cactus.ssologin import sso_region
+
+    full = {"profiles": {"dev": {"sso_session": "corp"}, "legacy": {"sso_start_url": "u", "sso_region": "eu-west-1"},
+                         "chained": {"source_profile": "dev", "role_arn": "arn"}, "keys": {}},
+            "sso_sessions": {"corp": {"sso_start_url": "u", "sso_region": "eu-central-1"}}}
+    assert sso_region("dev", full) == "eu-central-1"
+    assert sso_region("chained", full) == "eu-central-1"
+    assert sso_region("legacy", full) == "eu-west-1"
+    assert sso_region("keys", full) is None

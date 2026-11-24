@@ -26,7 +26,7 @@ Your permission set needs, in every account a session works in, the actions of [
 
 An SCP or a resource policy can deny `sts:GetScopedCredentials` (its only condition key is `sts:DurationSeconds`): Cactus asks for at most 1,800 seconds, so an SCP capping it lower stops every session.
 
-GetScopedCredentials is called on STS's **regional** endpoint of each profile's region (`us-east-1` for a profile with none): the global endpoint refuses it.
+GetScopedCredentials is called on STS's **regional** endpoint of each profile's region (for a profile with none, its SSO sign-in's region, else `us-east-1`): the global endpoint refuses it.
 
 ## The Athena table
 
