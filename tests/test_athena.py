@@ -233,3 +233,13 @@ class TestCollectAthena:
             self.meta(), self.logging_account(), client_factory=broken)
         assert events == []
         assert warnings and "client could not be built" in warnings[0]
+
+    def test_live_monitoring_skips_the_issue_query(self):
+        """The credentials' issue proves who ran the session in a report; a monitor window has no use for it."""
+        from cactus.report import collect_athena
+
+        client = FakeAthena([], rows=[{"eventid": "e1", "readonly": "false"}], columns=["eventid", "readonly"])
+        events, _warnings, _window, records = collect_athena(
+            self.meta(), self.logging_account(), client_factory=lambda cfg, svc: client, issue=False)
+        assert [e["event_id"] for e in events] == ["e1"] and records == []
+        assert len(client.started) == 1 and "GetScopedCredentials" not in client.started[0]["QueryString"]

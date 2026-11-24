@@ -144,6 +144,45 @@ class TestWindows:
         assert world.alerts and not world.session.layout.notifications.exists()
 
 
+class TestEventSource:
+    """The window's events come from the source the session's reports use."""
+
+    @pytest.fixture
+    def calls(self, monkeypatch):
+        from cactus import report
+
+        calls = {"athena": [], "lookup": 0, "athena_events": []}
+
+        def athena(meta, logging_account, now=None, include_read=False, issue=True, **_):
+            calls["athena"].append(issue)
+            return list(calls["athena_events"]), ["Athena: 1 row(s)"], {}, []
+
+        def lookup(meta, now=None, include_read=False, **_):
+            calls["lookup"] += 1
+            return [event("lookup")], [], {}
+
+        monkeypatch.setattr(report, "collect_athena", athena)
+        monkeypatch.setattr(report, "collect_cloudtrail", lookup)
+        return calls
+
+    def monitor(self, tmp_path, athena):
+        config = Config._from_dict({"logging_account": {"profile": "org-logging", "athena": athena}})
+        return Monitor(FakeSession(tmp_path, config), 15, lambda a: None, reviewer=lambda p, i: (QUIET, "haiku"))
+
+    def test_lookup_events_without_athena(self, tmp_path, calls):
+        record = self.monitor(tmp_path, False).tick(START + timedelta(minutes=15))
+        assert calls["athena"] == [] and calls["lookup"] == 1 and record["event_ids"] == ["lookup"]
+
+    def test_athena_when_enabled_without_the_issue_query(self, tmp_path, calls):
+        calls["athena_events"] = [event("athena")]
+        record = self.monitor(tmp_path, True).tick(START + timedelta(minutes=15))
+        assert calls["athena"] == [False] and calls["lookup"] == 0 and record["event_ids"] == ["athena"]
+
+    def test_athena_finding_nothing_falls_back_to_lookup_events(self, tmp_path, calls):
+        record = self.monitor(tmp_path, True).tick(START + timedelta(minutes=15))
+        assert calls["athena"] == [False] and calls["lookup"] == 1 and record["event_ids"] == ["lookup"]
+
+
 class TestReview:
     def test_validate(self):
         validate_review(QUIET)

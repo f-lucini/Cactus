@@ -4,9 +4,10 @@ while the session runs.
 
 With `analysis.monitor_minutes: N` (0, the default, is off) a thread in the
 session's host process wakes every N minutes and looks at what is new since
-its last look: the CloudTrail events delivered since (deduplicated by event id,
-and looked up a little before the previous lookup, so a late delivery is not
-lost), the permission requests, the connections the egress proxy refused, and
+its last look: the CloudTrail events delivered since (from the reports' own
+source, Athena or LookupEvents; deduplicated by event id, and looked up a
+little before the previous lookup, so a late delivery is not lost), the
+permission requests, the connections the egress proxy refused, and
 the chat since the last reviewed window.
 
 Token use is kept down on purpose:
@@ -174,15 +175,14 @@ class Monitor:
             on_alert: called with each alert, from the monitor's thread.
             reviewer: (prompt, window index) -> (review, model name); the model
                 call by default. Tests pass their own.
-            collect_events: report.collect_cloudtrail by default.
+            collect_events: the source the session's reports use by default
+                (_collect_events). Tests pass their own.
         """
-        from .report import collect_cloudtrail
-
         self.session = session
         self.interval = minutes * 60
         self.on_alert = on_alert
         self.review = reviewer or self._review
-        self.collect_events = collect_events or collect_cloudtrail
+        self.collect_events = collect_events or self._collect_events
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         start = _utc(session.metadata.start_time)
@@ -393,6 +393,29 @@ class Monitor:
             return [], [f"CloudTrail lookup failed: {e}"]
         self.last_lookup = now
         return [e for e in found if e["event_id"] not in self.seen][:MAX_WINDOW_EVENTS], warnings
+
+    def _collect_events(self, meta: Any, now: Optional[datetime] = None,
+                        include_read: bool = False) -> tuple[list[dict[str, Any]], list[str], Any]:
+        """
+        The window's events from the source the session's reports use: the
+        organization trail through Athena with `logging_account.athena` enabled
+        (data events too, one query for every account and region), LookupEvents
+        otherwise. As in the report, Athena never leaves a window worse off: a
+        failed query, or one that finds nothing (a quiet window, or accounts
+        outside that trail), is followed by LookupEvents. Event ids are the
+        same in both, so a window that mixes them is still deduplicated.
+        """
+        from .report import collect_athena, collect_cloudtrail
+
+        logging_account = self.session.config.logging_account
+        if not logging_account.athena_enabled:
+            return collect_cloudtrail(meta, now=now, include_read=include_read)
+        events, warnings, window, _ = collect_athena(meta, logging_account, now=now, include_read=include_read,
+                                                     issue=False)
+        if events:
+            return events, warnings, window
+        found, more, window = collect_cloudtrail(meta, now=now, include_read=include_read)
+        return found, warnings + more, window
 
     def _alert(self, findings: dict[str, Any], review: Optional[dict[str, Any]],
                error: Optional[str]) -> Optional[Notification]:

@@ -67,7 +67,7 @@ logging_account:
   athena: {enabled: true, database: cactus_cloudtrail_db, table: cloudtrail_logs, workgroup: cactus-audit}
 ```
 
-`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)); in the Web UI they are in *Analysis › Configure › CloudTrail events*. One report: `--athena true|false`. A failed query, or one that finds nothing of the session, falls back to LookupEvents, which live monitoring always uses: data events reach only the report.
+`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)); in the Web UI they are in *Analysis › Configure › CloudTrail events*. One report: `--athena true|false`. A failed query, or one that finds nothing of the session, falls back to LookupEvents. [Live monitoring](#live-monitoring) uses the same source, the session's from its start: one query per window, billed by Athena per data scanned (the day's logs of the session's accounts so far), then LookupEvents when it finds nothing.
 
 - **Several organizations**: put each one's `logging_account` in [its configuration file](configuration.md) (`~/.cactus/orgs/<name>.yaml`), and none, or `athena: false`, in those whose sessions use LookupEvents. A session uses the log archive of the configuration it starts with (*Configuration* in the Web UI's start form, `--org`).
 - **One session**: *Options › Analysis and budget › CloudTrail events* (`-s logging_account.athena.enabled=false`), kept for its scans.

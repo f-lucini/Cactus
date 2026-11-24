@@ -797,15 +797,17 @@ def collect_athena(
     now: Optional[datetime] = None,
     client_factory: Optional[Callable[[Any, str], Any]] = None,
     include_read: bool = False,
+    issue: bool = True,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, str], list[Any]]:
     """
     The same events as `collect_cloudtrail`, but from the organizational
     trail's table in the log archive account.
 
     One query covers every account and region the session touched, and a second
-    one finds the GetScopedCredentials events that identify the user
-    (identity.py). A failure here is reported as a warning and the caller falls
-    back to LookupEvents, so enabling Athena can never leave the report worse off.
+    one (unless `issue` is false: live monitoring has no use for it) finds the
+    GetScopedCredentials events that identify the user (identity.py). A failure
+    here is reported as a warning and the caller falls back to LookupEvents, so
+    enabling Athena can never leave the report worse off.
 
     Returns:
         (events, warnings, window, issue_records)
@@ -855,8 +857,9 @@ def collect_athena(
 
     records: list[Any] = []
     try:
-        issued = run_query(client, build_issue_query(athena, accounts, keys, lookup_start, lookup_end), athena)
-        records = _issue_records_from_rows(issued.rows, set(keys))
+        if issue:
+            issued = run_query(client, build_issue_query(athena, accounts, keys, lookup_start, lookup_end), athena)
+            records = _issue_records_from_rows(issued.rows, set(keys))
     except AthenaError as e:
         warnings.append(f"Athena lookup of the credentials' issue (GetScopedCredentials, AssumeRole) failed: {e}")
 
