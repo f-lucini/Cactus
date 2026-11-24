@@ -372,15 +372,16 @@ class Runner:
         session_id = job.started or (job.target if job.kind == "continue" else "")
         publish(Notification(session_id=session_id, severity="info" if outcome == "done" else "medium",
                              kind="schedule", title=title, reasons=reasons), self.layout.notifications)
-        self._tell_phone(f"cactus · {title}.\n{reasons[0][:400]}")
+        if outcome != "done":  # a start that went as planned needs nothing from the user
+            self._tell_phone(f"cactus · {title}.\n{reasons[0][:400]}")
 
     def _tell_phone(self, text: str) -> None:
-        """The outcome on the mobile device too, from the cactus bot (channel.notify): the user may be away."""
+        """A start that failed or was missed, on the mobile device too, from the cactus bot: the user may be away."""
         from .channel import ChannelError, ChannelStore, connect, untrusted
 
         try:
             config = self.load_config()
-            if not (config.channel.enabled and config.channel.notify):
+            if not config.channel.enabled:
                 return
             first, _, rest = text.partition("\n")
             # The reason can carry what the instance said (an error): shown as such.

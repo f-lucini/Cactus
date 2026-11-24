@@ -156,7 +156,7 @@ export function mobileBar(config: ConfigResponse): BarItem[] {
   const c = config.channel;
   if (!c.type) return [];
   return [
-    pathItem('notify', 'Notifications', ['channel', 'notify'], c.notify, ON_OFF, toBool),
+    pathItem('notify', "Local sessions' chat", ['channel', 'notify'], c.notify ?? false, ON_OFF, toBool),
     pathItem('replies', "Agent's replies", ['channel', 'agent_replies'], c.agent_replies, ON_OFF, toBool),
     pathItem('commands', 'Commands from the chat', ['channel', 'commands'], c.commands ?? false, ON_OFF, toBool),
     pathItem('voice', 'Voice messages', ['channel', 'voice'], c.voice, ON_OFF, toBool),

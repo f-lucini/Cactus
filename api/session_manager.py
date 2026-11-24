@@ -23,6 +23,7 @@ from typing import Any, Callable, Optional
 from cactus.budget import load_usage
 from cactus.limits import load_state as resume_state
 from cactus.config import Config, Layout
+from cactus.localchat import PhoneHooks
 from cactus.permissions import (
     TYPE_GIT_PUSH,
     TYPE_NETWORK,
@@ -341,7 +342,7 @@ class SessionManager:
     def _analyse_request(self, managed: ManagedSession, info: PermissionRequestInfo, state: Any, request: Any) -> None:
         """Access Analyzer and the AI review on a pending request, off the poll: never delays showing it, never decides."""
         try:
-            outcome = managed.session._check_policy(state, request.statements, request, info.warnings)
+            outcome = managed.session.checks_for(info.id, state, request, info.warnings)
         except Exception as e:  # advisory: a failed check is reported, the request stays answerable
             outcome = CheckOutcome(errors=[f"the check could not run: {e}"])
         with self._lock:
@@ -736,6 +737,8 @@ class SessionManager:
                 options=options,
             )
             session.api_owned = True
+            # channel.notify: the session's chat (localchat.py) acts through this server's own paths.
+            session.phone_hooks = self._phone_hooks(session)
 
             managed = ManagedSession(
                 session_id=session.session_id,
@@ -755,6 +758,29 @@ class SessionManager:
         thread.start()
 
         return session.session_id
+
+    def _phone_hooks(self, session: Session) -> PhoneHooks:
+        """How a session's chat answers, revokes and stops: as the Web UI does, so the UI sees it at once."""
+        session_id = session.session_id
+        return PhoneHooks(answer=lambda request_id, approve, checks: self._phone_answer(session_id, request_id,
+                                                                                       approve, checks),
+                          revoke=lambda: self.revoke_credentials(session_id) or [],
+                          stop=session.request_stop)
+
+    def _phone_answer(self, session_id: str, request_id: str, approve: bool,
+                      checks: Optional[CheckOutcome]) -> Optional[str]:
+        """An answer from the session's chat: None once applied, or why it was not."""
+        with self._lock:
+            managed = self._sessions.get(session_id)
+            if managed is None:
+                return "the session is no longer running"
+            if request_id not in managed.pending_requests and request_id not in managed.answering:
+                # Shown in the chat before this server's poll listed it: listed now, as the poll does.
+                self._poll_permission_requests(managed)
+        if not self.respond_to_permission(session_id, request_id, "approve" if approve else "deny",
+                                          checks=checks, by="phone"):
+            return "answered on the computer"
+        return None
 
     def wait_running(self, session_id: str, timeout: float) -> bool:
         """Wait until the session runs (True), or ended, failed or took longer than `timeout` (False)."""
@@ -881,6 +907,8 @@ class SessionManager:
         request_id: str,
         action: str,
         edited_statements: Optional[list[dict[str, Any]]] = None,
+        checks: Optional[CheckOutcome] = None,
+        by: str = "ui",
     ) -> bool:
         """
         Respond to a permission request.
@@ -946,7 +974,7 @@ class SessionManager:
                 del managed.incoming[request_id]
                 # The findings the user saw (none if the check had not finished):
                 # passed to the core so it neither runs them again nor asks about a fix.
-                checks = managed.outcomes.pop(request_id, None) or CheckOutcome()
+                checks = managed.outcomes.pop(request_id, None) or checks or CheckOutcome()
                 managed.answering.add(request_id)
 
         if network:
@@ -958,7 +986,7 @@ class SessionManager:
                 with self._lock:
                     managed.answering.discard(request_id)
                 self._broadcast(WSEvent(type=WSEventType.PERMISSION_RESPONDED, session_id=session_id,
-                                        data={"request_id": request_id, "action": action, "by": "ui"}))
+                                        data={"request_id": request_id, "action": action, "by": by}))
             return True
 
         answers = (["e"] if statements is not None else []) + [answer_key[action]]
@@ -988,7 +1016,7 @@ class SessionManager:
                 data={
                     "request_id": request_id,
                     "action": action,
-                    "by": "ui",  # Could track which client
+                    "by": by,  # the Web UI (or VS Code), or the session's chat
                 },
             ))
 

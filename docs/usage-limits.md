@@ -24,7 +24,7 @@ Claude Code and Codex signed in to a plan (claude.ai, ChatGPT) stop at its usage
 | VS Code | The notification: *Resume at 16:52*, *Resume at…* (`18:30`, `+2h`, `now`) |
 | The session's terminal | Enter (yes), a time (`18:30`, `+2h`), or `n` |
 | Any terminal | `cactus ~/proj --continue`, `--at 18:30`, `--at now`; `cactus schedule cancel ~/proj` ([Using the terminal](cli.md#continuing-a-session)) |
-| Your phone | A notification with `channel.notify`; *Resume* buttons under `/sessions` with [phone commands](telegram.md#commands-in-your-cactus-chat) |
+| Your phone | In the [session's chat](telegram.md#a-local-sessions-chat) with `channel.notify`; *Resume* buttons under `/sessions` with [phone commands](telegram.md#commands-in-your-cactus-chat) |
 
 With `resume.local: true` (*Local › Configure*, or **At the usage limit** in the start panel for one session, started now or scheduled) the resume is set without asking; you can still move or cancel it in the same places.
 

@@ -110,7 +110,7 @@ export const KEY_TITLES: Record<string, string> = {
   'remote.security_group': 'Security group', 'remote.public_subnet': 'Public subnet', 'remote.volume_gb': 'Disk (GB)',
   'remote.end_with_credentials': 'End with the credentials', 'remote.disk_key': 'Disk key', 'remote.folders': 'Folders brought back',
   'remote.git_history': 'Git history',
-  'channel.type': 'Service', 'channel.notify': 'Notifications', 'channel.commands': 'Commands from the chat', 'channel.totp': 'Ask for a code',
+  'channel.type': 'Service', 'channel.notify': 'Local sessions\' chat', 'channel.commands': 'Commands from the chat', 'channel.totp': 'Ask for a code',
   'channel.agent_replies': "Agent's replies", 'channel.voice': 'Voice messages',
   'resume.local': 'At the usage limit', 'resume.remote': 'At the usage limit', 'resume.permissions': 'Resumed alone, the agent may',
   'resume.message': 'Message when resuming',
@@ -691,8 +691,8 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
             {bool(['channel', 'totp'], config.channel.totp ?? !!config.channel.authenticator)}
           </KeyField>
           {!mobileBar && <>
-            <KeyField label="channel.notify" hint="Local sessions' notifications too.">
-              {bool(['channel', 'notify'], config.channel.notify)}
+            <KeyField label="channel.notify" hint="A chat for each local session: answer its requests there too.">
+              {bool(['channel', 'notify'], config.channel.notify ?? false)}
             </KeyField>
             <KeyField label="channel.commands" hint="Read while cactus-ui runs.">
               {bool(['channel', 'commands'], config.channel.commands ?? false)}

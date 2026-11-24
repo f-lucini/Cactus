@@ -1,9 +1,9 @@
 # Telegram
 
-*Experimental.* Cactus reaches you in Telegram on your phone: local sessions' notifications, remote sessions' chats, AWS sign-ins, and commands for your computer. You make **one bot**, once; Cactus makes the others.
+*Experimental.* Cactus reaches you in Telegram on your phone: remote sessions' chats, local sessions' chats when you turn them on, AWS sign-ins, and commands for your computer. You make **one bot**, once; Cactus makes the others.
 
 <!-- cards -->
-- 📱 [Notifications](#setting-up-the-bot): alerts, requests waiting and usage limits from every session.
+- 📱 [Local sessions](#a-local-sessions-chat): with `channel.notify`, a chat to answer their requests and read their alerts.
 - 🙋 [Approvals](#security): answer requests and tool calls; high-risk ones need your authenticator code.
 - 🪪 [AWS sign-in](#the-companion-signing-in-on-your-mobile-device): the companion renews a remote session's credentials from your phone.
 - 📱 [Voice and commands](#commands-in-your-cactus-chat): talk to remote sessions; resume, continue or start sessions from your chat.
@@ -23,7 +23,7 @@ The token and pairing stay in `~/.cactus/channel/` (0600), never in the config f
 | Setting | Default | What it does |
 |---|---|---|
 | `channel.type` | none | `telegram`: on |
-| `channel.notify` | `true` | Local sessions' notifications too; waiting requests in one message |
+| `channel.notify` | `false` | Local sessions started from the Web UI or VS Code get a [chat of their own](#a-local-sessions-chat), to answer their requests there too; remote sessions always have one |
 | `channel.agent_replies` | `true` | The agent's reply at each turn's end; `false`: only that it ended |
 | `channel.totp` | on once an authenticator is set up | High-risk requests need an authenticator code; off, or without an authenticator, they cannot be approved from the phone at all |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
@@ -34,6 +34,16 @@ The token and pairing stay in `~/.cactus/channel/` (0600), never in the config f
 **The authenticator** (recommended): *Set it up* (`cactus setup channel --totp`) shows a QR code and key for your app, kept once a code matches. The QR needs `qrencode` (`./install.sh`, `apt` or `brew`); without it, type the key. Every remote session's instance gets that seed, so [starting an instance from the chat](#commands-in-your-cactus-chat) takes a second entry (`--totp-starts`), whose seed never leaves your computer: a code typed in a session's chat is good for 30 seconds in any chat that has not seen it, and must not start an instance.
 
 A remote session's chat and commands: [Following it on Telegram](remote.md#following-it-on-telegram).
+
+## A local session's chat
+
+With `channel.notify: true` (*Mobile*, in the bar, or one session's `-s channel.notify=true`), a local session started from the Web UI or VS Code gets a [session bot](#session-bots-made-for-you) of its own while it runs:
+
+- **Its permission requests**, AWS and network, answerable there or on the computer: the first answer counts, and the other side shows it at once. Low risk (no warning, and the [checks](permission-requests.md#checks-before-you-answer) ran and found nothing): *Approve* and *Deny*. High risk, or with the checks off: *Deny*, or approve by replying with a code from your [authenticator](#setting-up-the-bot); without one, only the computer approves it. Git pushes are reviewed on the computer, with their diff.
+- **Its alerts**: the live monitor, the budget, an expired sign-in, a usage limit; the monitor's and the budget's with *Revoke AWS credentials* and *End the session*. Nothing that needs no answer (a login renewed, credentials rotated).
+- **`/status`, `/stop`, `/revoke`, `/help`.** Text typed there never reaches the agent: its instructions are typed in the editor.
+
+A session started in a terminal answers its requests at the terminal's prompt and gets no chat. Its bot's token stays on your computer: it is kept, not replaced, when the session ends.
 
 ## Commands in your cactus chat
 
@@ -54,12 +64,12 @@ With `channel.commands` (*Mobile*, in the bar), your cactus chat is a remote con
 
 ## Session bots, made for you
 
-Each remote session has a bot of its own, made by your cactus bot, so sessions never mix.
+Each remote session, and each local one with `channel.notify`, has a bot of its own, made by your cactus bot, so sessions never mix.
 
 1. **Once**: turn on **Bot Management Mode** for your cactus bot in @BotFather's Mini App (*Open* › the bot › *Bot Settings* › *Bot Management Mode*). Telegram can take about 20 minutes to apply it.
 2. **When a session needs a bot**, tap *New session bot* in your cactus chat and confirm. Later sessions reuse it; sessions at the same time get one each, up to ten. `cactus setup channel bots --add` makes one ahead of time, so a second session at once needs no tap at its start.
 
-Each bot's token is replaced once its session's work is back (the instance's copy dies; the next session gets the new one, which only your computer held), and it answers only you. `cactus setup channel bots` lists them; *Mobile › Status › Give them up* (`--cleanup`) re-keys the unused ones, takes Cactus's name and menu off, and forgets them. The Bot API cannot delete bots: use @BotFather's `/deletebot`, or keep them, free.
+Each bot's token is replaced once a remote session's work is back (the instance's copy dies; the next session gets the new one, which only your computer held), and it answers only you. A local session's never leaves your computer, so it is kept. `cactus setup channel bots` lists them; *Mobile › Status › Give them up* (`--cleanup`) re-keys the unused ones, takes Cactus's name and menu off, and forgets them. The Bot API cannot delete bots: use @BotFather's `/deletebot`, or keep them, free.
 
 ## The companion: signing in on your mobile device
 
@@ -101,7 +111,7 @@ Before every button that opens it, your computer checks the page is the one it s
 
 - **Not end-to-end encrypted**: Telegram keeps bot chats; `channel.agent_replies: false` keeps the agent's words out.
 - **Only you are read**, in your private chat with each bot. Your cactus bot's token stays on your computer; an instance gets only its session bot's.
-- **Whoever holds your chat** can answer the agent and approve low-risk requests, and with `channel.commands` list your sessions and resume a local one. High-risk requests and starting an instance need your authenticator code; five wrong codes end that. Messages carrying a code are deleted, and the code is spent wherever it lands. Each instance remembers only the codes it took, so within a code's 30 seconds whoever holds your chat can repeat it to another session's bot: that approves at most a high-risk request there, inside that session's policy, never a start, whose entry no instance holds.
+- **Whoever holds your chat** can answer the agent and approve low-risk requests (a remote session's, and a local one's with `channel.notify`), and with `channel.commands` list your sessions and resume a local one. High-risk requests and starting an instance need your authenticator code; five wrong codes end that. Messages carrying a code are deleted, and the code is spent wherever it lands. Each instance remembers only the codes it took, so within a code's 30 seconds whoever holds your chat can repeat it to another session's bot: that approves at most a high-risk request there, inside that session's policy, never a start, whose entry no instance holds.
 - **Still possible**: a phisher getting you to sign in from their link and send them the address it ends on. Your phrase and the rule make it harder.
 
 ## When something goes wrong
@@ -122,4 +132,4 @@ Before every button that opens it, your computer checks the page is the one it s
 | *That address is from another sign-in* | Use the address of the companion's last sign-in, or *Open the sign-in again* |
 | *This sign-in has expired* | Over 15 minutes passed: tap *Sign in* again |
 
-*How it works and why:* computer and instances poll Telegram, with no webhook or listener: [the mobile channel](design/remote.md#the-mobile-channel), [commands in the cactus chat](design/remote.md#commands-in-the-cactus-chat), [signing in on the mobile device](design/remote.md#signing-in-on-the-mobile-device), [its hosting](design/remote.md#its-hosting).
+*How it works and why:* computer and instances poll Telegram, with no webhook or listener: [the mobile channel](design/remote.md#the-mobile-channel), [a local session's chat](design/remote.md#a-local-sessions-chat), [commands in the cactus chat](design/remote.md#commands-in-the-cactus-chat), [signing in on the mobile device](design/remote.md#signing-in-on-the-mobile-device), [its hosting](design/remote.md#its-hosting).

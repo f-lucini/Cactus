@@ -3,7 +3,9 @@ The messaging channel: the user's mobile device, through Telegram.
 
 What it carries:
 
-- local sessions: their notifications, sent only (`channel.notify`);
+- local sessions, when `channel.notify` turns it on (localchat.py): a bot of
+  their own, with their permission requests to answer (requestchat.py) and
+  their alerts;
 - remote sessions (remotehost.py): the agent's replies at the end of each turn,
   new input in reply, permission requests with their answers, the session's
   commands (/status, /stop, /revoke, /signin), and the sealed AWS sign-in
@@ -43,13 +45,10 @@ another within its 30 seconds.
 """
 
 import fcntl
-import itertools
 import json
-import os
 import re
 import secrets
 import sys
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -74,7 +73,6 @@ MAX_UNTRUSTED_CHARS = 3000  # what an agent's text may take of it
 MAX_BUTTON_DATA_BYTES = 64
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 300
-MAX_REQUEST_ENTRIES = 1000  # a local session's request directory, looked at by the notifications
 
 # (U+0085 among them, and the line and paragraph separators: a line break to some apps, without the │ mark.)
 _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
@@ -331,6 +329,9 @@ class Provider:
     # gets; release(store, bot_id, session_id) ends it. None: the service has no remote sessions.
     lease: Optional[Callable[..., Any]] = None
     release: Optional[Callable[..., Any]] = None
+    # A local session's own conversation (channel.notify), read on this computer: the leased files
+    # (lease(..., local=True).files) opened as a Messenger.
+    open_lease: Optional[Callable[..., Messenger]] = None
 
     @property
     def pairing_file(self) -> str:
@@ -457,28 +458,20 @@ class Buttons:
             del self._issued[nonce]
 
 
-# --- local sessions: notifications, sent only ------------------------------------
+# --- local sessions: their notifications -------------------------------------------
 
 
-class NotificationForwarder:
+class NotificationFeed:
     """
-    A local session's notifications on the mobile device (`channel.notify`): what the
-    session publishes for the Web UI (notifications.jsonl, this session's
-    only), and a line when a permission request waits on the computer. Sent
-    only; the user answers on the computer.
+    What a local session publishes for the Web UI (notifications.jsonl, this
+    session's only), for its own chat (localchat.py): what is worth reading
+    on a phone, so not the `info` ones (a login renewed, a resume done), and
+    each record once.
     """
 
-    def __init__(self, messenger: Messenger, notifications: Path, session_id: str,
-                 requests_dir: Optional[Path], workspace: str, interval: float = 5.0):
-        self._messenger = messenger
+    def __init__(self, notifications: Path, session_id: str):
         self._notifications, self._session_id = notifications, session_id
-        self._requests_dir, self._workspace = requests_dir, workspace
-        self._interval = interval
-        self._seen: set[str] = set(self._notification_ids())
-        self._requests: set[str] = self._request_names()
-        self._stop = threading.Event()
-        self._thread: Optional[threading.Thread] = None
-        self.failures = 0
+        self._seen: set[str] = {str(r.get("id")) for r in self._records()}
 
     def _records(self) -> list[dict[str, Any]]:
         path = self._notifications
@@ -494,70 +487,21 @@ class NotificationForwarder:
                 records.append(record)
         return records
 
-    def _notification_ids(self) -> list[str]:
-        return [str(r.get("id")) for r in self._records()]
-
-    def _request_names(self) -> set[str]:
-        """
-        The request files waiting now. The container writes that directory,
-        so the listing is bounded (MAX_REQUEST_ENTRIES looked at) and only
-        names a request has count.
-        """
-        from .permissions import REQUEST_NAME
-
-        directory = self._requests_dir
-        if directory is None or not directory.is_dir():
-            return set()
-        try:
-            with os.scandir(directory) as entries:
-                return {e.name for e in itertools.islice(entries, MAX_REQUEST_ENTRIES) if REQUEST_NAME.match(e.name)}
-        except OSError:
-            return set()
-
-    def pending(self) -> list[str]:
-        """The texts not sent yet; marks them sent."""
-        texts = []
+    def pending(self) -> list[dict[str, Any]]:
+        """The records not taken yet, `info` left out; marks them taken."""
+        found = []
         for record in self._records():
             if str(record.get("id")) in self._seen:
                 continue
             self._seen.add(str(record.get("id")))
-            reasons = [str(r) for r in (record.get("reasons") or [])][:5]
-            texts.append(message(f"cactus · {Path(self._workspace).name} · {str(record.get('severity', 'info'))}",
-                                 untrusted(str(record.get("title", "")), 300),
-                                 untrusted("\n".join(reasons), 900) if reasons else ""))
-        # One line a pass, however many new names the container made: the phone is not the container's to
-        # flood. Those seen are the ones listed now, so the set stays as small as the listing.
-        names = self._request_names()
-        new = len(names - self._requests)
-        self._requests = names
-        if new:
-            texts.append(message(f"cactus · {Path(self._workspace).name}",
-                                 "A permission request is waiting for your answer on your computer." if new == 1 else
-                                 f"{new} permission requests are waiting for your answer on your computer."))
-        return texts
+            if str(record.get("severity", "info")) != "info":
+                found.append(record)
+        return found
 
-    def run_once(self) -> None:
-        for text in self.pending():
-            try:
-                self._messenger.send(text)
-            except ChannelError:
-                self.failures += 1
 
-    def start(self) -> None:
-        def loop() -> None:
-            while not self._stop.wait(self._interval):
-                try:
-                    self.run_once()
-                except OSError:
-                    self.failures += 1
-        self._thread = threading.Thread(target=loop, name="cactus-channel", daemon=True)
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=2)
-        try:
-            self.run_once()  # what the stop itself published
-        except OSError:
-            pass
+def notification_text(record: dict[str, Any], workspace: str) -> str:
+    """A notification as the phone shows it: the host's header, then its title and reasons as untrusted text."""
+    reasons = [str(r) for r in (record.get("reasons") or [])][:5]
+    return message(f"cactus · {Path(workspace).name} · {str(record.get('severity', 'info'))}",
+                   untrusted(str(record.get("title", "")), 300),
+                   untrusted("\n".join(reasons), 900) if reasons else "")

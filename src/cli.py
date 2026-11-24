@@ -1236,25 +1236,26 @@ def session_bots(store: Any, remove: bool, add: bool = False) -> int:
     --add makes one more now (a tap); --cleanup gives up those no session uses.
     """
     from . import sessionbots
-    from .remote import open_ids
+    from .remote import bot_holders
 
     if add:
         bot = sessionbots.add(store, say=print)
-        print(f"@{bot.username} is ready: a remote session takes it when the other bots are busy.")
+        print(f"@{bot.username} is ready: a session takes it when the other bots are busy.")
         return 0
     pool = sessionbots.bots(store)
     if not remove:
         if not pool:
-            print("No session bot yet: the first remote session with Telegram makes one (one tap in your chat).")
+            print("No session bot yet: the first remote session with Telegram (or local one with channel.notify) "
+                  "makes one (one tap in your chat).")
         for bot in pool:
-            print(f"@{bot.username}: " + (f"remote session {bot.session}" if bot.session else "free"))
+            print(f"@{bot.username}: " + (f"session {bot.session}" if bot.session else "free"))
         return 0
-    open_now = open_ids(Layout())
+    open_now = bot_holders(Layout())
     retired, kept = sessionbots.retire(store, lambda s: s in open_now)
     if retired:
         print("Given up: " + ", ".join(f"@{b.username}" for b in retired) + ". " + sessionbots.deletion_help(retired))
     for bot in kept:
-        print(f"@{bot.username}: kept, remote session {bot.session} still talks through it")
+        print(f"@{bot.username}: kept, session {bot.session} still talks through it")
     if not retired and not kept:
         print("No session bot.")
     return 0

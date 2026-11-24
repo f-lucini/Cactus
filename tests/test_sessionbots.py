@@ -152,6 +152,24 @@ def test_a_release_keeps_the_new_token_for_the_next_lease(store):
     assert len(telegram.of("cactus", "replaceManagedBotToken")) == 2  # the first lease and the release; not the second
 
 
+def test_a_local_sessions_bot_keeps_its_token_and_has_no_signin(store):
+    """A local session's token never left this computer: its release keeps it, sparing a replacement."""
+    telegram = FakeTelegram(cactus_updates=[made(1, 50001, "acme_cactus_s1_bot")])
+    first = sessionbots.lease(store, "cactus-1", "app", busy=lambda _: True, say=print, opener=telegram,
+                              clock=no_wait(), local=True)
+    token = first.files["telegram-token"].decode().strip()
+    commands = [c["command"] for c in telegram.of("b50001", "setMyCommands")[0]["commands"]]
+    assert "signin" not in commands and "revoke" in commands
+    assert "local session cactus-1" in telegram.of("b50001", "sendMessage")[0]["text"]
+    assert PROVIDER.open_lease(first.files, telegram).pairing.chat == "42"
+    assert sessionbots.release(store, 50001, "cactus-1", opener=telegram, keep=token)
+    assert sessionbots.bots(store)[0].token == token and token in telegram.tokens
+    second = sessionbots.lease(store, "cactus-2", "app", busy=lambda _: True, say=print, opener=telegram,
+                               clock=no_wait(), local=True)
+    assert second.files["telegram-token"].decode().strip() == token
+    assert len(telegram.of("cactus", "replaceManagedBotToken")) == 1  # the first lease only
+
+
 def test_a_kept_token_telegram_no_longer_honours_is_replaced(store):
     telegram = FakeTelegram()
     store.write(sessionbots.POOL_FILE, json.dumps([{"id": 50001, "username": "acme_cactus_s1_bot",

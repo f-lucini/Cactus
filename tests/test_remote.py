@@ -60,8 +60,8 @@ class TestSettings:
                                              security_group="sg-0123abcd", spot=False, max_hours=12, idle_minutes=30,
                                              agent_permissions="all", end_with_credentials=True,
                                              public_subnet=True)
-        assert config.channel == ChannelConfig(type="telegram", notify=True, agent_replies=False, totp=True,
-                                                voice=True)
+        assert config.channel == ChannelConfig(type="telegram", notify=False, agent_replies=False, totp=True,
+                                                voice=True)  # notify: a local session's chat, off unless asked
 
     @pytest.mark.parametrize("value, message", [
         ({"profile": "bad profile"}, "remote.profile"),

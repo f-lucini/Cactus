@@ -275,7 +275,7 @@ def _retire_for(store: ChannelStore, old_token: str, new_bot: int, opener: Any =
     """
     from . import sessionbots
     from .config import Layout
-    from .remote import open_ids
+    from .remote import bot_holders
 
     if old_token.split(":", 1)[0] == str(new_bot):
         # The same bot with a new token (a token starts with its bot's id): its session bots stay its own.
@@ -283,15 +283,15 @@ def _retire_for(store: ChannelStore, old_token: str, new_bot: int, opener: Any =
         return
     if not sessionbots.bots(store):
         return
-    open_now = open_ids(Layout(store.dir.parent))
+    open_now = bot_holders(Layout(store.dir.parent))
     try:
         _retired, kept = sessionbots.retire(store, lambda s: s in open_now, opener, token=old_token)
     except ChannelError:
         _retired, kept = [], [b for b in sessionbots.bots(store) if b.session in open_now]
         sessionbots.forget(store, keep=kept)
     if kept:
-        raise ChannelError(f"a remote session still talks through @{kept[0].username}: bring it back before you "
-                           f"change the cactus bot")
+        raise ChannelError(f"session {kept[0].session} still talks through @{kept[0].username}: end it (a remote "
+                           f"one: bring it back) before you change the cactus bot")
 
 
 def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECONDS, opener: Any = None) -> Pairing:
@@ -325,6 +325,16 @@ def _release(*args: Any, **kwargs: Any) -> Any:
     return release(*args, **kwargs)
 
 
+def _open_lease(files: dict[str, bytes], opener: Optional[Opener] = None) -> TelegramMessenger:
+    """A session bot's chat from its leased files (a local session's, read on this computer)."""
+    token = files.get(TOKEN_FILE, b"").decode("utf-8", errors="replace").strip()
+    try:
+        pairing = Pairing.from_dict(json.loads(files.get(f"{PROVIDER.type}.json", b"{}")))
+    except ValueError as e:
+        raise ChannelError("the session bot's pairing is not valid") from e
+    return TelegramMessenger(TelegramAPI(token, opener), pairing)
+
+
 PROVIDER = Provider(type="telegram", title="Telegram", secret_file=TOKEN_FILE, secret_label="Bot token",  # nosec B106  # pragma: allowlist secret (a label)
                     secret_help=SECRET_HELP, open=open_messenger, begin=begin, finish=finish,
-                    lease=_lease, release=_release)
+                    lease=_lease, release=_release, open_lease=_open_lease)

@@ -1433,6 +1433,21 @@ class TestSessionManager:
         assert not (session.aws_dir / "default.json").exists()
         assert manager.stop_session(sid) is False
 
+    def test_the_sessions_chat_answers_through_the_same_path(self, monkeypatch, quiet_host, layout, workspace):
+        """channel.notify: an answer from the phone, even before the poll listed it, is the UI's; the first one wins."""
+        manager, sid, events, _ = self.start(monkeypatch, layout, workspace)
+        try:
+            session = self.session(manager, sid)
+            assert session.phone_hooks is not None
+            drop_request(session, "100", {**REQUEST, "profile": "default"})
+            assert session.phone_hooks.answer("100", True, None) is None  # not polled yet: listed, then applied
+            assert read_response(session, "100")["status"] == "approved"
+            responded = [e for e in events if e.type == WSEventType.PERMISSION_RESPONDED]
+            assert responded[-1].data["by"] == "phone"
+            assert session.phone_hooks.answer("100", False, None) == "answered on the computer"
+        finally:
+            manager.stop_session(sid)
+
     def test_reopen_editor_is_done_by_the_sessions_own_loop(self, monkeypatch, quiet_host, layout, workspace):
         """Reopen editor: the request file, picked up within a second; nothing to open for a session with no editor."""
         import cactus.session as session_module

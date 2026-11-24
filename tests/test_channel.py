@@ -12,11 +12,12 @@ from cactus.channel import (
     Buttons,
     ChannelError,
     ChannelStore,
-    NotificationForwarder,
+    NotificationFeed,
     Pairing,
     connect,
     mask_secrets,
     message,
+    notification_text,
     provider,
     untrusted,
 )
@@ -314,45 +315,19 @@ class TestMasking:
         assert not shown_whole(plain + "x", message("head", untrusted(plain)))
 
 
-class TestForwarder:
-    def test_sends_this_sessions_notifications_and_waiting_requests_once(self, tmp_path):
+class TestFeed:
+    def test_this_sessions_new_notifications_once_without_the_info_ones(self, tmp_path):
         notifications = tmp_path / "notifications.jsonl"
-        requests = tmp_path / "requests"
-        requests.mkdir()
-        publish(Notification(session_id="old", severity="low", title="before"), notifications)
-        fake = FakeTelegram()
-        forwarder = NotificationForwarder(TelegramMessenger(TelegramAPI(TOKEN, fake), PAIRING), notifications, "s1",
-                                          requests, "/w/proj")
+        publish(Notification(session_id="s1", severity="high", title="before the chat"), notifications)
+        feed = NotificationFeed(notifications, "s1")
         publish(Notification(session_id="s1", severity="high", title="Anomaly at https://evil.com",
                              reasons=["deleted a bucket"]), notifications)
+        publish(Notification(session_id="s1", severity="info", title="AWS SSO login renewed"), notifications)
         publish(Notification(session_id="other", severity="high", title="not mine"), notifications)
-        (requests / "req-3.json").write_text("{}")
-        (requests / "notes.txt").write_text("x")
-        forwarder.run_once()
-        forwarder.run_once()
-        sent = [params["text"] for method, params in fake.calls if method == "sendMessage"]
-        assert len(sent) == 2
-        assert "proj" in sent[0] and "evil[.]com" in sent[0] and "deleted a bucket" in sent[0]
-        assert "A permission request is waiting" in sent[1] and "on your computer" in sent[1]
-
-    def test_many_request_files_make_one_message_a_pass(self, tmp_path):
-        requests = tmp_path / "requests"
-        requests.mkdir()
-        fake = FakeTelegram()
-        forwarder = NotificationForwarder(TelegramMessenger(TelegramAPI(TOKEN, fake), PAIRING),
-                                          tmp_path / "notifications.jsonl", "s1", requests, "/w/proj")
-        for number in range(60):
-            (requests / f"req-{number}.json").write_text("{}")
-        (requests / "req-x.json").write_text("{}")  # not a request's name
-        forwarder.run_once()
-        forwarder.run_once()
-        (requests / "req-0.json").unlink()
-        (requests / "req-100.json").write_text("{}")
-        forwarder.run_once()
-        sent = [params["text"] for method, params in fake.calls if method == "sendMessage"]
-        assert len(sent) == 2 and "60 permission requests are waiting" in sent[0]
-        assert "A permission request is waiting" in sent[1]
-        assert len(forwarder._requests) == 60  # what is listed now, not every name ever seen
+        records = feed.pending()
+        assert [r["title"] for r in records] == ["Anomaly at https://evil.com"] and feed.pending() == []
+        text = notification_text(records[0], "/w/proj")
+        assert "proj" in text and "evil[.]com" in text and "deleted a bucket" in text
 
 
 def test_telegram_voice_messages():

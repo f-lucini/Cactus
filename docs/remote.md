@@ -202,7 +202,7 @@ cactus start --continue ~/proj --at 07:30 --task "Now update the docs"
 
 - **A run like a start**, after the same checks as Bring back: new credentials, bot token, logins and time limit (`remote.max_hours` from now), the template's instructions; the same conversation and folder. Bringing it back later brings every run's work.
 - **From your phone**: `/continue` in your [cactus chat](telegram.md#commands-in-your-cactus-chat). A spot instance EC2 stopped waits for EC2.
-- **At a time** (up to 8 days ahead): run by `cactus-ui` (which the VS Code extension can start) or `cactus schedule run`, one per computer, on your computer, which must be on ([The schedule](cli.md#the-schedule); [why](design/remote.md#carrying-a-session-on)). Up to 24 hours late it still runs (*ran late*); later, it is missed. Outcomes come as notifications (and from your cactus bot with `channel.notify`); a job keeps the config file it was scheduled with (`cactus start --continue -c`). *Sessions › Remote* lists the jobs and says when no cactus process runs the schedule.
+- **At a time** (up to 8 days ahead): run by `cactus-ui` (which the VS Code extension can start) or `cactus schedule run`, one per computer, on your computer, which must be on ([The schedule](cli.md#the-schedule); [why](design/remote.md#carrying-a-session-on)). Up to 24 hours late it still runs (*ran late*); later, it is missed. Outcomes come as notifications, and a failed or missed one from your cactus bot too, with Telegram set up; a job keeps the config file it was scheduled with (`cactus start --continue -c`). *Sessions › Remote* lists the jobs and says when no cactus process runs the schedule.
 
 ### Bringing the work back
 

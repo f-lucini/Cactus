@@ -5,6 +5,7 @@ optional cactus role), deliver them, rotate, clean up.
 
 import fnmatch
 import functools
+import hashlib
 import json
 import os
 import queue
@@ -151,8 +152,6 @@ from .permissions import (
     run_editor,
     statements_diff,
 )
-from .channel import ChannelError, ChannelStore, NotificationForwarder
-from .channel import connect as connect_channel
 from .policycheck import CheckOutcome, client_for_profile, run_checks
 from .ssologin import LoginWatch, profile_session, sso_region
 from .policies import (
@@ -695,8 +694,13 @@ class Session:
         # A remote session's host watches them itself (remotehost.py), so it turns this off.
         self.limits: Optional[LimitWatch] = None
         self.watch_limits = True
-        # channel.notify: the session's notifications on the mobile device too (channel.py), sent only.
-        self._phone: Optional[NotificationForwarder] = None
+        # channel.notify: the session's own chat on the mobile device (localchat.py), for a session the Web UI's
+        # server runs: it sets the hooks through which the chat's answers take the server's own paths.
+        self._phone: Optional[Any] = None
+        self.phone_hooks: Optional[Any] = None
+        # The checks on each request, run once however many ask (the Web UI's panel, the session's chat).
+        self._checks_lock = threading.Lock()
+        self._checks_done: dict[str, list[Any]] = {}
         # Whether permission requests are checked, when not analysis.auto's choice (remotehost.py).
         self.request_checks: Optional[bool] = None
         # Lines added to the agent's managed instructions (a remote session's: where its replies go).
@@ -1939,20 +1943,31 @@ class Session:
                  else ", and asked whether to resume it when the limit resets."))
 
     def _start_phone(self) -> None:
-        """channel.notify: what this session publishes, and the requests waiting here, on the mobile device too."""
+        """
+        channel.notify: the session's own chat on the mobile device (localchat.py), its requests answerable
+        there too. Only for a session the Web UI's server runs: a terminal's prompt answers alone.
+        """
         channel = self.config.channel
         if not (channel.enabled and channel.notify):
             return
-        try:
-            messenger = connect_channel(channel.type, ChannelStore(self.layout.channel))
-        except ChannelError as e:
-            print(f"Channel: {e}; notifications stay on this computer.")
+        if self.phone_hooks is None:
+            print("Channel: channel.notify gives a chat only to a session started from the Web UI or VS Code "
+                  "(here the terminal answers the requests): nothing goes to the mobile device.")
             return
-        self._phone = NotificationForwarder(
-            messenger, self.layout.notifications, self.session_id,
-            self.layout.requests_dir(self.session_id) if self._channel else None, self.workspace_path)
+        from .localchat import LocalChat
+
+        self._phone = LocalChat(self, self.phone_hooks)
         self._phone.start()
-        print(f"Channel: this session's notifications go to {messenger.title} too (answers stay on this computer).")
+
+    def checks_for(self, request_id: str, state: ProfileState, request: Any, warnings: list[str]) -> CheckOutcome:
+        """The checks on a request (_check_policy), run once however many ask: the Web UI's panel, the chat."""
+        digest = hashlib.sha256(json.dumps(request.statements, sort_keys=True, default=str).encode()).hexdigest()
+        with self._checks_lock:
+            entry = self._checks_done.setdefault(f"{request_id}:{digest}", [threading.Lock(), None])
+        with entry[0]:
+            if entry[1] is None:
+                entry[1] = self._check_policy(state, request.statements, request, warnings)
+            return entry[1]
 
     def request_stop(self) -> None:
         """Ask this session to stop, as `cactus stop` does: the terminal's loop, or the Web UI's server, sees it."""

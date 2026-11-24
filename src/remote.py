@@ -1719,7 +1719,7 @@ def lease_bot(config: Config, layout: Layout, state: "RemoteState", say: Callabl
         if service.lease is None:
             raise RemoteError(f"{service.title} has no conversation of its own for a remote session")
         found = service.lease(store, state.id, Path(state.workspace).name,
-                              busy=lambda other: other in open_ids(layout), say=say)
+                              busy=lambda other: other in bot_holders(layout), say=say)
     except ChannelError as e:
         raise RemoteError(str(e)) from e
     state.bot_id, state.bot = found.bot.id, found.bot.username
@@ -1731,6 +1731,17 @@ def lease_bot(config: Config, layout: Layout, state: "RemoteState", say: Callabl
 def open_ids(layout: Layout) -> set[str]:
     """The remote sessions of this computer that may still be running."""
     return {s.id for s in list_states(layout) if s.status in OPEN_STATUSES}
+
+
+def bot_holders(layout: Layout) -> set[str]:
+    """
+    The sessions that may hold a session bot now (sessionbots.py): the remote
+    ones that may still run, and the local ones running here (channel.notify).
+    """
+    from .session import live_sessions
+
+    local = {a.get("session_id") for a, _meta in live_sessions(layout)}
+    return open_ids(layout) | {s for s in local if isinstance(s, str)}
 
 
 def release_bot(layout: Layout, state: "RemoteState", say: Callable[[str], None]) -> None:

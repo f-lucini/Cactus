@@ -609,8 +609,9 @@ class ChannelConfig:
     """
     `channel:` - the messaging app the user is reached on (channel.py).
 
-    `notify`: local sessions send their notifications there (send only: the
-    mobile device answers remote sessions alone). `agent_replies`: a remote session
+    `notify` (off by default): a local session the Web UI runs gets a chat of
+    its own there (localchat.py), with its permission requests to answer and
+    its alerts; a remote session always has one. `agent_replies`: a remote session
     sends the agent's last message at the end of each turn, which carries
     what the agent read and wrote to a service outside the company; off, the
     user gets only that the turn ended. `totp`: approving a high-risk request
@@ -622,7 +623,7 @@ class ChannelConfig:
     """
 
     type: Optional[str] = None
-    notify: bool = True
+    notify: bool = False
     agent_replies: bool = True
     totp: Optional[bool] = None  # None: on when an authenticator is set up
     # Voice messages to a remote session, transcribed on its instance (transcribe.py)
@@ -2584,7 +2585,7 @@ def parse_channel(value: Any) -> ChannelConfig:
     if kind is not None and kind not in CHANNEL_TYPES:
         raise ValueError(f"channel.type must be null or one of {', '.join(CHANNEL_TYPES)}")
     channel.type = kind
-    channel.notify = _bool_key(value, "notify", "channel", True)
+    channel.notify = _bool_key(value, "notify", "channel", False)
     channel.agent_replies = _bool_key(value, "agent_replies", "channel", True)
     channel.totp = _bool_key(value, "totp", "channel", False) if value.get("totp") is not None else None
     channel.voice = _bool_key(value, "voice", "channel", False)
