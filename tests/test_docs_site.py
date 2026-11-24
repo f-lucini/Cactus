@@ -45,7 +45,7 @@ def test_search_sections_and_links(site):
 
 def test_site_copies_only_the_images(site):
     copied = sorted(p.name for p in (site / "docs" / "images").iterdir())
-    assert copied and all(name.endswith((".png", ".svg")) for name in copied)
+    assert copied and all(name.endswith((".png", ".svg", ".gif")) for name in copied)
 
 
 def test_without_a_repository_file_links_are_off(tmp_path):

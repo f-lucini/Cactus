@@ -59,7 +59,7 @@ def write_data(out: Path, repository: Optional[str] = None, ref: str = "main") -
     repository = repository.rstrip("/") if repository else None
     _write(data / "site.json", {"repository": repository, "source": f"{repository}/blob/{ref}" if repository else None})
 
-    # Only what the API would serve as an image: docs/images/*.svg|png, no links followed.
+    # Only what the API would serve as an image: docs/images/*.svg|png|gif, no links followed.
     images = out / IMAGE_DIR
     if images.exists():
         shutil.rmtree(images)

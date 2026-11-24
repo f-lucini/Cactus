@@ -208,9 +208,10 @@ def _inside_repo(target: Path) -> bool:
         return False
 
 
-# Images the pages embed (the architecture diagram): only these, only from here.
+# Images the pages embed (the architecture diagram, the Web UI's screens and short animations): only these,
+# only from here.
 IMAGE_DIR = "docs/images/"
-IMAGE_TYPES = {".svg": "image/svg+xml", ".png": "image/png"}
+IMAGE_TYPES = {".svg": "image/svg+xml", ".png": "image/png", ".gif": "image/gif"}
 
 
 @router.get(
