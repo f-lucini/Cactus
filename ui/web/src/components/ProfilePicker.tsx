@@ -142,6 +142,9 @@ export interface SharedChoices {
   policy: string;
   roleKind: '' | 'none' | 'role';
   roleName: string;
+  /** Profile role (/n): each profile's own role_arn, or with `source` the role named in roleName assumed from it. */
+  own: boolean;
+  source: string;
   ceiling: string;
   inlineFile: string;
 }
@@ -187,7 +190,11 @@ export function ProfilePicker({
   const onChange = setEntries;
   // A row's default: "For all profiles" when it chose, else the config's.
   const ALL = 'all profiles';
-  const sharedRoleName = shared?.roleKind === 'role' ? shared.roleName.trim() : '';
+  const sharedRoleName = shared?.roleKind === 'role' && !(shared.own && !shared.source) ? shared.roleName.trim() : '';
+  // Profile role (/n[@SOURCE]) for all profiles: what a row with no credentials of its own gets.
+  const sharedMode: RoleMode = shared?.own ? (shared.source ? 'source' : 'own') : '';
+  const sharedRoleLabel = sharedMode === 'own' ? 'Role /n' : sharedMode === 'source' ? `Role ${sharedRoleName}/n@${shared?.source}`
+    : sharedRoleName || config?.role_name ? `Role ${sharedRoleName || config?.role_name}` : '';
 
   useEffect(() => {
     if (!open) return;
@@ -368,7 +375,9 @@ export function ProfilePicker({
                 {showAdvanced && (() => {
                   // The config's choice for it ('' here) is a role when role_name names one.
                   const kind = onRole(e, config, shared?.roleKind) ? 'role' : 'none';
-                  const profileRole = e.roleMode === 'own' || e.roleMode === 'source';
+                  // Its own choice, else Profile role from "For all profiles".
+                  const mode: RoleMode = e.roleMode || sharedMode;
+                  const profileRole = mode === 'own' || mode === 'source';
                   const problem = entryProblem(e);
                   // A saved policy is an inline policy itself: a second one would replace it (the start refuses it).
                   const savedPolicy = e.policy.endsWith('.json');
@@ -387,19 +396,21 @@ export function ProfilePicker({
                             title={`How ${e.name}'s credentials are made`}
                             configValue={shared?.roleKind || (config?.role_name ? 'role' : 'none')} defaultTag={shared?.roleKind ? ALL : undefined}
                             style={{ ...s.input, width: 'auto', flex: profileRole ? '0 1 170px' : '0 1 220px', minWidth: 110 }}
-                            options={CREDENTIAL_OPTIONS.map((o) => (o.value === 'role' && (sharedRoleName || config?.role_name)
-                              ? { ...o, label: `Role ${sharedRoleName || config?.role_name}` } : o))} />
+                            options={CREDENTIAL_OPTIONS.map((o) => (o.value === 'role' && sharedRoleLabel ? { ...o, label: sharedRoleLabel } : o))} />
                           {kind === 'role' && <>
                             {/* With /n the name box shrinks, so the @ profile box fits on the same line. */}
                             <input style={{ ...s.input, ...s.mono, flex: profileRole ? '1 1 90px' : '1 1 150px', width: 'auto', minWidth: 60 }}
                               aria-label={`Role name for ${e.name}`}
-                              aria-invalid={Boolean(problem)} disabled={e.roleMode === 'own'}
-                              title={e.roleMode === 'own' ? "The role_arn the profile itself switches to: no name here" : undefined}
-                              placeholder={e.roleMode === 'own' ? 'role_arn' : e.roleMode === 'source' ? 'OrganizationAccountAccessRole'
+                              aria-invalid={Boolean(problem)} disabled={mode === 'own'}
+                              title={mode === 'own' ? "The role_arn the profile itself switches to: no name here" : undefined}
+                              placeholder={mode === 'own' ? 'role_arn'
+                                : mode === 'source' ? (!e.roleMode && sharedRoleName ? `${sharedRoleName} (${ALL})` : 'OrganizationAccountAccessRole')
                                 : sharedRoleName ? `${sharedRoleName} (${ALL})`
                                 : config?.role_name ? `${config.role_name} (config default)` : `${DEFAULT_ROLE_NAME} (template default)`}
-                              value={e.roleMode === 'own' ? '' : e.roleName}
-                              onChange={(ev) => update(e.name, { roleName: ev.target.value, roleMode: e.roleMode || 'role' })} />
+                              value={mode === 'own' ? '' : e.roleName}
+                              // A name typed on a row that took /n@SOURCE from all profiles keeps that source.
+                              onChange={(ev) => update(e.name, { roleName: ev.target.value,
+                                ...(e.roleMode ? {} : sharedMode === 'source' ? { roleMode: 'source', source: shared?.source || '' } : { roleMode: 'role' }) })} />
                             <label style={styles.flagLabel}
                               title="Not a cactus role: the role_arn the profile itself switches to (/n), or, with a profile after @, the role named here assumed from that profile">
                               <input type="checkbox" checked={profileRole}
@@ -408,7 +419,8 @@ export function ProfilePicker({
                             </label>
                             {profileRole && (
                               <input style={{ ...s.input, ...s.mono, flex: '1 1 90px', width: 'auto', minWidth: 60 }} aria-label={`Profile that assumes the role for ${e.name}`}
-                                placeholder="@ profile" title="Optional: the profile that assumes the role (/n@PROFILE)" value={e.source}
+                                placeholder={!e.roleMode && shared?.source ? `@${shared.source} (${ALL})` : '@ profile'}
+                                title="Optional: the profile that assumes the role (/n@PROFILE)" value={e.source}
                                 onChange={(ev) => update(e.name, { source: ev.target.value, roleMode: ev.target.value.trim() ? 'source' : 'own' })} />
                             )}
                           </>}

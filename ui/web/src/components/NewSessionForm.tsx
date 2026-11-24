@@ -44,7 +44,7 @@ import { WhenField } from './WhenPicker';
 import { ATTACH_LABELS, CLOUDTRAIL_SOURCES, chipSettings, regionOptions, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
 import { CUSTOM, DEFAULT_ROLE_NAME, ProfilePicker, UNRESTRICTED, configCeilingFor, entryProblem, onRole, parsePermission, permissionArg,
-  type ProfileEntry, type SharedChoices } from './ProfilePicker';
+  type ProfileEntry, type RoleMode, type SharedChoices } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
@@ -255,6 +255,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const carriedNoRole = initialOptions?.no_role === true;
   // "For all profiles" › Credentials set to Role before a name is typed (with no role_name in the config to use).
   const [allRoleChosen, setAllRoleChosen] = useState(false);
+  // "For all profiles" › Profile role (/n): every profile's own role_arn (-n), or with a profile after @ the
+  // role named there assumed from it (each picked profile without a choice of its own: -p PROFILE:ROLE/n@SOURCE).
+  const [allOwn, setAllOwn] = useState(carriedNoRole);
+  const [allSource, setAllSource] = useState('');
   // "For all profiles" › Session policy: each picked profile with none of its own gets it ('' the config's).
   const [allPolicy, setAllPolicy] = useState('');
   const [otherSettings, setOtherSettings] = useState<string[]>(initialSettings.other);
@@ -391,8 +395,14 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     // --policy-file PATH, -s ceiling=): what a profile's row chooses takes precedence there, as it does here.
     const roleSetting = fieldSettings.role_name;
     const allKind = roleSetting === undefined ? (allRoleChosen ? 'role' : '') : roleSetting === 'none' ? 'none' : 'role';
-    const defaultRole = roleSetting && roleSetting !== 'none' ? roleSetting : config?.role_name;
-    for (const e of entries) {
+    const allOnRoleNow = allKind === 'role' || (allKind === '' && Boolean(config?.role_name));
+    const everyOwn = allOnRoleNow && allOwn;
+    const source = everyOwn && entries.length ? allSource.trim() : '';
+    // With /n the name for all profiles is not a cactus role: a row's plain "Role" keeps the config's.
+    const defaultRole = !everyOwn && roleSetting && roleSetting !== 'none' ? roleSetting : config?.role_name;
+    for (const row of entries) {
+      // /n@SOURCE for all profiles has no CLI form of its own either: each picked profile without a choice gets it.
+      const e = source && row.roleMode === '' ? { ...row, roleMode: 'source' as RoleMode, roleName: roleSetting || '', source } : row;
       // A session policy for all profiles has no CLI form of its own: each picked profile without one gets it.
       const chosen = e.policy || allPolicy;
       const policies = chosen === '' ? [] : chosen === CUSTOM ? e.custom.split(',').map((x) => x.trim()).filter(Boolean) : [chosen];
@@ -418,7 +428,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         ...own,
       })}`];
     // A role chosen for all profiles with no name: the config's role_name, else the template's name.
-    const allRole = allRoleChosen && fieldSettings.role_name === undefined && !config?.role_name
+    const allRole = allRoleChosen && !everyOwn &&fieldSettings.role_name === undefined && !config?.role_name
       ? [`role_name=${DEFAULT_ROLE_NAME}`] : [];
     return {
       // A new folder: where it comes back (remote.folders), named; the server makes nothing there until then.
@@ -427,7 +437,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       new_folder: remote && onNewFolder ? workspace.trim() || null : null,
       permissions: noAws ? [] : permissions,
       no_aws: noAws,
-      no_role: !noAws && carriedNoRole ? true : null,
+      // -n: every profile's own role_arn (with a profile after @, the rows above carry it instead).
+      no_role: !noAws && everyOwn && !source ? true : null,
       policy_files: noAws ? [] : policyFiles,
       // Without AWS nothing of the profiles' applies: their region, requests, the guards, the AWS budget.
       region: noAws ? null : region.trim() || null,
@@ -458,7 +469,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           && (k !== 'mcp_only' || mcpOnlyAvailable) && (k !== 'logging_account.athena.enabled' || (logArchive && !noAws))
           && !(['role_name', 'destructive_guard', 'destructive_tag'].includes(k) && noAws)
           && (k !== 'remote.region' || (remote && REGION.test(v.trim())))
-          && (k !== 'role_name' || ROLE_NAME.test(v.trim()))
+          && (k !== 'role_name' || (ROLE_NAME.test(v.trim()) && !everyOwn))
           && (k !== 'destructive_tag' || (DESTRUCTIVE_TAG.test(v.trim())
             && (fieldSettings.destructive_guard || config?.destructive_guard) === 'own'))
           && (k !== 'remote.mobile_signin' || remote) && (k !== 'models' || modelsShown))
@@ -478,7 +489,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       git_clone: gitClone === '' ? null : gitClone === 'true',
       git_push_branches: gitPushBranches,
     };
-  }, [entries, noAws, carriedNoRole, workspace, region, askAccess, escalation, exfiltration, egress, agents, ide, attach,
+  }, [entries, noAws, allOwn, allSource, workspace, region, askAccess, escalation, exfiltration, egress, agents, ide, attach,
       extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, onNewFolder, template,
       egressAllow, egressDeny, egressUndeny, egressPackages, allowlistOn, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials,
       gitTokens, gitSshKey, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
@@ -580,7 +591,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     if (!options.workspace) return;
     setError(null);
     // A role name or a profile that is not one: said here, not after a refusal.
-    const problems = noAws ? [] : entries.map((x) => entryProblem(x));
+    const problems = noAws ? [] : [...entries.map((x) => entryProblem(x)), allSourceProblem];
     if (problems.some(Boolean)) {
       setProfileDetails(true);
       setTab('aws');
@@ -709,9 +720,16 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const roleSetting = fieldSettings.role_name;
   const allKind: '' | 'none' | 'role' = roleSetting === undefined ? (allRoleChosen ? 'role' : '') : roleSetting === 'none' ? 'none' : 'role';
   const allOnRole = allKind === 'role' || (allKind === '' && Boolean(config?.role_name));
+  // Profile role (/n) for all: with picked profiles a profile after @ may assume the role named here.
+  const allOwnOn = allOnRole && allOwn;
+  const allSourceOn = allOwnOn && entries.length > 0 ? allSource.trim() : '';
+  const allSourceProblem = !allSourceOn ? null
+    : !/^[A-Za-z0-9_.@-]{1,64}$/.test(allSourceOn) ? `For all profiles: ${allSourceOn} is not a profile name.`
+    : !roleSetting || roleSetting === 'none' ? `For all profiles: name the role of each profile's account that ${allSourceOn} assumes.`
+    : null;
   // What "For all profiles" gives each picked profile's row as its default.
   const shared: SharedChoices = { policy: allPolicy, roleKind: allKind, roleName: roleSetting && roleSetting !== 'none' ? roleSetting : '',
-    ceiling: fieldSettings.ceiling || '', inlineFile: globalPolicyFile };
+    own: allOwnOn, source: allSourceOn, ceiling: fieldSettings.ceiling || '', inlineFile: globalPolicyFile };
   const [allOpen, setAllOpen] = useState(false);
   // Whose ceiling applies, for the note above the guards: the role's, or yours (narrowed by a ceiling if set).
   const everyOnRole = entries.length ? entries.every((e) => onRole(e, config, allKind)) : allOnRole;
@@ -720,7 +738,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     ? entries.some((e) => !onRole(e, config, allKind) && (e.ceiling ? e.ceiling !== 'none'
       : fieldSettings.ceiling ? fieldSettings.ceiling !== 'none' : configCeilingFor(e.name, config)))
     : Boolean(fieldSettings.ceiling ?? config?.ceiling);
-  const allFields = [region.trim(), allPolicy && entries.length > 0, roleSetting !== undefined || allRoleChosen, fieldSettings.ceiling,
+  const allFields = [region.trim(), allPolicy && entries.length > 0, roleSetting !== undefined || allRoleChosen || allOwnOn, fieldSettings.ceiling,
     globalPolicyFile.trim()];
   const allChanged = allFields.filter(Boolean).length;
 
@@ -1195,14 +1213,35 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                           { value: 'role', label: config?.role_name ? `Role ${config.role_name}` : 'Role' }]}
                         onChange={(v) => {
                           setAllRoleChosen(v === 'role');
+                          if (v === 'none') setAllOwn(false);
                           setField('role_name', v === 'none' ? 'none' : undefined);
                         }} />
-                      {allOnRole && (
+                      {allOnRole && <>
                         <input style={{ ...s.input, ...s.mono, marginTop: 6 }} aria-label="Role name for every profile"
-                          value={roleSetting && roleSetting !== 'none' ? roleSetting : ''}
-                          placeholder={config?.role_name ? `${config.role_name} (config default)` : `${DEFAULT_ROLE_NAME} (template default)`}
+                          aria-invalid={Boolean(allSourceProblem)} disabled={allOwnOn && !allSourceOn}
+                          title={allOwnOn && !allSourceOn ? 'The role_arn each profile itself switches to: no name here' : undefined}
+                          value={allOwnOn && !allSourceOn ? '' : roleSetting && roleSetting !== 'none' ? roleSetting : ''}
+                          placeholder={allOwnOn ? (allSourceOn ? 'OrganizationAccountAccessRole' : 'role_arn')
+                            : config?.role_name ? `${config.role_name} (config default)` : `${DEFAULT_ROLE_NAME} (template default)`}
                           onChange={(e) => { setAllRoleChosen(true); setField('role_name', e.target.value.trim() || undefined); }} />
-                      )}
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12.5, whiteSpace: 'nowrap' }}
+                            title="Not a cactus role: the role_arn each profile itself switches to (-n), or, with a profile after @, the role named above assumed from that profile">
+                            <input type="checkbox" checked={allOwnOn} onChange={(e) => { setAllOwn(e.target.checked); setAllRoleChosen(true); }} />
+                            Profile role <span style={styles.flag}>/n</span>
+                          </label>
+                          {allOwnOn && (
+                            <input style={{ ...s.input, ...s.mono, flex: '1 1 90px', width: 'auto', minWidth: 60 }}
+                              aria-label="Profile that assumes the role for every profile" value={entries.length ? allSource : ''}
+                              disabled={entries.length === 0}
+                              placeholder="@ profile"
+                              title={entries.length ? 'Optional: the profile that assumes the role named above in each picked profile\'s account (/n@PROFILE)'
+                                : 'Pick profiles above: with the config\'s profiles each one switches to its own role_arn (-n)'}
+                              onChange={(e) => setAllSource(e.target.value)} />
+                          )}
+                        </div>
+                        {allSourceProblem && <div style={{ ...s.hint, color: colors.danger }}>{allSourceProblem}</div>}
+                      </>}
                     </>}
                   </Opt>
                   <Opt label="Ceiling" flag="-s ceiling=">
