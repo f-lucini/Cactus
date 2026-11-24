@@ -16,7 +16,7 @@ import {
   type Attention, type MetaItem, type Metric, type ParsedReport, type ReportSection, type Tone, type Verdict,
 } from '../report';
 import { Button, colors, formatDate, s } from '../ui';
-import { InlineMarkdown, Markdown } from './Markdown';
+import { InlineMarkdown, Markdown, columnWidth } from './Markdown';
 
 const TONES: Record<Tone, { fg: string; bg: string }> = {
   success: { fg: colors.success, bg: colors.primaryBg },
@@ -387,6 +387,8 @@ function DataTable({ rows, label }: { rows: string[][]; label: string }) {
   const query = filter.trim().toLowerCase();
   const matching = query ? body.filter((r) => r.some((c) => plain(c).toLowerCase().includes(query))) : body;
   const shown = all || query ? matching : matching.slice(0, ROWS_SHOWN);
+  // A column of long text (a reason, a resource list) reads in a few wide lines: the table scrolls sideways.
+  const widths = head.map((_, j) => columnWidth(body.map((r) => r[j] || '')));
   return (
     <div style={{ marginBottom: 14 }}>
       {body.length > 8 && (
@@ -399,12 +401,12 @@ function DataTable({ rows, label }: { rows: string[][]; label: string }) {
       <div style={styles.tableBox}>
         <table aria-label={label} style={{ borderCollapse: 'collapse', fontSize: 13, width: '100%', wordBreak: 'normal' }}>
           <thead>
-            <tr>{head.map((h, j) => <th key={j} scope="col" style={styles.th}><InlineMarkdown text={h} /></th>)}</tr>
+            <tr>{head.map((h, j) => <th key={j} scope="col" style={{ ...styles.th, ...widths[j] }}><InlineMarkdown text={h} /></th>)}</tr>
           </thead>
           <tbody>
             {shown.map((r, ri) => (
               <tr key={ri} className="report-tr">
-                {r.map((c, j) => <td key={j} style={{ ...styles.td, ...(ri === shown.length - 1 ? { borderBottom: 'none' } : {}) }}><Cell kind={kinds[j]} text={c} /></td>)}
+                {r.map((c, j) => <td key={j} style={{ ...styles.td, ...widths[j], ...(ri === shown.length - 1 ? { borderBottom: 'none' } : {}) }}><Cell kind={kinds[j]} text={c} /></td>)}
               </tr>
             ))}
             {!shown.length && <tr><td colSpan={head.length} style={{ ...styles.td, borderBottom: 'none', color: colors.faint }}>No rows match.</td></tr>}

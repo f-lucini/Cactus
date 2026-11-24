@@ -104,7 +104,7 @@ Click a point to find it in the list below; lane chips, **Denials only**, the se
 
 ### Governance, Observability, Settings
 
-![The Analysis page: finished sessions with their verdict, Remove and Scan again, and a report: the verdict, the counts of write events, denials and high-impact actions, and what to review](images/ui-analysis.png)
+![A request approved on Permissions, then a session's report on Analysis: verdict, counts, findings (made-up data)](images/ui-permissions-analysis.gif)
 
 - **Permissions**: each request with its reason, statements, warnings, review and Access Analyzer findings: **Approve**, **Always**, **Edit**, **Deny**. **Granted to running sessions** takes grants back, and lists what the agent **gave back** on its own. **Saved for workspaces**: what was approved with **Always**, by workspace and profile, to remove ([why it matters](permission-requests.md#taking-permissions-back)). **Configure**: session policies, escalation guard, request checks.
 - **Guardrails**: **Network** (with the exfiltration guard), **Git** (identity, tokens, clone mode, branches), **Agent's tools**.

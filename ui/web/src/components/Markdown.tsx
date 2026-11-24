@@ -476,7 +476,7 @@ export function Markdown({ text, resolver, imageResolver, doc = false }: { text:
  * characters per line (so a long cell takes three or four lines), between 260 and 560 pixels. Short
  * columns keep the table's own layout.
  */
-function columnWidth(cells: string[]): CSSProperties {
+export function columnWidth(cells: string[]): CSSProperties {
   const longest = Math.max(0, ...cells.map((c) => c.replace(/\]\([^)]*\)/g, ']').replace(/[`*[\]]/g, '').length));
   if (longest <= 80) return {};
   return { minWidth: Math.min(560, Math.max(260, Math.round((longest / 3) * 7))) };

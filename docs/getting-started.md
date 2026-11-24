@@ -53,7 +53,7 @@ It scopes your credentials down with that policy, builds the tools image the fir
 
 In the [Web UI](ui.md), **New session** opens the same options as a panel: the workspace, the profiles and their session policy, the guards, and the command it stands for.
 
-![Starting a session in the Web UI: the workspace, a profile picked with its policy, the AWS options with the escalation guard, and the equivalent command (made-up profiles and workspace)](images/ui-start-session.gif)
+![Starting a session in the Web UI: a profile with AdministratorAccess raises the escalation guard, deleting is denied (made-up data)](images/ui-start-session.gif)
 
 ## Step 4: Sign in to the agent
 

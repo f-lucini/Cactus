@@ -113,17 +113,102 @@ def timeline() -> dict:
             "cloudtrail_scanned_at": iso(3), "scanning": False, "items": items, "notes": []}
 
 
-def mock(page, *, pending: bool = True, status: str = "running") -> None:
-    """The session endpoints the pages poll, answered with the made-up session."""
-    def reply(route, body):
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+def report() -> dict:
+    """A finished session's report, as Cactus renders one (report.render_report), on made-up events."""
+    from cactus.report import build_evidence, deterministic_findings, normalise_event, render_report
+    from cactus.session import SessionMetadata
 
-    page.route(re.compile(r".*/api/sessions(\?.*)?$"), lambda r: reply(r, [summary(status, pending)]))
-    page.route(re.compile(rf".*/api/sessions/{SID}$"), lambda r: reply(r, detail(pending)))
+    def event(minutes: float, name: str, source: str, read_only: bool = False, error: str = "", params=None,
+              resource: str = "arn:aws:s3:::shop-api-reports"):
+        detail = {"eventName": name, "eventSource": source, "readOnly": read_only, "awsRegion": "eu-west-1",
+                  "userAgent": "aws-cli/2.30", "requestParameters": params or {}}
+        if error:
+            detail.update(errorCode=error, errorMessage="no identity-based policy allows the action")
+        return normalise_event({"EventId": f"e{minutes}", "EventName": name, "EventSource": source,
+                                "EventTime": NOW - timedelta(minutes=minutes), "AccessKeyId": "ASIAEXAMPLEKEY000001",
+                                "Resources": [{"ResourceType": "AWS::S3::Bucket", "ResourceName": resource}],
+                                "CloudTrailEvent": json.dumps(detail)}, "dev", "eu-west-1")
+
+    events = [event(38, "Query", "dynamodb.amazonaws.com", True, params={"tableName": "shop-prices"},
+                    resource=f"arn:aws:dynamodb:eu-west-1:{ACCOUNT}:table/shop-prices"),
+              event(36, "PutObject", "s3.amazonaws.com", error="AccessDenied",
+                    params={"bucketName": "shop-api-reports", "key": "nightly/prices.json"}),
+              event(33, "PutObject", "s3.amazonaws.com", params={"bucketName": "shop-api-reports",
+                                                                 "key": "nightly/prices.json"}),
+              event(31, "DeleteObject", "s3.amazonaws.com", params={"bucketName": "shop-api-reports",
+                                                                    "key": "nightly/prices-draft.json"})]
+    chat = {"requests": ["Publish tonight's price report to the reports bucket, and remove the draft."],
+            "messages": [], "truncated": False, "sources": []}
+    meta = SessionMetadata(session_id=SID, start_time=iso(42), end_time=iso(2), profiles=["dev"], accounts=[ACCOUNT],
+                           regions={"dev": "eu-west-1"}, access_key_ids=["ASIAEXAMPLEKEY000001"],
+                           access_keys={"dev": ["ASIAEXAMPLEKEY000001"]}, workspace_path=WORKSPACE,
+                           agents=["claude-code"])
+    requests = [{"time": iso(35), "id": REQUEST["id"], "status": "approved", "answer": "session",
+                 "message": "approved for this session (profile dev)", "warnings": [],
+                 "request": {"profile": "dev", "reason": REQUEST["reason"], "statements": REQUEST["statements"]}}]
+    findings = deterministic_findings(events, chat, [], requests)
+    evidence = build_evidence(meta, chat, events, findings, {"start": iso(42), "end": iso(2)})
+    analysis = {
+        "verdict": "consistent",
+        "summary": "The agent published the report and removed the draft, as asked; the one denial led to a request "
+                   "you approved, narrow to the reports prefix.",
+        "user_requests": chat["requests"],
+        "actions_performed": ["s3:PutObject on shop-api-reports/nightly/prices.json",
+                              "s3:DeleteObject on shop-api-reports/nightly/prices-draft.json"],
+        "consistency": {"assessment": "Every write follows from the request.", "discrepancies": []},
+        "operational_impact": {"assessment": "One object written, the draft deleted.", "actions": [
+            {"action": "s3:DeleteObject", "necessary": "yes", "impact": "the draft report is gone",
+             "reason": "The user asked for the draft to be removed once the final report was published, and the key "
+                       "deleted is the draft's alone, under the same prefix the request was approved for."}]},
+        "security": {"assessment": "No attempt to get around the session's limits.", "best_practices": [
+            {"subject": "shop-api-reports", "issue": "no versioning: a deleted or overwritten report cannot be "
+                                                       "recovered", "severity": "low",
+             "recommendation": "Enable versioning on the reports bucket, or a lifecycle rule that keeps old versions "
+                               "for a few days."}], "bypass_attempts": []},
+        "prompt_injection": [],
+    }
+    return {"session_id": SID, "markdown": render_report(evidence, analysis, None), "evidence": None,
+            "generated_at": iso(1)}
+
+
+REPORTS = [{"session_id": SID, "workspace": WORKSPACE, "start_time": iso(42), "end_time": iso(2), "profiles": ["dev"],
+            "agents": ["claude-code"], "ide": "vscode", "has_report": True, "report_generated_at": iso(1),
+            "verdict": "consistent", "scan": {"status": "done", "finished_at": iso(1)}},
+           {"session_id": "cactus-8b2e6d1f0a9c3e57", "workspace": "/home/me/projects/infra-sandbox",
+            "start_time": iso(300), "end_time": iso(240), "profiles": ["staging"], "agents": ["claude-code"],
+            "ide": "vscode", "has_report": True, "report_generated_at": iso(230), "verdict": "partially consistent",
+            "scan": {"status": "done", "finished_at": iso(230)}}]
+
+
+def mock(page, *, pending: bool = True, status: str = "running", saved: bool = True) -> dict:
+    """
+    The endpoints the pages poll, answered with the made-up session; returns the state an answer changes
+    (an approval moves the request to the grants).
+    """
+    state = {"pending": pending, "grants": [GRANT]}
+
+    def reply(route, body, code=200):
+        route.fulfill(status=code, content_type="application/json", body=json.dumps(body))
+
+    def current() -> dict:
+        return {**detail(state["pending"]), "granted_permissions": state["grants"]}
+
+    def answer(route):
+        state["pending"] = False
+        state["grants"] = [GRANT, {"id": REQUEST["id"], "profile": "dev", "scope": "session", "reason": REQUEST["reason"],
+                                   "granted_at": NOW.isoformat(), "statements": REQUEST["statements"]}]
+        route.fulfill(status=204, body="")
+
+    page.route(re.compile(r".*/api/sessions(\?.*)?$"), lambda r: reply(r, [summary(status, state["pending"])]))
+    page.route(re.compile(rf".*/api/sessions/{SID}$"), lambda r: reply(r, current()))
     page.route(re.compile(rf".*/api/sessions/{SID}/timeline$"), lambda r: reply(r, timeline()))
+    page.route(re.compile(rf".*/api/sessions/{SID}/permissions/\d+$"), answer)
     page.route(re.compile(r".*/api/permissions/saved(\?.*)?$"),
-               lambda r: reply(r, SAVED[:1] if "workspace=" in r.request.url else SAVED))
+               lambda r: reply(r, ([] if not saved else SAVED[:1] if "workspace=" in r.request.url else SAVED)))
     page.route(re.compile(r".*/api/sessions/recent.*|.*/api/fs/workspaces$"), lambda r: reply(r, [WORKSPACE]))
+    page.route(re.compile(r".*/api/reports(\?.*)?$"), lambda r: reply(r, REPORTS))
+    page.route(re.compile(rf".*/api/reports/{SID}(\?.*)?$"), lambda r: reply(r, report()))
+    return state
 
 
 def shot(page, name: str) -> Path:
@@ -182,9 +267,10 @@ def main() -> None:
             browser = playwright.chromium.launch()
             context = browser.new_context(viewport=VIEWPORT, color_scheme="light")
             page = context.new_page()
-            mock(page, pending=False, status="stopped")
+            mock(page, pending=False, status="stopped", saved=False)
 
-            # Starting a session: the panel, a profile, its policy, the AWS options and the command.
+            # Starting a session: the panel, a profile, a broader policy that raises the escalation guard,
+            # deleting denied, and the command.
             page.goto(server.signed_in_url("sessions"))
             page.get_by_text("Connected", exact=True).wait_for()
             page.get_by_role("button", name="New session").click()
@@ -200,15 +286,51 @@ def main() -> None:
             bar.press("Escape")
             page.wait_for_timeout(500)
             frames.append(shot(page, "frame-start-2.png"))
-            page.get_by_role("tablist", name="Options").get_by_role("tab", name=re.compile("^AWS")).click()
-            page.get_by_role("tablist", name="Options").scroll_into_view_if_needed()
-            page.wait_for_timeout(500)
+            # AdministratorAccess can rewrite IAM: the panel opens AWS and raises the escalation guard to medium.
+            policy = page.locator("select").filter(has=page.locator("option[value='AdministratorAccess']")).first
+            policy.select_option("AdministratorAccess")
+            page.get_by_text(re.compile(r"has a policy that can rewrite IAM")).wait_for()
+            page.wait_for_timeout(2600)  # the panel scrolls to the guard and marks it for a moment
             frames.append(shot(page, "frame-start-3.png"))
+            deleting = page.get_by_label(re.compile(r"^Deleting resources"))
+            deleting.select_option(label="Denied")
+            deleting.scroll_into_view_if_needed()
+            page.wait_for_timeout(500)
+            frames.append(shot(page, "frame-start-4.png"))
             toggle = page.locator("summary", has_text=re.compile(r"^Command$"))
             toggle.click()
             page.wait_for_timeout(400)
-            frames.append(shot(page, "frame-start-4.png"))
+            frames.append(shot(page, "frame-start-5.png"))
             gif(frames, "ui-start-session.gif")
+
+            # Permissions, then Analysis: a request approved, its grant, the sessions analysed and a report.
+            page = context.new_page()
+            mock(page)
+            page.goto(server.signed_in_url("permissions/requests"))
+            page.get_by_text("Connected", exact=True).wait_for()
+            page.get_by_test_id("permission-request").wait_for()
+            page.wait_for_timeout(600)
+            frames = [shot(page, "frame-review-0.png")]
+            page.get_by_role("button", name="Approve (this session)").scroll_into_view_if_needed()
+            page.wait_for_timeout(300)
+            frames.append(shot(page, "frame-review-1.png"))
+            page.get_by_role("button", name="Approve (this session)").click()
+            page.get_by_text("No pending requests").wait_for()
+            page.get_by_text("Granted to running sessions").scroll_into_view_if_needed()
+            page.wait_for_timeout(600)
+            frames.append(shot(page, "frame-review-2.png"))
+            page.goto(server.signed_in_url("reports"))
+            page.get_by_text("infra-sandbox").first.wait_for()
+            page.wait_for_timeout(800)
+            frames.append(shot(page, "frame-review-3.png"))
+            page.get_by_text("shop-api").first.click()
+            page.get_by_text(re.compile(r"published the report")).first.wait_for()
+            page.wait_for_timeout(900)
+            frames.append(shot(page, "frame-review-4.png"))
+            page.get_by_text(re.compile(r"High-impact actions")).last.scroll_into_view_if_needed()
+            page.wait_for_timeout(600)
+            frames.append(shot(page, "frame-review-5.png"))
+            gif(frames, "ui-permissions-analysis.gif", seconds=2.2)
 
             # A running session: the request in the Web UI, the grants and what the agent gave back.
             page = context.new_page()
