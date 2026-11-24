@@ -73,6 +73,9 @@ REPORT_STAGES = {
 # call (--region, AWS_REGION, a script's own client): every region the account
 # has enabled is looked up, not the ones the session seems to have used.
 CLOUDTRAIL_DELAY = timedelta(minutes=30)
+# A scan this soon after the session's last moment may miss its last calls: not delivered yet is not
+# "not done", so the report says to scan again rather than calling a chat/CloudTrail gap a discrepancy.
+CLOUDTRAIL_SETTLE = timedelta(minutes=15)
 CLOUDTRAIL_GLOBAL_REGION = "us-east-1"
 CLOUDTRAIL_MIN_INTERVAL = 0.5  # LookupEvents is limited to 2 requests/second (per region)
 CLOUDTRAIL_PARALLEL = 8  # regions looked up at once: each region has its own rate limit
@@ -587,6 +590,19 @@ def session_window(meta: SessionMetadata, now: Optional[datetime] = None) -> tup
     start = parse_timestamp(meta.start_time) or now
     end = parse_timestamp(meta.end_time) if meta.end_time else None
     return start, (end or now)
+
+
+def cloudtrail_recent(meta: SessionMetadata, now: Optional[datetime] = None) -> Optional[dict[str, int]]:
+    """
+    How long before `now` the session ended, when that is too soon for CloudTrail to have shown all its
+    calls (a running session: 0); None once CLOUDTRAIL_SETTLE has passed.
+    """
+    now = now or datetime.now(timezone.utc)
+    _start, end = session_window(meta, now)
+    if now - end >= CLOUDTRAIL_SETTLE:
+        return None
+    return {"minutes_since_end": max(0, int((now - end).total_seconds() // 60)),
+            "settle_minutes": int(CLOUDTRAIL_SETTLE.total_seconds() // 60)}
 
 
 def keys_by_profile(meta: SessionMetadata) -> dict[str, list[str]]:
@@ -1538,6 +1554,14 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
         events, warnings, window = collect_cloudtrail(
             meta, client_factory=cloudtrail_client, include_read=include_read, region_lister=enabled_regions)
 
+    recent = cloudtrail_recent(meta) if aws else None
+    if recent:
+        wait = recent["settle_minutes"] - recent["minutes_since_end"]
+        ended, again = (("the session is still running", f"{wait} minutes after it ends") if not meta.end_time
+                        else (f"the session ended {recent['minutes_since_end']} minute(s) before this scan",
+                              f"in {wait} minute(s)"))
+        warnings.append(f"{ended}: CloudTrail may not show its last calls yet (it usually takes a few minutes, "
+                        f"not guaranteed): if the chat shows AWS calls missing here, scan again {again}")
     for warning in warnings:
         print(f"  {warning_label(warning)}{warning}")
     if any(isinstance(w, LookupFailure) for w in warnings):
@@ -1572,6 +1596,8 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
     egress_summary = session_egress(meta)
     findings = deterministic_findings(events, chat, warnings, requests, egress_summary)
     findings["report_level"] = level
+    if recent:
+        findings["cloudtrail_recent"] = recent
     evidence = build_evidence(meta, chat, events, findings, window, identity, journal)
     evidence["report_level"] = level
     # Windows the live monitor already reviewed reach the model as their

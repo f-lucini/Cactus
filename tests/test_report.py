@@ -18,6 +18,7 @@ from cactus.report import (
     LookupFailure,
     high_impact_reason,
     build_evidence,
+    cloudtrail_recent,
     collect_chat,
     collect_cloudtrail,
     deterministic_findings,
@@ -179,6 +180,11 @@ class TestTranscript:
 
 
 class TestCloudTrail:
+    def test_recent_only_until_cloudtrail_settles(self):
+        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=5)) == {"minutes_since_end": 5, "settle_minutes": 15}
+        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=15)) is None
+        assert cloudtrail_recent(meta(end_time=None), now=END + timedelta(days=2))["minutes_since_end"] == 0  # running
+
     def test_normalise(self):
         event = normalise_event(raw_event(error="AccessDenied"), "default", "eu-west-1")
         assert (event["name"], event["source"], event["read_only"], event["error_code"]) == ("CreateBucket", "s3.amazonaws.com", False, "AccessDenied")
@@ -574,6 +580,19 @@ class TestRunReport:
         report = (session_dir / "report.md").read_text()
         assert "**Analysis failed**: skipped" in report
         assert not (session_dir / "analysis-prompt.txt").exists()
+
+    def test_a_scan_right_after_the_end_says_to_scan_again(self, prepared):
+        """CloudTrail may not show the last calls yet: said in the report and to the model, not left as a gap."""
+        layout, m = prepared
+        m.start_time = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+        m.end_time = (datetime.now(timezone.utc) - timedelta(minutes=4)).isoformat()
+        save_metadata(m, layout.session_dir(m.session_id))
+        run_report(m.session_id, Config(), layout, analyze=False)
+        evidence = json.loads((layout.session_dir(m.session_id) / "evidence.json").read_text())
+        assert evidence["findings"]["cloudtrail_recent"]["minutes_since_end"] in (3, 4)
+        assert evidence["findings"]["cloudtrail_failures"] == []  # a delay, not a failed lookup
+        report = (layout.session_dir(m.session_id) / "report.md").read_text()
+        assert "CloudTrail may not show its last calls yet" in report and "scan again in" in report
 
     def test_egress_refusals_are_a_deterministic_finding(self, prepared, tmp_path):
         layout, m = prepared
