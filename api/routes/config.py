@@ -104,7 +104,7 @@ POLICIES_DIR = Path.home() / BASE_DIR_NAME / "policies"
 # SecurityAudit are tens of thousands, hence `readonly`).
 COMMON_POLICIES: list[dict[str, Any]] = [
     {"value": "readonly", "label": "readonly (Cactus's compact read-only)", "group": "Read-only"},
-    {"value": "viewonly", "label": "viewonly (Cactus's compact view-only: no data read)", "group": "Read-only"},
+    {"value": "viewonly", "label": "viewonly (Cactus's compact view-only)", "group": "Read-only"},
     {"value": "AmazonS3ReadOnlyAccess", "label": "AmazonS3ReadOnlyAccess", "group": "Read-only"},
     {"value": "AmazonEC2ReadOnlyAccess", "label": "AmazonEC2ReadOnlyAccess", "group": "Read-only"},
     {"value": "AmazonVPCReadOnlyAccess", "label": "AmazonVPCReadOnlyAccess", "group": "Read-only"},
@@ -132,11 +132,12 @@ COMMON_POLICIES: list[dict[str, Any]] = [
     # job function. AWS's job-function policies are thousands of characters: too large to copy into scoped
     # credentials' 2,048-character layer, so they are offered for a cactus role, which passes them by ARN.
     {"value": "PowerUserAccess", "label": "PowerUserAccess", "group": "Admin"},
-    {"value": "job-function/NetworkAdministrator", "label": "NetworkAdministrator (cactus role only: too large to scope)",
+    # Labels as Cactus's own: the name, then whose policy it is and what to know, in brackets.
+    {"value": "job-function/NetworkAdministrator", "label": "NetworkAdministrator (AWS's job function, cactus role only)",
      "group": "Admin"},
-    {"value": "job-function/DatabaseAdministrator", "label": "DatabaseAdministrator (cactus role only: too large to scope)",
+    {"value": "job-function/DatabaseAdministrator", "label": "DatabaseAdministrator (AWS's job function, cactus role only)",
      "group": "Admin"},
-    {"value": "job-function/SystemAdministrator", "label": "SystemAdministrator (cactus role only: too large to scope)",
+    {"value": "job-function/SystemAdministrator", "label": "SystemAdministrator (AWS's job function, cactus role only)",
      "group": "Admin"},
     # `escalates`: this policy lets a session rewrite IAM (iam:PassRole, role
     # creation, policy versions), which is what raises the escalation guard to
