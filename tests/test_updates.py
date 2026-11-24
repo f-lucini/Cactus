@@ -185,6 +185,19 @@ class TestUpdate:
         assert git(repos["root"], "symbolic-ref", "--short", "HEAD") == "main"  # still on its branch
         assert "Cactus 0.2.0 (you have 0.1.0)" in said and "Warning" not in said
 
+    def test_a_changed_template_says_what_to_deploy_again(self, repos):
+        """The update changes the file, never the stack the user deployed from it."""
+        (repos["origin"] / "templates").mkdir()
+        (repos["origin"] / "templates" / "cactus-athena-audit.yaml").write_text("Resources: {}\n")
+        (repos["origin"] / "templates" / "unrelated.yaml").write_text("x\n")
+        git(repos["origin"], "add", ".")
+        git(repos["origin"], "commit", "-q", "-m", "template")
+        repos["release"]()
+        done, _installed, said = self.run(repos)
+        assert done and "changes what is deployed in AWS" in said
+        assert "the Athena table (cactus-athena-audit): run cactus setup again" in said
+        assert "companion" not in said and "cactus role" not in said
+
     def test_no_means_nothing_changes(self, repos):
         repos["release"]()
         before = git(repos["root"], "rev-parse", "HEAD")

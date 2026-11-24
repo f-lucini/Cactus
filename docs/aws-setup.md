@@ -51,8 +51,6 @@ Where Lake Formation governs new databases (Control Tower and Security Lake set 
 
 The stack keeps its results bucket (`cactus-athena-results-<account>-<region>`) when deleted: empty and delete it yourself.
 
-The table lists the regions it reads, every commercial one when this version was released: after updating Cactus, run `cactus setup` again so a region AWS opened since is read too. Each query reads the logs of the session's accounts for the days it covers, every region, the finest cut the trail's S3 layout allows; live monitoring repeats it each window.
-
 ### Setup options
 
 | Option | Meaning |

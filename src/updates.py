@@ -20,7 +20,8 @@ Releases). Two halves, kept apart on purpose:
   listed by the version *already installed* (`.github/release-signers`, read
   from HEAD, never from what was just fetched: whoever could change the
   repository could change that file too), shows what changes, asks, and only
-  then fast-forwards and reinstalls. Without a signers file, or with a
+  then fast-forwards and reinstalls, warning when the release changed a
+  template the user may have deployed in AWS. Without a signers file, or with a
   signature that does not check out, it says so and stops (the first: unless
   the user says to go on).
 
@@ -66,6 +67,17 @@ LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 SECURITY_HEADING = re.compile(r"(?im)^#{1,6}\s*security\b")
 
 _lock = threading.Lock()
+
+# The optional AWS side, deployed from these templates into the user's accounts:
+# an update changes the file here, never the stack already deployed from it.
+DEPLOYED_TEMPLATES = {
+    "templates/cactus-athena-audit.yaml": "the Athena table (cactus-athena-audit): run cactus setup again, "
+                                          "with the same file or -a",
+    "templates/cactus-companion.yaml": "the sign-in companion's hosting (cactus-companion): "
+                                       "run cactus setup channel companion",
+    "templates/cactus-agent-role.yaml": "the cactus role (cactus-agent-role): deploy it again the way you did "
+                                        "(docs: A cactus role)",
+}
 
 
 def parse_version(text: str) -> Optional[tuple[int, int, int]]:
@@ -355,6 +367,7 @@ def update(config: Config, assume_yes: bool = False, ask: Callable[[str], str] =
         out("Nothing changed.")
         return False
 
+    redeploy = changed_templates(tag, root)
     branch = _git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=root).stdout.strip()
     moved = _git("merge", "--ff-only", tag, cwd=root) if branch else _git("checkout", "--detach", tag, cwd=root)
     if moved.returncode != 0:
@@ -363,7 +376,19 @@ def update(config: Config, assume_yes: bool = False, ask: Callable[[str], str] =
     out(f"\nCactus {tag.lstrip('v')} is installed. Restart the Web UI if it runs: cactus-ui --stop && cactus-ui. "
         "The VS Code extension, if you use it, is rebuilt by hand (docs: Updating). "
         "Images are rebuilt by the next session that needs them.")
+    if redeploy:
+        out("\nWarning: this release changes what is deployed in AWS. Where you deployed it, it stays as it was "
+            "until you deploy it again:")
+        for what in redeploy:
+            out(f"  - {what}")
     return True
+
+
+def changed_templates(tag: str, root: Path = CHECKOUT) -> list[str]:
+    """What the user deployed from a template this release changes (DEPLOYED_TEMPLATES), and how to deploy it again."""
+    diff = _git("diff", "--name-only", "HEAD", tag, "--", *DEPLOYED_TEMPLATES, cwd=root)
+    changed = set(diff.stdout.split()) if diff.returncode == 0 else set()
+    return [what for path, what in DEPLOYED_TEMPLATES.items() if path in changed]
 
 
 def reinstall(root: Path) -> None:
