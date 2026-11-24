@@ -191,8 +191,11 @@ class TestResolveManaged:
         assert resolve_managed(["viewonly"], ACCOUNT, None, role=True) == [
             "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"]
         [statement] = managed_statements(["viewonly"], None)
-        assert "s3:ListAllMyBuckets" not in statement["Action"] and "s3:List*" in statement["Action"]
+        # Only what ViewOnlyAccess itself grants: S3's two lists, not s3:List* (versions, uploads, access grants).
+        assert {"s3:ListAllMyBuckets", "s3:ListBucket"} <= set(statement["Action"]) and "s3:List*" not in statement["Action"]
         assert not any(a.endswith(":Get*") or a in ("dynamodb:Query", "dynamodb:Scan") for a in statement["Action"])
+        # ViewOnlyAccess has none of Secrets Manager's, nor SSM's DescribeParameters, nor CloudWatch's alarms.
+        assert not any(a.split(":")[0] in ("secretsmanager", "ssm") or a == "cloudwatch:Describe*" for a in statement["Action"])
         assert describe_managed("viewonly") == "viewonly (cactus)"
         assert describe_managed("arn:aws:iam::aws:policy/job-function/ViewOnlyAccess") == "ViewOnlyAccess"
 

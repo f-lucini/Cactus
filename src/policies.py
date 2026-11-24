@@ -109,12 +109,17 @@ MCP_ONLY_DENY = {"Sid": MCP_ONLY_SID, "Effect": "Deny", "NotAction": "sts:GetSco
 # ReadOnlyAccess (tens of thousands of characters). Service -> the read verbs
 # it has; reads that return secrets' values are left out (Secrets Manager's),
 # as ReadOnlyAccess does. Other services, and their writes, are asked for.
+# Never wider than ReadOnlyAccess: every action each pattern matches is one
+# ReadOnlyAccess grants (checked against AWS's Service Reference by
+# tests/e2e/test_cactus_policies_aws_e2e.py), so a verb is narrowed where the
+# service has a read AWS leaves out (Athena's GetSessionEndpoint, which hands
+# out a session's token; Glue's GetConnection, which returns its password).
 READONLY = "readonly"
 READONLY_SERVICES: dict[str, tuple[str, ...]] = {
     "ec2": ("Describe*", "Get*"),
     "s3": ("Get*", "List*"),
     "lambda": ("Get*", "List*"),
-    "logs": ("Describe*", "Get*", "List*", "FilterLogEvents"),
+    "logs": ("Describe*", "Get*", "ListTags*", "FilterLogEvents"),
     "cloudwatch": ("Describe*", "Get*", "List*"),
     "dynamodb": ("Describe*", "Get*", "List*", "Query", "Scan"),
     "rds": ("Describe*", "List*"),
@@ -137,11 +142,10 @@ READONLY_SERVICES: dict[str, tuple[str, ...]] = {
     "acm": ("Describe*", "List*"),
     "secretsmanager": ("Describe*", "List*"),
     "cloudtrail": ("Describe*", "Get*", "LookupEvents"),
-    "athena": ("Get*", "List*"),
-    "glue": ("Get*",),
+    "athena": ("GetQuery*", "GetWork*", "GetTable*", "List*"),
+    "glue": ("GetDatabase*", "GetTable*"),
     "elasticache": ("Describe*",),
     "codebuild": ("BatchGet*", "List*"),
-    "bedrock": ("Get*", "List*"),
     "organizations": ("Describe*", "List*"),
     "tag": ("Get*",),
 }
@@ -154,16 +158,48 @@ def readonly_statements() -> list[dict[str, Any]]:
 
 
 # `viewonly`: what resources there are and how they are set up, not what they hold, like AWS's
-# ViewOnlyAccess: `readonly`'s Describe* and List* only, no Get* (object contents, items, log events,
-# parameter values, query results), plus CloudTrail's event history.
+# ViewOnlyAccess (job-function/ViewOnlyAccess) and never wider: every action a pattern matches is one
+# ViewOnlyAccess grants on every resource (checked as `readonly` is). No Get* (object contents, items,
+# log events, parameter values, query results). Where a service's Describe* or List* takes in an action
+# ViewOnlyAccess leaves out (Secrets Manager's, SSM's DescribeParameters, CloudWatch's alarms, a new EC2
+# quote), the patterns are narrower, or the service is left out: anything else is asked for.
 VIEWONLY = "viewonly"
-VIEW_VERBS = ("Describe*", "List*")
+VIEWONLY_SERVICES: dict[str, tuple[str, ...]] = {
+    "ec2": ("DescribeInstance*", "DescribeVpc*", "DescribeSubnets", "DescribeSecurityGroup*", "DescribeRouteTables",
+            "DescribeNetwork*", "DescribeImages", "DescribeVolume*", "DescribeRegions", "DescribeTags"),
+    "s3": ("ListAllMyBuckets", "ListBucket"),
+    "lambda": ("List*",),
+    "logs": ("Describe*",),
+    "cloudwatch": ("List*",),
+    "dynamodb": ("DescribeTable*", "ListTables", "ListTags*"),
+    "rds": ("Describe*",),
+    "ecs": ("Describe*", "List*"),
+    "ecr": ("DescribeRepositories", "DescribeImages", "ListImages"),
+    "eks": ("Describe*", "ListClusters", "ListNodegroups", "ListAddons"),
+    "sns": ("List*",),
+    "sqs": ("List*",),
+    "cloudformation": ("DescribeStacks", "List*"),
+    "iam": ("List*",),
+    "kms": ("ListKeys",),
+    "events": ("ListRule*", "ListTargets*"),
+    "states": ("ListStateMachine*", "ListExecutions"),
+    "route53": ("List*",),
+    "elasticloadbalancing": ("DescribeLoadBalancers", "DescribeTargetGroups"),
+    "autoscaling": ("Describe*",),
+    "cloudfront": ("List*",),
+    "acm": ("Describe*", "List*"),
+    "cloudtrail": ("DescribeTrails", "LookupEvents"),
+    "athena": ("List*",),
+    "elasticache": ("Describe*",),
+    "codebuild": ("ListBuilds*", "ListProjects"),
+    "bedrock": ("ListFoundation*", "ListInference*"),
+    "organizations": ("List*",),
+}
 
 
 def viewonly_statements() -> list[dict[str, Any]]:
-    """The `viewonly` policy: one Allow of every service's Describe* and List*."""
-    actions = [f"{service}:{verb}" for service, verbs in READONLY_SERVICES.items() for verb in verbs
-               if verb in VIEW_VERBS] + ["cloudtrail:LookupEvents", "s3:GetBucketLocation"]
+    """The `viewonly` policy: one Allow of the services' view actions."""
+    actions = [f"{service}:{verb}" for service, verbs in VIEWONLY_SERVICES.items() for verb in verbs]
     return [{"Effect": "Allow", "Action": actions, "Resource": "*"}]
 
 
