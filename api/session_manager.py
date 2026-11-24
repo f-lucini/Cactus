@@ -52,6 +52,7 @@ from cactus.session import (
 from .models import (
     CredentialInfo,
     CredentialStatus,
+    GivenBackInfo,
     GrantInfo,
     PermissionRequestInfo,
     ProfileInfo,
@@ -269,6 +270,16 @@ class SessionManager:
                     session._handle_request(item, _unexpected_prompt)
                 except Exception:  # the next poll answers it again  # nosec B110
                     pass
+                continue
+            if not request.statements:
+                # Only gives permissions back: applied at once, never asked (Session._give_back), and listed
+                # on the Permissions page as given back by the agent.
+                try:
+                    session._handle_request(item, _unexpected_prompt)
+                except Exception:  # the request file stays: the next poll applies it again  # nosec B112
+                    continue
+                self._broadcast(WSEvent(type=WSEventType.PERMISSIONS_REMOVED, session_id=managed.session_id,
+                                        data={"grant_ids": [g.id for g in removed], "given_back": True}))
                 continue
 
             info = PermissionRequestInfo(
@@ -636,6 +647,8 @@ class SessionManager:
             granted_permissions=[
                 GrantInfo(**g.to_dict()) for g in managed.session.grants
             ] if managed.session and managed.status == SessionStatus.RUNNING else [],
+            given_back=[GivenBackInfo(**g) for g in managed.session.given_back]
+            if managed.session and managed.status == SessionStatus.RUNNING else [],
             credentials_revoked=bool(managed.session and managed.session.credentials_revoked),
             git_findings=list(managed.session.metadata.git_findings) if managed.session else [],
             **self._agents_and_editor(managed.session.metadata if managed.session else None),
@@ -1048,6 +1061,22 @@ class SessionManager:
             type=WSEventType.PERMISSIONS_REMOVED, session_id=session_id,
             data={"grant_ids": grant_ids, "warnings": warnings},
         ))
+        return warnings
+
+    def reconfigure(self, session_id: str, config: Config, options: dict[str, Any]) -> Optional[list[str]]:
+        """
+        Change a running session's AWS access (Session.reconfigure). Returns the warnings, or None when the
+        session is not running here.
+
+        Raises:
+            SessionError: the change cannot be applied; the session keeps what it had.
+        """
+        session = self._running_session(session_id)
+        if session is None:
+            return None
+        warnings = session.reconfigure(config, options)  # STS calls: outside the manager lock
+        self._broadcast(WSEvent(type=WSEventType.SESSION_RECONFIGURED, session_id=session_id,
+                                data={"warnings": warnings}))
         return warnings
 
     def revoke_credentials(self, session_id: str) -> Optional[list[str]]:

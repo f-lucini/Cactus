@@ -37,7 +37,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import * as api from '../api';
-import type { AnalysisEngine, AwsProfile, ConfigResponse, EgressMode, EscalationLevel, ExfiltrationGuard, GitCredential, OrgList, RemotePlan, ScheduleJob, StartSessionOptions } from '../types';
+import type { AnalysisEngine, AwsProfile, ConfigResponse, EgressMode, EscalationLevel, ExfiltrationGuard, GitCredential, OrgList, RemotePlan, SavedGrants, ScheduleJob, StartSessionOptions } from '../types';
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { ChipRow, type Chip } from './ChipRow';
 import { WhenField } from './WhenPicker';
@@ -182,9 +182,18 @@ interface NewSessionFormProps {
    * once when it opened from the draft (`fromDraft`); a start or a schedule discards it.
    */
   draft?: { kind: DraftKind; fromDraft?: boolean };
+  /**
+   * A running session's options (initialOptions are its start options): only its AWS access can change
+   * (profiles, credentials, policies, ceiling, region, guards), applied at once (POST /sessions/{id}/reconfigure);
+   * the rest is hidden and sent as it started, since it changes only at a start.
+   */
+  live?: { sessionId: string; onApplied: (warnings: string[]) => void };
 }
 
-export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onCancel, submitLabel, where, chips, onScheduled, draft }: NewSessionFormProps) {
+// A running session's form shows only what it can change: the AWS tab, and the exfiltration guard.
+const LIVE_TABS: Tab[] = ['aws', 'network'];
+
+export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onCancel, submitLabel, where, chips, onScheduled, draft, live }: NewSessionFormProps) {
   const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [orgs, setOrgs] = useState<OrgList | null>(null);
   // The organization whose settings apply ('' = the main config alone); starts
@@ -378,6 +387,32 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
 
   const tokenHosts = useMemo(() => Array.from(new Set((config?.git?.credentials || []).map((c) => c.host))), [config]);
 
+  // Rows opened from recorded options before the config arrived took a listed policy for a typed name:
+  // once the list is known, a single listed name is chosen in it again, as it was.
+  useEffect(() => {
+    const listed = new Set((config?.defaults.common_policies || []).map((p) => p.value));
+    if (listed.size === 0) return;
+    setEntries((rows) => rows.some((e) => e.policy === CUSTOM && listed.has(e.custom.trim()))
+      ? rows.map((e) => (e.policy === CUSTOM && listed.has(e.custom.trim()) ? { ...e, policy: e.custom.trim(), custom: '' } : e))
+      : rows);
+  }, [config]);
+
+  // The workspace's permissions saved with "Always": a session there gets them on top of its policy, a
+  // narrower one too, so the form says so (Permissions › Saved for workspaces removes them).
+  const [savedHere, setSavedHere] = useState<SavedGrants[]>([]);
+  useEffect(() => {
+    const path = workspace.trim();
+    if (!path || remote || noAws) {
+      setSavedHere([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      api.getSavedGrants(path).then((list) => setSavedHere(list.filter((g) => g.statements.length > 0)))
+        .catch(() => setSavedHere([]));
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [workspace, remote, noAws]);
+
   // mcp_only is a deny in the guard layer: none without AWS.
   const mcpOnlyAvailable = !noAws;
   const mcpOnlyOn = mcpOnlyAvailable && (fieldSettings.mcp_only ? fieldSettings.mcp_only === 'true' : Boolean(config?.mcp_only));
@@ -565,6 +600,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     setSubmitting(true);
     setError(null);
     try {
+      if (live) {
+        const result = await api.reconfigureSession(live.sessionId, options);
+        live.onApplied(result.warnings);
+        return;
+      }
       if (scheduled) {
         const job = await api.scheduleStart(when, { ...options, create_workspace: createWorkspace, task: task.trim() || null });
         if (draftKind) discardDraft(draftKind);
@@ -596,6 +636,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       setProfileDetails(true);
       setTab('aws');
       setError(problems.filter(Boolean).join(' '));
+      return;
+    }
+    if (live) {  // the workspace is the running session's: nothing to look at or create
+      await start(false);
       return;
     }
     if (remote && !task.trim() && !chosenTemplate?.task) {
@@ -774,7 +818,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0;
     if (!step) return;
     e.preventDefault();
-    const next = TABS[(TABS.findIndex((t) => t.id === tab) + step + TABS.length) % TABS.length].id;
+    const tabs = live ? TABS.filter((t) => LIVE_TABS.includes(t.id)) : TABS;
+    const next = tabs[(tabs.findIndex((t) => t.id === tab) + step + tabs.length) % tabs.length].id;
     setTab(next);
     tabRefs.current[next]?.focus();
   };
@@ -834,8 +879,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // Here or remote, when the panel is not one page's own; a new folder is a tick under the workspace.
   const whereChoices = ([['local', 'This computer'], ['remote', 'Remote instance']] as const).filter(() => !where);
   const whereNow = remote ? 'remote' : 'local';
-  const startLabel = scheduled ? `Schedule ${remote ? 'the remote session' : 'the session'}`
+  const startLabel = live ? 'Apply to the running session' : scheduled ? `Schedule ${remote ? 'the remote session' : 'the session'}`
     : remote ? 'Start on the remote instance' : (submitLabel || 'Start session');
+  const shownTabs = live ? TABS.filter((t) => LIVE_TABS.includes(t.id)) : TABS;
 
   // The agent's model and effort: remotely after the chips, locally under the scheduled session's first instruction.
   const modelFields = modelAgents.length > 0 && (
@@ -883,6 +929,15 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       )}
 
       <div style={styles.essentials}>
+        {live && (
+          <div style={{ ...styles.note, ...styles.liveNote }}>
+            Applied at once, the container left running: the profiles and their credentials, session policies,
+            ceiling and region, and the escalation, exfiltration and destructive guards. New credentials replace the
+            session&apos;s; copies of the earlier ones keep their permissions until they expire (30 minutes at most).
+            The agent, the editor, the container, the network, git and the analyses stay as they started: they change
+            with <b>Modify options and start</b>, after a stop.
+          </div>
+        )}
         {whereChoices.length > 1 && (
           <div role="radiogroup" aria-label="Where it runs" className="segmented" style={{ ...s.segmented, marginBottom: 12 }}>
             {whereChoices.map(([value, title]) => {
@@ -898,7 +953,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           </div>
         )}
 
-        <Field label="Workspace" hint={remote && onNewFolder ? 'A new folder: made here when the work comes back.' : undefined}>
+        {live ? (
+          <Field label="Workspace">
+            {(id) => <code id={id} style={{ ...s.mono, wordBreak: 'break-all' }}>{workspace}</code>}
+          </Field>
+        ) : <Field label="Workspace" hint={remote && onNewFolder ? 'A new folder: made here when the work comes back.' : undefined}>
           {(id) => <>
             <PathInput id={id} value={workspace} onChange={setWorkspace} mode="dir" placeholder="/home/me/project" title="Choose the workspace" list="recent-workspaces" />
             <datalist id="recent-workspaces">
@@ -915,9 +974,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               </div>
             )}
           </>}
-        </Field>
+        </Field>}
 
-        <div style={{ ...styles.timing, ...(later ? styles.scheduleOn : {}) }} role="group" aria-label="When it runs">
+        {!live && <div style={{ ...styles.timing, ...(later ? styles.scheduleOn : {}) }} role="group" aria-label="When it runs">
           <div style={styles.timingLine}>
             <label style={styles.timingItem}>
               <svg aria-hidden width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -949,9 +1008,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             )}
             {!remote && modelFields}
           </>}
-        </div>
+        </div>}
 
-        <div style={s.field}>
+        {!live && <div style={s.field}>
           <div style={styles.chipLine}>
             <div style={{ flex: '1 1 300px', minWidth: 0 }}><ChipRow chips={chipList} label="This session" /></div>
             <button type="button" aria-expanded={containerOpen} aria-controls={containerId} onClick={() => setContainerOpen((o) => !o)}
@@ -1042,7 +1101,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               )}
             </div>
           )}
-        </div>
+        </div>}
 
         {remote && modelFields}
 
@@ -1050,10 +1109,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           hint={noAws ? (config?.auth.mode === 'bedrock' ? "~/.aws holds only the agent's own Bedrock profile." : undefined)
             : entries.length === 0 ? `None picked: the config's (${configProfiles}).` : undefined}>
           <div style={{ ...s.row, flexWrap: 'wrap', gap: 16, marginBottom: noAws ? 0 : 8 }}>
-            <label style={{ ...s.row, gap: 6, cursor: 'pointer', fontSize: 13 }}>
+            {!live && <label style={{ ...s.row, gap: 6, cursor: 'pointer', fontSize: 13 }}>
               <input type="checkbox" checked={noAws} onChange={(e) => setNoAws(e.target.checked)} />
               <span>No AWS access</span>
-            </label>
+            </label>}
             {!noAws && entries.length > 0 && (
               <label style={{ ...s.row, gap: 6, cursor: 'pointer', fontSize: 13 }}>
                 <input type="checkbox" checked={profileDetails} onChange={(e) => setProfileDetails(e.target.checked)} />
@@ -1064,6 +1123,16 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           {!noAws && (
             <ProfilePicker hostProfiles={hostProfiles} entries={entries} onChange={setEntries} config={config} showAdvanced={profileDetails}
               shared={shared} />
+          )}
+          {!noAws && savedHere.length > 0 && (
+            <div role="note" style={{ ...styles.warning, marginTop: 8, marginBottom: 0 }}>
+              <span aria-hidden>⚠️</span>
+              <span>
+                Saved for this workspace with <b>Always</b>, and given to {live ? 'this session' : 'the session'} on top of its policy,
+                a narrower one too: {savedHere.map((g) => `${g.profile} (${g.statements.length} statement${g.statements.length > 1 ? 's' : ''})`).join(', ')}.{' '}
+                <a href="#/permissions/workspace" style={{ color: colors.primary }}>Review or remove them</a>.
+              </span>
+            </div>
           )}
         </Field>
 
@@ -1097,10 +1166,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         <div style={styles.launchHeader}>
           <h4 id="launch-options-title" style={{ ...s.h4, margin: 0, fontSize: 14 }}>Options</h4>
           <span style={changedTotal ? styles.countOn : styles.countOff}>{changedTotal ? `${changedTotal} changed` : 'All from the config'}</span>
-          {changedTotal > 0 && <Button kind="link" small onClick={resetAll}>Reset all</Button>}
+          {changedTotal > 0 && !live && <Button kind="link" small onClick={resetAll}>Reset all</Button>}
         </div>
         <div role="tablist" aria-label="Options" className="launch-tabs" style={styles.tabList}>
-          {TABS.map((t) => {
+          {shownTabs.map((t) => {
             const on = t.id === tab;
             return (
               <button key={t.id} ref={(el) => { tabRefs.current[t.id] = el; }} type="button" role="tab" id={`launch-tab-${t.id}`}
@@ -1147,17 +1216,17 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             </Field>
             </div>
             <div style={styles.gridSelects}>
-              <Opt label="Permission requests" flag="-a">
+              {!live && <Opt label="Permission requests" flag="-a">
                 {(id) => (
                   <DefaultSelect id={id} value={askAccess} onChange={(v) => setAskAccess(v as '' | 'true' | 'false')}
                     configValue={config ? String(config.ask_access) : 'true'} options={ON_OFF} />
                 )}
-              </Opt>
-              <Opt label="AWS through MCP only" flag="-s mcp_only=">
+              </Opt>}
+              {!live && <Opt label="AWS through MCP only" flag="-s mcp_only=">
                 {(id) => <DefaultSelect id={id} value={mcpOnlyAvailable ? fieldSettings.mcp_only || '' : ''}
                   onChange={(v) => setField('mcp_only', v)} disabled={!mcpOnlyAvailable}
                   configValue={String(config?.mcp_only ?? false)} options={ON_OFF} />}
-              </Opt>
+              </Opt>}
               <Opt label="Deleting resources" flag="-s destructive_guard=">
                 {(id) => <DefaultSelect id={id} value={fieldSettings.destructive_guard || ''}
                   onChange={(v) => setField('destructive_guard', v)}
@@ -1165,7 +1234,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   options={DESTRUCTIVE_OPTIONS} />}
               </Opt>
               {(fieldSettings.destructive_guard || config?.destructive_guard) === 'own' && (
-                <Opt label="Tag at creation (EC2, ELB, EFS)" flag="-s destructive_tag=">
+                <Opt label="Tag at creation (EC2, ELB, EFS, VPC Lattice)" flag="-s destructive_tag=">
                   {(id) => <input id={id} style={{ ...s.input, ...s.mono }}
                     placeholder={`${config?.destructive_tag || 'workspace=workspace-<workspace>'} (config default)`}
                     value={fieldSettings.destructive_tag ?? ''} onChange={(e) => setField('destructive_tag', e.target.value || undefined)}
@@ -1259,7 +1328,19 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             </div>
           </>}
 
-          {tab === 'network' && <>
+          {tab === 'network' && live && (
+            <div style={styles.gridSelects}>
+              <Opt label="Exfiltration guard" flag="--egress exfiltration="
+                hint={noAws ? 'A deny on the AWS profiles: none without AWS.' : exfiltrationHint(exfiltrationLevel)}>
+                {(id) => (
+                  <DefaultSelect id={id} value={noAws ? '' : exfiltration} disabled={noAws} onChange={(v) => setExfiltration(v as '' | ExfiltrationGuard)}
+                    configValue={configExfiltration}
+                    options={(config?.defaults.exfiltration_levels || ['off', 'org', 'account']).map((l) => ({ value: l, label: EXFILTRATION_LABELS[l] ?? l }))} />
+                )}
+              </Opt>
+            </div>
+          )}
+          {tab === 'network' && !live && <>
             <div style={styles.gridSelects}>
               <Opt label="Network" flag="--egress">
                 {(id) => (
@@ -1488,7 +1569,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       )}
 
       <div style={styles.footer}>
-        <details style={{ flex: '1 1 220px', minWidth: 0 }}>
+        <details style={{ flex: '1 1 220px', minWidth: 0, ...(live ? { visibility: 'hidden' } : {}) }}>
           <summary style={styles.commandToggle}>Command</summary>
           <div style={{ ...s.row, alignItems: 'flex-start', marginTop: 6 }}>
             <pre style={styles.command}>{cliPreview}</pre>
@@ -1500,7 +1581,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           <Button kind="primary" type="submit" disabled={submitting || planning || !options.workspace || (scheduled && !when)}
             title={!options.workspace ? 'Choose the workspace first' : remote && !plan ? 'Shows what is sent; nothing leaves yet' : undefined}
             style={{ minHeight: 40, padding: '6px 22px' }}>
-            {submitting ? (scheduled ? 'Scheduling…' : 'Starting…') : planning ? 'Checking…' : remote && !plan ? 'Check what is sent' : startLabel}
+            {submitting ? (live ? 'Applying…' : scheduled ? 'Scheduling…' : 'Starting…') : planning ? 'Checking…' : remote && !plan ? 'Check what is sent' : startLabel}
           </Button>
         </div>
       </div>
@@ -1604,6 +1685,7 @@ const styles: Record<string, CSSProperties> = {
   },
   note: { fontSize: 12, color: colors.muted, lineHeight: 1.5 },
   subhead: { fontSize: 12.5, fontWeight: 700, color: colors.muted, margin: '4px 0 8px', paddingTop: 10, borderTop: `1px solid ${colors.border}` },
+  liveNote: { marginBottom: 12, padding: '8px 10px', borderRadius: 8, border: `1px solid ${colors.border}`, backgroundColor: colors.bg },
   // "For all profiles": last in the tab, folded.
   allProfiles: { marginTop: 6, paddingTop: 8, borderTop: `1px solid ${colors.border}` },
   foldButton: {

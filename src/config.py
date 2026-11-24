@@ -887,7 +887,8 @@ class Config:
     ceiling: Union[str, dict[str, Optional[str]], None] = None
     # Deny deleting (destructive.py): off, on, or own (all but what the agent created; `tagged` reads as own).
     destructive_guard: str = "off"
-    # With `own`: the tag (key=value) of the EC2, ELB and EFS resources the agent may delete. None: workspace=<marker>.
+    # With `own`: the tag (key=value) of the EC2, ELB, EFS and VPC Lattice resources the agent may delete.
+    # None: workspace=<marker>.
     destructive_tag: Optional[str] = None
     region: Optional[str] = None
     # Renew when fewer than this many seconds remain (debug aid for testing rotation).

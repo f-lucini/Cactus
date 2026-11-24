@@ -50,12 +50,15 @@ class TestLevels:
 
     def test_own_lets_direct_deletes_of_ids_through_only_where_a_tag_proves_creation(self):
         """
-        EC2, ELB and EFS have ids in their ARNs and a CreateAction key on their tagging action: there a tag
-        can be held to creation. Measured live: a direct ec2:CreateTags carries ec2:CreateAction too (its own
-        name), so the condition must refuse that name as well as a missing key.
+        EC2, ELB, EFS and VPC Lattice have ids in their ARNs and a CreateAction key on their tagging action:
+        there a tag can be held to creation. Measured live: a direct ec2:CreateTags carries ec2:CreateAction too
+        (its own name), so the condition must refuse that name as well as a missing key.
         """
         _, _, tagged, retag, *_ = destructive_deny("own", "abc123def456")
-        assert {a.split(":")[0] for a in tagged["Action"]} == {"ec2", "elasticloadbalancing", "elasticfilesystem"}
+        assert {a.split(":")[0] for a in tagged["Action"]} == {"ec2", "elasticloadbalancing", "elasticfilesystem",
+                                                               "vpc-lattice"}
+        assert "vpc-lattice:TagResource" in retag["Action"]
+        assert retag["Condition"]["StringEqualsIfExists"]["vpc-lattice:CreateAction"] == ["TagResource"]
         assert tagged["Condition"] == {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com",
                                                            f"aws:ResourceTag/{TAG_KEY}": "workspace-abc123de"}}
         assert "ec2:CreateTags" in retag["Action"] and "elasticloadbalancing:AddTags" in retag["Action"]

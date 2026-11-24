@@ -213,6 +213,12 @@ def _request_item(entry: dict[str, Any]) -> Optional[dict[str, Any]]:
     if status == "revoked":
         title = "All AWS credentials revoked" if entry.get("id") == "session" else "Granted permission taken back"
         return _item(entry.get("time"), "requests", "revoked", title, message, "revoked")
+    if status == "reconfigured":
+        return _item(entry.get("time"), "requests", "reconfigured", "AWS access changed by the user", message,
+                     "approved")
+    if status == "given_back":
+        return _item(entry.get("time"), "requests", "given-back", "Permission given back by the agent", message,
+                     "given_back")
     if request is None:
         return _item(entry.get("time"), "requests", "request", "Request returned as sent", message, status)
     lines = [f"Reason: {_text(request.get('reason'))}"] if _text(request.get("reason")) else []

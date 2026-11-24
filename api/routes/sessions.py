@@ -24,7 +24,7 @@ from cactus.config import (
     read_active_org,
 )
 from cactus import timeline
-from cactus.session import SessionError, SessionMetadata, option_settings, start_options
+from cactus.session import SessionError, SessionMetadata, option_settings, options_needing_restart, start_options
 
 from ..models import (
     SessionStatus,
@@ -236,6 +236,52 @@ def restart_session(session_id: str, request: Optional[RestartSessionRequest] = 
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"recorded options are invalid: {e}") from e
     return {**_start(start_request), "restarted_from": session_id}
+
+
+@router.post(
+    "/{session_id}/reconfigure",
+    response_model=RevocationResult,
+    summary="Change a running session's AWS access",
+    description="The start form's options for a running session: its profiles, their credentials, session "
+                "policies, ceiling and region, and the escalation, exfiltration and destructive guards apply at "
+                "once (new credentials, the container left running). Any other option differing from the ones "
+                "the session started with is refused: those apply only at a start. Copies of earlier scoped "
+                "credentials keep the earlier permissions until they expire, which the warnings say.",
+    responses={
+        400: {"model": ErrorResponse, "description": "Invalid options, an option that needs a new start, or the "
+                                                      "change could not be applied"},
+        404: {"model": ErrorResponse, "description": "Session not running"},
+    },
+)
+def reconfigure_session(session_id: str, request: StartSessionRequest) -> RevocationResult:
+    session_id = _validate_session_id(session_id)
+    manager = get_session_manager()
+    meta = manager.get_metadata(session_id)
+    detail = manager.get_session(session_id)
+    if meta is None or detail is None or detail.status != SessionStatus.RUNNING:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail=f"Session {session_id} is not running in this Web UI (a terminal's session changes "
+                                   f"only at its next start)")
+    if request.remote or request.task or request.continue_session or request.template or request.new_folder:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="a running local session stays local")
+    try:
+        workspace, config, options, _config_path = session_config(request)
+        if str(workspace) != meta.workspace_path:
+            raise ValueError("the workspace of a running session cannot change")
+        fixed = options_needing_restart(meta.start_options or {}, options)
+        if fixed:
+            raise ValueError(f"{', '.join(fixed)}: these apply only when a session starts. Stop the session and "
+                             f"use Modify options and start for them")
+        warnings = manager.reconfigure(session_id, config, options)
+    except SessionError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    if warnings is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail=f"Session {session_id} is not running in this Web UI (a terminal's session changes "
+                                   f"only at its next start)")
+    return RevocationResult(warnings=warnings)
 
 
 @router.post(

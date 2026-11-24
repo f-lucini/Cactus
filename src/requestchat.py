@@ -212,6 +212,9 @@ class RequestAnswers:
         except (RequestError, PolicyError):
             self.reject_unreadable(incoming)  # returned to the agent as it cannot be applied
             return None
+        if not request.statements:
+            self.session._handle_request(incoming, _eof)  # only gives back: applied at once, nothing to ask
+            return None
         warnings = check_request(request)
         checks = self.request_checks(incoming, state, request, warnings)
         # High risk: a deterministic warning (wildcards, sensitive actions, no expected calls), or, with the checks

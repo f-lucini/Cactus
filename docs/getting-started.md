@@ -51,6 +51,10 @@ default  111122223333  AWSReservedSSO_Dev_.../jane.doe   readonly (cactus)      
 
 It scopes your credentials down with that policy, builds the tools image the first time, and opens the editor on the container. **Leave the terminal open**: it renews the credentials every 15 minutes and shows the agent's requests, and warns half an hour before your SSO sign-in ends: run `aws sso login` again, since the session's credentials never outlive yours. Every option: [Using the terminal](cli.md#starting-a-session).
 
+In the [Web UI](ui.md), **New session** opens the same options as a panel: the workspace, the profiles and their session policy, the guards, and the command it stands for.
+
+![Starting a session in the Web UI: the workspace, a profile picked with its policy, the AWS options with the escalation guard, and the equivalent command (made-up profiles and workspace)](images/ui-start-session.gif)
+
 ## Step 4: Sign in to the agent
 
 Click the Claude icon in the sidebar and sign in once, with a claude.ai plan or a Claude Console account; every session reuses it, and a login already on your machine is picked up ([Agent sign-in](sign-in.md)). Then, in the container's terminal:

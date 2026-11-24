@@ -145,10 +145,12 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "applied as sent (for example the inline policy would be too large); fix what the message says and "
         "send it again.",
         "5. Give back what you no longer need: add `\"remove\": [\"<request id>\", ...]` to your next request "
-        "with the ids of permissions granted earlier (listed below). When the user approves, they are taken "
-        "away: new credentials without them replace the file, and the ones issued before stay valid until they "
-        "expire (at most 30 minutes; on a cactus role they are revoked at once). A request may carry only "
-        "`remove` and no `statements`. This is also how to make room when a request is rejected as too large.",
+        "with the ids of permissions granted earlier (listed below). With new statements, they are taken away "
+        "when the user approves the request; a request with only `remove` and no `statements` is applied at "
+        "once, without asking. New credentials without them replace the file, and the ones issued before stay "
+        "valid until they expire (at most 30 minutes). A permission saved for the workspace leaves this "
+        "session only: later sessions get it again unless the user removes it. This is also how to make room "
+        "when a request is rejected as too large.",
         "",
         "Rules for requests:",
         "",

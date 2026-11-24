@@ -29,6 +29,7 @@ import type {
   ReportLevel,
   ReportSummary,
   RevocationResult,
+  SavedGrants,
   SessionDetail,
   SessionStarted,
   SessionSummary,
@@ -112,6 +113,7 @@ export async function getSession(sessionId: string): Promise<SessionDetail> {
     credentials: d.credentials ?? {},
     pending_permissions: (d.pending_permissions ?? []).map(normalizeRequest),
     granted_permissions: d.granted_permissions ?? [],
+    given_back: d.given_back ?? [],
     credentials_revoked: d.credentials_revoked ?? false,
     git_findings: d.git_findings ?? [],
   };
@@ -191,6 +193,26 @@ export async function removeAllGrants(sessionId: string): Promise<RevocationResu
 
 export async function revokeCredentials(sessionId: string): Promise<RevocationResult> {
   return apiFetch(`/sessions/${sessionId}/revoke-credentials`, { method: 'POST' });
+}
+
+/**
+ * A running session's AWS access changed with the start form's options (profiles, credentials, policies,
+ * ceiling, region, guards); any other option must stay as it started. The container keeps running.
+ */
+export async function reconfigureSession(sessionId: string, options: StartSessionOptions): Promise<RevocationResult> {
+  return apiFetch(`/sessions/${sessionId}/reconfigure`, { method: 'POST', body: JSON.stringify(options) });
+}
+
+/** The permissions saved with "Always", by workspace and profile; one workspace's with `workspace`. */
+export async function getSavedGrants(workspace?: string): Promise<SavedGrants[]> {
+  return apiFetch(`/permissions/saved${query({ workspace: workspace || undefined })}`);
+}
+
+/** One saved statement (or, without `statement`, all of the profile's) out of a workspace. */
+export async function removeSavedGrant(workspaceHash: string, profile: string, statement?: PermissionStatement): Promise<void> {
+  return apiFetch('/permissions/saved/remove', {
+    method: 'POST', body: JSON.stringify({ workspace_hash: workspaceHash, profile, statement: statement ?? null }),
+  });
 }
 
 // Reports

@@ -7,7 +7,7 @@ session's denies (policies.pack_layers). `destructive_guard`:
   (DESTRUCTIVE_ACTIONS) are denied, whoever makes the call.
 - `own`: the same, except what the agent created: resources whose name holds
   the workspace's marker (`workspace-<8 hex>`, `marker`), EC2, Elastic Load
-  Balancing and EFS resources tagged at their creation (`workspace=<marker>`,
+  Balancing, EFS and VPC Lattice resources tagged at their creation (`workspace=<marker>`,
   or the tag the user chose: `destructive_tag`), and whatever
   CloudFormation deletes while changing a stack named with the marker.
   (`tagged`, its name in 0.2.0, still means `own`.)
@@ -24,15 +24,24 @@ resource: an S3 access point (`accesspoint/NAME/object/KEY`, on any bucket)
 and a Lambda alias (`function:THEIRS:NAME`); deletes through them are denied
 outright.
 
-Why tags only for EC2, ELB and EFS: their ARNs hold generated ids, not names.
-A tag proves "created with it" only where IAM can tell a tag given at
-creation from one added later: in AWS's Service Reference (November 2026)
-only EC2, ECS, ELB, EFS and CloudFormation have a `<service>:CreateAction`
-key on their tagging action. Adding the tag to something that exists is
-denied (the key missing, or naming the tagging action itself, which a direct
-ec2:CreateTags carries: measured), so the tag only comes with a creation.
-A tag of the user's own choosing that resources already carry makes those
-deletable too: that is what choosing it means.
+Why tags only for EC2, ELB, EFS and VPC Lattice: their ARNs hold generated
+ids, not names. A tag proves "created with it" only where IAM can tell a tag
+given at creation from one added later: in AWS's Service Reference (read again
+in November 2026, every service) only EC2, ECS, ELB, EFS, VPC Lattice, S3
+Files, CloudFormation and the two migration services (Elastic Disaster
+Recovery, Application Migration Service) have a `<service>:CreateAction` key
+on their tagging action. ECS and CloudFormation are covered by name, the
+migration services are not what a build session makes, and S3 Files would not
+fit the largest combination of guards in three layers. Without that key a tag added later cannot be told from one given at
+creation (a service whose create call is authorised through its tagging
+action, or that returns an existing resource for a create with its name,
+would let a later tag through), so the other services stay by name or
+CloudFormation's. Adding the tag to something that exists is denied (the key
+missing, or naming the tagging action itself, which a direct ec2:CreateTags
+carries: measured), so the tag only comes with a creation. A delete whose
+action takes no aws:ResourceTag key is denied (the key missing). A tag of the
+user's own choosing that resources already carry makes those deletable too:
+that is what choosing it means.
 
 Why stacks hold: a delete is let through when CloudFormation makes it with
 the session's own credentials (`aws:CalledViaFirst`, set by AWS, absent from
@@ -89,7 +98,7 @@ _NAMED: dict[str, tuple[str, ...]] = {
 _RENAMED: dict[str, tuple[str, ...]] = {"rds": (), "iam": ()}
 # Ids in the ARN, tag-on-create provable (`<service>:CreateAction`).
 _TAGGED: dict[str, tuple[str, ...]] = {"ec2": ("Terminate*", "Deregister*"), "elasticloadbalancing": (),
-                                       "elasticfilesystem": ()}
+                                       "elasticfilesystem": (), "vpc-lattice": ()}
 
 
 def _actions(services: dict[str, tuple[str, ...]]) -> list[str]:
@@ -109,13 +118,14 @@ STACK_CHANGES = ["cloudformation:UpdateStack*", "cloudformation:DeleteStack*", "
 STACK_DELETES = ["cloudformation:DeleteStack*"]
 
 TAGGING_ACTIONS = ["ec2:CreateTags", "elasticloadbalancing:AddTags", "elasticfilesystem:TagResource",
-                   "elasticfilesystem:CreateTags"]
+                   "elasticfilesystem:CreateTags", "vpc-lattice:TagResource"]
 # `<service>:CreateAction` -> the tagging action's own names. Measured in November 2026: a direct
 # ec2:CreateTags carries ec2:CreateAction too (its own name), so a missing key alone does not tell a later
 # tag; ELB sends none. A tag passes only when the key names a creating action (RunInstances,
 # CreateSecurityGroup, CreateLoadBalancer...): StringEqualsIfExists matches a missing key and these names alike.
 CREATE_ACTION_KEYS = {"ec2:CreateAction": ["CreateTags"], "elasticloadbalancing:CreateAction": ["AddTags"],
-                      "elasticfilesystem:CreateAction": ["TagResource", "CreateTags"]}
+                      "elasticfilesystem:CreateAction": ["TagResource", "CreateTags"],
+                      "vpc-lattice:CreateAction": ["TagResource"]}
 
 
 def marker(workspace: str) -> str:
@@ -157,7 +167,7 @@ def destructive_deny(level: str, workspace: str, tag: Optional[str] = None) -> l
          "NotResource": f"arn:*:*:*:*:*{marker(workspace)}*", "Condition": direct},
         # No Sids from here: they cost characters, and the first one names the guard.
         {"Effect": "Deny", "Action": RENAMED_ACTIONS, "Resource": "*", "Condition": direct},
-        # EC2, ELB, EFS: also a direct delete of what carries the tag (the keys of one operator are ANDed).
+        # EC2, ELB, EFS, VPC Lattice: also a direct delete of what carries the tag (the keys of one operator are ANDed).
         {"Effect": "Deny", "Action": TAGGED_ACTIONS, "Resource": "*",
          "Condition": {"StringNotEquals": {"aws:CalledViaFirst": CLOUDFORMATION, f"aws:ResourceTag/{key}": value}}},
         # The tag only with a creation: a tagging request that carries it while no CreateAction key names a
@@ -202,7 +212,8 @@ def destructive_lines(level: str, workspace: str, tag: Optional[str] = None) -> 
         return [f"- Deleting AWS resources is denied (destructive guard), except what you create yourself: "
                 f"give every resource a name starting with `{name}` (S3 buckets, Lambda functions, DynamoDB tables, "
                 f"SQS queues, SNS topics, log groups, ECR repositories, ECS, EKS, secrets, parameters, rules, state "
-                f"machines, CloudFormation and CDK stacks...), and tag EC2, Elastic Load Balancing and EFS resources "
+                f"machines, CloudFormation and CDK stacks...), and tag EC2, Elastic Load Balancing, EFS and VPC "
+                f"Lattice resources "
                 f"`{key}={value}` when you create them (TagSpecifications, Terraform default_tags; adding the tag "
                 f"later is denied). Resources of a stack whose name starts with `{name}` are deleted by "
                 f"CloudFormation when you update or delete it (cdk deploy, aws cloudformation deploy, SAM, "

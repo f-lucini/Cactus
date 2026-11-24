@@ -70,6 +70,8 @@ MAX_HOSTS = 10
 STATUS_APPROVED = "approved"
 STATUS_DENIED = "denied"
 STATUS_REJECTED = "rejected"  # could not be read or applied as sent (too large, unknown profile): send it again
+# In the log only (the agent is answered `approved`): a request that only gave permissions back, applied at once.
+STATUS_GIVEN_BACK = "given_back"
 
 
 class RequestError(Exception):

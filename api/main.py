@@ -25,8 +25,8 @@ from cactus.session import clean_up_orphans
 
 from . import auth
 from .models import HealthResponse, LoginExchangeRequest, LoginExchangeResponse, UiAddress
-from .routes import (assistant, channel, config, docs, fs, notifications, preferences, remote, reports, sessions, signin,
-                     updates)
+from .routes import (assistant, channel, config, docs, fs, notifications, permissions, preferences, remote, reports,
+                     sessions, signin, updates)
 from .security import (ALLOWED_HOSTS, PORTS, BrowserPortMiddleware, OriginGuardMiddleware,
                        SecurityHeadersMiddleware)
 from .session_manager import get_session_manager
@@ -44,7 +44,7 @@ except ImportError:
 # says so in a message) requires the value it was built for,
 # and its index.html names it (UI_REVISION_META): a build made for an earlier
 # revision gets a notice to rebuild it (_index_response).
-API_REVISION = 14
+API_REVISION = 15
 UI_REVISION_META = re.compile(rb'<meta name="cactus-api-revision" content="(\d{1,6})"')
 STALE_BUILD_NOTICE = (
     '<div role="alert" style="padding:10px 16px;background:#e8b843;color:#241a03;'
@@ -139,6 +139,7 @@ app.include_router(channel.router, prefix="/api")
 app.include_router(remote.router, prefix="/api")
 app.include_router(updates.router, prefix="/api")
 app.include_router(signin.router, prefix="/api")
+app.include_router(permissions.router, prefix="/api")
 
 
 @app.get("/api/health", response_model=HealthResponse, tags=["health"])

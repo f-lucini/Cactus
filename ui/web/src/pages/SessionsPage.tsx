@@ -57,6 +57,8 @@ export function SessionsPage() {
   const [confirmRestart, setConfirmRestart] = useState<{ sessionId: string; workspace: string } | null>(null);
   // Edit options before restarting a session
   const [editingOptions, setEditingOptions] = useState<{ sessionId: string; options: Partial<StartSessionOptions> } | null>(null);
+  // A running session's AWS access, changed while it runs (its start options, as the form opens on them).
+  const [changing, setChanging] = useState<{ sessionId: string; workspace: string; options: Partial<StartSessionOptions> } | null>(null);
   // A session carried on remotely, and its next instruction.
   const [continuing, setContinuing] = useState<{ sessionId: string; task: string; busy: boolean; error: string | null } | null>(null);
   // The session whose timeline a card opened.
@@ -172,6 +174,17 @@ export function SessionsPage() {
     }
   };
 
+  /** The form on a running session's start options: what it applies changes its AWS access at once. */
+  const handleChangeRunning = async (sessionId: string) => {
+    try {
+      const detail = await api.getSession(sessionId);
+      if (!detail.start_options) throw new Error('This session recorded no start options');
+      setChanging({ sessionId, workspace: detail.workspace || '', options: detail.start_options });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to load session options');
+    }
+  };
+
   const handlePermissionResponse = async (
     sessionId: string,
     requestId: string,
@@ -233,7 +246,7 @@ export function SessionsPage() {
               {active.map((session) => (
                 <SessionCard key={session.session_id} session={session} selected={session.session_id === selectedId}
                   onSelect={() => setSelectedId(session.session_id)} onStop={() => handleStop(session.session_id)}
-                  onTimeline={() => setTimelineOf(session)} />
+                  onTimeline={() => setTimelineOf(session)} onChangeRunning={() => handleChangeRunning(session.session_id)} />
               ))}
               {past.length > 0 && (
                 <div title="The latest run of each workspace + permissions combination, up to 10">
@@ -273,6 +286,7 @@ export function SessionsPage() {
               onPermissionResponse={handlePermissionResponse}
               onRestart={() => handleRestart(selectedDetail.session_id)}
               onEditRestart={() => handleEditAndRestart(selectedDetail.session_id)}
+              onChangeRunning={() => handleChangeRunning(selectedDetail.session_id)}
               onInstructed={() => { setScheduleKey((n) => n + 1); loadDetail(selectedDetail.session_id); }}
               restarting={restarting === selectedDetail.session_id}
             />
@@ -356,6 +370,26 @@ export function SessionsPage() {
         </Modal>
       )}
 
+      {changing && (
+        <Modal title={`Change AWS access while it runs · ${baseName(changing.workspace)}`} side width={780} onClose={() => setChanging(null)}>
+          <NewSessionForm
+            where="local"
+            initialOptions={changing.options}
+            live={{
+              sessionId: changing.sessionId,
+              onApplied: (warnings) => {
+                setChanging(null);
+                setNote(`AWS access changed: new credentials are in the container.${warnings.length ? ` ${warnings.join(' ')}` : ''}`);
+                loadDetail(changing.sessionId);
+                loadSessions();
+              },
+            }}
+            onStarted={() => setChanging(null)}
+            onCancel={() => setChanging(null)}
+          />
+        </Modal>
+      )}
+
       {editingOptions && (
         <Modal title="Modify session options" side width={780} onClose={() => setEditingOptions(null)}>
           <NewSessionForm
@@ -402,6 +436,7 @@ function SessionCard({
   onRestart,
   onEditRestart,
   onHide,
+  onChangeRunning,
   restarting,
 }: {
   session: SessionSummary;
@@ -411,6 +446,8 @@ function SessionCard({
   onTimeline: () => void;
   onRestart?: () => void;
   onEditRestart?: () => void;
+  /** A running session this server runs: its AWS access changed while it runs. */
+  onChangeRunning?: () => void;
   /** A finished one: out of Recent, its records kept. */
   onHide?: () => void;
   restarting?: boolean;
@@ -473,6 +510,12 @@ function SessionCard({
             {reopening ? 'Opening…' : 'Reopen editor'}
           </Button>
         )}
+        {session.status === 'running' && onChangeRunning && session.permissions.length > 0 && (
+          <Button small title="Change AWS access while it runs: profiles, credentials, policies, guards" aria-label="Change AWS access while it runs"
+            onClick={act(onChangeRunning)} style={styles.iconButton}>
+            <IconGear />
+          </Button>
+        )}
         {isActive && <Button small kind="danger" onClick={act(onStop)}>Stop</Button>}
         {!isActive && session.status !== 'stopping' && onRestart && (
           <>
@@ -496,6 +539,7 @@ function SessionDetailView({
   onPermissionResponse,
   onRestart,
   onEditRestart,
+  onChangeRunning,
   onInstructed,
   restarting,
 }: {
@@ -503,6 +547,7 @@ function SessionDetailView({
   onPermissionResponse: (sessionId: string, requestId: string, action: PermissionAction, edited?: PermissionStatement[]) => Promise<void>;
   onRestart: () => void;
   onEditRestart: () => void;
+  onChangeRunning: () => void;
   onInstructed: () => void;
   restarting: boolean;
 }) {
@@ -536,6 +581,12 @@ function SessionDetailView({
             <Button small kind="outline" onClick={() => { setInstructNote(null); setInstructing(true); }}
               title="An instruction to the agent, in its latest conversation: now or at a time">
               Instruction…
+            </Button>
+          )}
+          {detail.status === 'running' && detail.profiles.length > 0 && !detail.credentials_revoked && (
+            <Button small kind="outline" onClick={onChangeRunning}
+              title="Profiles, credentials, session policies, ceiling, region and guards, applied at once; the container keeps running">
+              AWS access…
             </Button>
           )}
           <Button small kind="outline" onClick={() => setTimeline(true)} title="The chat, the AWS calls, the requests and the refusals on one time axis">

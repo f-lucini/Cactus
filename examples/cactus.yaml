@@ -82,7 +82,7 @@ mcp_only: false
 # with the workspace's marker, EC2/ELB/EFS tagged at creation, its stacks).
 # CLI: -s destructive_guard=own
 destructive_guard: off
-# With own: the tag of the agent's EC2, ELB and EFS resources (default
+# With own: the tag of the agent's EC2, ELB, EFS and VPC Lattice resources (default
 # workspace=<marker>). CLI: -s destructive_tag=owner=agent
 # destructive_tag: owner=agent
 

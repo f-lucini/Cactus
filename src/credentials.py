@@ -426,6 +426,10 @@ class CredentialRotator:
         if self._thread.is_alive():
             self._thread.join(timeout=5)
 
+    def expire_by(self, expiration: datetime) -> None:
+        """New credentials issued outside a renewal (a profile added mid-session) that end sooner: renew by then."""
+        self._expiration = min(self._expiration, expiration)
+
     def _run(self) -> None:
         while not self._stop_event.is_set():
             if time.time() >= self._expiration.timestamp() - self._renewal_threshold:

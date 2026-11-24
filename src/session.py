@@ -3,6 +3,7 @@ Session lifecycle: scope the profiles' credentials down (or assume the
 optional cactus role), deliver them, rotate, clean up.
 """
 
+import copy
 import fnmatch
 import functools
 import hashlib
@@ -26,7 +27,7 @@ import boto3
 import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import OWN_ROLE, Config, Layout, added, builtin_extensions, session_extensions
+from .config import OWN_ROLE, PROFILE_PATTERN, Config, Layout, added, builtin_extensions, session_extensions
 from .context import aws_mcp_lines, read_only_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
@@ -125,6 +126,7 @@ from . import bridges, sshremote
 from .permissions import (
     STATUS_APPROVED,
     STATUS_DENIED,
+    STATUS_GIVEN_BACK,
     STATUS_REJECTED,
     TYPE_GIT_PUSH,
     TYPE_NETWORK,
@@ -336,6 +338,39 @@ def start_options(
     return record
 
 
+# What a running session can change (Session.reconfigure): its AWS access, which lives in the credential
+# files and the policies the host scopes them with, both renewed every few minutes anyway. The rest is
+# fixed when the container starts (agents, editor, image, mounts, network, git, analyses, budget,
+# mcp_only, whose MCP server the agents load at their start) and changes only at the next start.
+LIVE_CONFIG_FIELDS = ("profiles", "role_name", "roles", "ceiling", "region", "policies", "escalation_guard",
+                      "destructive_guard", "destructive_tag")
+# The start options (start_options' keys, the Web UI's fields) that stand for them, and their `-s` keys.
+LIVE_OPTIONS = {"permissions", "policy_files", "roles", "no_role", "region", "escalation_guard",
+                "exfiltration_guard", "settings", "create_workspace"}
+LIVE_SETTINGS = {"profiles", "role_name", "roles", "ceiling", "region", "policies", "escalation_guard",
+                 "destructive_guard", "destructive_tag", "egress.exfiltration_guard"}
+
+
+def options_needing_restart(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """
+    The options that differ between a running session's start options and the ones asked for, among those
+    a running session cannot change: what to stop and start again for. Settings (`-s KEY=VALUE`) are
+    compared by key, those of the live keys left out.
+    """
+    def fixed_settings(options: dict[str, Any]) -> list[str]:
+        return sorted(item for item in options.get("settings") or []
+                      if item.split("=", 1)[0].rstrip("+").strip() not in LIVE_SETTINGS)
+
+    def given(value: Any) -> Any:
+        return None if value in (None, [], {}, "") else value
+
+    changed = [key for key in sorted(set(old) | set(new))
+               if key not in LIVE_OPTIONS and given(old.get(key)) != given(new.get(key))]
+    changed += [f"-s {item.split('=', 1)[0].rstrip('+')}" for item in
+                sorted(set(fixed_settings(old)) ^ set(fixed_settings(new)))]
+    return list(dict.fromkeys(changed))
+
+
 def option_settings(options: dict[str, Any]) -> list[str]:
     """
     The `--set` items of a start: its own (`settings`), then the ones the
@@ -506,6 +541,19 @@ def without_statements(statements: list[dict[str, Any]], removed: list[dict[str,
     return remaining
 
 
+def _same_access(old: ProfileState, new: ProfileState) -> bool:
+    """Whether credentials issued for `new` would be what `old` holds: same account, region, role and layers."""
+    if (old.account_id, old.region, old.role is None) != (new.account_id, new.region, new.role is None):
+        return False
+    if old.role and (old.role.role_arn != new.role.role_arn or old.policy.managed_arns != new.policy.managed_arns
+                     or old.policy.inline_document != new.policy.inline_document):
+        return False
+    try:
+        return old.policy.layers() == new.policy.layers()
+    except PolicyError:
+        return False
+
+
 def layer_client(state: ProfileState, credentials: SessionCredentials) -> Any:
     """STS on a layer's credentials, in the profile's region: the next layer is scoped from them, on the host."""
     return boto3.Session(aws_access_key_id=credentials.access_key_id,
@@ -645,17 +693,13 @@ class Session:
         self.aws_dir = self.layout.aws_dir(self.session_id)
         self.network: Optional[str] = network_name(self.ws_hash)
 
-        # The tool's deny statements for this session's guard layer: the
-        # role-assumption deny alone, or the fuller escalation-guard set.
-        self._deny_statements = inline_deny_statements(
-            config.escalation_guard.level, config.escalation_guard.inline
-        )
         self._states: list[ProfileState] = []
         # The profile the agent signs in to Bedrock with (auth `bedrock`), renewed with the others.
         self._agent_profile: Optional[AgentProfile] = None
         # The chat as the host records it (journal.py), from the container's start to the stop.
         self.journal: Optional[Journal] = None
         self._rotator: Optional[CredentialRotator] = None
+        self._login_watch: Optional[LoginWatch] = None
         self._channel: Optional[RequestChannel] = None
         # The rotator thread and a granted request both scope new credentials and rewrite files.
         self._lock = threading.Lock()
@@ -678,6 +722,9 @@ class Session:
         # saved ones, then this session's approvals), and whether the user has
         # revoked the session's AWS credentials altogether.
         self.grants: list[Grant] = []
+        # What the agent gave back on its own (a request with `remove` and no statements), applied at once:
+        # the grant as it was, with the request and when, for the Web UI's Permissions page.
+        self.given_back: list[dict[str, Any]] = []
         self.credentials_revoked = False
         # One Access Analyzer client per profile, built on first use: the
         # checks run on every request and must not pay for a new session each time.
@@ -1323,22 +1370,27 @@ class Session:
         except BotoCoreError:
             return []
 
-    def _prepare_profile(self, profile: str, spec: Any, grants: Optional[list[dict[str, Any]]] = None) -> ProfileState:
+    def _prepare_profile(self, profile: str, spec: Any, grants: Optional[list[dict[str, Any]]] = None,
+                         config: Optional[Config] = None, record: bool = True) -> ProfileState:
         """
         Who the profile is and the policy its credentials get, before any is
         issued: its caller (whose temporary credentials are scoped down), its
         account, and the session's layers, the named policies read from IAM
         with the profile's own credentials.
+
+        `config`: the one to read (a change while the session runs, reconfigure); the session's by default.
+        `record`: write the profile into meta.json now (reconfigure records it once every profile is ready).
         """
-        boto_session = profile_session(profile, self.config.region)
+        config = config or self.config
+        boto_session = profile_session(profile, config.region)
         # No --region, no `region:` in the file, none on the profile: its SSO sign-in's region, not us-east-1.
         region = boto_session.region_name or _sso_region_of(boto_session, profile) or "us-east-1"
-        choice = self.config.role_for(profile)
+        choice = config.role_for(profile)
         # The discouraged choices (`own`, {role, source}): the AssumeRole is made from another profile.
         secondary = secondary_role(profile, choice) if choice == OWN_ROLE or isinstance(choice, dict) else None
         if secondary is None and (choice == OWN_ROLE or isinstance(choice, dict)):
             choice = None  # `own` on a profile with no role_arn: its own credentials, scoped
-        caller = profile_session(secondary.source, self.config.region) if secondary else boto_session
+        caller = profile_session(secondary.source, config.region) if secondary else boto_session
         try:
             identity = sts_client(caller, region).get_caller_identity()
         except (ClientError, BotoCoreError) as e:
@@ -1356,17 +1408,17 @@ class Session:
             print(f"[{profile}] caller: {identity['Arn']}" + (f", cactus role {role_name}" if role_name else ""))
 
         # iam:GetPolicy/GetPolicyVersion read the named policies (all but `readonly`), and a named ceiling.
-        ceiling_ref = self.config.ceiling_for(profile) if not role_name else None
+        ceiling_ref = config.ceiling_for(profile) if not role_name else None
         named_ceiling = bool(ceiling_ref) and not ceiling_ref.endswith(".json") and not is_readonly(ceiling_ref)
         iam = boto_session.client("iam") if named_ceiling or any(not is_readonly(r) for r in spec.managed) else None
+        deny = inline_deny_statements(config.escalation_guard.level, config.escalation_guard.inline)
         try:
             ceiling = resolve_ceiling(ceiling_ref, account_id, iam) if ceiling_ref else None
-            policy = resolve_policy(spec, account_id, iam, grants,
-                                    self._deny_statements + self._account_deny(account_id), role=bool(role_name),
-                                    ceiling=ceiling)
+            policy = resolve_policy(spec, account_id, iam, grants, deny + self._account_deny(account_id, config),
+                                    role=bool(role_name), ceiling=ceiling)
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
-        if role_name and self.config.ceiling_for(profile):
+        if role_name and config.ceiling_for(profile):
             policy.warnings.append("ceiling: not applied on a cactus role, whose own policy is the ceiling")
 
         role = None
@@ -1380,21 +1432,29 @@ class Session:
                 inline_policy=policy.inline_document or None,
                 source_identity=None if secondary else source_identity_for(identity["Arn"]),
                 external_id=secondary.external_id if secondary else None, host_source=secondary is not None)
-            self.metadata.roles[profile] = role.role_arn
-            self.metadata.role_session_name = role.session_name
         state = ProfileState(name=profile, boto_session=boto_session, account_id=account_id,
                              caller_arn=identity["Arn"], region=region, policy=policy,
                              iam_user=not role and has_long_term_keys(boto_session), role=role)
         if state.iam_user:
             print(f"[{profile}] long-term keys: a session token of them (sts:GetSessionToken, 12 hours) is scoped "
                   f"down; the keys stay here. Without MFA that token cannot call IAM, so neither can the agent.")
-        self.metadata.profiles.append(profile)
-        self.metadata.accounts.append(account_id)
-        self.metadata.regions[profile] = state.region
-        self.metadata.session_policies[profile] = policy.to_dict()
+        if record:
+            self._record_profile(state)
         return state
 
-    def _guard_broad_profiles(self) -> None:
+    def _record_profile(self, state: ProfileState) -> None:
+        """A profile in meta.json: once in the list (a change while running keeps the earlier ones, for the report)."""
+        if state.name not in self.metadata.profiles:
+            self.metadata.profiles.append(state.name)
+            self.metadata.accounts.append(state.account_id)
+        self.metadata.regions[state.name] = state.region
+        self.metadata.session_policies[state.name] = state.policy.to_dict()
+        if state.role:
+            self.metadata.roles[state.name] = state.role.role_arn
+            self.metadata.role_session_name = state.role.session_name
+
+    def _guard_broad_profiles(self, states: Optional[list[ProfileState]] = None,
+                              config: Optional[Config] = None) -> None:
         """
         A session policy that allows IAM escalation actions (iam:PassRole,
         iam:CreateRole, policy rewrites: `admin`, typically) gets the `medium`
@@ -1408,9 +1468,11 @@ class Session:
         the user's own decision and is left alone: they were told what the
         session can do before it started, and `-g off` means off.
         """
+        states = self._states if states is None else states
+        config = config or self.config
         chosen = bool((self.metadata.start_options or {}).get("escalation_guard"))
-        level = self.config.escalation_guard.session_level
-        broad = {s.name: actions for s in self._states if (actions := escalation_actions(s.policy))}
+        level = config.escalation_guard.session_level
+        broad = {s.name: actions for s in states if (actions := escalation_actions(s.policy))}
         if not broad or chosen or ESCALATION_LEVELS_ORDER.index(level) >= ESCALATION_LEVELS_ORDER.index("medium"):
             return
         print("\nThese profiles' session policies allow escalating privileges (within your own permissions):")
@@ -1421,11 +1483,11 @@ class Session:
             print("Escalation guard left as configured.")
             return
         medium = inline_deny_statements("medium", enabled=True)
-        for state in self._states:
+        for state in states:
             if state.name not in broad:
                 continue
             try:
-                state.policy = state.policy.with_denies([*medium, *self._account_deny(state.account_id)])
+                state.policy = state.policy.with_denies([*medium, *self._account_deny(state.account_id, config)])
                 if state.role:
                     state.role.inline_policy = state.policy.inline_document or None
             except PolicyError as e:
@@ -1434,15 +1496,16 @@ class Session:
         self.metadata.guard_raised = broad
         print(f"Escalation guard medium enabled on: {', '.join(broad)}")
 
-    def _account_deny(self, account_id: str) -> list[dict[str, Any]]:
+    def _account_deny(self, account_id: str, config: Optional[Config] = None) -> list[dict[str, Any]]:
         """
         The denies after the guard's: the exfiltration guard's (written for the
         profile's account), the remote instances' (`extra_deny`) and, with
         mcp_only, the one that leaves AWS only to the AWS MCP Server.
         """
-        own = exfiltration_deny(account_id, self.config.exfiltration_guard)
-        return [*own, *self.extra_deny.get(account_id, []), *([MCP_ONLY_DENY] if self.config.mcp_only else []),
-                *destructive_deny(self.config.destructive_guard, self.ws_hash, self.config.destructive_tag)]
+        config = config or self.config
+        own = exfiltration_deny(account_id, config.exfiltration_guard)
+        return [*own, *self.extra_deny.get(account_id, []), *([MCP_ONLY_DENY] if config.mcp_only else []),
+                *destructive_deny(config.destructive_guard, self.ws_hash, config.destructive_tag)]
 
     def _aws_rules(self) -> list[str]:
         """The agent's instructions on the destructive guard and the ceiling, when the session has them."""
@@ -1581,6 +1644,7 @@ class Session:
         watch = LoginWatch(profiles=profiles, config=lambda: botocore.session.get_session().full_config,
                            warn=self._login_ending, renewed=self._login_renewed,
                            botocore_session=lambda name: botocore.session.Session(profile=name))
+        self._login_watch = watch  # its profiles follow a change while the session runs (reconfigure)
         self._rotator = CredentialRotator(
             renew=self._renew_credentials,
             expiration=min(self._expirations()),
@@ -2291,6 +2355,9 @@ class Session:
             channel.log(incoming.id, STATUS_REJECTED, str(e), extra={"raw": _clip_raw(incoming.data)})
             channel.respond(incoming.id, STATUS_REJECTED, message)
             return
+        if not request.statements:
+            self._give_back(request, state, removed, candidate)
+            return
 
         # What the agent asked stays on record as such; `request` may become
         # the user's edited version, and the log and the answer carry the diff.
@@ -2451,6 +2518,62 @@ class Session:
         channel.respond(request.id, STATUS_APPROVED, message,
                         extra={"edited": edited, **({"statements": request.statements, "diff": diff} if edited else {}),
                                **({"removed": [g.id for g in removed]} if removed else {})})
+
+    def _give_back(self, request: Any, state: ProfileState, removed: list[Grant], candidate: ResolvedPolicy) -> None:
+        """
+        A request that only gives permissions back (`remove`, no statements): applied at once, never asked.
+
+        It can only narrow the session, so there is nothing for the user to approve, and asking would keep a
+        permission the agent no longer wants for as long as nobody answers. What changes for later sessions
+        stays the user's: a grant saved for the workspace leaves this session only, its saved copy is removed
+        on the Permissions page (Workspace). Recorded in the requests log (`given_back`) and in `given_back`,
+        which the Permissions page lists as given back by the agent.
+        """
+        channel = self._channel
+        if not removed:
+            message = f"nothing to give back: {'; '.join(request.notes) or 'no grant named'}"
+            channel.log(request.id, STATUS_REJECTED, message, request, request.notes)
+            channel.respond(request.id, STATUS_REJECTED, message)
+            return
+        ids = [g.id for g in removed]
+        kept = [g.id for g in removed if g.scope == "workspace"]
+        previous, previous_expiry = state.policy, state.credentials.expiration if state.credentials else None
+        failed: Optional[Exception] = None
+        with self._lock:  # as for an approval: no renewal between the change and its rollback
+            if self.credentials_revoked:
+                revoked = "the user revoked this session's AWS credentials; there is nothing left to give back"
+                channel.log(request.id, STATUS_REJECTED, revoked, request)
+                channel.respond(request.id, STATUS_REJECTED, revoked)
+                return
+            state.policy = candidate
+            try:
+                self._scope(state)
+                self._write_credentials()
+            except (ClientError, BotoCoreError, ScopeError) as e:
+                state.policy = previous
+                failed = e
+        if failed is not None:
+            call = "AssumeRole" if state.role else "GetScopedCredentials"
+            message = f"{call} without the permissions given back failed ({failed}); the session keeps them"
+            channel.log(request.id, STATUS_REJECTED, message, request)
+            channel.respond(request.id, STATUS_REJECTED, message)
+            return
+        self.grants = [g for g in self.grants if g not in removed]
+        at = _now()
+        self.given_back += [{"id": g.id, "profile": g.profile, "scope": g.scope, "statements": g.statements,
+                             "request_id": request.id, "reason": request.reason, "at": at} for g in removed]
+        copies = self._copies_note(state, previous_expiry)
+        self.metadata.session_policies[state.name] = state.policy.to_dict()
+        save_metadata(self.metadata, self.session_dir)
+        self._write_managed()
+        message = (f"given back: {', '.join(ids)} taken away now; new credentials written for {state.name}."
+                   + (f" {', '.join(kept)} stays saved for later sessions on this workspace: only the user removes "
+                      f"a saved permission." if kept else ""))
+        print(f"\nRequest {request.id}: the agent gave back {', '.join(ids)} on {state.name}; applied at once "
+              f"(it only narrows the session). {copies}")
+        channel.log(request.id, STATUS_GIVEN_BACK, message, request, request.notes, "given_back",
+                    extra={"removed": ids, "copies_note": copies})
+        channel.respond(request.id, STATUS_APPROVED, message, extra={"removed": ids})
 
     def prepare_push_request(self, incoming: Incoming) -> tuple[PushRequest, Any]:
         """
@@ -2670,6 +2793,132 @@ class Session:
         save_metadata(self.metadata, self.session_dir)
         if self.config.ask_access:
             self._write_managed()
+        return warnings
+
+    @_one_change_at_a_time
+    def reconfigure(self, config: Config, options: dict[str, Any]) -> list[str]:
+        """
+        Change a running session's AWS access, the container left as it is: the profiles (added, removed),
+        their credentials (scoped or a cactus role), session policies, ceiling and region, and the escalation,
+        exfiltration and destructive guards (LIVE_CONFIG_FIELDS, the exfiltration guard's level). Everything
+        else of `config` is ignored: the caller refuses a change to it first (options_needing_restart).
+
+        Done as a start does it, then applied at once: every profile is resolved and its new credentials
+        issued before anything is written, so a failure changes nothing. A profile whose layers are the same
+        keeps its credentials. Grants carry over: the workspace's saved ones (but those the agent gave back)
+        and this session's, on the profiles that stay. The new credential files and AWS config replace the
+        old ones (a removed profile's file is deleted), the agent's instructions are rewritten, and the change
+        is recorded in the requests log. As with a grant taken back, a copy of earlier scoped credentials
+        keeps the earlier permissions until it expires, which the warnings say; a role's are revoked in IAM.
+
+        Raises:
+            SessionError: the change cannot be applied (no AWS in the session, credentials revoked, a policy
+                that does not resolve or fit, STS refused): the session keeps what it had.
+        """
+        if self.config.no_aws or config.no_aws:
+            raise SessionError("AWS access cannot be added to or removed from a running session: stop it and "
+                               "start it again (to end it now, revoke its AWS credentials)")
+        if self.credentials_revoked:
+            raise SessionError("this session's AWS credentials were revoked: start a new session for AWS access")
+        new = replace(self.config, **{name: getattr(config, name) for name in LIVE_CONFIG_FIELDS},
+                      egress=replace(self.config.egress, exfiltration_guard=config.egress.exfiltration_guard))
+        try:
+            profiles = expand_profiles(new.profiles, self._available_profiles())
+            specs = {p: select_spec(p, new.policies) for p in profiles}
+            for spec in specs.values():
+                if spec.inline_file:
+                    load_inline_file(spec.inline_file)
+            saved = {p: load_grants(self.layout.workspace_policy_file(self.ws_hash, p)) for p in profiles}
+        except PolicyError as e:
+            raise SessionError(str(e)) from e
+        if new.auth.bedrock and new.auth.agent_profile in profiles:
+            raise SessionError(f"profile {new.auth.agent_profile!r} is auth.agent_profile: it cannot also be a "
+                               f"session profile")
+        given_back = {p: [st for g in self.given_back if g["profile"] == p and g["scope"] == "workspace"
+                          for st in g["statements"]] for p in profiles}
+        grants: list[Grant] = []
+        for p in profiles:
+            kept = without_statements(saved[p], given_back[p])
+            if kept:
+                grants.append(Grant(id=f"saved-{p}", profile=p, statements=kept, scope="workspace",
+                                    reason="saved for this workspace by an earlier approval ('always')"))
+            grants += [g for g in self.grants if g.profile == p and g.scope == "session"]
+
+        before = copy.deepcopy(self.metadata)
+        self.metadata.start_options = options
+        self.metadata.guard_raised = {}
+        old_states = {s.name: s for s in self._states}
+        try:
+            states = [self._prepare_profile(p, specs[p], [st for g in grants if g.profile == p for st in g.statements],
+                                            config=new, record=False) for p in profiles]
+            self._guard_broad_profiles(states, new)
+        except SessionError:
+            self.metadata = before
+            raise
+        # A profile whose credentials would be issued with the same layers keeps the ones it has.
+        unchanged = {s.name for s in states if s.name in old_states and _same_access(old_states[s.name], s)}
+        states = [old_states[s.name] if s.name in unchanged else s for s in states]
+        fresh = [s for s in states if s.name not in unchanged]
+        removed = [s for name, s in old_states.items() if name not in {x.name for x in states}]
+        if not fresh and not removed:
+            self.metadata = before
+            self.metadata.start_options = options
+            self.config, self.grants = new, grants
+            save_metadata(self.metadata, self.session_dir)
+            return ["nothing changes for the session's AWS access"]
+
+        with self._lock:  # no renewal between the new credentials and the files that hold them
+            if self.credentials_revoked:
+                self.metadata = before
+                raise SessionError("this session's AWS credentials were revoked meanwhile")
+            try:
+                for state in fresh:
+                    self._scope(state)
+            except (ClientError, BotoCoreError, ScopeError, ValueError) as e:
+                self.metadata = before
+                raise SessionError(f"new credentials could not be issued ({e}); the session keeps its access") from e
+            self.config, self._states, self.grants = new, states, grants
+            for state in removed:
+                try:
+                    (self.aws_dir / f"{state.name}.json").unlink(missing_ok=True)
+                except OSError as e:
+                    print(f"Warning: cannot delete the credential file of {state.name}: {e}")
+            for state in states:
+                self._record_profile(state)
+            self._write_credentials()
+        if self._rotator:
+            for state in fresh:
+                self._rotator.expire_by(state.credentials.expiration)
+        if self._login_watch is not None:
+            self._login_watch.profiles = [s.name for s in states] + (
+                [self._agent_profile.name] if self._agent_profile else [])
+
+        warnings: list[str] = []
+        current = {s.name: s for s in states}
+        for old in [old_states[s.name] for s in fresh if s.name in old_states] + removed:
+            now_on = current.get(old.name)
+            if old.role and now_on is not None and now_on.role and now_on.role.role_arn == old.role.role_arn:
+                # The role's own way, as for a grant taken back: what it issued before the new credentials.
+                warning = self._revoke_older_credentials(old, self._issued_at(now_on))
+            elif old.role and not any(s.role and s.role.role_arn == old.role.role_arn for s in states):
+                warning = self._revoke_older_credentials(old, cutoff_now())
+            else:  # scoped, or a role another profile still works with: its copies expire
+                warning = self._copies_note(old, old.credentials.expiration) if old.credentials else None
+            if warning:
+                warnings.append(warning)
+        if self.config.aws_mcp and set(profiles) != set(old_states):
+            warnings.append("mcp_only: the AWS MCP Server sees the new profiles once it restarts (in the agent, "
+                            "or with the next session)")
+        save_metadata(self.metadata, self.session_dir)
+        self._write_managed()
+        summary = (f"AWS access changed by the user: {', '.join(s.name for s in fresh) or 'no profile'} given new "
+                   f"credentials" + (f", {', '.join(s.name for s in removed)} removed" if removed else ""))
+        print(f"\n{summary}.")
+        if self._channel:
+            self._channel.log("session", "reconfigured", summary,
+                              extra={"profiles": [s.name for s in states], "removed": [s.name for s in removed],
+                                     "session_policies": {s.name: s.policy.to_dict() for s in fresh},
+                                     "warnings": warnings})
         return warnings
 
     def revoke_credentials(self) -> list[str]:
@@ -3226,6 +3475,65 @@ def list_sessions(layout: Layout, limit: int = 10) -> list[SessionMetadata]:
                 found.append(metadata)
     found.sort(key=lambda m: m.start_time, reverse=True)
     return found[:limit]
+
+
+def saved_grants(layout: Layout, workspace: Optional[str] = None) -> list[dict[str, Any]]:
+    """
+    The permissions saved with `always` (workspaces/<hash>/policies/<profile>.json), one entry per workspace
+    and profile, for the Web UI's Permissions › Workspace and the start form's note: every later session on
+    the workspace gets them on top of its policy. A workspace directory holds only its hash: the path comes
+    from the sessions' records (None when no record is left). `workspace` keeps that one alone. A file that
+    cannot be read is listed with its error, never dropped.
+    """
+    if not layout.workspaces.is_dir():
+        return []
+    wanted = workspace_hash(os.path.abspath(workspace)) if workspace else None
+    paths: dict[str, str] = {}
+    for meta in list_sessions(layout, limit=100_000):
+        if meta.workspace_path:
+            paths.setdefault(workspace_hash(meta.workspace_path), meta.workspace_path)
+    found: list[dict[str, Any]] = []
+    for directory in sorted(layout.workspaces.iterdir()):
+        policies = directory / "policies"
+        if (wanted and directory.name != wanted) or directory.is_symlink() or policies.is_symlink() \
+                or not policies.is_dir():
+            continue
+        for path in sorted(policies.glob("*.json")):
+            if path.is_symlink():
+                continue
+            entry: dict[str, Any] = {"workspace_hash": directory.name, "workspace": paths.get(directory.name)
+                                     or (workspace if wanted else None), "profile": path.stem, "statements": []}
+            try:
+                entry["statements"] = load_grants(path)
+            except (PolicyError, OSError, ValueError) as e:
+                entry["error"] = str(e)
+            if entry["statements"] or entry.get("error"):
+                found.append(entry)
+    return found
+
+
+def remove_saved_grant(layout: Layout, ws_hash: str, profile: str,
+                       statement: Optional[dict[str, Any]] = None) -> None:
+    """
+    Remove one saved statement (or all of the profile's, `statement` None) from a workspace: later sessions
+    there no longer get it. A session running on the workspace keeps it until it is taken back there.
+
+    Raises:
+        SessionError: not a workspace hash or a profile name, a symbolic link, or a file that cannot be read.
+    """
+    if not re.fullmatch(r"[0-9a-f]{12}", ws_hash) or not PROFILE_PATTERN.match(profile):
+        raise SessionError("not a saved permission")
+    path = layout.workspace_policy_file(ws_hash, profile)
+    if path.is_symlink() or path.parent.is_symlink():
+        raise SessionError(f"{path} is a symbolic link: not changed")
+    try:
+        remaining = [] if statement is None else without_statements(load_grants(path), [statement])
+        if remaining:
+            atomic_write(path, json.dumps({"Version": "2012-10-17", "Statement": remaining}, indent=2) + "\n", 0o600)
+        else:
+            path.unlink(missing_ok=True)
+    except (PolicyError, OSError) as e:
+        raise SessionError(f"cannot update {path}: {e}") from e
 
 
 def delete_session_records(layout: Layout, session_id: str) -> bool:

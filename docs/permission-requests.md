@@ -37,6 +37,16 @@ The draft is generous: the agent trims it to the task and fills in real ARNs bef
 
 ## Answering a request
 
+In the Web UI (*Permissions*, or the session's details), with the checks' findings when they ran:
+
+![A pending request in the Web UI: the reason, the expected calls, the permission it gives back, the AI review and Access Analyzer, the statements and the answers (made-up data)](images/ui-permission-request.png)
+
+In the terminal that started the session:
+
+![The same request in the terminal: profile and account, reason, expected calls, statements, the size of the session policy, Access Analyzer, and the prompt (made-up data)](images/ui-request-terminal.png)
+
+As text:
+
 ```
 PERMISSION REQUEST 1726560000123  (profile default, account 111122223333)
 Reason:
@@ -52,7 +62,7 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 | Answer | Effect |
 |---|---|
 | `y` Approve | Added to the profile's session policy, with new credentials at once. It cannot give more than the profile itself can do: a grant your permission set lacks stays denied |
-| `a` Always | The same, and saved for this workspace: later sessions start with it (`N granted statement(s)` in the start table) |
+| `a` Always | The same, and saved for this workspace: every later session there gets it on top of its session policy, whatever policy it starts with, a narrower one too (`N granted statement(s)` in the start table; the Web UI's start panel says so under **AWS profiles**). Review and remove them under *Permissions › Saved for workspaces* |
 | `e` Edit | Opens the statements in the Web UI or your editor (`editor`, else `$VISUAL`, `$EDITOR`, `nano`, `vi`) to narrow them; you see the diff and answer again |
 | `n` Deny | Denied (also when nobody can answer); the agent is told not to ask again |
 
@@ -79,11 +89,11 @@ In [clone mode](git.md#clone-mode), the agent asks with the same command to push
 
 ## What the agent receives
 
-`approved`, `denied`, `rejected` (fix and resend) or `pending`; after an edit, what you granted and the diff. Every request and answer is kept in `permission-requests.jsonl` and in the [report](reports.md).
+`approved`, `denied`, `rejected` (fix and resend) or `pending`; after an edit, what you granted and the diff. Every request and answer is kept in `permission-requests.jsonl`, on the [timeline](ui.md#session-timeline) and in the [report](reports.md).
 
 ## Taking permissions back
 
-*Permissions › Granted to running sessions*, in the Web UI:
+*Permissions › Requests › Granted to running sessions*, in the Web UI:
 
 | Action | Effect |
 |---|---|
@@ -91,7 +101,17 @@ In [clone mode](git.md#clone-mode), the agent asks with the same command to push
 | **Remove all additional permissions** | The same for every grant: only the starting policies remain |
 | **Revoke AWS session** | Credential files and git tokens are deleted and renewal stops. AWS commands fail; the container and editor keep running |
 
-The agent can give back its own grants (`"remove": ["<id>"]` in a request), never session policies or [guard](session-policies.md#escalation-guard) denies.
+![Granted to running sessions: a grant with its trash icon, Remove all additional permissions, Revoke AWS session, and what the agent gave back, struck through (made-up data)](images/ui-given-back.png)
+
+*Permissions › Saved for workspaces* lists what was approved with `a` (Always), by workspace and profile, also when no session runs: remove one statement or all of a profile's, and later sessions there no longer get it. A session running on the workspace keeps it until you take it back above.
+
+![Saved for workspaces: each workspace and profile with its saved statements, Remove all and a trash icon per statement (made-up data)](images/ui-saved-for-workspaces.png)
+
+**The agent gives back** its own grants with `"remove": ["<id>"]` in a request, never session policies or [guard](session-policies.md#escalation-guard) denies:
+
+- **Only giving back** (`remove` and no `statements`): applied at once, without asking you, since it can only narrow the session; there is no security reason to make you approve it, and asking would keep the permission for as long as nobody answers. It shows under the session's grants as **Given back by the agent** (struck through, with the request that gave it back), on the timeline as *Permission given back by the agent* (`given_back` in the log), never as a pending request or a notification.
+- **Together with new statements**: the request card says *new permissions, and gives back #id*; what it gives back is taken away only if you approve.
+- **A permission saved for the workspace** leaves the session only: it stays saved for later sessions, until you remove it under *Saved for workspaces*.
 
 Each action writes new credentials at once and deletes the old files, but STS cannot cancel scoped credentials: a copy taken before keeps working until it expires, at most 30 minutes later, and Cactus says until when ([why](design/overview.md#taking-access-back)). In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
 

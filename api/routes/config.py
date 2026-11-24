@@ -102,23 +102,42 @@ POLICIES_DIR = Path.home() / BASE_DIR_NAME / "policies"
 # as its document fits the session layer's 2,048 characters with the others
 # (measured in November 2026; AWS's ReadOnlyAccess, ViewOnlyAccess and
 # SecurityAudit are tens of thousands, hence `readonly`).
-COMMON_POLICIES: list[dict[str, str]] = [
+COMMON_POLICIES: list[dict[str, Any]] = [
     {"value": "readonly", "label": "readonly (Cactus's compact read-only)", "group": "Read-only"},
     {"value": "viewonly", "label": "viewonly (Cactus's compact view-only: no data read)", "group": "Read-only"},
     {"value": "AmazonS3ReadOnlyAccess", "label": "AmazonS3ReadOnlyAccess", "group": "Read-only"},
     {"value": "AmazonEC2ReadOnlyAccess", "label": "AmazonEC2ReadOnlyAccess", "group": "Read-only"},
+    {"value": "AmazonVPCReadOnlyAccess", "label": "AmazonVPCReadOnlyAccess", "group": "Read-only"},
     {"value": "AWSLambda_ReadOnlyAccess", "label": "AWSLambda_ReadOnlyAccess", "group": "Read-only"},
     {"value": "AmazonDynamoDBReadOnlyAccess", "label": "AmazonDynamoDBReadOnlyAccess", "group": "Read-only"},
+    {"value": "AmazonRDSReadOnlyAccess", "label": "AmazonRDSReadOnlyAccess", "group": "Read-only"},
+    {"value": "AmazonEC2ContainerRegistryReadOnly", "label": "AmazonEC2ContainerRegistryReadOnly", "group": "Read-only"},
+    {"value": "AWSCloudFormationReadOnlyAccess", "label": "AWSCloudFormationReadOnlyAccess", "group": "Read-only"},
     {"value": "CloudWatchLogsReadOnlyAccess", "label": "CloudWatchLogsReadOnlyAccess", "group": "Read-only"},
+    {"value": "AmazonSSMReadOnlyAccess", "label": "AmazonSSMReadOnlyAccess", "group": "Read-only"},
     {"value": "IAMReadOnlyAccess", "label": "IAMReadOnlyAccess", "group": "Read-only"},
-    {"value": "PowerUserAccess", "label": "PowerUserAccess", "group": "Development"},
     {"value": "AWSLambda_FullAccess", "label": "AWSLambda_FullAccess", "group": "Development"},
     {"value": "AmazonS3FullAccess", "label": "AmazonS3FullAccess", "group": "Development"},
     {"value": "AmazonEC2FullAccess", "label": "AmazonEC2FullAccess", "group": "Development"},
+    {"value": "AmazonEC2ContainerRegistryPowerUser", "label": "AmazonEC2ContainerRegistryPowerUser", "group": "Development"},
     {"value": "AmazonSQSFullAccess", "label": "AmazonSQSFullAccess", "group": "Development"},
     {"value": "AmazonSNSFullAccess", "label": "AmazonSNSFullAccess", "group": "Development"},
+    {"value": "AWSStepFunctionsFullAccess", "label": "AWSStepFunctionsFullAccess", "group": "Development"},
+    {"value": "AmazonKinesisFullAccess", "label": "AmazonKinesisFullAccess", "group": "Development"},
     {"value": "AWSCloudFormationFullAccess", "label": "AWSCloudFormationFullAccess", "group": "Development"},
     {"value": "AmazonAPIGatewayAdministrator", "label": "AmazonAPIGatewayAdministrator", "group": "Development"},
+    {"value": "ElasticLoadBalancingFullAccess", "label": "ElasticLoadBalancingFullAccess", "group": "Development"},
+    {"value": "AmazonRoute53FullAccess", "label": "AmazonRoute53FullAccess", "group": "Development"},
+    # Broad: most of an account (PowerUserAccess: all but IAM, Organizations and the account) or a whole
+    # job function. AWS's job-function policies are thousands of characters: too large to copy into scoped
+    # credentials' 2,048-character layer, so they are offered for a cactus role, which passes them by ARN.
+    {"value": "PowerUserAccess", "label": "PowerUserAccess", "group": "Admin"},
+    {"value": "job-function/NetworkAdministrator", "label": "NetworkAdministrator (cactus role only: too large to scope)",
+     "group": "Admin"},
+    {"value": "job-function/DatabaseAdministrator", "label": "DatabaseAdministrator (cactus role only: too large to scope)",
+     "group": "Admin"},
+    {"value": "job-function/SystemAdministrator", "label": "SystemAdministrator (cactus role only: too large to scope)",
+     "group": "Admin"},
     # `escalates`: this policy lets a session rewrite IAM (iam:PassRole, role
     # creation, policy versions), which is what raises the escalation guard to
     # medium at start. The UI says so before the session is started; the check

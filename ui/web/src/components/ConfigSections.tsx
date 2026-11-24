@@ -297,7 +297,7 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
                   { value: 'own', label: 'Only what the agent creates' }]} />
             )}
           </KeyField>
-          <KeyField label="destructive_tag" hint="With 'Only what the agent creates': the tag its EC2, ELB and EFS resources get at creation.">
+          <KeyField label="destructive_tag" hint="With 'Only what the agent creates': the tag its EC2, ELB, EFS and VPC Lattice resources get at creation.">
             {text(['destructive_tag'], 'workspace=workspace-<workspace>', { mono: true })}
           </KeyField>
           {(() => {
@@ -874,8 +874,13 @@ function SpecEditor({ value, placeholderManaged, onChange }: { value: PolicySpec
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
       <div>
-        <label htmlFor={`${id}managed`} style={s.label}>managed (one per line)</label>
+        <label htmlFor={`${id}managed`} style={s.label}>named policies (one per line, all apply)</label>
         <textarea id={`${id}managed`} style={{ ...s.input, ...s.mono, minHeight: 60 }} value={value.managed.join('\n')} placeholder={placeholderManaged || 'readonly'} onChange={(e) => onChange({ ...value, managed: parseList(e.target.value) })} />
+        <div style={s.hint}>
+          Together, not one of them: scoped credentials copy every policy&apos;s statements into one 2,048-character
+          layer with the grants; a cactus role takes up to 10 by ARN. <code style={s.mono}>readonly</code> is
+          Cactus&apos;s own compact read-only, the default.
+        </div>
       </div>
       <div>
         <label htmlFor={`${id}inline`} style={s.label}>inline (JSON policy file)</label>

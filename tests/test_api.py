@@ -23,7 +23,7 @@ from cactus.host import detached
 
 from .conftest import api_headers
 
-from .conftest import stubbed_sts
+from .conftest import add_scoped_issue, stubbed_sts
 from .test_session import (
     REQUEST,
     drop_request,
@@ -1254,9 +1254,14 @@ class TestOriginAndHost:
         # Only what fits a session layer: AWS's ReadOnlyAccess never does, Cactus's readonly first.
         assert body["defaults"]["common_policies"][0]["value"] == "readonly"
         assert not any(p["value"] == "ReadOnlyAccess" for p in body["defaults"]["common_policies"])
-        # The form proposes one policy that rewrites IAM, in its Admin group; any other is still typed by name.
-        admin = [p["value"] for p in body["defaults"]["common_policies"] if p["group"] == "Admin"]
-        assert admin == ["AdministratorAccess"]
+        # The broad ones in the Admin group: one that rewrites IAM; AWS's job functions, too large to scope,
+        # are said to be for a cactus role. Any other is still typed by name.
+        policies = body["defaults"]["common_policies"]
+        admin = [p["value"] for p in policies if p["group"] == "Admin"]
+        assert admin[0] == "PowerUserAccess" and admin[-1] == "AdministratorAccess"
+        assert "job-function/NetworkAdministrator" in admin
+        assert [p["value"] for p in policies if p.get("escalates")] == ["AdministratorAccess"]
+        assert all("cactus role only" in p["label"] for p in policies if p["value"].startswith("job-function/"))
         assert not any("IAMFullAccess" in p["value"] for p in body["defaults"]["common_policies"])
 
         r = client.put("/api/config", json={"data": {"profiles": ["dev-*"], "escalation_guard": "medium", "agent_cli": True, "tools": ["jq"]}})
@@ -1562,6 +1567,52 @@ class TestSessionManager:
             manager.stop_session(sid)
         assert client.post(f"/api/sessions/{sid}/revoke-credentials").status_code == 404
 
+    def test_a_give_back_is_applied_and_listed_never_asked(self, monkeypatch, quiet_host, layout, workspace, client):
+        manager, sid, events, stubber = self.start(monkeypatch, layout, workspace, issues=3)
+        monkeypatch.setattr(sm_module, "_manager", manager)
+        try:
+            session = self.session(manager, sid)
+            drop_request(session, "100", REQUEST)
+            manager._poll_sessions()
+            assert manager.respond_to_permission(sid, "100", "approve")
+            drop_request(session, "101", {"reason": "done", "remove": ["100"]})
+            manager._poll_sessions()
+            detail = client.get(f"/api/sessions/{sid}").json()
+            assert detail["pending_permissions"] == [] and detail["granted_permissions"] == []
+            assert [(g["id"], g["request_id"]) for g in detail["given_back"]] == [("100", "101")]
+            assert events[-1].type == WSEventType.PERMISSIONS_REMOVED and events[-1].data["given_back"] is True
+            stubber.assert_no_pending_responses()
+        finally:
+            manager.stop_session(sid)
+
+    def test_a_running_session_s_aws_access_changes_and_nothing_else(self, monkeypatch, quiet_host, layout, workspace,
+                                                                     client):
+        from cactus.session import start_options
+
+        sts, stubber = stubbed_sts(issues=1)
+        use_sts(monkeypatch, sts)
+        manager = SessionManager(layout=layout)
+        monkeypatch.setattr(sm_module, "_manager", manager)
+        sid = manager.start_session(str(workspace), config=perm_config(), launch_ide=False,
+                                    options=start_options(str(workspace)))
+        assert wait_for(lambda: manager.get_session(sid).status == SessionStatus.RUNNING), manager.get_session(sid).error
+        try:
+            r = client.post(f"/api/sessions/{sid}/reconfigure", json={"workspace": str(workspace), "agent": "codex"})
+            assert r.status_code == 400 and "agent" in r.json()["detail"] and "only when a session starts" in r.json()["detail"]
+            stubber.add_response("get_caller_identity", {"Account": "123456789012", "UserId": "AROAEXAMPLE:jane.doe",
+                                 "Arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"})
+            add_scoped_issue(stubber, "ASIARECONF0000002")
+            r = client.post(f"/api/sessions/{sid}/reconfigure", json={"workspace": str(workspace), "escalation_guard": "high"})
+            assert r.status_code == 200, r.text
+            session = self.session(manager, sid)
+            assert session.config.escalation_guard.level == "high"
+            assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIARECONF0000002"
+            assert manager.get_metadata(sid).start_options["escalation_guard"] == "high"
+            stubber.assert_no_pending_responses()
+        finally:
+            manager.stop_session(sid)
+        assert client.post(f"/api/sessions/{sid}/reconfigure", json={"workspace": str(workspace)}).status_code == 404
+
     def test_the_analysis_is_shown_when_ready_and_an_approval_stays_an_approval(self, monkeypatch, quiet_host, layout, workspace):
         """
         Regression: with a fixable finding, the core asked "apply the fix?" and
@@ -1675,6 +1726,26 @@ class TestSessionManager:
         for s in (sid, sid2):
             assert manager.get_session(s).status == SessionStatus.STOPPED
             assert not layout.active_file(self.session(manager, s).ws_hash).exists()
+
+
+class TestSavedPermissions:
+    def test_listed_by_workspace_and_removed(self, client, layout, tmp_path, monkeypatch):
+        from cactus.devcontainer import workspace_hash
+        from cactus.policies import save_grant
+
+        monkeypatch.setattr(sm_module, "_manager", SessionManager(layout=layout))
+        workspace = tmp_path / "proj"
+        workspace.mkdir()
+        ws = workspace_hash(str(workspace))
+        save_grant(layout.workspace_policy_file(ws, "default"),
+                   [{"Sid": "A", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}])
+        [entry] = client.get("/api/permissions/saved", params={"workspace": str(workspace)}).json()
+        assert entry["workspace"] == str(workspace) and entry["profile"] == "default" and len(entry["statements"]) == 1
+        assert client.post("/api/permissions/saved/remove", json={"workspace_hash": "nothex", "profile": "default"}
+                           ).status_code == 422
+        assert client.post("/api/permissions/saved/remove", json={"workspace_hash": ws, "profile": "default"}
+                           ).status_code == 204
+        assert client.get("/api/permissions/saved").json() == []
 
 
 class TestShutdownBudget:

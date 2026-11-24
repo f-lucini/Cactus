@@ -94,6 +94,28 @@ export interface GrantInfo {
   granted_at?: string | null;
 }
 
+/** A grant the agent gave back on its own (a request with only `remove`), applied at once. */
+export interface GivenBackInfo {
+  id: string;
+  profile: string;
+  statements: PermissionStatement[];
+  /** "workspace": it left this session only, and stays saved for later sessions. */
+  scope: 'session' | 'workspace';
+  request_id: string;
+  reason: string;
+  at?: string | null;
+}
+
+/** One workspace's permissions saved with "Always", for one profile (api/routes/permissions.py). */
+export interface SavedGrants {
+  workspace_hash: string;
+  /** Its path, from the sessions' records; null when no record is left. */
+  workspace?: string | null;
+  profile: string;
+  statements: PermissionStatement[];
+  error?: string | null;
+}
+
 export interface RevocationResult {
   warnings: string[];
 }
@@ -109,6 +131,8 @@ export interface SessionDetail {
   end_time?: string | null;
   pending_permissions: PermissionRequestInfo[];
   granted_permissions: GrantInfo[];
+  /** What the agent gave back on its own during the session (running sessions only). */
+  given_back: GivenBackInfo[];
   /** The user revoked the session's AWS credentials; the container keeps running. */
   credentials_revoked: boolean;
   git_findings: string[];
@@ -606,7 +630,7 @@ export interface ConfigResponse {
   ceiling?: string | Record<string, string | null> | null;
   /** Deny deleting: off, on, or own (all but what the agent creates). */
   destructive_guard?: 'off' | 'on' | 'own';
-  /** With own: the tag (key=value) the agent's EC2, ELB and EFS resources get at creation; null: workspace=<marker>. */
+  /** With own: the tag (key=value) the agent's EC2, ELB, EFS and VPC Lattice resources get at creation; null: workspace=<marker>. */
   destructive_tag?: string | null;
   editor: string | null;
   extensions: string[];

@@ -1,6 +1,9 @@
 /**
  * Permissions page: the requests waiting for an answer across all sessions,
- * then what each running session has been granted on top of its policies.
+ * then what each running session has been granted on top of its policies, and
+ * what the agent gave back on its own. Workspace: the permissions saved with
+ * "Always", which every later session on the workspace gets on top of its
+ * policy, whatever policy it starts with.
  *
  * A granted permission can be taken back (the trash icon), all of them at once,
  * or the session's AWS credentials revoked altogether while its container keeps
@@ -12,7 +15,7 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import * as api from '../api';
 import { useWebSocket } from '../hooks';
-import type { GrantInfo, PermissionAction, PermissionRequestInfo, PermissionStatement, SessionDetail, WSEvent } from '../types';
+import type { GrantInfo, PermissionAction, PermissionRequestInfo, PermissionStatement, SavedGrants, SessionDetail, WSEvent } from '../types';
 import { Button, PageHeader, PageTabs, baseName, colors, describeStatement, formatDate, s, useHashTab } from '../ui';
 import { ContextBar } from '../components/ContextBar';
 import { ConfigureTab } from '../components/ConfigSections';
@@ -28,11 +31,11 @@ interface PendingPermission {
 
 const REFRESH_EVENTS = new Set([
   'permission_request', 'permission_responded', 'session_started', 'session_stopped',
-  'permissions_removed', 'credentials_revoked', 'credentials_renewed', 'permission_analysis',
+  'permissions_removed', 'credentials_revoked', 'credentials_renewed', 'permission_analysis', 'session_reconfigured',
 ]);
 
 export function PermissionsPage() {
-  const tab = useHashTab(['requests', 'configure'] as const);
+  const tab = useHashTab(['requests', 'workspace', 'configure'] as const);
   const store = useConfig();
   const [pending, setPending] = useState<PendingPermission[]>([]);
   const [running, setRunning] = useState<SessionDetail[]>([]);
@@ -114,9 +117,12 @@ export function PermissionsPage() {
 
       {store.config && <ContextBar page="permissions" label="Permission settings" items={permissionsBar(store.config)} />}
       <PageTabs page="permissions" label="Permissions views" current={tab}
-        tabs={[{ id: 'requests', label: 'Requests', count: pending.length }, { id: 'configure', label: 'Configure' }]} />
+        tabs={[{ id: 'requests', label: 'Requests', count: pending.length }, { id: 'workspace', label: 'Saved for workspaces' },
+          { id: 'configure', label: 'Configure' }]} />
 
-      {tab === 'configure' ? <ConfigureTab sections={['policies', 'requests']} /> : <>
+      {tab === 'configure' ? <ConfigureTab sections={['policies', 'requests']} /> : tab === 'workspace' ? (
+        <SavedForWorkspaces running={running} />
+      ) : <>
 
       {error && <div style={s.error}>{error}</div>}
       {warnings.length > 0 && (
@@ -273,6 +279,106 @@ function GrantedList({ detail, busy, onRemove, onRemoveAll, onRevoke }: {
           </div>
         ))
       )}
+
+      {detail.given_back.length > 0 && (
+        <div style={{ marginTop: 10, paddingTop: 8, borderTop: `1px dashed ${colors.border}` }}>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>Given back by the agent</div>
+          <div style={{ ...s.hint, marginBottom: 4 }}>
+            It asked to drop these: they were taken away at once, with nothing to approve (a give-back only narrows
+            the session). Copies of earlier credentials keep them until they expire (30 minutes at most).
+          </div>
+          {detail.given_back.map((g) => (
+            <div key={`${g.request_id}-${g.id}`} style={{ padding: '6px 0', borderTop: `1px solid ${colors.border}` }}>
+              <div style={{ ...s.row, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 13 }}>{g.profile}</strong>
+                <span style={{ ...s.badge, backgroundColor: colors.bg, color: colors.muted }}>given back</span>
+                <span style={s.muted}>{g.id.startsWith('saved-') ? 'saved permission' : `request #${g.id}`} · by request #{g.request_id}</span>
+                {g.at && <span style={s.muted}>· {formatDate(g.at)}</span>}
+              </div>
+              {g.scope === 'workspace' && (
+                <div style={{ ...s.hint, color: colors.warning }}>
+                  Still saved for this workspace: later sessions get it again unless you remove it under Saved for workspaces.
+                </div>
+              )}
+              <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                {g.statements.map((st, i) => (
+                  <li key={i} style={{ ...s.mono, wordBreak: 'break-all', color: colors.muted, textDecoration: 'line-through' }}>{describeStatement(st)}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The permissions saved with "Always", by workspace and profile: every later session on the workspace gets
+ * them on top of its policy, a narrower one too. Removing one changes later sessions only: a session running
+ * on the workspace keeps it until it is taken back on the Requests tab.
+ */
+function SavedForWorkspaces({ running }: { running: SessionDetail[] }) {
+  const [saved, setSaved] = useState<SavedGrants[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const load = useCallback(() => {
+    api.getSavedGrants().then((list) => { setSaved(list); setError(null); })
+      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load the saved permissions'));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const remove = async (entry: SavedGrants, statement?: PermissionStatement) => {
+    const where = entry.workspace ? baseName(entry.workspace) : entry.workspace_hash;
+    const what = statement ? describeStatement(statement) : `every permission saved for ${entry.profile}`;
+    if (!window.confirm(`Remove ${what} from ${where}?\n\nLater sessions on this workspace no longer get it. `
+      + 'A session running there keeps it until you take it back on the Requests tab.')) return;
+    const key = `${entry.workspace_hash}:${entry.profile}:${statement ? JSON.stringify(statement) : '*'}`;
+    setBusy(key);
+    try {
+      await api.removeSavedGrant(entry.workspace_hash, entry.profile, statement);
+      load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'The saved permission could not be removed');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runningOn = (entry: SavedGrants) => running.some((d) => d.workspace && entry.workspace && d.workspace === entry.workspace);
+  return (
+    <div>
+      <p style={{ ...s.muted, marginTop: 0 }}>
+        What you approved with <b>Always</b>: every later session on the workspace gets it on top of its session policy,
+        whatever policy it starts with (a narrower one too). Remove what a workspace should no longer get.
+      </p>
+      {error && <div style={s.error}>{error}</div>}
+      {saved === null ? <div style={s.empty}>Loading…</div> : saved.length === 0 ? (
+        <div style={{ ...s.card, ...s.empty, padding: 20 }}>No permission is saved for any workspace.</div>
+      ) : saved.map((entry) => (
+        <div key={`${entry.workspace_hash}-${entry.profile}`} style={{ ...s.card, marginBottom: 12 }}>
+          <div style={{ ...s.row, justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 6 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 600, fontSize: 15 }}>{entry.workspace ? baseName(entry.workspace) : `Workspace ${entry.workspace_hash}`}
+                <span style={{ ...s.muted, fontWeight: 400 }}> · profile {entry.profile}</span></div>
+              <div style={{ ...s.muted, ...s.mono, fontSize: 12, wordBreak: 'break-all' }}>{entry.workspace || 'no session record left for this workspace'}</div>
+              {runningOn(entry) && <div style={{ ...s.hint, color: colors.info }}>A session runs on this workspace: it keeps what it has until you take it back on the Requests tab.</div>}
+            </div>
+            <Button small kind="danger" disabled={busy !== null || entry.statements.length === 0} onClick={() => void remove(entry)}>Remove all</Button>
+          </div>
+          {entry.error && <div style={s.error}>Cannot read it: {entry.error}</div>}
+          {entry.statements.map((st, i) => (
+            <div key={i} style={{ ...s.row, alignItems: 'flex-start', padding: '6px 0', borderTop: `1px solid ${colors.border}` }}>
+              <div style={{ flex: 1, minWidth: 0, ...s.mono, wordBreak: 'break-all' }}>{describeStatement(st)}</div>
+              <button type="button" onClick={() => void remove(entry, st)} disabled={busy !== null}
+                title="Remove it: later sessions on this workspace no longer get it" aria-label={`Remove saved permission ${i + 1}`}
+                style={{ ...trashButton, opacity: busy !== null ? 0.5 : 1, cursor: busy !== null ? 'not-allowed' : 'pointer' }}>
+                <IconTrash />
+              </button>
+            </div>
+          ))}
+        </div>
+      ))}
     </div>
   );
 }

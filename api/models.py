@@ -431,6 +431,17 @@ class GrantInfo(BaseModel):
     granted_at: Optional[str] = None
 
 
+class GivenBackInfo(BaseModel):
+    """A grant the agent gave back on its own (`remove` with no statements), applied at once."""
+    id: str
+    profile: str
+    statements: list[dict[str, Any]]
+    scope: str = Field(..., description='"session", or "workspace": then it stays saved for later sessions')
+    request_id: str
+    reason: str = ""
+    at: Optional[str] = None
+
+
 class RevocationResult(BaseModel):
     """What removing permissions or revoking credentials did; warnings are never swallowed."""
     warnings: list[str] = []
@@ -450,6 +461,8 @@ class SessionDetail(BaseModel):
     # Granted on top of the session's policies (saved for the workspace, or
     # approved in this session); empty for a finished session.
     granted_permissions: list[GrantInfo] = []
+    # What the agent gave back on its own during the session (running sessions only).
+    given_back: list[GivenBackInfo] = []
     # The user revoked the session's AWS credentials; the container keeps running.
     credentials_revoked: bool = False
     git_findings: list[str] = []
@@ -731,6 +744,8 @@ class WSEventType(str, Enum):
     CREDENTIALS_EXPIRING = "credentials_expiring"
     PERMISSIONS_REMOVED = "permissions_removed"
     CREDENTIALS_REVOKED = "credentials_revoked"
+    # The user changed a running session's AWS access (Session.reconfigure).
+    SESSION_RECONFIGURED = "session_reconfigured"
     SSO_EXPIRING = "sso_expiring"
     # The live monitor found an anomaly in a running session (monitor.py).
     MONITOR_ALERT = "monitor_alert"

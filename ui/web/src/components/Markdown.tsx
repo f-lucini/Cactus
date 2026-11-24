@@ -321,16 +321,19 @@ export function Markdown({ text, resolver, imageResolver, doc = false }: { text:
         if (!cells.every((c) => /^:?-+:?$/.test(c))) rows.push(cells);
         i++;
       }
+      // A column of long text (a reason, a description) gets a width of its own, so it reads in a few wide
+      // lines instead of a narrow, tall strip: the table then grows past the page and scrolls sideways.
+      const widths = (rows[0] || []).map((_, j) => columnWidth(rows.map((r) => r[j] || '')));
       blocks.push(
         <div key={key++} style={{ overflowX: 'auto', marginBottom: doc ? 16 : 12, ...(doc ? styles.tableBox : {}) }}>
           {/* Words whole (no break-word from the page): a table too wide scrolls in its box instead. */}
           <table style={{ borderCollapse: 'collapse', fontSize: 13, width: '100%', wordBreak: 'normal' }}>
             <thead>
-              <tr>{rows[0]?.map((c, j) => <th key={j} style={doc ? styles.docTh : styles.th}>{inline(c)}</th>)}</tr>
+              <tr>{rows[0]?.map((c, j) => <th key={j} style={{ ...(doc ? styles.docTh : styles.th), ...widths[j] }}>{inline(c)}</th>)}</tr>
             </thead>
             <tbody>
               {rows.slice(1).map((r, ri) => (
-                <tr key={ri}>{r.map((c, j) => <td key={j} style={doc ? { ...styles.docTd, ...(ri === rows.length - 2 ? { borderBottom: 'none' } : {}) } : styles.td}>{inline(c)}</td>)}</tr>
+                <tr key={ri}>{r.map((c, j) => <td key={j} style={{ ...(doc ? { ...styles.docTd, ...(ri === rows.length - 2 ? { borderBottom: 'none' } : {}) } : styles.td), ...widths[j] }}>{inline(c)}</td>)}</tr>
               ))}
             </tbody>
           </table>
@@ -466,6 +469,17 @@ export function Markdown({ text, resolver, imageResolver, doc = false }: { text:
     i++;
   }
   return <div style={{ wordBreak: 'break-word' }}>{blocks}</div>;
+}
+
+/**
+ * The minimum width of a table column whose cells hold long text: about a third of its longest cell's
+ * characters per line (so a long cell takes three or four lines), between 260 and 560 pixels. Short
+ * columns keep the table's own layout.
+ */
+function columnWidth(cells: string[]): CSSProperties {
+  const longest = Math.max(0, ...cells.map((c) => c.replace(/\]\([^)]*\)/g, ']').replace(/[`*[\]]/g, '').length));
+  if (longest <= 80) return {};
+  return { minWidth: Math.min(560, Math.max(260, Math.round((longest / 3) * 7))) };
 }
 
 /** A documentation heading: the id GitHub gives it, and a number badge for `Step N: …`. */

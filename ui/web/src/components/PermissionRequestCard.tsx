@@ -56,7 +56,10 @@ export function PermissionRequestCard({
   return (
     <div data-testid="permission-request" style={{ border: `2px solid ${colors.warning}`, borderRadius: 8, backgroundColor: colors.warningBg, padding: 14, marginBottom: 12 }}>
       <div style={{ ...s.row, justifyContent: 'space-between', marginBottom: 8 }}>
-        <strong>{network ? 'Network request' : push ? 'Push request' : 'Request'} #{request.id}</strong>
+        <strong>
+          {network ? 'Network request' : push ? 'Push request' : 'Request'} #{request.id}
+          {request.remove.length > 0 && <span style={{ fontWeight: 500, color: colors.muted }}> · new permissions, and gives back {request.remove.map((g) => `#${g.id}`).join(', ')}</span>}
+        </strong>
         <span style={s.muted}>{network ? 'egress allowlist' : push ? `branch ${request.branch} → your repository` : `profile ${request.profile}`} · {new Date(request.received_at).toLocaleTimeString()}</span>
       </div>
 
@@ -83,8 +86,9 @@ export function PermissionRequestCard({
 
       {request.remove.length > 0 && (
         <div style={{ fontSize: 13, marginBottom: 10 }}>
-          <strong>Given back by the agent</strong>
-          <span style={s.muted}> · taken away when you approve; earlier copies of the credentials keep it until they expire</span>
+          <strong>It also gives back</strong>
+          <span style={s.muted}> · permissions granted earlier, taken away if you approve this request (a request that only gives back
+            is applied at once, without asking); earlier copies of the credentials keep them until they expire</span>
           <ul style={{ margin: '4px 0 0 20px' }}>
             {request.remove.map((g) => (
               <li key={g.id} style={s.mono}>#{g.id} ({g.scope === 'workspace' ? 'saved for the workspace' : 'this session'}): {g.statements.map(describeStatement).join('; ')}</li>

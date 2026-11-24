@@ -32,6 +32,7 @@ const STATUS: Record<string, { label: string; color: string; shape: Shape }> = {
   error: { label: 'error', color: colors.warning, shape: 'square' },
   rejected: { label: 'returned', color: colors.warning, shape: 'square' },
   revoked: { label: 'revoked', color: colors.warning, shape: 'square' },
+  given_back: { label: 'given back', color: colors.muted, shape: 'circle' },
   denied: { label: 'denied', color: colors.danger, shape: 'diamond' },
 };
 const statusOf = (status: string) => STATUS[status] ?? STATUS.ok;

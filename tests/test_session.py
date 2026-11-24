@@ -2106,10 +2106,38 @@ class TestRemovingPermissions:
             assert any("remove: no granted permission 999" in w for w in log[-1]["warnings"])
             assert any("keeps the permission until" in w for w in log[-1]["removal_warnings"])
 
+            # Only giving back: applied at once, nobody asked, logged as such and listed for the Permissions page.
             drop_request(session, "300", {"reason": "done with the reports", "remove": ["200"]})
-            session.handle_requests(prompt_input=lambda _: "y")
+            session.handle_requests(prompt_input=lambda _: pytest.fail("a give-back is never asked"))
             assert read_response(session, "300")["status"] == "approved" and session.grants == []
+            assert [(g["id"], g["request_id"]) for g in session.given_back] == [("200", "300")]
+            log = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
+            assert log[-1]["status"] == "given_back" and log[-1]["removed"] == ["200"]
             stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_a_saved_grant_given_back_stays_saved(self, monkeypatch, quiet_host, layout, workspace):
+        """The agent narrows its session; what later sessions get stays the user's to change."""
+        session, _ = self.start(monkeypatch, layout, workspace, issues=3)
+        try:
+            drop_request(session, "400", REQUEST)
+            session.handle_requests(prompt_input=lambda _: "a")
+            drop_request(session, "401", {"reason": "no longer needed", "remove": ["400"]})
+            session.handle_requests(prompt_input=lambda _: pytest.fail("asked"))
+            answer = read_response(session, "401")
+            assert answer["status"] == "approved" and "stays saved" in answer["message"]
+            assert session.grants == [] and layout.workspace_policy_file(session.ws_hash, "default").exists()
+        finally:
+            session.stop()
+
+    def test_giving_back_nothing_known_is_returned(self, monkeypatch, quiet_host, layout, workspace):
+        session, _ = self.start(monkeypatch, layout, workspace, issues=1)
+        try:
+            drop_request(session, "402", {"reason": "tidy up", "remove": ["999"]})
+            session.handle_requests(prompt_input=lambda _: pytest.fail("asked"))
+            answer = read_response(session, "402")
+            assert answer["status"] == "rejected" and "nothing to give back" in answer["message"]
         finally:
             session.stop()
 
@@ -2215,6 +2243,133 @@ class TestRemovingPermissions:
             assert not (session.aws_dir / "default.json").exists()
         finally:
             session.stop()
+
+
+IDENTITY = {"Account": "123456789012", "Arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe",
+            "UserId": "AROAEXAMPLE:jane.doe"}
+
+
+class TestChangingWhileRunning:
+    """Session.reconfigure: the AWS access of a running session, the container left as it is."""
+
+    def start(self, monkeypatch, layout, workspace, **config):
+        sts, stubber = stubbed_sts(issues=1)
+        use_sts(monkeypatch, sts)
+        session = make_session(perm_config(**config), workspace, layout)
+        session.start()
+        return session, stubber
+
+    def test_a_guard_raised_while_running(self, monkeypatch, quiet_host, layout, workspace):
+        session, stubber = self.start(monkeypatch, layout, workspace)
+        try:
+            stubber.add_response("get_caller_identity", IDENTITY)
+            add_scoped_issue(stubber, "ASIARECONF0000001")
+            warnings = session.reconfigure(perm_config(destructive_guard="on"), {"workspace": str(workspace),
+                                                                                 "settings": ["destructive_guard=on"]})
+            stubber.assert_no_pending_responses()
+            assert "DenyDestroyAll" in layers_text(session._states[0])
+            assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIARECONF0000001"
+            assert any("keeps the permission until" in w for w in warnings)
+            assert session.config.destructive_guard == "on"
+            meta = load_metadata(session.session_dir)
+            assert meta.start_options["settings"] == ["destructive_guard=on"] and meta.profiles == ["default"]
+            log = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
+            assert log[-1]["status"] == "reconfigured" and log[-1]["profiles"] == ["default"]
+            assert "destructive guard" in (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+        finally:
+            session.stop()
+
+    def test_nothing_new_issues_nothing(self, monkeypatch, quiet_host, layout, workspace):
+        session, stubber = self.start(monkeypatch, layout, workspace)
+        try:
+            stubber.add_response("get_caller_identity", IDENTITY)
+            assert session.reconfigure(perm_config(), {"workspace": str(workspace)}) == [
+                "nothing changes for the session's AWS access"]
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_a_profile_added_then_removed(self, monkeypatch, quiet_host, layout, workspace):
+        session, stubber = self.start(monkeypatch, layout, workspace)
+        try:
+            stubber.add_response("get_caller_identity", IDENTITY)
+            stubber.add_response("get_caller_identity", IDENTITY)
+            add_scoped_issue(stubber, "ASIADEVPROFILE001")
+            session.reconfigure(perm_config(profiles=["default", "dev"]), {"workspace": str(workspace)})
+            assert [s.name for s in session._states] == ["default", "dev"]
+            assert (session.aws_dir / "dev.json").exists() and "[profile dev]" in (session.aws_dir / "config").read_text()
+
+            stubber.add_response("get_caller_identity", IDENTITY)
+            warnings = session.reconfigure(perm_config(profiles=["default"]), {"workspace": str(workspace)})
+            stubber.assert_no_pending_responses()
+            assert [s.name for s in session._states] == ["default"] and not (session.aws_dir / "dev.json").exists()
+            assert any("dev" in w for w in warnings)
+            # The report still finds what the removed profile did: its record stays.
+            assert load_metadata(session.session_dir).profiles == ["default", "dev"]
+        finally:
+            session.stop()
+
+    def test_a_refusal_changes_nothing(self, monkeypatch, quiet_host, layout, workspace):
+        session, stubber = self.start(monkeypatch, layout, workspace)
+        before = (session.aws_dir / "default.json").read_text()
+        try:
+            stubber.add_response("get_caller_identity", IDENTITY)
+            stubber.add_client_error("get_scoped_credentials", "AccessDenied")
+            with pytest.raises(SessionError, match="keeps its access"):
+                session.reconfigure(perm_config(destructive_guard="on"), {"workspace": str(workspace)})
+            assert session.config.destructive_guard == "off" and "DenyDestroy" not in layers_text(session._states[0])
+            assert (session.aws_dir / "default.json").read_text() == before
+            assert session.metadata.start_options is None  # as it started (make_session records none)
+        finally:
+            session.stop()
+
+    def test_no_aws_either_way_is_refused(self, monkeypatch, quiet_host, layout, workspace):
+        session, _ = self.start(monkeypatch, layout, workspace)
+        try:
+            with pytest.raises(SessionError, match="cannot be added to or removed"):
+                session.reconfigure(perm_config(profiles=[]), {"workspace": str(workspace)})
+        finally:
+            session.stop()
+
+
+class TestOptionsNeedingRestart:
+    def test_only_the_aws_access_changes_while_running(self):
+        from cactus.session import options_needing_restart
+
+        old = {"workspace": "/w", "launch_ide": True, "permissions": ["default=readonly"], "agent": "claude-code",
+               "settings": ["resume.local=true", "destructive_guard=on"]}
+        live = {**old, "permissions": ["default=PowerUserAccess", "dev"], "escalation_guard": "medium",
+                "exfiltration_guard": "account", "settings": ["resume.local=true", "ceiling=readonly"]}
+        assert options_needing_restart(old, live) == []
+        fixed = {**old, "agent": "codex", "egress": "allowlist", "settings": ["mcp_only=true", "destructive_guard=on"]}
+        assert options_needing_restart(old, fixed) == ["agent", "egress", "-s mcp_only", "-s resume.local"]
+
+
+class TestSavedGrants:
+    def test_listed_by_workspace_and_removed(self, layout, tmp_path):
+        from cactus.policies import save_grant
+        from cactus.session import remove_saved_grant, saved_grants
+
+        workspace = tmp_path / "proj"
+        workspace.mkdir()
+        ws = workspace_hash(str(workspace))
+        meta = SessionMetadata(session_id="cactus-0000000000000001", start_time="2026-11-24T10:00:00+00:00",
+                               workspace_path=str(workspace))
+        layout.ensure(ws, meta.session_id)
+        save_metadata(meta, layout.session_dir(meta.session_id))
+        first = {"Sid": "A", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}
+        second = {"Sid": "B", "Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"}
+        save_grant(layout.workspace_policy_file(ws, "default"), [first, second])
+
+        [entry] = saved_grants(layout)
+        assert entry["workspace"] == str(workspace) and entry["profile"] == "default" and len(entry["statements"]) == 2
+        assert saved_grants(layout, str(workspace)) == [entry] and saved_grants(layout, str(tmp_path)) == []
+        remove_saved_grant(layout, ws, "default", first)
+        assert saved_grants(layout)[0]["statements"] == [second]
+        remove_saved_grant(layout, ws, "default")
+        assert saved_grants(layout) == [] and not layout.workspace_policy_file(ws, "default").exists()
+        with pytest.raises(SessionError):
+            remove_saved_grant(layout, "../etc", "default")
 
 
 class FakeIam:
