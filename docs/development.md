@@ -125,8 +125,10 @@ A Mac is billed 24 hours at least, on EC2 or Scaleway (cheaper; limited availabi
 ## Working on the Web UI and the extension
 
 ```bash
-npx tsc --noEmit -p ui/web                    # type-check both
-npx tsc --noEmit -p ui/vscode-extension
+# type-check both, with each project's own TypeScript (npm ci there first): from the repository's root,
+# `npx tsc` would download an unrelated npm package named tsc instead
+ui/web/node_modules/.bin/tsc --noEmit -p ui/web
+ui/vscode-extension/node_modules/.bin/tsc --noEmit -p ui/vscode-extension
 ```
 
 **Web UI** (`ui/web/src`): `npm run build` in `ui/web` (Vite 8: Node.js 20.19 or 22.12 and later), then hard-reload (no server restart). For hot reload, `npm run dev` serves on `http://localhost:3000`, passing API calls on; start the server on a fixed port allowing the dev page (the API otherwise accepts only its own), and sign in with the `cactus-ui --url` address on port 3000:
