@@ -149,7 +149,7 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 ## Deleting resources
 
-`destructive_guard` (off by default; `-s destructive_guard=on` for one session, or **Deleting resources** in the Web UI's start panel and Settings) denies deleting, terminating and purging in about thirty services (EC2, S3, RDS, DynamoDB, Lambda, ECS, ECR, EKS, IAM, CloudWatch Logs, SNS, SQS, KMS key deletion, Secrets Manager, CloudFront, Route 53 and others), including the indirect ways that need no role: S3 lifecycle rules, DynamoDB TTL, KMS key deletion. Like every guard, a grant cannot lift it. Both credential modes.
+`destructive_guard` (off by default; `-s destructive_guard=on` for one session, or **Deleting resources** in the Web UI's start panel and Settings) denies deleting, terminating and purging in about thirty services (EC2, S3, RDS, DynamoDB, Lambda, ECS, ECR, EKS, IAM, CloudWatch Logs, SNS, SQS, KMS key deletion, Secrets Manager, CloudFront, Route 53 and others), including the indirect ways that need no role: S3 and ECR lifecycle rules, CloudWatch Logs retention, a shorter Kinesis retention, DynamoDB TTL, KMS key deletion. Like every guard, a grant cannot lift it. Both credential modes.
 
 | Value | The agent may delete |
 |---|---|
@@ -165,7 +165,7 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 
 What keeps the agent to its own: changing or deleting a stack not named with the marker is denied; importing existing resources into a stack and moving them between stacks (stack refactoring) are denied; deleting through an S3 access point or a Lambda alias, the two ARNs where the agent's name can sit on someone else's resource, is denied.
 
-**Limits**: overwriting is not deleting (an object overwritten in S3; a stack's bucket, topic or queue policy replacing an existing one, removed with the stack); services not listed are not covered; a service acting with a role of its own (a Lambda function, a stack's service role: `iam:PassRole`, which the escalation guard's `medium` denies) is outside the session's policy. Tested on a real account in November 2026: names (SQS queues, log groups, S3 buckets, a marker in the middle of a name, access points), EC2 security groups, ECS clusters, ELB target groups, and stacks made from change sets. `tagged`, its name in 0.2.0, still works and means `own`.
+**Limits**: overwriting is not deleting (an object overwritten in S3; a stack's bucket, topic or queue policy replacing an existing one, removed with the stack); DynamoDB items can still be deleted with `BatchWriteItem` (denying it would deny its writes too) or a PartiQL `DELETE`, and an AWS Backup recovery point's lifecycle shortened (the largest combination of guards has no room left for them); services not listed are not covered; a service acting with a role of its own (a Lambda function, a stack's service role: `iam:PassRole`, which the escalation guard's `medium` denies) is outside the session's policy. Tested on a real account in November 2026: names (SQS queues, log groups, S3 buckets, a marker in the middle of a name, access points), EC2 security groups, ECS clusters, ELB target groups, and stacks made from change sets. `tagged`, its name in 0.2.0, still works and means `own`.
 
 ## Security
 

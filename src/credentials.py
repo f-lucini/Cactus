@@ -109,7 +109,7 @@ def scoped_duration(parent: SessionCredentials, wanted: int = SCOPED_DURATION,
     return min(wanted, remaining)
 
 
-def scoped_credentials(sts_client: Any, layers: list[str], duration: int, description: str,
+def scoped_credentials(sts_client: Any, layers: list[str], duration: Optional[int], description: str,
                        next_client: Callable[["SessionCredentials"], Any]) -> SessionCredentials:
     """
     sts:GetScopedCredentials once per layer: the first call on the host
@@ -120,6 +120,10 @@ def scoped_credentials(sts_client: Any, layers: list[str], duration: int, descri
     every layer's; none can be removed or widened later, by the host or by
     whoever holds the result.
 
+    `duration` None: the first call inherits its caller's lifetime too (a
+    cactus role's session, whose half hour STS itself counted: no host clock
+    in the way).
+
     Raises:
         ValueError: no layer, or more than STS allows.
         botocore.exceptions.ClientError: a call failed.
@@ -129,7 +133,7 @@ def scoped_credentials(sts_client: Any, layers: list[str], duration: int, descri
     client, credentials = sts_client, None
     for index, layer in enumerate(layers):
         kwargs: dict[str, Any] = {"Policy": layer, "ScopedSessionDescription": description}
-        if index == 0:
+        if index == 0 and duration is not None:
             kwargs["DurationSeconds"] = duration
         response = client.get_scoped_credentials(**kwargs)
         issued = response["Credentials"]

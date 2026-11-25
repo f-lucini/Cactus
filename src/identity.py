@@ -19,7 +19,10 @@ user is comes from what AWS itself recorded:
      instead: that event serves the same way (its `userIdentity` is the user,
      its response the role session's key), and those events carry the role's
      ARN, not the user's, with the user as source identity where the trust
-     policy let it be set.
+     policy let it be set. When the guards are scoped onto the role's session,
+     the host records the role's key as well, and the GetScopedCredentials
+     calls the role session made are not taken for the issuer: their caller
+     is the session itself.
 
   2. The host's own record (`meta.json`), used only to cross-check 1. It is
      written by this tool outside the container, but it is not evidence from
@@ -195,7 +198,8 @@ def read_issue(detail: dict[str, Any], session_keys: set[str],
                description: Optional[str] | list[str]) -> Optional[IssueRecord]:
     """
     A GetScopedCredentials or AssumeRole record, but only if it is one that
-    issued credentials this session used.
+    issued credentials this session used, and not one the session's own role
+    session made (a cactus role's guards scoped onto it).
 
     Matching on the issued access key is exact. The description (the scoped
     session's description, or the role session's name: one or a list) is
@@ -212,6 +216,11 @@ def read_issue(detail: dict[str, Any], session_keys: set[str],
     if not (issued & session_keys) and not (failed and asked and asked in descriptions):
         return None
     user_identity = detail.get("userIdentity") if isinstance(detail.get("userIdentity"), dict) else {}
+    caller_session = session_name_from_arn(user_identity.get("arn"))
+    if caller_session and caller_session in descriptions:
+        # The session's own role session called: the guards the host scoped onto a cactus role's session
+        # (GetScopedCredentials on the role's credentials). The user is the AssumeRole before it.
+        return None
     return IssueRecord(
         caller_arn=_clip(user_identity.get("arn")) or None,
         caller_principal_id=_clip(user_identity.get("principalId")) or None,

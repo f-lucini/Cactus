@@ -113,7 +113,7 @@ In [clone mode](git.md#clone-mode), the agent asks with the same command to push
 - **Together with new statements**: the request card says *new permissions, and gives back #id*; what it gives back is taken away only if you approve.
 - **A permission saved for the workspace** leaves the session only: it stays saved for later sessions, until you remove it under *Saved for workspaces*.
 
-Each action writes new credentials at once and deletes the old files, but STS cannot cancel scoped credentials: a copy taken before keeps working until it expires, at most 30 minutes later, and Cactus says until when ([why](design/overview.md#taking-access-back)). In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
+Each action writes new credentials at once and deletes the old files, but STS cannot cancel scoped credentials: a copy taken before keeps working until it expires, at most 30 minutes later, and Cactus says until when ([why](design/overview.md#taking-access-back)). On a [cactus role](aws-setup.md#a-cactus-role) the earlier credentials are revoked in IAM instead, for a give-back by the agent as for your own removal. In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
 
 ## Turning requests off
 

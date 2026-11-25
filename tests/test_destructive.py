@@ -30,6 +30,18 @@ class TestLevels:
             assert statement_matches(deny, action), action
         assert not statement_matches(deny, "s3:PutObject") and destructive_level([deny]) == "on"
 
+    def test_indirect_deletes_are_denied_at_both_levels(self):
+        """Lifecycle and retention rules delete as surely as a Delete call; puts and reads stay allowed."""
+        [deny] = destructive_deny("on", "ws")
+        own = destructive_deny("own", "abc123def456")
+        for action in ("ecr:PutLifecyclePolicy", "logs:PutRetentionPolicy", "kinesis:DecreaseStreamRetentionPeriod",
+                       "ecr:BatchDeleteImage", "cloudformation:ImportStacksToStackSet"):
+            assert statement_matches(deny, action) or action.startswith("cloudformation:"), action
+            assert any(statement_matches(s, action) for s in own), action
+        for action in ("logs:PutLogEvents", "logs:PutResourcePolicy", "dynamodb:BatchWriteItem", "ecr:PutImage",
+                       "kinesis:PutRecord"):
+            assert not statement_matches(deny, action), action
+
     def test_own_lets_through_what_is_named_with_the_marker_or_deleted_by_cloudformation(self):
         own, renamed, tagged, retag, aliases, imports, refactor = destructive_deny("own", "abc123def456")
         cfn = {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com"}}

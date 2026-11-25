@@ -56,8 +56,12 @@ deleting (s3:PutObject over an object, a stack replacing a bucket policy),
 services not listed are not covered, and a service acting with a role of its
 own (a Lambda function, a stack's service role: iam:PassRole, which the
 escalation guard's `medium` denies) is outside the session's policy. The
-indirect deletions that need no role are denied with the rest: S3 lifecycle
-rules, DynamoDB TTL, KMS key deletion.
+indirect deletions that need no role are denied with the rest: S3 and ECR
+lifecycle rules, CloudWatch Logs retention, a shorter Kinesis retention,
+DynamoDB TTL, KMS key deletion. Not DynamoDB's item deletes through
+BatchWriteItem or PartiQL (BatchWriteItem carries puts too), nor a shorter
+Backup recovery point lifecycle: the largest combination of guards has no
+room left for them.
 """
 
 import re
@@ -86,13 +90,19 @@ TAG_PATTERN = re.compile(r"^(?!aws:)(?!cactus:)([\w.:/+\-@ ]{1,128})=([\w.:/=+\-
 # Service -> its destructive actions beyond `Delete*`. IAM takes no wildcard in the
 # service prefix (`*:Delete*` is refused), so each service is named.
 # Named: the resource's name is in its ARN and never changes.
+# The extra verbs delete by other means: lifecycle and retention rules, a shorter stream retention.
+# Written as the shortest pattern that takes them in (a deny that covers a little more costs nothing):
+# the largest combination of guards fills its three layers to within a few dozen characters.
+# Left out for that room: dynamodb:PartiQLDelete (item deletes stay open through BatchWriteItem anyway,
+# which would deny puts too) and backup:UpdateRecoveryPointLifecycle.
 _NAMED: dict[str, tuple[str, ...]] = {
-    "s3": ("PutLifecycleConfiguration",), "dynamodb": ("UpdateTimeToLive",), "lambda": (), "ecs": (),
-    "ecr": ("BatchDeleteImage",), "eks": (), "autoscaling": (), "logs": (), "sns": (), "sqs": ("PurgeQueue",),
-    "secretsmanager": (), "ssm": (), "events": (), "states": (), "elasticache": (), "backup": (), "kinesis": (),
+    "s3": ("PutLifecycle*",), "dynamodb": ("UpdateTimeToLive",), "lambda": (), "ecs": (),
+    "ecr": ("BatchDelete*", "PutLifecycle*"), "eks": (), "autoscaling": (), "logs": ("PutRetention*",), "sns": (),
+    "sqs": ("Purge*",), "secretsmanager": (), "ssm": (), "events": (), "states": (), "elasticache": (), "backup": (),
+    "kinesis": ("Decrease*",),
     # Ids, not names, in the ARN (KMS keys, hosted zones, distributions): the marker never matches,
     # so these stay CloudFormation's; listed here only because it costs nothing more.
-    "kms": ("ScheduleKeyDeletion",), "route53": (), "cloudfront": (),
+    "kms": ("Schedule*",), "route53": (), "cloudfront": (),
 }
 # Renamed after creation (rds:ModifyDB* with a new identifier, iam:UpdateUser/Group): CloudFormation only.
 _RENAMED: dict[str, tuple[str, ...]] = {"rds": (), "iam": ()}
@@ -112,8 +122,8 @@ DESTRUCTIVE_ACTIONS = NAMED_ACTIONS + RENAMED_ACTIONS + TAGGED_ACTIONS
 
 # What changes or deletes an existing stack, and so the resources in it (UpdateStack* and DeleteStack*
 # take in the stack sets and their instances; ImportStacksToStackSet would pull someone else's stack in).
-STACK_CHANGES = ["cloudformation:UpdateStack*", "cloudformation:DeleteStack*", "cloudformation:ExecuteChangeSet",
-                 "cloudformation:*Rollback*", "cloudformation:ImportStacksToStackSet"]
+STACK_CHANGES = ["cloudformation:UpdateStack*", "cloudformation:DeleteStack*", "cloudformation:Execute*",
+                 "cloudformation:*Rollback*", "cloudformation:ImportStacks*"]
 # CloudFormation's own deletes, which `on` denies with the rest.
 STACK_DELETES = ["cloudformation:DeleteStack*"]
 
@@ -176,7 +186,7 @@ def destructive_deny(level: str, workspace: str, tag: Optional[str] = None) -> l
          "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": [key]},
                        "StringEqualsIfExists": dict(CREATE_ACTION_KEYS)}},
         # A name of the agent's on someone else's resource: an access point on any bucket, an alias of any function.
-        {"Effect": "Deny", "Action": ["s3:Delete*", "s3:PutLifecycleConfiguration", "lambda:Delete*"],
+        {"Effect": "Deny", "Action": ["s3:Delete*", "s3:PutLifecycle*", "lambda:Delete*"],
          "Resource": ["arn:*:s3:*:*:accesspoint/*", "arn:*:lambda:*:*:function:*:*"], "Condition": direct},
         # Existing resources pulled into a stack of the agent's (import), or moved between stacks (refactor).
         {"Effect": "Deny", "Action": "cloudformation:*", "Resource": "*",

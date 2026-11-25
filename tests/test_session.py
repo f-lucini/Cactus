@@ -2323,6 +2323,49 @@ class TestChangingWhileRunning:
         finally:
             session.stop()
 
+    def test_a_failure_reading_a_profile_leaves_the_record_as_it_was(self, monkeypatch, quiet_host, layout,
+                                                                      workspace):
+        """Not only a SessionError: STS failing (throttled, unreachable) changes nothing, and says so as one."""
+        session, stubber = self.start(monkeypatch, layout, workspace)
+        try:
+            session.metadata.guard_raised = {"default": ["iam:PassRole"]}
+            before = session.metadata.to_dict()
+            stubber.add_client_error("get_caller_identity", "Throttling")
+            with pytest.raises(SessionError, match="keeps its access"):
+                session.reconfigure(perm_config(destructive_guard="on"),
+                                    {"workspace": str(workspace), "settings": ["destructive_guard=on"]})
+            assert session.metadata.to_dict() == before and session.config.destructive_guard == "off"
+        finally:
+            session.stop()
+
+    def test_grants_keep_their_ids(self, monkeypatch, quiet_host, layout, workspace):
+        """An `always` grant approved in this session keeps its request's id: a later give-back names it."""
+        sts, stubber = stubbed_sts(issues=3)
+        use_sts(monkeypatch, sts)
+        session = make_session(perm_config(), workspace, layout)
+        session.start()
+        try:
+            drop_request(session, "101", REQUEST)
+            session.handle_requests(prompt_input=lambda _: "a")
+            drop_request(session, "102", {**REQUEST, "statements": [
+                {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::bucket/reports/*"}]})
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert [(g.id, g.scope) for g in session.grants] == [("101", "workspace"), ("102", "session")]
+
+            stubber.add_response("get_caller_identity", IDENTITY)
+            add_scoped_issue(stubber, "ASIARECONF0000001")
+            session.reconfigure(perm_config(destructive_guard="on"), {"workspace": str(workspace)})
+            assert [(g.id, g.scope) for g in session.grants] == [("101", "workspace"), ("102", "session")]
+
+            add_scoped_issue(stubber, "ASIAGIVEBACK00001")
+            drop_request(session, "103", {"reason": "done", "remove": ["101"]})
+            session.handle_requests(prompt_input=lambda _: pytest.fail("asked"))
+            assert read_response(session, "103")["status"] == "approved"
+            assert [g.id for g in session.grants] == ["102"]
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
     def test_no_aws_either_way_is_refused(self, monkeypatch, quiet_host, layout, workspace):
         session, _ = self.start(monkeypatch, layout, workspace)
         try:
@@ -2370,6 +2413,24 @@ class TestSavedGrants:
         assert saved_grants(layout) == [] and not layout.workspace_policy_file(ws, "default").exists()
         with pytest.raises(SessionError):
             remove_saved_grant(layout, "../etc", "default")
+
+
+class TestSavedGrantsPaths:
+    def test_a_workspace_is_found_as_a_session_names_it(self, layout, tmp_path, monkeypatch):
+        """`~` and a symbolic link reach the workspace a session hashed (its resolved path)."""
+        from cactus.policies import save_grant
+        from cactus.session import saved_grants
+
+        workspace = tmp_path / "proj"
+        workspace.mkdir()
+        link = tmp_path / "link"
+        link.symlink_to(workspace)
+        save_grant(layout.workspace_policy_file(workspace_hash(str(workspace.resolve())), "default"),
+                   [{"Sid": "A", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}])
+        monkeypatch.setenv("HOME", str(tmp_path))
+        for spelled in (str(link), "~/proj", "~/link"):
+            [entry] = saved_grants(layout, spelled)
+            assert entry["profile"] == "default" and entry["workspace"] == str(workspace.resolve()), spelled
 
 
 class FakeIam:
@@ -2545,6 +2606,106 @@ class TestCactusRole:
     def test_a_refused_role_says_what_the_role_needs(self, monkeypatch, quiet_host, layout, workspace):
         with pytest.raises(SessionError, match=r"(?s)sts:AssumeRole on .*CactusAgentRole was refused.*session-\*"):
             self.start(monkeypatch, layout, workspace, [("AccessDenied", "not authorized to perform: sts:AssumeRole")])
+
+
+class TestCactusRoleReview:
+    """Review findings on the cactus role: one profile per role, layers' issue time, keys, give-backs revoked."""
+
+    def stub(self, monkeypatch, identities=1, iam=None):
+        sts = boto3.client("sts", region_name="us-east-1")
+        stubber = Stubber(sts)
+        for _ in range(identities):
+            stubber.add_response("get_caller_identity", IDENTITY)
+        iam = iam or FakeIam()
+        use_aws(monkeypatch, lambda p: {"sts": sts, "iam": iam})
+        return sts, stubber, iam
+
+    def test_two_profiles_on_one_role_are_refused_at_start(self, monkeypatch, quiet_host, layout, workspace):
+        """Both would be the role session `session-<id>`: revoking one would deny the other's credentials."""
+        _, stubber, iam = self.stub(monkeypatch, identities=2)
+        stubber.activate()
+        session = make_session(perm_config(role_name="CactusAgentRole", profiles=["default", "dev"]), workspace, layout)
+        with pytest.raises(SessionError, match=r"'default' and 'dev' both assume .*CactusAgentRole.*one profile per role"):
+            session.start()
+        stubber.assert_no_pending_responses()  # refused before any AssumeRole
+        assert iam.writes == 0
+
+    def test_two_profiles_on_one_role_are_refused_while_running(self, monkeypatch, quiet_host, layout, workspace):
+        _, stubber, _ = self.stub(monkeypatch)
+        stubber.add_response("assume_role", role_response())
+        stubber.activate()
+        session = make_session(perm_config(role_name="CactusAgentRole"), workspace, layout)
+        session.start()
+        try:
+            before = session.metadata.to_dict()
+            stubber.add_response("get_caller_identity", IDENTITY)
+            stubber.add_response("get_caller_identity", IDENTITY)
+            with pytest.raises(SessionError, match="one profile per role"):
+                session.reconfigure(perm_config(role_name="CactusAgentRole", profiles=["default", "dev"]),
+                                    {"workspace": str(workspace)})
+            assert [s.name for s in session._states] == ["default"] and session.metadata.to_dict() == before
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_layers_on_the_role_inherit_its_lifetime_and_its_issue_time(self, monkeypatch, quiet_host, layout,
+                                                                        workspace):
+        """
+        The guards scoped onto the role's session ask for no DurationSeconds (no host clock), and a revocation's
+        cutoff is AssumeRole's issue time, which they share, not one read from their own expiration.
+        """
+        _, stubber, _ = self.stub(monkeypatch)
+        role = role_response()
+        stubber.add_response("assume_role", role)
+        for i in range(3):
+            stubber.add_response("get_scoped_credentials", scoped_response(f"ASIASCOPEDROLE0{i}", minutes=10),
+                                 {"Policy": ANY, "ScopedSessionDescription": ANY})
+        stubber.activate()
+        config = perm_config(role_name="CactusAgentRole", destructive_guard="own",
+                             egress=EgressConfig(exfiltration_guard="org"))
+        session = make_session(config, workspace, layout)
+        session.start()
+        try:
+            from cactus.revoke import issued_at
+            state = session._states[0]
+            assert state.policy.layers()  # the case under test: layers on the role's session
+            assert state.role_credentials.access_key_id == "ASIAROLE00000000"
+            assert session._issued_at(state) == issued_at(role["Credentials"]["Expiration"], 1800)
+            # The report finds the AssumeRole by the user: the role's key is recorded beside the last layer's.
+            meta = load_metadata(session.session_dir)
+            assert meta.access_key_ids[0] == "ASIAROLE00000000" and meta.access_key_ids[-1] == state.credentials.access_key_id
+            assert meta.access_keys["default"] == meta.access_key_ids
+        finally:
+            session.stop()
+
+    def test_give_backs_on_a_role_revoke_the_earlier_credentials(self, monkeypatch, quiet_host, layout, workspace):
+        """A `remove`, alone or with a request, takes the permission from the earlier credentials too."""
+        _, stubber, iam = self.stub(monkeypatch)
+        for n in range(4):
+            stubber.add_response("assume_role", role_response(f"ASIAROLE0000000{n}"))
+        stubber.activate()
+        session = make_session(perm_config(role_name="CactusAgentRole"), workspace, layout)
+        session.start()
+        try:
+            drop_request(session, "100", REQUEST)
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert iam.writes == 0  # a grant only widens: nothing to revoke
+            wider = {**REQUEST, "remove": ["100"], "statements": [
+                {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::bucket/reports/*"}]}
+            drop_request(session, "200", wider)
+            session.handle_requests(prompt_input=lambda _: "y")
+            assert iam.writes == 1 and ("CactusAgentRole", "RevokedSessions") in iam.policies
+            log = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
+            assert not log[-1].get("removal_warnings")  # revoked: no copy keeps the permission
+
+            drop_request(session, "300", {"reason": "done", "remove": ["200"]})
+            session.handle_requests(prompt_input=lambda _: pytest.fail("a give-back is never asked"))
+            assert iam.writes == 2 and read_response(session, "300")["status"] == "approved"
+            log = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
+            assert "revoked in AWS" in log[-1]["copies_note"] and "scoped credentials" not in log[-1]["copies_note"]
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
 
 
 class TestSecondaryRoles:

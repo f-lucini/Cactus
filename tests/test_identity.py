@@ -67,6 +67,25 @@ class TestReadIssue:
                             ["0123", "session-0123"])
         assert failed is not None and failed.failed
 
+    def test_layers_scoped_by_the_role_session_are_not_the_issuer(self):
+        """
+        Guards scoped onto a cactus role's session: GetScopedCredentials called by the role session issued the
+        last key. Its caller is the session itself; the AssumeRole by the user, matched on the role's key, is
+        the issue that names who the user is.
+        """
+        role_session = "arn:aws:sts::123456789012:assumed-role/CactusAgentRole/session-0123"
+        names = ["0123", "session-0123"]
+        layer = issue_event(key=KEY, arn=role_session)
+        assume = {**issue_event(key="ASIAROLEKEY1"), "eventName": "AssumeRole",
+                  "requestParameters": {"roleSessionName": "session-0123"}}
+        assert read_issue(layer, {KEY, "ASIAROLEKEY1"}, names) is None
+        records = [r for r in (read_issue(e, {KEY, "ASIAROLEKEY1"}, names) for e in (layer, assume)) if r]
+        identity = resolve_identity(records, {"default": USER_ARN})
+        assert identity.caller_arn == USER_ARN and not identity.conflicts
+        # Another role session's call is not this one's: kept, and shown as a second caller.
+        other = issue_event(key=KEY, arn="arn:aws:sts::123456789012:assumed-role/CactusAgentRole/session-9999")
+        assert read_issue(other, {KEY}, names) is not None
+
     def test_what_cloudtrail_recorded_is_clipped(self):
         record = read_issue(issue_event(arn="arn:aws:sts::1:assumed-role/R/" + "x\n" * 400), {KEY}, None)
         assert len(record.caller_arn) <= 256 and "\n" not in record.caller_arn

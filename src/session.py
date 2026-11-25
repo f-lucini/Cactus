@@ -503,6 +503,9 @@ class ProfileState:
     # whether the trust policy refused sts:SetSourceIdentity (asked once, then dropped).
     role: Optional[AssumeRoleParams] = None
     source_identity_refused: bool = False
+    # On a role whose guards are scoped onto its session: what AssumeRole itself returned (the
+    # container gets `credentials`, the last layer). Their issue time is the layers' too.
+    role_credentials: Optional[SessionCredentials] = None
 
 
 @dataclass
@@ -872,6 +875,7 @@ class Session:
                     id=f"saved-{profile}", profile=profile, statements=list(grants[profile]), scope="workspace",
                     reason="saved for this workspace by an earlier approval ('always')",
                 ))
+        self._refuse_shared_roles(self._states)
 
         self._guard_broad_profiles()
 
@@ -1453,6 +1457,27 @@ class Session:
             self.metadata.roles[state.name] = state.role.role_arn
             self.metadata.role_session_name = state.role.session_name
 
+    @staticmethod
+    def _refuse_shared_roles(states: list[ProfileState]) -> None:
+        """
+        One profile per role: every role profile of a session is the same role session (`session-<id>`,
+        what the trust policy and the report expect), so a revocation on one, which IAM matches by that
+        name, would deny the other's credentials too, and their entries would overwrite each other.
+
+        Raises:
+            SessionError: two profiles resolve to the same role ARN.
+        """
+        seen: dict[str, str] = {}
+        for state in states:
+            if not state.role:
+                continue
+            first = seen.setdefault(state.role.role_arn, state.name)
+            if first != state.name:
+                raise SessionError(
+                    f"profiles {first!r} and {state.name!r} both assume {state.role.role_arn}: a session takes one "
+                    f"profile per role (their revocations in IAM would deny each other's credentials). Keep one, or "
+                    f"give the other its own credentials, scoped (roles: {{{state.name}: null}})")
+
     def _guard_broad_profiles(self, states: Optional[list[ProfileState]] = None,
                               config: Optional[Config] = None) -> None:
         """
@@ -1582,17 +1607,23 @@ class Session:
                       f"AWS authorises SetSourceIdentity. templates/cactus-agent-role.yaml grants it on its own.")
             params.source_identity = None
             state.credentials = assume_role(sts, params)
+        state.role_credentials = state.credentials
         extra = state.policy.layers()
         if extra:
             # The guards did not fit the role's inline policy: they are scoped onto its session. The session
             # name, source identity and issue time carry over, so revocation and the report see the same session.
+            # No DurationSeconds: the layers end with the role's session, as STS counted it, whatever the host's
+            # clock says (a duration from it could be refused, and would break `_issued_at`).
             role_credentials = state.credentials
             state.credentials = replace(
-                scoped_credentials(layer_client(state, role_credentials), extra,
-                                   scoped_duration(role_credentials, SCOPED_DURATION),
+                scoped_credentials(layer_client(state, role_credentials), extra, None,
                                    scope_description(self.session_id),
                                    lambda credentials: layer_client(state, credentials)),
                 source_identity=role_credentials.source_identity)
+            # The role's key too: the AssumeRole event that issued it is the user's (identity.py), the
+            # GetScopedCredentials calls that follow are the role session's own.
+            self.metadata.access_key_ids.append(role_credentials.access_key_id)
+            self.metadata.access_keys.setdefault(state.name, []).append(role_credentials.access_key_id)
         self.metadata.access_key_ids.append(state.credentials.access_key_id)
         self.metadata.access_keys.setdefault(state.name, []).append(state.credentials.access_key_id)
         self.metadata.caller_arns[state.name] = state.caller_arn
@@ -2471,7 +2502,11 @@ class Session:
                 if warning:
                     removal_notes.append(warning)
             self.grants = [g for g in self.grants if g not in removed]
-            removal_notes.append(self._copies_note(state, previous_expiry))
+            note, warning = self._earlier_credentials(state, previous_expiry)
+            if warning:
+                removal_notes.append(note)
+            else:
+                print(f"  {note}.")
             for note in removal_notes:
                 print(f"  Warning: {note}")
 
@@ -2562,7 +2597,7 @@ class Session:
         at = _now()
         self.given_back += [{"id": g.id, "profile": g.profile, "scope": g.scope, "statements": g.statements,
                              "request_id": request.id, "reason": request.reason, "at": at} for g in removed]
-        copies = self._copies_note(state, previous_expiry)
+        copies, _ = self._earlier_credentials(state, previous_expiry)
         self.metadata.session_policies[state.name] = state.policy.to_dict()
         save_metadata(self.metadata, self.session_dir)
         self._write_managed()
@@ -2705,13 +2740,27 @@ class Session:
     @staticmethod
     def _copies_note(state: ProfileState, expiry: Optional[datetime]) -> str:
         """
-        What a copy of the credentials issued before a change can still do:
-        STS cannot cancel scoped credentials apart from the user's own session,
-        so a copy keeps what was taken away until it expires.
+        What a copy of the scoped credentials issued before a change can still
+        do: STS cannot cancel them apart from the user's own session, so a copy
+        keeps what was taken away until it expires. (A role's are revoked:
+        _earlier_credentials.)
         """
         until = expiry.astimezone().strftime("%H:%M %Z") if expiry else "they expire"
         return (f"[{state.name}] a copy of the earlier credentials keeps the permission until {until} "
                 f"(scoped credentials cannot be revoked apart from your own session)")
+
+    def _earlier_credentials(self, state: ProfileState, previous_expiry: Optional[datetime]) -> tuple[str, bool]:
+        """
+        After new credentials without what was taken back (a give-back, a removal with a request): a role's
+        earlier credentials are revoked in IAM, as remove_grants does; scoped ones cannot be. The note for
+        the user, and whether it is a warning (a copy may still use what was taken back).
+        """
+        if not state.role:
+            return self._copies_note(state, previous_expiry), True
+        failed = self._revoke_older_credentials(state, self._issued_at(state))
+        if failed:
+            return failed, True
+        return f"[{state.name}] the earlier credentials were revoked in AWS", False
 
     @_one_change_at_a_time
     def remove_grants(self, grant_ids: Optional[list[str]] = None) -> list[str]:
@@ -2838,11 +2887,25 @@ class Session:
                           for st in g["statements"]] for p in profiles}
         grants: list[Grant] = []
         for p in profiles:
-            kept = without_statements(saved[p], given_back[p])
-            if kept:
-                grants.append(Grant(id=f"saved-{p}", profile=p, statements=kept, scope="workspace",
-                                    reason="saved for this workspace by an earlier approval ('always')"))
-            grants += [g for g in self.grants if g.profile == p and g.scope == "session"]
+            # The grants this session holds keep their ids (an `always` one approved here is its request's,
+            # which a give-back names), a saved one while the file still has it; what the file holds beyond
+            # them (a profile added now, a grant saved by another session) is `saved-<profile>`.
+            unclaimed = without_statements(saved[p], given_back[p])
+            kept: list[Grant] = []
+            for grant in (g for g in self.grants if g.profile == p):
+                if grant.scope == "session":
+                    kept.append(grant)
+                elif not without_statements(grant.statements, unclaimed):
+                    unclaimed = without_statements(unclaimed, grant.statements)
+                    kept.append(grant)
+            if unclaimed:
+                earlier = next((i for i, g in enumerate(kept) if g.id == f"saved-{p}"), None)
+                if earlier is not None:
+                    kept[earlier] = replace(kept[earlier], statements=kept[earlier].statements + unclaimed)
+                else:
+                    kept.insert(0, Grant(id=f"saved-{p}", profile=p, statements=unclaimed, scope="workspace",
+                                         reason="saved for this workspace by an earlier approval ('always')"))
+            grants += kept
 
         before = copy.deepcopy(self.metadata)
         self.metadata.start_options = options
@@ -2851,9 +2914,12 @@ class Session:
         try:
             states = [self._prepare_profile(p, specs[p], [st for g in grants if g.profile == p for st in g.statements],
                                             config=new, record=False) for p in profiles]
+            self._refuse_shared_roles(states)
             self._guard_broad_profiles(states, new)
-        except SessionError:
+        except BaseException as e:  # whatever failed, the record stays what the session still applies
             self.metadata = before
+            if isinstance(e, (ClientError, BotoCoreError)):
+                raise SessionError(f"the profiles could not be read ({e}); the session keeps its access") from e
             raise
         # A profile whose credentials would be issued with the same layers keeps the ones it has.
         unchanged = {s.name for s in states if s.name in old_states and _same_access(old_states[s.name], s)}
@@ -2894,15 +2960,15 @@ class Session:
                 [self._agent_profile.name] if self._agent_profile else [])
 
         warnings: list[str] = []
-        current = {s.name: s for s in states}
         for old in [old_states[s.name] for s in fresh if s.name in old_states] + removed:
-            now_on = current.get(old.name)
-            if old.role and now_on is not None and now_on.role and now_on.role.role_arn == old.role.role_arn:
+            # One profile per role (_refuse_shared_roles): the one on this role now, if any, was just issued.
+            now_on = next((s for s in states if old.role and s.role and s.role.role_arn == old.role.role_arn), None)
+            if old.role and now_on is not None:
                 # The role's own way, as for a grant taken back: what it issued before the new credentials.
                 warning = self._revoke_older_credentials(old, self._issued_at(now_on))
-            elif old.role and not any(s.role and s.role.role_arn == old.role.role_arn for s in states):
+            elif old.role:
                 warning = self._revoke_older_credentials(old, cutoff_now())
-            else:  # scoped, or a role another profile still works with: its copies expire
+            else:  # scoped: its copies expire
                 warning = self._copies_note(old, old.credentials.expiration) if old.credentials else None
             if warning:
                 warnings.append(warning)
@@ -2980,8 +3046,11 @@ class Session:
 
     @staticmethod
     def _issued_at(state: ProfileState) -> datetime:
-        """When STS issued a role profile's current credentials, by its own clock."""
-        return issued_at(state.credentials.expiration, state.role.duration_seconds)
+        """
+        When STS issued a role profile's current credentials, by its own clock: AssumeRole's, which the
+        scoped layers on it share (`aws:TokenIssueTime`), so their own expiration is never used.
+        """
+        return issued_at((state.role_credentials or state.credentials).expiration, state.role.duration_seconds)
 
     def _revoke_older_credentials(self, state: ProfileState, cutoff: datetime) -> Optional[str]:
         """Deny this session's role credentials issued before `cutoff` (revoke.py); a warning when that fails."""
@@ -3487,7 +3556,9 @@ def saved_grants(layout: Layout, workspace: Optional[str] = None) -> list[dict[s
     """
     if not layout.workspaces.is_dir():
         return []
-    wanted = workspace_hash(os.path.abspath(workspace)) if workspace else None
+    # Normalised as a start normalises it (cli.resolve_workspace, api.models): `~`, symbolic links.
+    workspace = str(Path(workspace).expanduser().resolve()) if workspace else None
+    wanted = workspace_hash(workspace) if workspace else None
     paths: dict[str, str] = {}
     for meta in list_sessions(layout, limit=100_000):
         if meta.workspace_path:
