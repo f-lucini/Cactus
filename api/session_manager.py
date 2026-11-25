@@ -24,7 +24,9 @@ from cactus.budget import load_usage
 from cactus.limits import load_state as resume_state
 from cactus.config import Config, Layout
 from cactus.localchat import PhoneHooks
+from cactus.requestchat import request_digest
 from cactus.permissions import (
+    STATUS_DENIED,
     TYPE_GIT_PUSH,
     TYPE_NETWORK,
     Incoming,
@@ -56,6 +58,7 @@ from .models import (
     GrantInfo,
     PermissionRequestInfo,
     ProfileInfo,
+    ReconfigureResult,
     SessionDetail,
     SessionStatus,
     SessionSummary,
@@ -75,6 +78,10 @@ STOP_ALL_TIMEOUT = 45.0
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+class RequestChanged(SessionError):
+    """An answer given on a version of a request other than the one this server holds: never applied."""
 
 
 def _unexpected_prompt(_prompt: str) -> str:
@@ -142,6 +149,9 @@ class ManagedSession:
     # Requests being answered right now: the file is still there while new
     # credentials are scoped, and the poll must not pick it up as new.
     answering: set[str] = field(default_factory=set)
+    # Give-backs the poll found (each also in `answering`), with the grant ids they return: applied by
+    # _apply_give_backs once the manager lock is released, since applying one scopes new credentials (STS).
+    give_backs: list[tuple[Incoming, list[str]]] = field(default_factory=list)
     # profile -> expiration already warned about, so the warning goes out once
     expiry_warned: dict[str, float] = field(default_factory=dict)
     # SSO expiration already warned about (timestamp), so warning goes out once per expiration
@@ -218,7 +228,8 @@ class SessionManager:
     def _poll_sessions(self) -> None:
         """Check each running session for new permission requests."""
         with self._lock:
-            for managed in list(self._sessions.values()):
+            polled = list(self._sessions.values())
+            for managed in polled:
                 if managed.status != SessionStatus.RUNNING:
                     continue
                 if managed.session is None:
@@ -237,6 +248,24 @@ class SessionManager:
 
                 # Check credential expiry
                 self._check_credentials(managed)
+        # STS calls, outside the manager lock: a give-back must not freeze every endpoint meanwhile.
+        for managed in polled:
+            self._apply_give_backs(managed)
+
+    def _apply_give_backs(self, managed: ManagedSession) -> None:
+        """Apply the give-backs the poll queued (Session._give_back): never asked, the agent is answered."""
+        with self._lock:
+            queued, managed.give_backs = managed.give_backs, []
+        for item, grant_ids in queued:
+            try:
+                managed.session._handle_request(item, _unexpected_prompt)
+            except Exception:  # the request file stays: the next poll applies it again  # nosec B112
+                continue
+            finally:
+                with self._lock:
+                    managed.answering.discard(item.id)
+            self._broadcast(WSEvent(type=WSEventType.PERMISSIONS_REMOVED, session_id=managed.session_id,
+                                    data={"grant_ids": grant_ids, "given_back": True}))
 
     def _poll_permission_requests(self, managed: ManagedSession) -> None:
         """Poll for new permission requests in a session."""
@@ -273,13 +302,10 @@ class SessionManager:
                 continue
             if not request.statements:
                 # Only gives permissions back: applied at once, never asked (Session._give_back), and listed
-                # on the Permissions page as given back by the agent.
-                try:
-                    session._handle_request(item, _unexpected_prompt)
-                except Exception:  # the request file stays: the next poll applies it again  # nosec B112
-                    continue
-                self._broadcast(WSEvent(type=WSEventType.PERMISSIONS_REMOVED, session_id=managed.session_id,
-                                        data={"grant_ids": [g.id for g in removed], "given_back": True}))
+                # on the Permissions page as given back by the agent. Queued here, under the manager lock;
+                # its STS call runs once the lock is released (_apply_give_backs).
+                managed.answering.add(item.id)
+                managed.give_backs.append((item, [g.id for g in removed]))
                 continue
 
             info = PermissionRequestInfo(
@@ -479,15 +505,16 @@ class SessionManager:
             if summary.session_id in removed or (summary.start_time or "") <= hidden.get(key, ""):
                 continue
             if key in seen:
-                # An earlier run of one listed: counted on it (Remove from Recent takes them all).
+                # An earlier run of one listed: counted on it (Remove from Recent takes them all, and
+                # hide_recent picks exactly these, so the count the dialog shows is what it acts on).
                 listed = next((r for r in recent if _combination(r) == key), None)
                 if listed:
                     listed.runs += 1
                 continue
             seen.add(key)
-            recent.append(summary)
-            if len(recent) == self.RECENT_LIMIT:
-                break
+            if len(recent) < self.RECENT_LIMIT:
+                recent.append(summary)
+            # Past the limit the loop goes on: an older run of a listed combination is still counted on it.
         return live + recent
 
     # Removed from the Recent list: each (workspace, permissions) combination and the start time of its
@@ -562,13 +589,18 @@ class SessionManager:
             return None
         key = _combination(summary)
         runs = [session_id]
+        hidden = self._hidden_recent()
         if analysis or delete:
-            # Every run that leaves Recent with it: the earlier ones of the same combination.
+            # The runs the Recent entry stands for, as list_sessions counts them (its `runs`, which the dialog
+            # shows): the earlier ones of the same combination, without those already out of Recent. A run
+            # removed from Recent earlier stays where the user left it, in Analysis, never deleted unasked.
+            removed = self.removed_sessions()
+            since = hidden.get(key, "")
             runs += [meta.session_id for meta in core_list_sessions(self._layout, limit=self.HISTORY_SCAN)
-                     if meta.session_id != session_id and (meta.start_time or "") <= (summary.start_time or "")
+                     if meta.session_id != session_id and meta.session_id not in removed
+                     and since < (meta.start_time or "") <= (summary.start_time or "")
                      and (meta.workspace_path or "", tuple(sorted(permission_summary(meta)))) == key]
         deleted = self.remove_from_analysis(runs, delete=delete) if analysis or delete else []
-        hidden = self._hidden_recent()
         hidden[key] = summary.start_time or ""
         entries = [{"workspace": w, "permissions": list(p), "until": u} for (w, p), u in hidden.items()]
         self._write_list(self.HIDDEN_RECENT_FILE, entries[-self.HIDDEN_RECENT_MAX:])
@@ -775,14 +807,33 @@ class SessionManager:
     def _phone_hooks(self, session: Session) -> PhoneHooks:
         """How a session's chat answers, revokes and stops: as the Web UI does, so the UI sees it at once."""
         session_id = session.session_id
-        return PhoneHooks(answer=lambda request_id, approve, checks: self._phone_answer(session_id, request_id,
-                                                                                       approve, checks),
+        return PhoneHooks(answer=lambda request_id, approve, checks, shown: self._phone_answer(
+                              session_id, request_id, approve, checks, shown),
                           revoke=lambda: self.revoke_credentials(session_id) or [],
-                          stop=session.request_stop)
+                          stop=session.request_stop,
+                          listed=lambda request_id: self._phone_listed(session_id, request_id))
+
+    def _phone_listed(self, session_id: str, request_id: str) -> Optional[Incoming]:
+        """
+        This server's copy of a request, for the session's chat to show: the
+        version the Web UI shows and an answer applies (the chat's own read of
+        the file may be another, if the container rewrote it). None when it is
+        not waiting for an answer here.
+        """
+        with self._lock:
+            managed = self._sessions.get(session_id)
+            if managed is None:
+                return None
+            if request_id not in managed.pending_requests and request_id not in managed.answering:
+                # Seen by the chat before this server's poll listed it: listed now, as the poll does.
+                self._poll_permission_requests(managed)
+            if request_id not in managed.pending_requests:
+                return None
+            return managed.incoming.get(request_id)
 
     def _phone_answer(self, session_id: str, request_id: str, approve: bool,
-                      checks: Optional[CheckOutcome]) -> Optional[str]:
-        """An answer from the session's chat: None once applied, or why it was not."""
+                      checks: Optional[CheckOutcome], shown: str) -> Optional[str]:
+        """An answer from the session's chat on the version it showed (`shown`): None once applied, or why it was not."""
         with self._lock:
             managed = self._sessions.get(session_id)
             if managed is None:
@@ -790,9 +841,12 @@ class SessionManager:
             if request_id not in managed.pending_requests and request_id not in managed.answering:
                 # Shown in the chat before this server's poll listed it: listed now, as the poll does.
                 self._poll_permission_requests(managed)
-        if not self.respond_to_permission(session_id, request_id, "approve" if approve else "deny",
-                                          checks=checks, by="phone"):
-            return "answered on the computer"
+        try:
+            if not self.respond_to_permission(session_id, request_id, "approve" if approve else "deny",
+                                              checks=checks, by="phone", shown=shown):
+                return "answered on the computer"
+        except RequestChanged:
+            return "it changed since it was shown here, so nothing was applied; it is shown again as it stands"
         return None
 
     def wait_running(self, session_id: str, timeout: float) -> bool:
@@ -922,6 +976,7 @@ class SessionManager:
         edited_statements: Optional[list[dict[str, Any]]] = None,
         checks: Optional[CheckOutcome] = None,
         by: str = "ui",
+        shown: Optional[str] = None,
     ) -> bool:
         """
         Respond to a permission request.
@@ -929,9 +984,13 @@ class SessionManager:
         The answer is applied by the core `Session._handle_request`: the
         action stands in for the keyboard, `edited_statements` for the
         editor. Returns False when the session or request is unknown (or was
-        answered by another client first).
+        answered by another client first). `shown` is the fingerprint of the
+        version the answer was given on (the session's chat,
+        requestchat.request_digest): the one this server holds must be it.
 
         Raises:
+            RequestChanged: the request this server holds is not the version
+                that was shown (`shown`); nothing was applied, it stays waiting.
             SessionError: the edited statements are invalid, or applying the
                 answer failed.
         """
@@ -955,6 +1014,9 @@ class SessionManager:
             item = managed.incoming.get(request_id)
             if item is None:
                 return False
+            if shown is not None and request_digest(item.data) != shown:
+                # What was shown is what is approved: never another version of the file, whatever its id.
+                raise RequestChanged(f"request {request_id} is not the version that was shown")
 
             network = info.type in (TYPE_NETWORK, TYPE_GIT_PUSH)
             if network:
@@ -986,7 +1048,8 @@ class SessionManager:
                 del managed.pending_requests[request_id]
                 del managed.incoming[request_id]
                 # The findings the user saw (none if the check had not finished):
-                # passed to the core so it neither runs them again nor asks about a fix.
+                # passed to the core so it neither runs them again nor asks about a fix. Both are
+                # this item's: the server's ran on it, the chat's on the version `shown` matched.
                 checks = managed.outcomes.pop(request_id, None) or checks or CheckOutcome()
                 managed.answering.add(request_id)
 
@@ -1063,10 +1126,11 @@ class SessionManager:
         ))
         return warnings
 
-    def reconfigure(self, session_id: str, config: Config, options: dict[str, Any]) -> Optional[list[str]]:
+    def reconfigure(self, session_id: str, config: Config, options: dict[str, Any]) -> Optional[ReconfigureResult]:
         """
-        Change a running session's AWS access (Session.reconfigure). Returns the warnings, or None when the
-        session is not running here.
+        Change a running session's AWS access (Session.reconfigure). Returns the warnings, whether anything
+        changed and the pending requests denied with a removed profile, or None when the session is not
+        running here.
 
         Raises:
             SessionError: the change cannot be applied; the session keeps what it had.
@@ -1074,10 +1138,49 @@ class SessionManager:
         session = self._running_session(session_id)
         if session is None:
             return None
+        before = [(state, state.credentials) for state in session._states]
         warnings = session.reconfigure(config, options)  # STS calls: outside the manager lock
+        # Changed when a profile came, went or was given new credentials: the core keeps the very same
+        # state, credentials included, for a profile whose access is the same.
+        after = list(session._states)
+        changed = len(after) != len(before) or any(
+            state is not old or state.credentials is not credentials
+            for state, (old, credentials) in zip(after, before, strict=False))  # lengths compared first
+        denied = self._deny_removed_profiles(session_id, session)
         self._broadcast(WSEvent(type=WSEventType.SESSION_RECONFIGURED, session_id=session_id,
-                                data={"warnings": warnings}))
-        return warnings
+                                data={"warnings": warnings, "changed": changed, "denied": denied}))
+        return ReconfigureResult(warnings=warnings, changed=changed, denied=denied)
+
+    def _deny_removed_profiles(self, session_id: str, session: Session) -> list[str]:
+        """
+        Answer as denied the pending requests of profiles the session no longer has: nothing could grant
+        them any more (no credentials to scope), so they would stay listed and the agent's `cactus-perm wait`
+        would never end. Returns their ids.
+        """
+        profiles = {state.name for state in session._states}
+        with self._lock:
+            managed = self._sessions.get(session_id)
+            if managed is None:
+                return []
+            orphans = [info for info in managed.pending_requests.values()
+                       if info.type not in (TYPE_NETWORK, TYPE_GIT_PUSH) and info.profile not in profiles]
+            for info in orphans:
+                del managed.pending_requests[info.id]
+                managed.incoming.pop(info.id, None)
+                managed.outcomes.pop(info.id, None)
+        channel = session._channel
+        for info in orphans:
+            message = (f"the user removed profile {info.profile} from this session while the request was pending; "
+                       f"nothing was granted")
+            if channel is not None:
+                try:
+                    channel.log(info.id, STATUS_DENIED, message, extra={"profile": info.profile})
+                    channel.respond(info.id, STATUS_DENIED, message)
+                except OSError as e:
+                    print(f"Warning: cannot answer request {info.id}: {e}")
+            self._broadcast(WSEvent(type=WSEventType.PERMISSION_RESPONDED, session_id=session_id,
+                                    data={"request_id": info.id, "action": "deny", "by": "reconfigure"}))
+        return [info.id for info in orphans]
 
     def revoke_credentials(self, session_id: str) -> Optional[list[str]]:
         """

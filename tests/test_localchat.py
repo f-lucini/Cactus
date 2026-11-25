@@ -13,6 +13,7 @@ from cactus.localchat import DECISIONS_FILE, LocalChat, PhoneHooks
 from cactus.notify import Notification, publish
 from cactus.permissions import Incoming, parse_request
 from cactus.policycheck import CheckOutcome
+from cactus.requestchat import request_digest
 
 SEED = totp.new_seed()
 
@@ -88,8 +89,9 @@ def chat(tmp_path):
         session = FakeSession(layout, checks)
         answers, revoked, stopped = [], [], []
 
-        def answered(request_id, approve, outcome):
+        def answered(request_id, approve, outcome, shown):
             answers.append((request_id, approve, outcome))
+            made.shown.append(shown)
             if answer:
                 return answer
             (session.requests / f"req-{request_id}.json").unlink()  # as the server's answer does
@@ -98,6 +100,7 @@ def chat(tmp_path):
         hooks = PhoneHooks(answer=answered, revoke=lambda: revoked.append(1) or ["keys revoked"],
                            stop=lambda: stopped.append(1))
         made = LocalChat(session, hooks)
+        made.shown = []
         ChannelStore(layout.channel).save_totp_seed(SEED)
         made.messenger = FakeMessenger()
         made.answers, made.revoked, made.stopped = answers, revoked, stopped
@@ -163,6 +166,126 @@ class TestRequests:
         c.tick()
         c.tick()
         assert c.session.checked == ["9"]
+
+    def test_an_answer_carries_the_fingerprint_of_what_was_shown(self, chat):
+        c = chat()
+        c.session.ask(3)
+        c.tick()
+        c.on_event(Event(kind="button", data=c.messenger.sent[-1][1][0][1], message_id="1"))
+        assert c.shown == [request_digest(DEFAULT_ASK)]  # the server applies nothing else
+
+    def test_the_servers_copy_is_shown_not_the_file_as_it_reads_now(self, chat):
+        c = chat()
+        c.session.ask(3)  # what the file says now: low risk
+        server_copy = Incoming(id="3", path=c.session.requests / "req-3.json",
+                               data={**DEFAULT_ASK, "statements": [{"Effect": "Allow", "Action": "iam:*",
+                                                                    "Resource": "*"}]})
+        c.hooks.listed = lambda request_id: server_copy if request_id == "3" else None
+        c.tick()
+        text, _ = c.messenger.sent[-1]
+        assert "HIGH RISK" in text and "iam:*" in text
+        assert c.sent["3"].digest == request_digest(server_copy.data)
+
+    def test_a_request_the_server_does_not_ask_about_is_not_shown(self, chat):
+        c = chat()
+        c.session.ask(3)
+        c.hooks.listed = lambda request_id: None  # being answered, or returned to the agent
+        c.tick()
+        assert c.messenger.sent == [] and c.sent == {}
+
+    def test_a_give_back_is_left_to_the_server(self, chat):
+        c = chat()
+        c.session.ask(4, {"profile": "dev", "remove": ["g1"]})
+        c.tick()
+        assert c.session.handled == [] and c.messenger.sent == []
+
+    def test_a_check_that_fails_makes_the_request_high_risk_and_the_chat_goes_on(self, chat):
+        c = chat()
+
+        def failing(*_args):
+            raise RuntimeError("no credentials for Access Analyzer")
+        c.session.checks_for = failing
+        c.session.ask(5)
+        c.tick()
+        text, _ = c.messenger.sent[-1]
+        assert "HIGH RISK" in text and "could not run" in text
+
+
+DEFAULT_ASK = {"profile": "dev", "reason": "read the report",
+               "statements": [{"Effect": "Allow", "Action": "s3:GetObject",
+                               "Resource": "arn:aws:s3:::bucket/report.json"}],
+               "expected_calls": ["aws s3 cp s3://bucket/report.json ."]}
+
+
+class TestCodesInCommands:
+    """A code typed in /approve or /deny is a code wherever it stands: deleted, spent, never repeated."""
+
+    def test_a_code_with_no_request_is_spent_and_never_echoed(self, chat):
+        c = chat()
+        code = code_now()
+        c.on_event(Event(kind="text", text=f"/approve {code}", message_id="7"))
+        assert c.messenger.deleted == ["7"] and c.store.totp_last_step() is not None
+        assert all(code not in text for text, _ in c.messenger.sent)
+        assert "Which request?" in c.messenger.sent[-1][0]
+
+    def test_a_code_before_the_requests_name_approves_it(self, chat):
+        c = chat(checks=CheckOutcome(errors=["Access Analyzer unreachable"]))
+        c.session.ask(6)
+        c.tick()
+        code = code_now()
+        c.on_event(Event(kind="text", text=f"/approve {code} r1", message_id="8"))
+        assert c.answers[0][:2] == ("6", True) and c.messenger.deleted == ["8"]
+        assert all(code not in text for text, _ in c.messenger.sent)
+
+    def test_a_code_with_an_unknown_request_is_spent_and_never_echoed(self, chat):
+        c = chat()
+        code = code_now()
+        c.on_event(Event(kind="text", text=f"/deny {code} r9", message_id="9"))
+        c.on_event(Event(kind="text", text="/approve 6108281", message_id="10"))  # a code mistyped
+        assert c.messenger.deleted == ["9", "10"] and c.store.totp_last_step() is not None
+        assert all(code not in text and "6108281" not in text for text, _ in c.messenger.sent)
+
+
+class TestTheChatKeepsGoing:
+    def run_briefly(self, c, monkeypatch, tick):
+        import cactus.localchat as localchat
+
+        monkeypatch.setattr(localchat, "TICK_SECONDS", 0.0)
+        monkeypatch.setattr(c, "_open", lambda: setattr(c, "_lease", SimpleNamespace(bot=SimpleNamespace(username="b"))))
+        monkeypatch.setattr(c, "_close", lambda: None)
+        monkeypatch.setattr(c.messenger, "receive", lambda timeout: c._stop.wait(0.05) and [])
+        monkeypatch.setattr(c, "tick", tick)
+        c._run()
+
+    def test_a_failing_tick_or_message_is_logged_and_the_next_one_runs(self, chat, monkeypatch):
+        c = chat()
+        ticks = []
+
+        def tick():
+            ticks.append(1)
+            if len(ticks) == 1:
+                raise RuntimeError("the checks' client could not be built")
+            if len(ticks) == 3:
+                c._stop.set()
+
+        def on_event(event):
+            raise RuntimeError("a message the chat could not handle")
+        monkeypatch.setattr(c, "on_event", on_event)
+        c.events.put(Event(kind="text", text="/status"))
+        self.run_briefly(c, monkeypatch, tick)
+        assert len(ticks) == 3 and "the session ended" in c.messenger.sent[-1][0]
+
+    def test_a_chat_that_must_stop_says_so(self, chat, monkeypatch):
+        c = chat()
+
+        def tick():
+            c._stop.set()
+
+        def broken():
+            raise RuntimeError("the feed could not be read")
+        monkeypatch.setattr(c, "forward_notifications", broken)
+        self.run_briefly(c, monkeypatch, tick)
+        assert "this chat stopped" in c.messenger.sent[-1][0] and "on the computer" in c.messenger.sent[-1][0]
 
 
 class TestAlertsAndCommands:

@@ -169,7 +169,7 @@ Each session has its own chat, with a [session bot](telegram.md#session-bots-mad
 **Permission requests**: one with no [warning](permission-requests.md) (a wildcard, a sensitive action, no expected calls) is low risk, its button approves it; with the checks on, Access Analyzer and the AI review must also have found nothing. Any other is high risk and needs your authenticator code (`/approve r1 123456`, or reply with it), which approves only that request.
 
 - **With `analysis.auto_minutes: 0`** (default) the checks are off: the warnings alone decide. A high-risk request, without an authenticator, can only be denied from the phone.
-- **Five wrong codes** and the session takes no more; a missing code, or one already used in its 30 seconds, does not count: wait for the next. Messages carrying a code are deleted.
+- **Five wrong codes** and the session takes no more; a missing code, or one already used in its 30 seconds, does not count: wait for the next. Messages carrying a code are deleted, and a code typed where a request's name goes (`/approve 123456`) is taken as a code, spent, never repeated.
 - **Too long to show, or partly masked**: only *Deny* from the phone; answer it at your computer, or let the agent ask for less. A request's reason and expected calls come last, cut to 300 characters each.
 
 ## When the agent reaches its usage limit

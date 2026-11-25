@@ -32,6 +32,7 @@ from ..models import (
     ErrorResponse,
     RevocationResult,
     PermissionRequestInfo,
+    ReconfigureResult,
     PermissionResponseRequest,
     RemoveRequest,
     RestartSessionRequest,
@@ -240,7 +241,7 @@ def restart_session(session_id: str, request: Optional[RestartSessionRequest] = 
 
 @router.post(
     "/{session_id}/reconfigure",
-    response_model=RevocationResult,
+    response_model=ReconfigureResult,
     summary="Change a running session's AWS access",
     description="The start form's options for a running session: its profiles, their credentials, session "
                 "policies, ceiling and region, and the escalation, exfiltration and destructive guards apply at "
@@ -253,7 +254,7 @@ def restart_session(session_id: str, request: Optional[RestartSessionRequest] = 
         404: {"model": ErrorResponse, "description": "Session not running"},
     },
 )
-def reconfigure_session(session_id: str, request: StartSessionRequest) -> RevocationResult:
+def reconfigure_session(session_id: str, request: StartSessionRequest) -> ReconfigureResult:
     session_id = _validate_session_id(session_id)
     manager = get_session_manager()
     meta = manager.get_metadata(session_id)
@@ -272,16 +273,16 @@ def reconfigure_session(session_id: str, request: StartSessionRequest) -> Revoca
         if fixed:
             raise ValueError(f"{', '.join(fixed)}: these apply only when a session starts. Stop the session and "
                              f"use Modify options and start for them")
-        warnings = manager.reconfigure(session_id, config, options)
+        result = manager.reconfigure(session_id, config, options)
     except SessionError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-    if warnings is None:
+    if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail=f"Session {session_id} is not running in this Web UI (a terminal's session changes "
                                    f"only at its next start)")
-    return RevocationResult(warnings=warnings)
+    return result
 
 
 @router.post(

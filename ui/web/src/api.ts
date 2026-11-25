@@ -29,6 +29,7 @@ import type {
   ReportLevel,
   ReportSummary,
   RevocationResult,
+  ReconfigureResult,
   SavedGrants,
   SessionDetail,
   SessionStarted,
@@ -199,7 +200,7 @@ export async function revokeCredentials(sessionId: string): Promise<RevocationRe
  * A running session's AWS access changed with the start form's options (profiles, credentials, policies,
  * ceiling, region, guards); any other option must stay as it started. The container keeps running.
  */
-export async function reconfigureSession(sessionId: string, options: StartSessionOptions): Promise<RevocationResult> {
+export async function reconfigureSession(sessionId: string, options: StartSessionOptions): Promise<ReconfigureResult> {
   return apiFetch(`/sessions/${sessionId}/reconfigure`, { method: 'POST', body: JSON.stringify(options) });
 }
 

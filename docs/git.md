@@ -42,7 +42,7 @@ git:
 
 Git uses it over HTTPS (SSH remotes on that host become HTTPS), for the listed repositories only; the agent is told where it can push. It is read at start (a missing file stops the start), delivered read-only, deleted at stop or revocation, and its host passes the allowlist.
 
-**One session**: *Options › Git*, ticking the tokens it gets or adding one under **Tokens for this session** (the form sends the file's path, never the token), or `--git token=HOST|none`, `-s 'git.credentials+={…}'`.
+**One session**: *Options › Git*, ticking the tokens it gets or adding one under **Tokens for this session** (the form sends the file's path, never the token; a token typed but not added with **Add** holds the start back, as it holds back *Save* in *Guardrails › Git*), or `--git token=HOST|none`, `-s 'git.credentials+={…}'`.
 
 ### Your own git's credential (off by default)
 

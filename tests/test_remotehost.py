@@ -845,6 +845,20 @@ class TestCodes:
         off.on_event(Event(kind="text", text="/approve r1 123456", message_id="44"))
         assert off.client.deleted == ["44"] and off.session.handled == []
 
+    def test_a_code_typed_as_the_requests_name_is_a_code(self, host, monkeypatch):
+        """/approve <code>: deleted, spent, never echoed; with the request's name after it, it approves that one."""
+        h = host(channel={"totp": True})
+        h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*"))])
+        h.scan_requests()
+        taken = []
+        monkeypatch.setattr(h, "check_code", lambda code: taken.append(code) or "ok")
+        h.on_event(Event(kind="text", text="/approve 610828", message_id="60"))
+        assert taken == ["610828"] and h.client.deleted == ["60"] and h.session.handled == []
+        h.on_event(Event(kind="text", text="/approve 610829 r1", message_id="61"))
+        assert taken[-1] == "610829" and h.client.deleted == ["60", "61"]
+        assert [answer[:2] for answer in h.session.handled] == [("2", "y")]
+        assert all("61082" not in text for text, _ in h.client.sent)
+
     def test_slips_and_a_used_code_are_not_wrong_codes(self, host):
         h = host(channel={"totp": True})
         h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*")),

@@ -90,6 +90,14 @@ def phone_network_summary(request: Any, warnings: list[str]) -> tuple[str, str]:
     return "\n".join(lines), _explained(request)
 
 
+def request_digest(data: Any) -> str:
+    """
+    A request's fingerprint, as read: what an answer from the chat carries,
+    so that a version other than the one shown is never the one applied.
+    """
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
 def first_warning(warnings: list[str], notes: list[str]) -> str:
     """The warning a request's header shows: the checks' own before the notes on how it was written."""
     return next((w for w in warnings if w not in notes), warnings[0] if warnings else "")
@@ -142,6 +150,10 @@ class RequestAnswers:
 
     def reject_unreadable(self, incoming: Any) -> None:
         """A request that cannot be applied as sent: returned to the agent, which fixes it and asks again."""
+        self.session._handle_request(incoming, _eof)
+
+    def give_back(self, incoming: Any) -> None:
+        """A request that only gives permissions back: applied at once, nothing to ask."""
         self.session._handle_request(incoming, _eof)
 
     def shown_here(self, incoming: Any) -> bool:
@@ -198,7 +210,7 @@ class RequestAnswers:
 
         session = self.session
         kind = request_type(incoming.data)
-        digest = hashlib.sha256(json.dumps(incoming.data, sort_keys=True, default=str).encode()).hexdigest()[:12]
+        digest = request_digest(incoming.data)
         try:
             if kind == TYPE_GIT_PUSH:
                 raise RequestError("no git push in a remote session")
@@ -213,7 +225,7 @@ class RequestAnswers:
             self.reject_unreadable(incoming)  # returned to the agent as it cannot be applied
             return None
         if not request.statements:
-            self.session._handle_request(incoming, _eof)  # only gives back: applied at once, nothing to ask
+            self.give_back(incoming)
             return None
         warnings = check_request(request)
         checks = self.request_checks(incoming, state, request, warnings)
@@ -327,12 +339,47 @@ class RequestAnswers:
                       f"or deny it.")
         return True
 
+    def answer_command(self, approve: bool, args: list[str], message_id: Optional[str]) -> None:
+        """
+        /approve or /deny with its arguments, in either order: the request's
+        name and, for a high-risk approval, a code. An argument shaped like a
+        code is a code, never a request's name (a request whose id has six
+        digits is still r<n> or req-<id>): its message is deleted, the code
+        spent, and never repeated in the chat.
+        """
+        codes = [a for a in args if CODE.match(a)]
+        names = [a for a in args if not CODE.match(a)]
+        if not names:
+            self.forget_code(message_id)
+            for code in codes:
+                self.check_code(code)
+            self.send("Which request? /approve r1 <code>, or reply to the request's message with the code.")
+            return
+        for extra in codes[1:]:
+            self.check_code(extra)
+        code = codes[0] if codes else (names[1] if len(names) > 1 else None)  # answer() deletes its message
+        self.answer(names[0], approve=approve, code=code, message_id=message_id)
+
     def answer(self, name: str, approve: bool, code: Optional[str], message_id: Optional[str] = None) -> None:
         if code:
             self.forget_code(message_id)  # the code does not stay in the chat, whatever the answer
+        verified: list[str] = []
+        try:
+            self._answer(name, approve, code, message_id, verified)
+        finally:
+            if code and CODE.match(code) and not verified:
+                self.check_code(code)  # seen in the chat: spent, whatever became of the answer
+
+    def _answer(self, name: str, approve: bool, code: Optional[str], message_id: Optional[str],
+                verified: list[str]) -> None:
         request_id = self.request_of(name)
         if request_id is None:
-            self.send(f"No request {untrusted(name, 30)[2:]} is waiting.")
+            if name.isdigit():
+                # Perhaps a code mistyped, still most of one: deleted, never repeated in the chat.
+                self.forget_code(message_id)
+                self.send("No such request is waiting.")
+            else:
+                self.send(f"No request {untrusted(name, 30)[2:]} is waiting.")
             return
         pending = self.sent[request_id]
         used_code = False
@@ -354,6 +401,7 @@ class RequestAnswers:
                           f"in reply to its message (or /approve {pending.alias} <code>).")
                 return
             verdict = self.check_code(code)
+            verified.append(code)
             if verdict == "used":
                 self.send("That code was already used: nothing was approved. Wait for the next one in your "
                           "authenticator app (a new one every 30 seconds).")

@@ -477,7 +477,7 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
         </div>
         <KeyField label="git.credentials" hint="Readable in the container: use fine-grained tokens.">
           <GitCredentialsEditor value={(getPath(data, ['git', 'credentials']) as GitCredential[] | undefined) ?? []}
-            onChange={(v) => set(['git', 'credentials'], v)} />
+            onChange={(v) => set(['git', 'credentials'], v)} onPending={(p) => store.setBlocker('git.credentials', p)} />
         </KeyField>
         <div style={GRID}>
           <KeyField label="git.push_branches" hint="Globs; never the branch checked out.">

@@ -37,7 +37,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import * as api from '../api';
-import type { AnalysisEngine, AwsProfile, ConfigResponse, EgressMode, EscalationLevel, ExfiltrationGuard, GitCredential, OrgList, RemotePlan, SavedGrants, ScheduleJob, StartSessionOptions } from '../types';
+import type { AnalysisEngine, AwsProfile, ConfigResponse, EgressMode, EscalationLevel, ExfiltrationGuard, GitCredential, OrgList, ReconfigureResult, RemotePlan, SavedGrants, ScheduleJob, StartSessionOptions } from '../types';
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { ChipRow, type Chip } from './ChipRow';
 import { WhenField } from './WhenPicker';
@@ -47,7 +47,7 @@ import { CUSTOM, DEFAULT_ROLE_NAME, ProfilePicker, UNRESTRICTED, configCeilingFo
   type ProfileEntry, type RoleMode, type SharedChoices } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
-import { GitCredentialsEditor } from './GitCredentialsEditor';
+import { EMPTY_GIT_DRAFT, GitCredentialsEditor, gitDraftProblem, type GitCredentialDraft } from './GitCredentialsEditor';
 import { InlinePolicyInput } from './PolicyJsonModal';
 import { ENGINE_LABELS } from './ConfigSections';
 import { agentList, cliCommand } from '../cli';
@@ -187,7 +187,7 @@ interface NewSessionFormProps {
    * (profiles, credentials, policies, ceiling, region, guards), applied at once (POST /sessions/{id}/reconfigure);
    * the rest is hidden and sent as it started, since it changes only at a start.
    */
-  live?: { sessionId: string; onApplied: (warnings: string[]) => void };
+  live?: { sessionId: string; onApplied: (result: ReconfigureResult) => void };
 }
 
 // A running session's form shows only what it can change: the AWS tab, and the exfiltration guard.
@@ -251,6 +251,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // null: every token the config has; a list: only these hosts.
   const [gitCredentials, setGitCredentials] = useState<string[] | null>(initialOptions?.git_credentials ?? null);
   const [gitTokens, setGitTokens] = useState<GitCredential[]>(initialOptions?.git_tokens || []);
+  // The new-token row of Tokens for this session, kept here so that it outlives a switch of tab: what is
+  // typed there and not added holds the start back (gitDraftProblem) instead of being dropped.
+  const [gitTokenDraft, setGitTokenDraft] = useState<GitCredentialDraft>(EMPTY_GIT_DRAFT);
   const [gitSshKey, setGitSshKey] = useState(initialOptions?.git_ssh_key !== false);
   const [gitClone, setGitClone] = useState<'' | 'true' | 'false'>(initialOptions?.git_clone == null ? '' : initialOptions.git_clone ? 'true' : 'false');
   const [gitPushBranches, setGitPushBranches] = useState<string[]>(initialOptions?.git_push_branches || []);
@@ -602,7 +605,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     try {
       if (live) {
         const result = await api.reconfigureSession(live.sessionId, options);
-        live.onApplied(result.warnings);
+        live.onApplied(result);
         return;
       }
       if (scheduled) {
@@ -630,12 +633,20 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     e.preventDefault();
     if (!options.workspace) return;
     setError(null);
-    // A role name or a profile that is not one: said here, not after a refusal.
-    const problems = noAws ? [] : [...entries.map((x) => entryProblem(x)), allSourceProblem];
-    if (problems.some(Boolean)) {
-      setProfileDetails(true);
-      setTab('aws');
-      setError(problems.filter(Boolean).join(' '));
+    // A role name, a profile or a tag that is not one: said here, not after a refusal (or, for a setting
+    // the options leave out when it is invalid, instead of a session started without it).
+    const awsProblems = noAws ? [] : [...entries.map((x) => entryProblem(x)), allRoleProblem, destructiveTagProblem];
+    // A git token typed and not added would start the session without it.
+    const gitProblem = live ? null : gitDraftProblem(gitTokenDraft);
+    if (awsProblems.some(Boolean) || gitProblem) {
+      if (awsProblems.some(Boolean)) {
+        setProfileDetails(true);
+        if (allRoleProblem) setAllOpen(true);
+        setTab('aws');
+      } else {
+        setTab('git');
+      }
+      setError([...awsProblems, gitProblem].filter(Boolean).join(' '));
       return;
     }
     if (live) {  // the workspace is the running session's: nothing to look at or create
@@ -767,9 +778,19 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // Profile role (/n) for all: with picked profiles a profile after @ may assume the role named here.
   const allOwnOn = allOnRole && allOwn;
   const allSourceOn = allOwnOn && entries.length > 0 ? allSource.trim() : '';
-  const allSourceProblem = !allSourceOn ? null
+  // The role name typed for all profiles is left out of the options when it is not one (an ARN pasted):
+  // said, and the start held back, rather than a session started on scoped credentials without a word.
+  const allRoleNameShown = allOnRole && !(allOwnOn && !allSourceOn) && roleSetting && roleSetting !== 'none' ? roleSetting : '';
+  const allRoleProblem = allRoleNameShown && !ROLE_NAME.test(allRoleNameShown)
+    ? `For all profiles: ${allRoleNameShown} is not a role name (the name alone, not its ARN: letters, digits and +=,.@_-, up to 64).`
+    : !allSourceOn ? null
     : !/^[A-Za-z0-9_.@-]{1,64}$/.test(allSourceOn) ? `For all profiles: ${allSourceOn} is not a profile name.`
     : !roleSetting || roleSetting === 'none' ? `For all profiles: name the role of each profile's account that ${allSourceOn} assumes.`
+    : null;
+  // Likewise the tag of "Only what the agent creates", which the options leave out when it is not key=value.
+  const destructiveTag = (fieldSettings.destructive_guard || config?.destructive_guard) === 'own' ? fieldSettings.destructive_tag?.trim() || '' : '';
+  const destructiveTagProblem = destructiveTag && !DESTRUCTIVE_TAG.test(destructiveTag)
+    ? `Deleting resources: ${destructiveTag} is not a tag: key=value, the key not starting with aws: or cactus:.`
     : null;
   // What "For all profiles" gives each picked profile's row as its default.
   const shared: SharedChoices = { policy: allPolicy, roleKind: allKind, roleName: roleSetting && roleSetting !== 'none' ? roleSetting : '',
@@ -807,7 +828,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     setRegion(''); setAskAccess(''); setExfiltration(''); setEscalation(null); setGlobalPolicyFile('');
     setExtensions([]); setTools([]); setLaunchIde(true);
     setEgress(''); setEgressAllow([]); setEgressDeny([]); setEgressUndeny([]); setEgressPackages('');
-    setGitIdentity(''); setGitName(''); setGitEmail(''); setGitHostConfig([]); setGitCredentials(null); setGitTokens([]); setGitSshKey(true);
+    setGitIdentity(''); setGitName(''); setGitEmail(''); setGitHostConfig([]); setGitCredentials(null); setGitTokens([]); setGitTokenDraft(EMPTY_GIT_DRAFT); setGitSshKey(true);
     setGitClone(''); setGitPushBranches([]);
     setReportAfter(''); setMonitorEvery(''); setTokenBudget(''); setAwsBudget('');
     setFieldSettings({}); setOtherSettings([]); setConfigPath(''); setAllRoleChosen(false); setAllPolicy('');
@@ -1235,10 +1256,13 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               </Opt>
               {(fieldSettings.destructive_guard || config?.destructive_guard) === 'own' && (
                 <Opt label="Tag at creation (EC2, ELB, EFS, VPC Lattice)" flag="-s destructive_tag=">
-                  {(id) => <input id={id} style={{ ...s.input, ...s.mono }}
-                    placeholder={`${config?.destructive_tag || 'workspace=workspace-<workspace>'} (config default)`}
-                    value={fieldSettings.destructive_tag ?? ''} onChange={(e) => setField('destructive_tag', e.target.value || undefined)}
-                    aria-invalid={Boolean(fieldSettings.destructive_tag) && !DESTRUCTIVE_TAG.test(fieldSettings.destructive_tag?.trim() || '')} />}
+                  {(id) => <>
+                    <input id={id} style={{ ...s.input, ...s.mono }}
+                      placeholder={`${config?.destructive_tag || 'workspace=workspace-<workspace>'} (config default)`}
+                      value={fieldSettings.destructive_tag ?? ''} onChange={(e) => setField('destructive_tag', e.target.value || undefined)}
+                      aria-invalid={Boolean(destructiveTagProblem)} />
+                    {destructiveTagProblem && <div style={{ ...s.hint, color: colors.danger }}>{destructiveTagProblem}</div>}
+                  </>}
                 </Opt>
               )}
               {remote && (
@@ -1287,7 +1311,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                         }} />
                       {allOnRole && <>
                         <input style={{ ...s.input, ...s.mono, marginTop: 6 }} aria-label="Role name for every profile"
-                          aria-invalid={Boolean(allSourceProblem)} disabled={allOwnOn && !allSourceOn}
+                          aria-invalid={Boolean(allRoleProblem)} disabled={allOwnOn && !allSourceOn}
                           title={allOwnOn && !allSourceOn ? 'The role_arn each profile itself switches to: no name here' : undefined}
                           value={allOwnOn && !allSourceOn ? '' : roleSetting && roleSetting !== 'none' ? roleSetting : ''}
                           placeholder={allOwnOn ? (allSourceOn ? 'OrganizationAccountAccessRole' : 'role_arn')
@@ -1309,7 +1333,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                               onChange={(e) => setAllSource(e.target.value)} />
                           )}
                         </div>
-                        {allSourceProblem && <div style={{ ...s.hint, color: colors.danger }}>{allSourceProblem}</div>}
+                        {allRoleProblem && <div style={{ ...s.hint, color: colors.danger }}>{allRoleProblem}</div>}
                       </>}
                     </>}
                   </Opt>
@@ -1473,7 +1497,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               </div>
             </Field>
             <Field label="Tokens for this session (git.credentials)" hint="The container can read them: use fine-grained tokens.">
-              <GitCredentialsEditor value={gitTokens} onChange={setGitTokens} />
+              <GitCredentialsEditor value={gitTokens} onChange={setGitTokens} draft={gitTokenDraft} onDraft={setGitTokenDraft} />
             </Field>
           </>}
 

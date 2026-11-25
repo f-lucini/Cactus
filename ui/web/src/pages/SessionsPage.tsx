@@ -377,9 +377,17 @@ export function SessionsPage() {
             initialOptions={changing.options}
             live={{
               sessionId: changing.sessionId,
-              onApplied: (warnings) => {
+              onApplied: ({ warnings, changed, denied }) => {
                 setChanging(null);
-                setNote(`AWS access changed: new credentials are in the container.${warnings.length ? ` ${warnings.join(' ')}` : ''}`);
+                const denials = denied.length
+                  ? ` The pending request${denied.length > 1 ? 's' : ''} of the removed profiles ${denied.length > 1 ? 'were' : 'was'} denied: ${denied.join(', ')}.`
+                  : '';
+                const said = warnings.join(' ');
+                // With no effective change the warnings alone say so ("nothing changes for the session's AWS access").
+                const unchanged = said || "nothing changes for the session's AWS access";
+                setNote(changed
+                  ? `AWS access changed: new credentials are in the container.${denials}${said ? ` ${said}` : ''}`
+                  : `${unchanged.charAt(0).toUpperCase()}${unchanged.slice(1)}${/[.!?]$/.test(unchanged) ? '' : '.'}${denials}`);
                 loadDetail(changing.sessionId);
                 loadSessions();
               },

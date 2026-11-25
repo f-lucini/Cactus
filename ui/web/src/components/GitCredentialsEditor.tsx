@@ -7,17 +7,54 @@
  * with the config file's parser.
  */
 
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { GitCredential } from '../types';
-import { Button, s } from '../ui';
+import { Button, colors, s } from '../ui';
 
 const FROM_HOST = "your git's own credential";
 
-export function GitCredentialsEditor({ value, onChange }: { value: GitCredential[]; onChange: (v: GitCredential[]) => void }) {
-  const empty = { host: '', token_file: '', remotes: '', from_host: false };
-  const [draft, setDraft] = useState<{ host: string; token_file: string; remotes: string; from_host: boolean }>(empty);
+/** The new-token row: typed, not part of the value until Add. */
+export interface GitCredentialDraft { host: string; token_file: string; remotes: string; from_host: boolean }
+export const EMPTY_GIT_DRAFT: GitCredentialDraft = { host: '', token_file: '', remotes: '', from_host: false };
+
+/**
+ * Why a Start or a Save must wait for the new-token row, or null when it is empty: what is typed there is
+ * not in the value until Add, and would otherwise be dropped without a word (the session starting without
+ * the token the user just chose).
+ */
+export function gitDraftProblem(draft: GitCredentialDraft): string | null {
+  const host = draft.host.trim();
+  if (!host && !draft.token_file.trim() && !draft.remotes.trim() && !draft.from_host) return null;
+  if (host && (draft.from_host || draft.token_file.trim())) {
+    return `Git: the token for ${host} is typed but not added: click Add, or clear it.`;
+  }
+  const missing = !host ? 'its host' : 'its token file, or From your git';
+  return `Git: a new token is partly typed (${missing} missing) and not added: finish it and click Add, or clear it.`;
+}
+
+/**
+ * `draft`/`onDraft` keep the new-token row in the parent (the session form keeps it across its tabs);
+ * without them the editor holds it. `onPending` hears gitDraftProblem whenever it changes, and null once
+ * the editor is gone (its own row with it).
+ */
+export function GitCredentialsEditor({ value, onChange, draft: shownDraft, onDraft, onPending }: {
+  value: GitCredential[];
+  onChange: (v: GitCredential[]) => void;
+  draft?: GitCredentialDraft;
+  onDraft?: (d: GitCredentialDraft) => void;
+  onPending?: (problem: string | null) => void;
+}) {
+  const [ownDraft, setOwnDraft] = useState<GitCredentialDraft>(EMPTY_GIT_DRAFT);
+  const draft = shownDraft ?? ownDraft;
+  const setDraft = onDraft ?? setOwnDraft;
   const remotes = (text: string) => text.split(/[\s,]+/).map((r) => r.trim()).filter(Boolean);
   const ready = draft.host.trim() && (draft.from_host || draft.token_file.trim());
+  const problem = gitDraftProblem(draft);
+  // Told when the problem changes, not on every render: a parent's inline callback is a new one each time.
+  const pending = useRef(onPending);
+  useEffect(() => { pending.current = onPending; });
+  useEffect(() => { pending.current?.(problem); }, [problem]);
+  useEffect(() => () => pending.current?.(null), []);
   const commit = () => {
     if (!ready) return;
     const entry: GitCredential = draft.from_host
@@ -25,7 +62,7 @@ export function GitCredentialsEditor({ value, onChange }: { value: GitCredential
       : { host: draft.host.trim(), token_file: draft.token_file.trim() };
     if (remotes(draft.remotes).length) entry.remotes = remotes(draft.remotes);
     onChange([...value, entry]);
-    setDraft(empty);
+    setDraft(EMPTY_GIT_DRAFT);
   };
   return (
     <div>
@@ -55,7 +92,9 @@ export function GitCredentialsEditor({ value, onChange }: { value: GitCredential
           From your git
         </label>
         <Button small onClick={commit} disabled={!ready}>Add</Button>
+        {problem && <Button small onClick={() => setDraft(EMPTY_GIT_DRAFT)}>Clear</Button>}
       </div>
+      {problem && <div style={{ ...s.hint, color: colors.warning }}>Not added yet: click Add, or Clear.</div>}
     </div>
   );
 }

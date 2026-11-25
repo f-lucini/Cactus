@@ -14,7 +14,7 @@
  * "Save as default" writes them to the file (quickSet) or Reset drops them.
  */
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
 import { getPath, setPath, type Data } from './configData';
 import type { ConfigResponse, OrgList } from './types';
@@ -39,6 +39,11 @@ export interface ConfigStore {
   /** Change the draft. */
   set: (path: string[], value: unknown) => void;
   save: () => Promise<void>;
+  /**
+   * What holds Save back, by field (null: nothing any more): an entry typed in a field but not added to the
+   * draft yet, which a save would otherwise leave out without a word. Save says these instead of saving.
+   */
+  setBlocker: (key: string, problem: string | null) => void;
   discard: () => void;
   /** Save one change at once, from the file as saved; returns the mapping it replaced, for an undo. */
   quickSet: (change: (data: Data) => Data) => Promise<Data>;
@@ -79,6 +84,12 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [choices, setChoices] = useState<Choices>({});
+  // Read when Save is pressed only: a ref, so that a field reporting its state re-renders nothing.
+  const blockers = useRef<Record<string, string>>({});
+  const setBlocker = useCallback((key: string, problem: string | null) => {
+    if (problem) blockers.current[key] = problem;
+    else delete blockers.current[key];
+  }, []);
 
   const choose = useCallback((page: string, key: string, value: string | string[] | undefined) => {
     setChoices((c) => {
@@ -145,6 +156,12 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
 
   const save = useCallback(async () => {
     if (target === undefined) return;
+    const blocked = Object.values(blockers.current);
+    if (blocked.length) {
+      setSaved(null);
+      setError(blocked.join(' '));
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -191,9 +208,9 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ConfigStore>(() => ({
     orgs, target: target ?? null, config, data, original, dirty, saving, error, saved, choices,
-    setTarget, set, save, discard, quickSet, restore, reload, reloadOrgs, chooseInUse, choose, clearChoices,
+    setTarget, set, save, setBlocker, discard, quickSet, restore, reload, reloadOrgs, chooseInUse, choose, clearChoices,
   }), [orgs, target, config, data, original, dirty, saving, error, saved, choices,
-    setTarget, set, save, discard, quickSet, restore, reload, reloadOrgs, chooseInUse, choose, clearChoices]);
+    setTarget, set, save, setBlocker, discard, quickSet, restore, reload, reloadOrgs, chooseInUse, choose, clearChoices]);
 
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

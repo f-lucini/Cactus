@@ -1062,8 +1062,7 @@ class RemoteHost(RequestAnswers):
             verdict = {"/allow": "allow", "/approve": "allow", "/always": "always", "/deny": "deny"}[command]
             self.answer_ask(int(ASK_ID.match(args[0]).group(1)), verdict, event.message_id)
         elif command in ("/approve", "/deny") and args:
-            self.answer(args[0], approve=command == "/approve", code=args[1] if len(args) > 1 else None,
-                        message_id=event.message_id)
+            self.answer_command(command == "/approve", args, event.message_id)
         else:
             self.send(f"Unknown command.\n\n{HELP}")
 

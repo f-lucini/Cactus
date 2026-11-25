@@ -447,6 +447,14 @@ class RevocationResult(BaseModel):
     warnings: list[str] = []
 
 
+class ReconfigureResult(RevocationResult):
+    """What changing a running session's AWS access did."""
+    # False when the change left every profile's credentials as they were (the warnings say so).
+    changed: bool = True
+    # Pending requests of the profiles removed, answered as denied (they could no longer be answered).
+    denied: list[str] = []
+
+
 class SessionDetail(BaseModel):
     """Full session details."""
     session_id: str

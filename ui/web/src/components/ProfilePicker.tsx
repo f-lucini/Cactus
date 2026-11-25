@@ -342,7 +342,7 @@ export function ProfilePicker({
                     <div style={{ flex: 1, minWidth: 0 }}>
                       {e.policy === UNRESTRICTED ? (
                         <div style={styles.unrestricted} title="Cactus's unrestricted: an Allow of everything, narrowed by the guards and by the credentials it comes from">
-                          Not narrowed: {onRole(e, config) ? "the role's permissions" : 'your permissions'}, minus the guards
+                          Not narrowed: {onRole(e, config, shared?.roleKind) ? "the role's permissions" : 'your permissions'}, minus the guards
                         </div>
                       ) : (
                         <DefaultSelect value={e.policy} title={`Session policy for ${e.name} (-p ${e.name}=POLICY)`}

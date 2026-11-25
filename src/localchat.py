@@ -59,12 +59,18 @@ class PhoneHooks:
     """
     How the chat acts on a session the Web UI's server runs: through the
     server's own paths, so the Web UI and VS Code see it (session_manager.py).
-    `answer` returns None, or why the answer was not applied.
+    `answer(request_id, approve, checks, shown)` returns None, or why the
+    answer was not applied; `shown` is the fingerprint of the version the
+    chat showed (requestchat.request_digest), which the server refuses when
+    its own copy differs. `listed(request_id)` is the server's copy of a
+    request (listed first if its poll had not yet), or None when it is not
+    one to ask about (answered, being answered, returned to the agent).
     """
 
-    answer: Callable[[str, bool, Any], Optional[str]]
+    answer: Callable[[str, bool, Any, str], Optional[str]]
     revoke: Callable[[], list[str]]
     stop: Callable[[], None]
+    listed: Optional[Callable[[str], Any]] = None
 
 
 class LocalChat(RequestAnswers):
@@ -128,12 +134,33 @@ class LocalChat(RequestAnswers):
 
     # --- a local session's choices --------------------------------------------------
 
+    def classify(self, incoming: Any) -> Optional[Pending]:
+        """
+        The server's copy, not this chat's own read of the file: the version
+        the Web UI shows and an answer applies, even when the container
+        rewrites the file in between. None (asked again next tick) while the
+        server has none to ask about.
+        """
+        if self.hooks.listed is not None:
+            incoming = self.hooks.listed(incoming.id)
+            if incoming is None:
+                return None
+        return super().classify(incoming)
+
     def request_checks(self, incoming: Any, state: Any, request: Any, warnings: list[str]) -> Any:
-        """The checks the Web UI shows too: run once for both (Session.checks_for)."""
-        return self.session.checks_for(incoming.id, state, request, warnings)
+        """The checks the Web UI shows too: run once for both (Session.checks_for); advisory, as the server's."""
+        try:
+            return self.session.checks_for(incoming.id, state, request, warnings)
+        except Exception as e:  # a check that could not run makes the request high risk, never ends the chat
+            from .policycheck import CheckOutcome
+
+            return CheckOutcome(errors=[f"the check could not run: {e}"])
 
     def reject_unreadable(self, incoming: Any) -> None:
         """The Web UI's server returns it to the agent: answering it here too would answer it twice."""
+
+    def give_back(self, incoming: Any) -> None:
+        """The Web UI's server applies it, and shows it given back: applying it here too would do it twice."""
 
     def shown_here(self, incoming: Any) -> bool:
         """A git push is reviewed with its diff on the computer: not in the chat."""
@@ -147,7 +174,7 @@ class LocalChat(RequestAnswers):
 
     def apply_answer(self, pending: Pending, approve: bool) -> Optional[str]:
         try:
-            return self.hooks.answer(pending.incoming.id, approve, pending.checks)
+            return self.hooks.answer(pending.incoming.id, approve, pending.checks, pending.digest)
         except Exception as e:  # said in the chat; the request stays answerable on the computer
             return f"not applied ({untrusted(str(e), 200)[2:]}): answer it on the computer"
 
@@ -204,22 +231,31 @@ class LocalChat(RequestAnswers):
             next_tick = 0.0
             while not self._stop.is_set():
                 if time.monotonic() >= next_tick:
-                    self.tick()
+                    self._safely(self.tick)
                     next_tick = time.monotonic() + TICK_SECONDS
                 try:
                     event = self.events.get(timeout=0.5)
                 except queue.Empty:
                     continue
-                self.on_event(event)
+                self._safely(self.on_event, event)
             self.forward_notifications()  # what the stop itself published
             for request_id in list(self.sent):
                 self.dropped(request_id, "the session ended before an answer")
             self.send(f"cactus · {self.workspace}: the session ended.")
-        except Exception as e:  # the chat goes quiet; the session and the computer's answers go on
+        except Exception as e:  # the chat goes quiet, and says so; the session and the computer's answers go on
             print(f"channel: {type(e).__name__}: {e}", flush=True)
+            self.send(f"cactus · {self.workspace}: this chat stopped ({type(e).__name__}): answer this session's "
+                      f"requests on the computer.")
         finally:
             poller.join(timeout=STOP_SECONDS)
             self._close()
+
+    def _safely(self, action: Callable[..., Any], *args: Any) -> None:
+        """One tick, or one message: whatever goes wrong is logged, and the chat goes on with the next."""
+        try:
+            action(*args)
+        except Exception as e:
+            print(f"channel: {type(e).__name__}: {e}", flush=True)
 
     def _poll(self) -> None:
         messenger = self.messenger
@@ -277,8 +313,7 @@ class LocalChat(RequestAnswers):
         elif command == "/revoke":
             self.revoke()
         elif command in ("/approve", "/deny") and args:
-            self.answer(args[0], approve=command == "/approve", code=args[1] if len(args) > 1 else None,
-                        message_id=event.message_id)
+            self.answer_command(command == "/approve", args, event.message_id)
         else:
             self.send(f"Unknown command.\n\n{HELP}")
 

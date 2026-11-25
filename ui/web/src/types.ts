@@ -120,6 +120,14 @@ export interface RevocationResult {
   warnings: string[];
 }
 
+/** What changing a running session's AWS access did. */
+export interface ReconfigureResult extends RevocationResult {
+  /** False when every profile kept the credentials it had (the warnings say nothing changes). */
+  changed: boolean;
+  /** Pending requests of the profiles removed, answered as denied. */
+  denied: string[];
+}
+
 export interface SessionDetail {
   session_id: string;
   workspace?: string | null;

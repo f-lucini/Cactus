@@ -364,7 +364,7 @@ function SavedForWorkspaces({ running }: { running: SessionDetail[] }) {
               <div style={{ ...s.muted, ...s.mono, fontSize: 12, wordBreak: 'break-all' }}>{entry.workspace || 'no session record left for this workspace'}</div>
               {runningOn(entry) && <div style={{ ...s.hint, color: colors.info }}>A session runs on this workspace: it keeps what it has until you take it back on the Requests tab.</div>}
             </div>
-            <Button small kind="danger" disabled={busy !== null || entry.statements.length === 0} onClick={() => void remove(entry)}>Remove all</Button>
+            <Button small kind="danger" disabled={busy !== null || (entry.statements.length === 0 && !entry.error)} onClick={() => void remove(entry)}>Remove all</Button>
           </div>
           {entry.error && <div style={s.error}>Cannot read it: {entry.error}</div>}
           {entry.statements.map((st, i) => (

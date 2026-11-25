@@ -17,6 +17,7 @@ from api.launcher import _is_our_server, get_running_pid, start_server_backgroun
 from api.models import SessionStatus, WSEventType
 from api.security import is_allowed_origin
 from api.session_manager import ManagedSession, SessionManager
+from cactus.requestchat import request_digest
 from cactus.session import SessionError, SessionMetadata, load_metadata
 
 from cactus.host import detached
@@ -1444,12 +1445,84 @@ class TestSessionManager:
         try:
             session = self.session(manager, sid)
             assert session.phone_hooks is not None
-            drop_request(session, "100", {**REQUEST, "profile": "default"})
-            assert session.phone_hooks.answer("100", True, None) is None  # not polled yet: listed, then applied
+            data = {**REQUEST, "profile": "default"}
+            drop_request(session, "100", data)
+            shown = request_digest(data)
+            assert session.phone_hooks.answer("100", True, None, shown) is None  # not polled yet: listed, then applied
             assert read_response(session, "100")["status"] == "approved"
             responded = [e for e in events if e.type == WSEventType.PERMISSION_RESPONDED]
             assert responded[-1].data["by"] == "phone"
-            assert session.phone_hooks.answer("100", False, None) == "answered on the computer"
+            assert session.phone_hooks.answer("100", False, None, shown) == "answered on the computer"
+        finally:
+            manager.stop_session(sid)
+
+    def test_the_chat_approves_only_the_version_it_showed(self, monkeypatch, quiet_host, layout, workspace):
+        """A request rewritten by the container after the chat read it: the shown version or nothing, never the other."""
+        from cactus.channel import Event
+        from cactus.localchat import LocalChat
+
+        from .test_localchat import FakeMessenger
+
+        manager, sid, _, _ = self.start(monkeypatch, layout, workspace)
+        try:
+            session = self.session(manager, sid)
+            narrow = {"profile": "default", "reason": "read the report",
+                      "statements": [{"Effect": "Allow", "Action": "s3:GetObject",
+                                      "Resource": "arn:aws:s3:::bucket/report.json"}],
+                      "expected_calls": ["aws s3 cp s3://bucket/report.json ."]}
+            broad = {**narrow, "statements": [{"Effect": "Allow", "Action": "iam:*", "Resource": "*"}]}
+
+            # The server listed the broad one, then the file was rewritten: the chat shows the server's copy.
+            drop_request(session, "100", broad)
+            manager._poll_sessions()
+            drop_request(session, "100", narrow)
+            chat = LocalChat(session, session.phone_hooks)
+            chat.messenger = FakeMessenger()
+            chat.tick()
+            text, _ = chat.messenger.sent[-1]
+            assert "HIGH RISK" in text and "iam:*" in text and "low risk" not in text
+
+            # An answer on another version than the server holds is refused, and the request stays waiting.
+            assert "changed since it was shown" in session.phone_hooks.answer("100", True, None, request_digest(narrow))
+            assert [r.id for r in manager.get_session(sid).pending_permissions] == ["100"]
+            assert not (session.layout.responses_dir(sid) / "req-100.json").exists()
+
+            # Shown first, rewritten before the server listed it: the shown (narrow) version is the one applied.
+            drop_request(session, "101", narrow)
+            chat.tick()
+            text, buttons = chat.messenger.sent[-1]
+            assert "low risk" in text
+            drop_request(session, "101", broad)
+            chat.on_event(Event(kind="button", data=buttons[0][1], message_id="2"))
+            assert read_response(session, "101")["status"] == "approved"
+            policy = session._states[0].policy.inline_document
+            assert "s3:GetObject" in policy and "iam:*" not in policy
+        finally:
+            manager.stop_session(sid)
+
+    def test_a_give_back_seen_by_the_chat_is_the_servers_to_apply(self, monkeypatch, quiet_host, layout, workspace):
+        """The chat leaves it to the server, which applies it once and tells the Web UI."""
+        from cactus.localchat import LocalChat
+
+        from .test_localchat import FakeMessenger
+
+        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, issues=3)
+        try:
+            session = self.session(manager, sid)
+            drop_request(session, "100", {**REQUEST, "profile": "default"})
+            manager._poll_sessions()
+            assert manager.respond_to_permission(sid, "100", "approve")
+            drop_request(session, "101", {"profile": "default", "remove": [session.grants[0].id]})
+            chat = LocalChat(session, session.phone_hooks)
+            chat.messenger = FakeMessenger()
+            handled = []
+            original = session._handle_request
+            monkeypatch.setattr(session, "_handle_request", lambda *a, **k: handled.append(1) or original(*a, **k))
+            chat.tick()
+            manager._poll_sessions()
+            assert read_response(session, "101")["status"] == "approved"
+            assert len(handled) == 1 and chat.messenger.sent == []
+            assert [e.data["grant_ids"] for e in events if e.type == WSEventType.PERMISSIONS_REMOVED] == [["100"]]
         finally:
             manager.stop_session(sid)
 
@@ -1582,6 +1655,71 @@ class TestSessionManager:
             assert [(g["id"], g["request_id"]) for g in detail["given_back"]] == [("100", "101")]
             assert events[-1].type == WSEventType.PERMISSIONS_REMOVED and events[-1].data["given_back"] is True
             stubber.assert_no_pending_responses()
+        finally:
+            manager.stop_session(sid)
+
+    def test_a_give_back_s_sts_call_runs_outside_the_manager_lock(self, monkeypatch, quiet_host, layout, workspace):
+        """Regression: the poll applied a give-back (an STS call) under the manager lock, freezing every endpoint."""
+        manager, sid, events, stubber = self.start(monkeypatch, layout, workspace, issues=3)
+        try:
+            session = self.session(manager, sid)
+            drop_request(session, "100", REQUEST)
+            manager._poll_sessions()
+            assert manager.respond_to_permission(sid, "100", "approve")
+            locked = []
+            give_back = session._give_back
+            monkeypatch.setattr(session, "_give_back", lambda *a: (locked.append(manager._lock.locked()), give_back(*a)))
+            drop_request(session, "101", {"reason": "done", "remove": ["100"]})
+            manager._poll_sessions()
+            assert locked == [False]
+            assert read_response(session, "101")["status"] == "approved"
+            assert session.grants == [] and not manager._sessions[sid].answering
+            assert events[-1].type == WSEventType.PERMISSIONS_REMOVED and events[-1].data["grant_ids"] == ["100"]
+            manager._poll_sessions()  # answered once
+            assert locked == [False]
+            stubber.assert_no_pending_responses()
+        finally:
+            manager.stop_session(sid)
+
+    def test_a_request_of_a_profile_removed_while_running_is_denied(self, monkeypatch, quiet_host, layout, workspace):
+        """Regression: it could be neither approved nor denied (no profile left) and `cactus-perm wait` never ended."""
+        from tests.test_session import IDENTITY
+
+        manager, sid, events, stubber = self.start(monkeypatch, layout, workspace, issues=1)
+        try:
+            session = self.session(manager, sid)
+            stubber.add_response("get_caller_identity", IDENTITY)
+            stubber.add_response("get_caller_identity", IDENTITY)
+            add_scoped_issue(stubber, "ASIADEVPROFILE001")
+            assert manager.reconfigure(sid, perm_config(profiles=["default", "dev"]),
+                                       {"workspace": str(workspace)}).changed is True
+            drop_request(session, "200", {**REQUEST, "profile": "dev"})
+            drop_request(session, "201", {**REQUEST, "profile": "default"})
+            manager._poll_sessions()
+            assert {r.id for r in manager.get_session(sid).pending_permissions} == {"200", "201"}
+
+            stubber.add_response("get_caller_identity", IDENTITY)
+            result = manager.reconfigure(sid, perm_config(profiles=["default"]), {"workspace": str(workspace)})
+            assert result.changed is True and result.denied == ["200"]
+            response = read_response(session, "200")
+            assert response["status"] == "denied" and "removed profile dev" in response["message"]
+            assert [r.id for r in manager.get_session(sid).pending_permissions] == ["201"]
+            assert any(e.type == WSEventType.PERMISSION_RESPONDED and e.data["request_id"] == "200" for e in events)
+            log = [json.loads(line) for line in layout.permission_log(sid).read_text().splitlines()]
+            assert any(entry["id"] == "200" and entry["status"] == "denied" for entry in log)
+            stubber.assert_no_pending_responses()
+        finally:
+            manager.stop_session(sid)
+
+    def test_a_change_that_changes_nothing_says_so(self, monkeypatch, quiet_host, layout, workspace):
+        from tests.test_session import IDENTITY
+
+        manager, sid, _, stubber = self.start(monkeypatch, layout, workspace, issues=1)
+        try:
+            stubber.add_response("get_caller_identity", IDENTITY)
+            result = manager.reconfigure(sid, perm_config(), {"workspace": str(workspace)})
+            assert result.changed is False and result.denied == []
+            assert result.warnings == ["nothing changes for the session's AWS access"]
         finally:
             manager.stop_session(sid)
 
@@ -1747,6 +1885,21 @@ class TestSavedPermissions:
                            ).status_code == 204
         assert client.get("/api/permissions/saved").json() == []
 
+    def test_an_unreadable_file_is_listed_and_can_be_removed(self, client, layout, tmp_path, monkeypatch):
+        """The Permissions page's Remove all stays enabled for it: removing all needs no reading."""
+        from cactus.devcontainer import workspace_hash
+
+        monkeypatch.setattr(sm_module, "_manager", SessionManager(layout=layout))
+        ws = workspace_hash(str(tmp_path / "proj"))
+        path = layout.workspace_policy_file(ws, "default")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json")
+        [entry] = client.get("/api/permissions/saved").json()
+        assert entry["error"] and entry["statements"] == []
+        assert client.post("/api/permissions/saved/remove", json={"workspace_hash": ws, "profile": "default"}
+                           ).status_code == 204
+        assert not path.exists() and client.get("/api/permissions/saved").json() == []
+
 
 class TestShutdownBudget:
     """The server's shutdown: each session gets the whole wait, and all of it fits in what --stop waits."""
@@ -1856,6 +2009,29 @@ class TestRecentSessions:
         assert [r["session_id"] for r in client.get("/api/reports").json()] == ["cactus-b1"]
         # Kept on disk: listed no more.
         assert layout.session_dir("cactus-a1").is_dir() and layout.session_dir("cactus-a2").is_dir()
+
+    def test_only_the_runs_the_entry_counts_leave_or_are_deleted(self, client, layout):
+        """Regression: a run removed from Recent earlier (kept in Analysis) was deleted with a later one."""
+        self.record(layout, "cactus-a1", "/w/one", "2026-01-01T10:00", {"dev": ["PowerUserAccess"]})
+        assert client.post("/api/sessions/cactus-a1/hide").status_code == 200
+        self.record(layout, "cactus-a2", "/w/one", "2026-01-02T10:00", {"dev": ["PowerUserAccess"]})
+        self.record(layout, "cactus-a3", "/w/one", "2026-01-03T10:00", {"dev": ["PowerUserAccess"]})
+        assert [(s["session_id"], s["runs"]) for s in client.get("/api/sessions").json()] == [("cactus-a3", 2)]
+
+        response = client.post("/api/sessions/cactus-a3/hide", json={"analysis": True, "delete": True})
+        assert response.status_code == 200 and sorted(response.json()["deleted"]) == ["cactus-a2", "cactus-a3"]
+        assert layout.session_dir("cactus-a1").is_dir()
+        assert [r["session_id"] for r in client.get("/api/reports").json()] == ["cactus-a1"]
+
+    def test_runs_are_counted_past_the_tenth_entry(self, client, layout):
+        """The count covers every earlier run, also those older than the tenth combination listed."""
+        self.record(layout, "cactus-old", "/w/0", "2026-01-01T09:00", {"dev": ["ReadOnlyAccess"]})
+        for i in range(12):
+            self.record(layout, f"cactus-{i:02d}", f"/w/{i}", f"2026-01-01T10:{i:02d}", {"dev": ["ReadOnlyAccess"]})
+        sessions = {s["session_id"]: s["runs"] for s in client.get("/api/sessions").json()}
+        assert len(sessions) == 10 and "cactus-00" not in sessions
+        self.record(layout, "cactus-new", "/w/11", "2026-01-01T08:00", {"dev": ["ReadOnlyAccess"]})
+        assert {s["session_id"]: s["runs"] for s in client.get("/api/sessions").json()}["cactus-11"] == 2
 
     def test_deleted_from_disk_on_request_only(self, client, layout):
         self.record(layout, "cactus-a1", "/w/one", "2026-01-01T10:00", {"dev": ["PowerUserAccess"]})
