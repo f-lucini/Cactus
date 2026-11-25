@@ -68,7 +68,7 @@ A setup file has `profile`, `region`, `athena` (`profile`, `cloudtrail_bucket`, 
 
 ## Scoped credentials or a role
 
-Only where they differ; everything else (requests, guards, deleting resources, your sign-in, reports, the Web UI) works the same.
+Only where they differ; everything else (requests, guards, deleting resources, your sign-in, reports, the Web UI) works the same, but for the guards' room.
 
 | | Scoped credentials (default) | A cactus role |
 |---|---|---|
@@ -78,6 +78,7 @@ Only where they differ; everything else (requests, guards, deleting resources, y
 | **The agent in CloudTrail** | Your identity: told apart by the access keys Cactus issued, which the report follows | A role session of its own, `session-<id>`, with you as source identity |
 | **Named policies** | Copied into 2,048 characters: AWS's `ReadOnlyAccess` never fits, hence [Cactus's own](session-policies.md#cactuss-own-policies) | Up to ten by ARN, any size |
 | **Services** | All but a few (MemoryDB, AWS Quick, CloudSearch, older Neptune and some OpenSearch releases) | All |
+| **Room for the guards** | Shared with the named policies: with every guard on, `destructive_guard: own` leaves out PartiQL `DELETE` and a shortened Backup recovery point lifecycle | AssumeRole's 2,048 characters, then up to three scoped layers of their own (the named policies go by ARN): `own` denies those two too. Guards in scoped layers bring the scoped credentials' service limits |
 | **IAM user profiles** | No IAM calls without MFA | IAM as the role allows |
 
 Facts about AWS here are from the [GetScopedCredentials guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_getscopedcredentials.html) (November 2026): check them there before relying on them.

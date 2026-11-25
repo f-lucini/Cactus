@@ -58,10 +58,11 @@ own (a Lambda function, a stack's service role: iam:PassRole, which the
 escalation guard's `medium` denies) is outside the session's policy. The
 indirect deletions that need no role are denied with the rest: S3 and ECR
 lifecycle rules, CloudWatch Logs retention, a shorter Kinesis retention,
-DynamoDB TTL, KMS key deletion, and with `on` a PartiQL DELETE and a shorter
-Backup recovery point lifecycle (`own`, the largest combination of guards,
-has no room left for those two). Not DynamoDB's item deletes through
-BatchWriteItem, which carries puts too.
+DynamoDB TTL, KMS key deletion, and a PartiQL DELETE and a shorter Backup
+recovery point lifecycle with `on`, or `own` on a role (`own` on scoped
+credentials, the largest combination of guards, has no room left for those
+two). Not DynamoDB's item deletes through BatchWriteItem, which carries puts
+too.
 
 Why each service is named: IAM takes no wildcard in the service prefix
 (`*:Delete*` is refused), so a generic deny is not possible.
@@ -96,9 +97,9 @@ TAG_PATTERN = re.compile(r"^(?!aws:)(?!cactus:)([\w.:/+\-@ ]{1,128})=([\w.:/=+\-
 # The extra verbs delete by other means: lifecycle and retention rules, a shorter stream retention.
 # Written as the shortest pattern that takes them in (a deny that covers a little more costs nothing):
 # the largest combination of guards fills its three layers to within a few dozen characters.
-# Left out of `own` for that room, denied by `on` only (ON_ONLY): dynamodb:PartiQLDelete and
-# backup:UpdateRecoveryPointLifecycle. Item deletes through BatchWriteItem stay open at both levels:
-# denying it would deny its puts too.
+# Left out of `own` on scoped credentials for that room (ON_ONLY): dynamodb:PartiQLDelete and
+# backup:UpdateRecoveryPointLifecycle, denied by `on`, and by `own` on a role. Item deletes through
+# BatchWriteItem stay open at every level: denying it would deny its puts too.
 _NAMED: dict[str, tuple[str, ...]] = {
     "s3": ("PutLifecycle*",), "dynamodb": ("UpdateTimeToLive",), "lambda": (), "ecs": (),
     "ecr": ("BatchDelete*", "PutLifecycle*"), "eks": (), "autoscaling": (), "logs": ("PutRetention*",), "sns": (),
@@ -123,7 +124,9 @@ NAMED_ACTIONS = _actions(_NAMED) + ["apigateway:DELETE"]
 RENAMED_ACTIONS = _actions(_RENAMED)
 TAGGED_ACTIONS = _actions(_TAGGED)
 DESTRUCTIVE_ACTIONS = NAMED_ACTIONS + RENAMED_ACTIONS + TAGGED_ACTIONS
-# `on` has room `own` lacks (no marker, no conditions): the deletes `own` cannot fit.
+# `on` has room `own` lacks (no marker, no conditions): the deletes `own` cannot fit on scoped
+# credentials. On a role, whose named policies go by ARN, the denies have three layers of their own, so
+# `own` takes them too (a recovery point's ARN holds an id: never the marker, CloudFormation's only).
 ON_ONLY = ["dynamodb:PartiQLDelete", "backup:UpdateRecoveryPointLifecycle"]
 
 # What changes or deletes an existing stack, and so the resources in it (UpdateStack* and DeleteStack*
@@ -167,8 +170,13 @@ def normalize_level(value: str) -> str:
     return value
 
 
-def destructive_deny(level: str, workspace: str, tag: Optional[str] = None) -> list[dict[str, Any]]:
-    """The guard's statements at `level` (none for `off`), the exceptions tied to `workspace` and `tag`."""
+def destructive_deny(level: str, workspace: str, tag: Optional[str] = None,
+                     role: bool = False) -> list[dict[str, Any]]:
+    """
+    The guard's statements at `level` (none for `off`), the exceptions tied
+    to `workspace` and `tag`; `role`: for a profile on a role (AssumeRole),
+    where `own` has room for ON_ONLY too.
+    """
     level = normalize_level(level)
     if level == DESTRUCTIVE_OFF:
         return []
@@ -179,7 +187,8 @@ def destructive_deny(level: str, workspace: str, tag: Optional[str] = None) -> l
     direct = {"StringNotEquals": {"aws:CalledViaFirst": CLOUDFORMATION}}
     return [
         # Named resources and stacks: denied unless CloudFormation makes the call or the name carries the marker.
-        {"Sid": DESTRUCTIVE_OWN_SID, "Effect": "Deny", "Action": [*NAMED_ACTIONS, *STACK_CHANGES],
+        {"Sid": DESTRUCTIVE_OWN_SID, "Effect": "Deny",
+         "Action": [*NAMED_ACTIONS, *(ON_ONLY if role else []), *STACK_CHANGES],
          "NotResource": f"arn:*:*:*:*:*{marker(workspace)}*", "Condition": direct},
         # No Sids from here: they cost characters, and the first one names the guard.
         {"Effect": "Deny", "Action": RENAMED_ACTIONS, "Resource": "*", "Condition": direct},

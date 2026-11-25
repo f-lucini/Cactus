@@ -2648,6 +2648,15 @@ class TestCactusRoleReview:
         finally:
             session.stop()
 
+    def test_own_on_a_role_denies_what_scoped_credentials_have_no_room_for(self, quiet_host, layout, workspace):
+        session = make_session(perm_config(destructive_guard="own"), workspace, layout)
+
+        def actions(role: bool) -> set[str]:
+            return {a for s in session._account_deny("123456789012", role=role) for a in s.get("Action", [])
+                    if isinstance(s.get("Action"), list)}
+        assert {"dynamodb:PartiQLDelete", "backup:UpdateRecoveryPointLifecycle"} <= actions(True)
+        assert not {"dynamodb:PartiQLDelete", "backup:UpdateRecoveryPointLifecycle"} & actions(False)
+
     def test_layers_on_the_role_inherit_its_lifetime_and_its_issue_time(self, monkeypatch, quiet_host, layout,
                                                                         workspace):
         """

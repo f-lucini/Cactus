@@ -1418,7 +1418,8 @@ class Session:
         deny = inline_deny_statements(config.escalation_guard.level, config.escalation_guard.inline)
         try:
             ceiling = resolve_ceiling(ceiling_ref, account_id, iam) if ceiling_ref else None
-            policy = resolve_policy(spec, account_id, iam, grants, deny + self._account_deny(account_id, config),
+            account_deny = self._account_deny(account_id, config, role=bool(role_name))
+            policy = resolve_policy(spec, account_id, iam, grants, deny + account_deny,
                                     role=bool(role_name), ceiling=ceiling)
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
@@ -1512,7 +1513,8 @@ class Session:
             if state.name not in broad:
                 continue
             try:
-                state.policy = state.policy.with_denies([*medium, *self._account_deny(state.account_id, config)])
+                state.policy = state.policy.with_denies([*medium, *self._account_deny(state.account_id, config,
+                                                                                    role=bool(state.role))])
                 if state.role:
                     state.role.inline_policy = state.policy.inline_document or None
             except PolicyError as e:
@@ -1521,16 +1523,18 @@ class Session:
         self.metadata.guard_raised = broad
         print(f"Escalation guard medium enabled on: {', '.join(broad)}")
 
-    def _account_deny(self, account_id: str, config: Optional[Config] = None) -> list[dict[str, Any]]:
+    def _account_deny(self, account_id: str, config: Optional[Config] = None,
+                      role: bool = False) -> list[dict[str, Any]]:
         """
         The denies after the guard's: the exfiltration guard's (written for the
-        profile's account), the remote instances' (`extra_deny`) and, with
-        mcp_only, the one that leaves AWS only to the AWS MCP Server.
+        profile's account), the remote instances' (`extra_deny`), with
+        mcp_only the one that leaves AWS only to the AWS MCP Server, and the
+        destructive guard's (`role`: a profile on a role, with more room).
         """
         config = config or self.config
         own = exfiltration_deny(account_id, config.exfiltration_guard)
         return [*own, *self.extra_deny.get(account_id, []), *([MCP_ONLY_DENY] if config.mcp_only else []),
-                *destructive_deny(config.destructive_guard, self.ws_hash, config.destructive_tag)]
+                *destructive_deny(config.destructive_guard, self.ws_hash, config.destructive_tag, role)]
 
     def _aws_rules(self) -> list[str]:
         """The agent's instructions on the destructive guard and the ceiling, when the session has them."""

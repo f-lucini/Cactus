@@ -48,6 +48,11 @@ class TestLevels:
         for action in ("dynamodb:PartiQLDelete", "backup:UpdateRecoveryPointLifecycle"):
             assert statement_matches(deny, action), action
             assert not any(statement_matches(s, action) for s in own), action
+        # On a role the denies have room of their own: `own` takes them too, its exceptions unchanged.
+        on_role = destructive_deny("own", "abc123def456", role=True)
+        for action in ("dynamodb:PartiQLDelete", "backup:UpdateRecoveryPointLifecycle"):
+            assert statement_matches(on_role[0], action), action
+        assert on_role[0]["NotResource"] == own[0]["NotResource"] and on_role[1:] == own[1:]
         # Reads and writes through PartiQL stay allowed.
         for action in ("dynamodb:PartiQLSelect", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate"):
             assert not statement_matches(deny, action), action
@@ -114,8 +119,11 @@ class TestLevels:
         for action in ("iam:PassRole", "s3:PutBucketPolicy", "ec2:TerminateInstances", "rds:DeleteDBInstance",
                        "s3:GetObject"):
             assert any(statement_matches(s, action) for s in packed), action
-        # On a cactus role, what does not fit its inline policy is scoped onto its session.
-        inline = compose_role_inline(denies)
+        # On a cactus role, what does not fit its inline policy is scoped onto its session; `own` there
+        # also denies what has no room on scoped credentials.
+        on_role = [*denies[:-len(destructive_deny("own", "abc123def456"))],
+                   *destructive_deny("own", "abc123def456", role=True)]
+        inline = compose_role_inline(on_role)
         assert inline.layers and len(inline.layers) <= 3
         assert json.loads(inline.layers[-1])["Statement"][-1]["Sid"] == "DenyRescope"
         assert "sts:GetScopedCredentials" in inline.document
