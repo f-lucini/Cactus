@@ -52,10 +52,49 @@ class TestLevels:
         on_role = destructive_deny("own", "abc123def456", role=True)
         for action in ("dynamodb:PartiQLDelete", "backup:UpdateRecoveryPointLifecycle"):
             assert statement_matches(on_role[0], action), action
-        assert on_role[0]["NotResource"] == own[0]["NotResource"] and on_role[1:] == own[1:]
+        assert on_role[0]["NotResource"] == own[0]["NotResource"] and on_role[2:] == own[2:]
         # Reads and writes through PartiQL stay allowed.
         for action in ("dynamodb:PartiQLSelect", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate"):
             assert not statement_matches(deny, action), action
+
+    ROOMY = ("glue:DeleteTable", "glue:BatchDeleteTable", "athena:DeleteWorkGroup", "sagemaker:DeleteEndpoint",
+             "codebuild:DeleteProject", "codepipeline:DeletePipeline", "firehose:DeleteDeliveryStream",
+             "es:DeleteDomain", "es:ESHttpDelete", "elasticbeanstalk:TerminateEnvironment",
+             "batch:DeleteJobQueue", "scheduler:DeleteSchedule", "pipes:DeletePipe", "cloudwatch:DeleteAlarms",
+             "glacier:DeleteArchive", "timestream:DeleteTable", "dax:DeleteCluster", "kafka:DeleteCluster",
+             "mq:DeleteBroker", "apprunner:DeleteService", "redshift:DeleteCluster", "codecommit:DeleteRepository")
+
+    def test_more_services_on_a_role_only(self):
+        """On a role both levels cover more services; on scoped credentials they would take the grants' room."""
+        [on_role] = destructive_deny("on", "ws", role=True)
+        own_role = destructive_deny("own", "abc123def456", role=True)
+        [on] = destructive_deny("on", "ws")
+        own = destructive_deny("own", "abc123def456")
+        for action in self.ROOMY:
+            assert statement_matches(on_role, action) and any(statement_matches(s, action) for s in own_role), action
+            assert not statement_matches(on, action) and not any(statement_matches(s, action) for s in own), action
+        # By name on a role: what carries the marker stays the agent's; Redshift and CodeCommit, which rename,
+        # only through CloudFormation.
+        named, renamed = own_role[0], own_role[1]
+        assert statement_matches(named, "glue:DeleteTable") and not statement_matches(renamed, "glue:DeleteTable")
+        assert statement_matches(renamed, "redshift:DeleteCluster") and not statement_matches(named, "redshift:DeleteCluster")
+        for action in ("glue:GetTable", "sagemaker:InvokeEndpoint", "es:ESHttpGet", "es:ESHttpPost", "cloudwatch:PutMetricAlarm"):
+            assert not statement_matches(on_role, action), action
+
+    def test_the_grants_room_is_left(self):
+        """
+        With every guard on: on scoped credentials the guard layers hold `on` and the session layer keeps the
+        room it had for the grants; on a role the grants go in AssumeRole's policy, and the guard layers keep
+        a margin.
+        """
+        base = [*inline_deny_statements("high", True), *exfiltration_deny(ACCOUNT, "org"), MCP_ONLY_DENY,
+                *instance_deny_statements()]
+        session_layer = pack_layers([*base, *destructive_deny("off", "ws")], None, readonly_statements())[-1]
+        assert pack_layers([*base, *destructive_deny("on", "ws")], None, readonly_statements())[-1] == session_layer
+        for level in ("on", "own"):
+            inline = compose_role_inline([*base, *destructive_deny(level, "abc123def456", role=True)])
+            assert len(inline.document) < 200
+            assert sum(INLINE_POLICY_MAX_CHARS - len(layer) for layer in inline.layers) > 500
 
     def test_own_lets_through_what_is_named_with_the_marker_or_deleted_by_cloudformation(self):
         own, renamed, tagged, retag, aliases, imports, refactor = destructive_deny("own", "abc123def456")

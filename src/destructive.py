@@ -59,10 +59,18 @@ escalation guard's `medium` denies) is outside the session's policy. The
 indirect deletions that need no role are denied with the rest: S3 and ECR
 lifecycle rules, CloudWatch Logs retention, a shorter Kinesis retention,
 DynamoDB TTL, KMS key deletion, and a PartiQL DELETE and a shorter Backup
-recovery point lifecycle with `on`, or `own` on a role (`own` on scoped
-credentials, the largest combination of guards, has no room left for those
-two). Not DynamoDB's item deletes through BatchWriteItem, which carries puts
-too.
+recovery point lifecycle with `on`, or `own` on a role. Not DynamoDB's item
+deletes through BatchWriteItem, which carries puts too.
+
+Where room differs: on a role (its named policies go by ARN, and the
+user's grants go in AssumeRole's policy, so the denies have layers of their
+own) both levels also cover Glue, Athena, SageMaker, CodeBuild,
+CodePipeline, Firehose, OpenSearch, Elastic Beanstalk, Batch, EventBridge
+Scheduler and Pipes, CloudWatch, Glacier, Timestream, DAX, MSK, Amazon MQ,
+App Runner, Redshift and CodeCommit (ROOMY_*). On scoped credentials denies
+that overflow the guard layers take the room of the grants a permission
+request adds, so they stay uncovered there; `own` there also has no room
+for ON_ONLY, which `on` denies.
 
 Why each service is named: IAM takes no wildcard in the service prefix
 (`*:Delete*` is refused), so a generic deny is not possible.
@@ -124,10 +132,25 @@ NAMED_ACTIONS = _actions(_NAMED) + ["apigateway:DELETE"]
 RENAMED_ACTIONS = _actions(_RENAMED)
 TAGGED_ACTIONS = _actions(_TAGGED)
 DESTRUCTIVE_ACTIONS = NAMED_ACTIONS + RENAMED_ACTIONS + TAGGED_ACTIONS
-# `on` has room `own` lacks (no marker, no conditions): the deletes `own` cannot fit on scoped
-# credentials. On a role, whose named policies go by ARN, the denies have three layers of their own, so
-# `own` takes them too (a recovery point's ARN holds an id: never the marker, CloudFormation's only).
+# `on` has room `own` lacks (no marker, no conditions): what `own` cannot fit on scoped credentials.
+# On a role, whose named policies and grants go in AssumeRole's policy, the denies have three layers of
+# their own, so `own` takes them too. A recovery point's ARN holds an id: never the marker, so CloudFormation's only.
 ON_ONLY = ["dynamodb:PartiQLDelete", "backup:UpdateRecoveryPointLifecycle"]
+# More of the services agent sessions use, the same way: named, the name in the ARN and never changed
+# (ESHttpDelete: a DELETE on an OpenSearch domain's data, its path under the domain's name; a Glue or
+# Timestream table, an EventBridge schedule, a Beanstalk environment named by the agent in someone else's
+# database, group or application is the agent's own)...
+_ROOMY_NAMED: dict[str, tuple[str, ...]] = {
+    "glue": ("BatchDelete*",), "athena": (), "sagemaker": (), "codebuild": (), "codepipeline": (),
+    "firehose": (), "es": ("ESHttpDelete",), "elasticbeanstalk": ("Terminate*",), "batch": (),
+    "scheduler": (), "pipes": (), "cloudwatch": (), "glacier": (), "timestream": (), "dax": (), "kafka": (),
+    "mq": (), "apprunner": (),
+}
+# ...and two that rename (redshift:ModifyCluster with a new identifier, codecommit:UpdateRepositoryName):
+# CloudFormation only, as RDS and IAM.
+_ROOMY_RENAMED: dict[str, tuple[str, ...]] = {"redshift": (), "codecommit": ()}
+ROOMY_NAMED_ACTIONS = _actions(_ROOMY_NAMED) + ON_ONLY
+ROOMY_RENAMED_ACTIONS = _actions(_ROOMY_RENAMED)
 
 # What changes or deletes an existing stack, and so the resources in it (UpdateStack* and DeleteStack*
 # take in the stack sets and their instances; ImportStacksToStackSet would pull someone else's stack in).
@@ -175,23 +198,27 @@ def destructive_deny(level: str, workspace: str, tag: Optional[str] = None,
     """
     The guard's statements at `level` (none for `off`), the exceptions tied
     to `workspace` and `tag`; `role`: for a profile on a role (AssumeRole),
-    where `own` has room for ON_ONLY too.
+    where `own` has room for the ROOMY_ services and ON_ONLY too.
     """
     level = normalize_level(level)
     if level == DESTRUCTIVE_OFF:
         return []
+    # On scoped credentials denies the guard layers cannot hold spill into the session layer, the
+    # room of the user's grants (permission requests): the services the role's room pays for stay off.
+    roomy = [*ROOMY_NAMED_ACTIONS, *ROOMY_RENAMED_ACTIONS] if role else []
     if level == DESTRUCTIVE_ON:
         return [{"Sid": DESTRUCTIVE_ALL_SID, "Effect": "Deny",
-                 "Action": [*DESTRUCTIVE_ACTIONS, *ON_ONLY, *STACK_DELETES], "Resource": "*"}]
+                 "Action": [*DESTRUCTIVE_ACTIONS, *ON_ONLY, *roomy, *STACK_DELETES], "Resource": "*"}]
     key, value = parse_tag(tag, workspace)
     direct = {"StringNotEquals": {"aws:CalledViaFirst": CLOUDFORMATION}}
     return [
         # Named resources and stacks: denied unless CloudFormation makes the call or the name carries the marker.
         {"Sid": DESTRUCTIVE_OWN_SID, "Effect": "Deny",
-         "Action": [*NAMED_ACTIONS, *(ON_ONLY if role else []), *STACK_CHANGES],
+         "Action": [*NAMED_ACTIONS, *(ROOMY_NAMED_ACTIONS if role else []), *STACK_CHANGES],
          "NotResource": f"arn:*:*:*:*:*{marker(workspace)}*", "Condition": direct},
         # No Sids from here: they cost characters, and the first one names the guard.
-        {"Effect": "Deny", "Action": RENAMED_ACTIONS, "Resource": "*", "Condition": direct},
+        {"Effect": "Deny", "Action": [*RENAMED_ACTIONS, *(ROOMY_RENAMED_ACTIONS if role else [])], "Resource": "*",
+         "Condition": direct},
         # EC2, ELB, EFS, VPC Lattice: also a direct delete of what carries the tag (the keys of one operator are ANDed).
         {"Effect": "Deny", "Action": TAGGED_ACTIONS, "Resource": "*",
          "Condition": {"StringNotEquals": {"aws:CalledViaFirst": CLOUDFORMATION, f"aws:ResourceTag/{key}": value}}},
