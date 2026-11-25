@@ -8,13 +8,13 @@ Cactus records what the session did and compares it with what you asked, after t
 - 🚨 [Security alerts](#live-monitoring): actions the task does not need or that get around its limits; AWS best-practice breaks.
 - 📊 [Live monitoring](#getting-a-report): one report after the session, or a review every N minutes.
 
-**In short:** `cactus scan <session id>` a few minutes after a session ends, or set `analysis.auto_minutes` and `analysis.monitor_minutes`. The analyses send session data to a model, so they are **off until you turn them on**. They advise; you decide.
+**In short:** `cactus scan <session id>` 15 minutes after a session ends, or set `analysis.auto_minutes` and `analysis.monitor_minutes`. The analyses send session data to a model, so they are **off until you turn them on**. They advise; you decide.
 
 ![The journal and CloudTrail feed deterministic findings and a sandboxed AI analysis: a report at the end, alerts while it runs](images/cactus-observability.png)
 
 ## Getting a report
 
-CloudTrail takes about 5 minutes (up to 15) to deliver events. Web UI: **Scan** in *Analysis*, with the bar's choices and the options above the list, as `cactus scan`'s.
+CloudTrail takes about 5 minutes on average to deliver events, often up to 15 (the organization trail's delivery, which Athena reads, is often the slowest). Web UI: **Scan** in *Analysis*, with the bar's choices and the options above the list, as `cactus scan`'s.
 
 ```bash
 cactus scan                              # the recent sessions
@@ -29,9 +29,9 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 | `medium` | Also medium and high findings, minor discrepancies |
 | `low` | Also over-broad or unrelated reads |
 
-- **Automatically**: `analysis.auto_minutes: 5` scans that long after each session (default `0`: off; one session: `--scan after=5`, or *Options › Analysis and budget*). It logs to `auto-report.log` and also turns on the [checks on permission requests](permission-requests.md#checks-before-you-answer). 0 events found: raise the delay.
+- **Automatically**: `analysis.auto_minutes: 15` scans that long after each session (default `0`: off; one session: `--scan after=15`, or *Options › Analysis and budget*). It logs to `auto-report.log` and also turns on the [checks on permission requests](permission-requests.md#checks-before-you-answer). 0 events found: raise the delay.
 - **Permissions**: your own profiles read CloudTrail (`cloudtrail:LookupEvents`) in every region their account has enabled, listed with `ec2:DescribeRegions` (without it, every region, skipping those not enabled). The agent chooses the region of each call, so none is left out. The first scan builds the analysis sandbox image.
-- **A scan less than 5 minutes after the end** (or of a running session): the report warns that CloudTrail may not show the last calls yet and says when to scan again; the analysis then treats a call the chat shows but CloudTrail does not as possibly not delivered yet, not as a discrepancy.
+- **A scan less than 15 minutes after the end** (or of a running session): the report warns that CloudTrail may not show the last calls yet and says when to scan again; the analysis then treats a call the chat shows but CloudTrail does not as possibly not delivered yet, not as a discrepancy.
 - **No AWS credentials** (`-p none`): with `auto_minutes` set, scanned as soon as it ends; otherwise the stop prints the `cactus scan` command. The report covers the chat, commands, tool calls, requests and refused connections.
 - **Events that could not be downloaded** (a lookup refused in a region, an Athena table missing with no fallback that works): the report opens with *CloudTrail events could not be downloaded* and each reason, never as a session that did nothing; the verdict is then *undetermined* rather than *no AWS activity*, and a notification says so.
 - **A failed scan** says why, usually an expired sign-in (`aws sso login --profile <name>`, then scan again), in `cactus scan`, *Analysis*, the timeline and VS Code. If only the model analysis failed, the report is still written, with the reason on top.
@@ -67,7 +67,7 @@ logging_account:
   athena: {enabled: true, database: cactus_cloudtrail_db, table: cloudtrail_logs, workgroup: cactus-audit}
 ```
 
-`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)); in the Web UI they are in *Analysis › Configure › CloudTrail events*. One report: `--athena true|false`. A failed query, or one that finds nothing of the session, falls back to LookupEvents. [Live monitoring](#live-monitoring) uses the same source, the session's from its start: one query per window, billed by Athena per data scanned (the day's logs of the session's accounts so far), then LookupEvents when it finds nothing.
+`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)); in the Web UI they are in *Analysis › Configure › CloudTrail events*. One report: `--athena true|false`. Each of the session's profiles Athena finds nothing for (a failed query, an account outside the organization trail, a quiet session) is looked up with LookupEvents too, even when Athena found events of another: the report names them. A table deployed by an older version of Cactus may read fewer regions than this one: the report names those regions, and `cactus setup` again fixes it. [Live monitoring](#live-monitoring) uses the same source, the session's from its start: one query per window, billed by Athena per data scanned (the day's logs of the session's accounts so far), then LookupEvents for the profiles it found nothing for.
 
 - **Several organizations**: put each one's `logging_account` in [its configuration file](configuration.md) (`~/.cactus/orgs/<name>.yaml`), and none, or `athena: false`, in those whose sessions use LookupEvents. A session uses the log archive of the configuration it starts with (*Configuration* in the Web UI's start form, `--org`).
 - **One session**: *Options › Analysis and budget › CloudTrail events* (`-s logging_account.athena.enabled=false`), kept for its scans.

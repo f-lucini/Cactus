@@ -20,8 +20,11 @@ Releases). Two halves, kept apart on purpose:
   listed by the version *already installed* (`.github/release-signers`, read
   from HEAD, never from what was just fetched: whoever could change the
   repository could change that file too), shows what changes, asks, and only
-  then fast-forwards and reinstalls, warning when the release changed a
-  template the user may have deployed in AWS. Without a signers file, or with a
+  then fast-forwards and reinstalls. Then the version just installed, in a
+  process of its own, says which templates the user may have deployed in AWS
+  changed since the commit it replaced (`--deployed-since`): what to deploy
+  again is that version's knowledge, not the one being replaced, which may
+  predate the check or the template. Without a signers file, or with a
   signature that does not check out, it says so and stops (the first: unless
   the user says to go on).
 
@@ -65,6 +68,7 @@ GITHUB_REMOTE = re.compile(r"^(?:https://github\.com/|git@github\.com:|ssh://git
 BULLET = re.compile(r"^\s*[-*]\s+(.+)$")
 LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 SECURITY_HEADING = re.compile(r"(?im)^#{1,6}\s*security\b")
+COMMIT = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 
 _lock = threading.Lock()
 
@@ -314,7 +318,8 @@ def verify(tag: str, root: Path = CHECKOUT) -> Optional[str]:
 
 def update(config: Config, assume_yes: bool = False, ask: Callable[[str], str] = input,
            out: Callable[[str], None] = print, layout: Optional[Layout] = None, root: Path = CHECKOUT,
-           install: Optional[Callable[[Path], None]] = None) -> bool:
+           install: Optional[Callable[[Path], None]] = None,
+           after: Optional[Callable[[str, Path], bool]] = None) -> bool:
     """
     Install the newest release, as described in the module's docstring.
     Returns True when one was installed, False when there was nothing to do
@@ -367,7 +372,7 @@ def update(config: Config, assume_yes: bool = False, ask: Callable[[str], str] =
         out("Nothing changed.")
         return False
 
-    redeploy = changed_templates(tag, root)
+    before = _git("rev-parse", "HEAD", cwd=root).stdout.strip()
     branch = _git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=root).stdout.strip()
     moved = _git("merge", "--ff-only", tag, cwd=root) if branch else _git("checkout", "--detach", tag, cwd=root)
     if moved.returncode != 0:
@@ -376,19 +381,43 @@ def update(config: Config, assume_yes: bool = False, ask: Callable[[str], str] =
     out(f"\nCactus {tag.lstrip('v')} is installed. Restart the Web UI if it runs: cactus-ui --stop && cactus-ui. "
         "The VS Code extension, if you use it, is rebuilt by hand (docs: Updating). "
         "Images are rebuilt by the next session that needs them.")
+    # The version just installed says what to deploy again; this one's list, if that one cannot run.
+    if not (after or deployed_since_new_code)(before, root):
+        deployed_notice(before, root, out)
+    return True
+
+
+def deployed_since_new_code(before: str, root: Path) -> bool:
+    """
+    Run the checkout's own (just installed) deployed_notice in a new process:
+    this process still runs the replaced version's code. The code is the
+    release just verified and installed; the old commit is passed as a
+    validated hex id. False when it could not run.
+    """
+    if not COMMIT.match(before):
+        return False
+    try:
+        return subprocess.run([sys.executable, "-m", "cactus.updates", "--deployed-since", before],
+                              cwd=root, timeout=120).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def changed_templates(since: str, root: Path = CHECKOUT, until: str = "HEAD") -> list[str]:
+    """What the user deployed from a template changed between two commits (DEPLOYED_TEMPLATES), and how to deploy it again."""
+    diff = _git("diff", "--name-only", since, until, "--", *DEPLOYED_TEMPLATES, cwd=root)
+    changed = set(diff.stdout.split()) if diff.returncode == 0 else set()
+    return [what for path, what in DEPLOYED_TEMPLATES.items() if path in changed]
+
+
+def deployed_notice(since: str, root: Path = CHECKOUT, out: Callable[[str], None] = print) -> None:
+    """The warning for what changed in the deployed templates since `since` (the commit an update replaced)."""
+    redeploy = changed_templates(since, root)
     if redeploy:
         out("\nWarning: this release changes what is deployed in AWS. Where you deployed it, it stays as it was "
             "until you deploy it again:")
         for what in redeploy:
             out(f"  - {what}")
-    return True
-
-
-def changed_templates(tag: str, root: Path = CHECKOUT) -> list[str]:
-    """What the user deployed from a template this release changes (DEPLOYED_TEMPLATES), and how to deploy it again."""
-    diff = _git("diff", "--name-only", "HEAD", tag, "--", *DEPLOYED_TEMPLATES, cwd=root)
-    changed = set(diff.stdout.split()) if diff.returncode == 0 else set()
-    return [what for path, what in DEPLOYED_TEMPLATES.items() if path in changed]
 
 
 def reinstall(root: Path) -> None:
@@ -437,7 +466,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("-y", "--yes", action="store_true", help="do not ask before installing")
     parser.add_argument("-c", "--config", type=Path, metavar="PATH",
                         help="configuration file (default ~/.cactus/cactus.yaml)")
+    # Run by the update itself, with the new code, once the checkout has moved (deployed_since_new_code).
+    parser.add_argument("--deployed-since", metavar="COMMIT", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.deployed_since is not None:
+        if not COMMIT.match(args.deployed_since):
+            print("Error: --deployed-since takes a full commit id", file=sys.stderr)
+            return 2
+        deployed_notice(args.deployed_since, CHECKOUT)
+        return 0
     try:
         config = Config.load(config_path=args.config)
     except ValueError as e:

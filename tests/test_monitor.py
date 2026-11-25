@@ -182,6 +182,16 @@ class TestEventSource:
         record = self.monitor(tmp_path, True).tick(START + timedelta(minutes=15))
         assert calls["athena"] == [False] and calls["lookup"] == 1 and record["event_ids"] == ["lookup"]
 
+    def test_an_account_outside_the_trail_is_looked_up_even_when_athena_found_another(self, tmp_path, calls):
+        """One event in the trail's account must not hide a second account the trail does not cover."""
+        calls["athena_events"] = [event("athena")]  # ASIA1's
+        monitor = self.monitor(tmp_path, True)
+        meta = monitor.session.metadata
+        meta.profiles, meta.accounts = ["default", "other"], ["111111111111", "222222222222"]
+        meta.access_key_ids, meta.access_keys = ["ASIA1", "ASIA2"], {"default": ["ASIA1"], "other": ["ASIA2"]}
+        record = monitor.tick(START + timedelta(minutes=15))
+        assert calls["lookup"] == 1 and sorted(record["event_ids"]) == ["athena", "lookup"]
+
 
 class TestReview:
     def test_validate(self):

@@ -400,22 +400,19 @@ class Monitor:
         The window's events from the source the session's reports use: the
         organization trail through Athena with `logging_account.athena` enabled
         (data events too, one query for every account and region), LookupEvents
-        otherwise. As in the report, Athena never leaves a window worse off: a
-        failed query, or one that finds nothing (a quiet window, or accounts
-        outside that trail), is followed by LookupEvents. Event ids are the
-        same in both, so a window that mixes them is still deduplicated.
+        otherwise. As in the report, Athena never leaves a window worse off:
+        each profile it found nothing for (a failed query, a quiet window, an
+        account outside that trail) is looked up with LookupEvents too, even
+        when it found events of another (report.collect_from_trail).
         """
-        from .report import collect_athena, collect_cloudtrail
+        from .report import collect_cloudtrail, collect_from_trail
 
         logging_account = self.session.config.logging_account
         if not logging_account.athena_enabled:
             return collect_cloudtrail(meta, now=now, include_read=include_read)
-        events, warnings, window, _ = collect_athena(meta, logging_account, now=now, include_read=include_read,
-                                                     issue=False)
-        if events:
-            return events, warnings, window
-        found, more, window = collect_cloudtrail(meta, now=now, include_read=include_read)
-        return found, warnings + more, window
+        events, warnings, window, _records, _looked_up = collect_from_trail(
+            meta, logging_account, now=now, include_read=include_read, issue=False)
+        return events, warnings, window
 
     def _alert(self, findings: dict[str, Any], review: Optional[dict[str, Any]],
                error: Optional[str]) -> Optional[Notification]:

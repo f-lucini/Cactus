@@ -17,6 +17,7 @@ import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
@@ -75,7 +76,9 @@ REPORT_STAGES = {
 CLOUDTRAIL_DELAY = timedelta(minutes=30)
 # A scan this soon after the session's last moment may miss its last calls: not delivered yet is not
 # "not done", so the report says to scan again rather than calling a chat/CloudTrail gap a discrepancy.
-CLOUDTRAIL_SETTLE = timedelta(minutes=5)
+# About 5 minutes is CloudTrail's average, not its bound: the organization trail's S3 delivery, which
+# Athena reads, often takes longer, so the report waits for the 15 minutes AWS documents as typical.
+CLOUDTRAIL_SETTLE = timedelta(minutes=15)
 CLOUDTRAIL_GLOBAL_REGION = "us-east-1"
 CLOUDTRAIL_MIN_INTERVAL = 0.5  # LookupEvents is limited to 2 requests/second (per region)
 CLOUDTRAIL_PARALLEL = 8  # regions looked up at once: each region has its own rate limit
@@ -654,8 +657,10 @@ class LookupFailure(str):
 _REGION_DISABLED_CODES = {"InvalidClientTokenId", "UnrecognizedClientException", "AuthFailure",
                           "OptInRequired", "SubscriptionRequiredException"}
 
-# Enabled regions per host profile: listed once per process (the live monitor looks up every few minutes).
-_ENABLED_REGIONS: dict[str, list[str]] = {}
+# Enabled regions per host profile, kept ENABLED_REGIONS_TTL seconds: the live monitor looks up every few
+# minutes, and the Web UI's server runs for days, in which the user may enable a region.
+ENABLED_REGIONS_TTL = 10 * 60
+_ENABLED_REGIONS: dict[str, tuple[float, list[str]]] = {}
 
 
 def partition_regions(home: str) -> list[str]:
@@ -680,8 +685,9 @@ def enabled_regions(profile: str, home: str) -> tuple[list[str], Optional[str]]:
     Raises:
         SessionError: the host profile cannot sign in to AWS.
     """
-    if profile in _ENABLED_REGIONS:
-        return _ENABLED_REGIONS[profile], None
+    cached = _ENABLED_REGIONS.get(profile)
+    if cached and time.monotonic() - cached[0] < ENABLED_REGIONS_TTL:
+        return cached[1], None
     from .ssologin import profile_session
 
     try:
@@ -694,7 +700,7 @@ def enabled_regions(profile: str, home: str) -> tuple[list[str], Optional[str]]:
         return partition_regions(home), str(e)
     if not regions:
         return partition_regions(home), "DescribeRegions listed no region"
-    _ENABLED_REGIONS[profile] = regions
+    _ENABLED_REGIONS[profile] = (time.monotonic(), regions)
     return regions, None
 
 
@@ -867,6 +873,84 @@ def collect_athena(
         warnings.append(f"{len(events)} events found; only the first {MAX_EVENTS} are in the evidence")
         events = events[:MAX_EVENTS]
     return events, warnings, window, records
+
+
+def collect_from_trail(
+    meta: SessionMetadata,
+    logging_account: Any,
+    now: Optional[datetime] = None,
+    include_read: bool = False,
+    issue: bool = True,
+) -> tuple[list[dict[str, Any]], list[str], dict[str, Any], list[Any], list[str]]:
+    """
+    Athena first, then CloudTrail LookupEvents for each session profile
+    whose keys Athena found nothing for: a failed query (every profile), an
+    account outside the organization trail, or one quiet in this window.
+    Per profile, not "Athena found nothing at all": one event in one account
+    must not hide another account the trail does not cover. Event ids are
+    the same in both sources, so the two are merged without duplicates.
+
+    Returns:
+        (events, warnings, window, issue_records, looked_up): `looked_up`, the
+        profiles whose events come from LookupEvents.
+    """
+    events, warnings, window, records = collect_athena(meta, logging_account, now=now,
+                                                       include_read=include_read, issue=issue)
+    found = {e.get("access_key_id") for e in events}
+    uncovered = {profile: keys for profile, keys in keys_by_profile(meta).items() if not found & set(keys)}
+    if not uncovered:
+        return events, warnings, window, records, []
+    failed = any(w.startswith(("Athena query failed", "Athena is enabled but")) for w in warnings)
+    if not failed:
+        what = "event" if include_read else "write event (read calls are left out at this level: --level low lists them)"
+        if events:
+            accounts = dict(zip(meta.profiles, meta.accounts, strict=False))
+            named = ", ".join(f"{p} ({accounts[p]})" if accounts.get(p) else p for p in uncovered)
+            warnings.append(f"Athena found no {what} of profile(s) {named}: an account outside the organization "
+                            f"trail, or quiet in this window; looked up with CloudTrail LookupEvents too")
+        else:
+            warnings.append(f"Athena found no {what} of this session (are its accounts in this organization "
+                            f"trail?): the events come from CloudTrail LookupEvents")
+    # The module's own functions, looked up now: what a test or a caller replaced is what runs.
+    found_more, more, lookup_window = collect_cloudtrail(replace(meta, access_keys=uncovered), now=now,
+                                                         client_factory=cloudtrail_client, include_read=include_read,
+                                                         region_lister=enabled_regions)
+    merged = {e["event_id"]: e for e in events}
+    for event in found_more:
+        merged.setdefault(event["event_id"], event)
+    ordered = sorted(merged.values(), key=lambda e: parse_timestamp(e.get("time")) or datetime.min.replace(
+        tzinfo=timezone.utc))
+    if len(ordered) > MAX_EVENTS:
+        more = [*more, f"{len(ordered)} events found; only the first {MAX_EVENTS} are in the evidence"]
+        ordered = ordered[:MAX_EVENTS]
+    return ordered, warnings + more, {**window, **lookup_window}, records, list(uncovered)
+
+
+def athena_table_missing_regions(logging_account: Any, client_factory: Optional[Callable[[Any, str], Any]] = None,
+                                 template: Optional[Path] = None) -> list[str]:
+    """
+    The regions this version's Athena template reads that the deployed
+    table's partition projection does not list: a table deployed by an older
+    version, whose queries never return those regions' events (an update
+    changes the template, never the table). One glue:GetTable call, which
+    the reader policy grants; [] when it cannot be told (no such parameter,
+    a refused call): this is advice, never a reason to stop the scan.
+    """
+    from .athena import client_for
+    from .deploy import ATHENA_TEMPLATE
+
+    try:
+        text = (template or ATHENA_TEMPLATE).read_text(encoding="utf-8")
+        wanted = re.search(r"projection\.region\.values:\s*'([^']*)'", text)
+        glue = (client_factory or client_for)(logging_account, "glue")
+        table = glue.get_table(DatabaseName=logging_account.athena.database, Name=logging_account.athena.table)
+        deployed = ((table.get("Table") or {}).get("Parameters") or {}).get("projection.region.values")
+    except Exception:  # advice only: whatever went wrong, the scan goes on
+        return []
+    if not wanted or not isinstance(deployed, str):
+        return []
+    have = {r.strip() for r in deployed.split(",")}
+    return [r.strip() for r in wanted.group(1).split(",") if r.strip() and r.strip() not in have]
 
 
 def _issue_records_from_rows(rows: list[dict[str, str]], session_keys: set[str]) -> list[Any]:
@@ -1524,31 +1608,18 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
     elif logging_account.athena_enabled:
         print(f"Athena: querying {logging_account.athena.database}.{logging_account.athena.table} "
               f"on profile {logging_account.profile} (workgroup {logging_account.athena.workgroup})...")
-        events, warnings, window, issue_records = collect_athena(
+        # Athena is the better source, but never the only one: each profile it found nothing for
+        # (a failed query, an account outside the trail) is looked up with LookupEvents too.
+        events, warnings, window, issue_records, looked_up = collect_from_trail(
             meta, logging_account, include_read=include_read)
-        if not events:
-            # Athena is the better source, but never the only one: fall back
-            # rather than hand back an empty report. Nothing found without a
-            # failure is the same case: the session's accounts may belong to
-            # another organization than the trail's (a session started with
-            # another configuration file), where only LookupEvents sees them.
-            for warning in warnings:
-                print(f"  {warning_label(warning)}{warning}")
-            if any("failed" in w for w in warnings):
-                print("Athena produced nothing; falling back to CloudTrail LookupEvents.")
-            elif not include_read:
-                # The usual case: a session that only read. Said so, not as a trail that missed it.
-                print(f"Athena found no write event of this session (level {level} leaves read calls out: "
-                      f"--level low lists them); checking CloudTrail LookupEvents too.")
-                warnings.append(f"no write event in Athena (level {level} leaves read calls out: --level low "
-                                f"lists them); the events come from LookupEvents")
-            else:
-                print("Athena found no event of this session (are its accounts in this organization trail?); "
-                      "falling back to CloudTrail LookupEvents.")
-                warnings.append("Athena found no event of this session: the events come from LookupEvents")
-            events, fallback_warnings, window = collect_cloudtrail(
-                meta, client_factory=cloudtrail_client, include_read=include_read, region_lister=enabled_regions)
-            warnings += fallback_warnings
+        if looked_up:
+            print(f"CloudTrail LookupEvents for what Athena did not cover: profile(s) {', '.join(looked_up)}")
+        missing = athena_table_missing_regions(logging_account)
+        if missing:
+            warnings.append(f"the Athena table {logging_account.athena.database}.{logging_account.athena.table} "
+                            f"does not read {len(missing)} region(s) this version of Cactus reads "
+                            f"({', '.join(missing)}): it was deployed by an older version. Run cactus setup again "
+                            f"(docs: Updating); until then, events in those regions are not in this report")
     else:
         if include_read:
             print("CloudTrail: looking up write AND read events (level low: slower and more to analyse)...")
@@ -1563,8 +1634,8 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
         ended, again = (("the session is still running", f"{wait} minutes after it ends") if not meta.end_time
                         else (f"the session ended {recent['minutes_since_end']} minute(s) before this scan",
                               f"in {wait} minute(s)"))
-        warnings.append(f"{ended}: CloudTrail may not show its last calls yet (it usually takes a few minutes, "
-                        f"not guaranteed): if the chat shows AWS calls missing here, scan again {again}")
+        warnings.append(f"{ended}: CloudTrail may not show its last calls yet (about 5 minutes on "
+                        f"average, often up to 15): if the chat shows AWS calls missing here, scan again {again}")
     for warning in warnings:
         print(f"  {warning_label(warning)}{warning}")
     if any(isinstance(w, LookupFailure) for w in warnings):

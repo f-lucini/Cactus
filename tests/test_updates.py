@@ -173,6 +173,15 @@ def repos(tmp_path, monkeypatch):
 class TestUpdate:
     def run(self, repos, answer="y", **kwargs):
         installed, said = [], []
+
+        def new_code(before, root):
+            """What the version just installed runs (main --deployed-since): here, this checkout's code."""
+            assert root == repos["root"] and updates.COMMIT.match(before)
+            repos["since"] = before
+            updates.deployed_notice(before, root, said.append)
+            return True
+
+        kwargs.setdefault("after", new_code)
         done = updates.update(Config(update_check=False), ask=lambda prompt: answer, out=said.append,
                               layout=repos["layout"], root=repos["root"], install=installed.append, **kwargs)
         return done, installed, "\n".join(said)
@@ -193,10 +202,48 @@ class TestUpdate:
         git(repos["origin"], "add", ".")
         git(repos["origin"], "commit", "-q", "-m", "template")
         repos["release"]()
+        before = git(repos["root"], "rev-parse", "HEAD")
         done, _installed, said = self.run(repos)
-        assert done and "changes what is deployed in AWS" in said
+        assert done and repos["since"] == before  # the new code compares with the commit it replaced
+        assert "changes what is deployed in AWS" in said
         assert "the Athena table (cactus-athena-audit): run cactus setup again" in said
         assert "companion" not in said and "cactus role" not in said
+
+    def test_the_old_list_when_the_new_code_cannot_run(self, repos):
+        """A version that cannot run (or has no --deployed-since): the replaced version's own list, not silence."""
+        (repos["origin"] / "templates").mkdir()
+        (repos["origin"] / "templates" / "cactus-companion.yaml").write_text("Resources: {}\n")
+        git(repos["origin"], "add", ".")
+        git(repos["origin"], "commit", "-q", "-m", "template")
+        repos["release"]()
+        done, _installed, said = self.run(repos, after=lambda before, root: False)
+        assert done and "the sign-in companion's hosting" in said
+
+    def test_the_new_code_runs_in_a_process_of_its_own(self, repos, monkeypatch):
+        """This process runs the replaced version: the check is the installed checkout's, run as python -m."""
+        ran = []
+
+        class Done:
+            returncode = 0
+
+        monkeypatch.setattr(updates.subprocess, "run", lambda command, **k: ran.append((command, k)) or Done())
+        sha = "a" * 40
+        assert updates.deployed_since_new_code(sha, repos["root"]) is True
+        assert ran == [([updates.sys.executable, "-m", "cactus.updates", "--deployed-since", sha],
+                        {"cwd": repos["root"], "timeout": 120})]
+        assert updates.deployed_since_new_code("HEAD; rm -rf ~", repos["root"]) is False and len(ran) == 1
+
+    def test_main_deployed_since_says_what_changed(self, repos, monkeypatch, capsys):
+        (repos["origin"] / "templates").mkdir()
+        (repos["origin"] / "templates" / "cactus-athena-audit.yaml").write_text("Resources: {}\n")
+        git(repos["origin"], "add", ".")
+        git(repos["origin"], "commit", "-q", "-m", "template")
+        before = git(repos["root"], "rev-parse", "HEAD")
+        git(repos["root"], "pull", "-q", "--ff-only")
+        monkeypatch.setattr(updates, "CHECKOUT", repos["root"])
+        assert updates.main(["--deployed-since", before]) == 0
+        assert "the Athena table (cactus-athena-audit)" in capsys.readouterr().out
+        assert updates.main(["--deployed-since", "main"]) == 2  # a commit id, nothing git would read as an option
 
     def test_no_means_nothing_changes(self, repos):
         repos["release"]()

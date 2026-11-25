@@ -181,8 +181,10 @@ class TestTranscript:
 
 class TestCloudTrail:
     def test_recent_only_until_cloudtrail_settles(self):
-        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=3)) == {"minutes_since_end": 3, "settle_minutes": 5}
-        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=5)) is None
+        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=3)) == {"minutes_since_end": 3, "settle_minutes": 15}
+        # 5 minutes is CloudTrail's average, not its bound: the organization trail's delivery often takes longer.
+        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=10))["minutes_since_end"] == 10
+        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=15)) is None
         assert cloudtrail_recent(meta(end_time=None), now=END + timedelta(days=2))["minutes_since_end"] == 0  # running
 
     def test_normalise(self):
@@ -395,6 +397,30 @@ class TestCloudTrail:
         monkeypatch.setattr(report_module, "_ENABLED_REGIONS", {})
         regions, why = REAL_ENABLED_REGIONS("p", "eu-west-1")
         assert "eu-south-1" in regions and "us-east-1" in regions and "UnauthorizedOperation" in why
+
+    def test_enabled_regions_are_listed_again_after_a_while(self, monkeypatch):
+        """The Web UI's server runs for days: a region the user enables meanwhile is looked up too."""
+        from cactus import ssologin
+
+        listed = [["eu-west-1"], ["eu-west-1", "eu-south-2"]]
+
+        class Session:
+            def client(self, service):
+                class EC2:
+                    def describe_regions(self):
+                        return {"Regions": [{"RegionName": r} for r in listed.pop(0)]}
+                return EC2()
+
+        clock = [1000.0]
+        monkeypatch.setattr(ssologin, "profile_session", lambda profile, region: Session())
+        monkeypatch.setattr(report_module, "_ENABLED_REGIONS", {})
+        monkeypatch.setattr(report_module.time, "monotonic", lambda: clock[0])
+        assert REAL_ENABLED_REGIONS("p", "eu-west-1") == (["eu-west-1"], None)
+        clock[0] += report_module.ENABLED_REGIONS_TTL - 1
+        assert REAL_ENABLED_REGIONS("p", "eu-west-1") == (["eu-west-1"], None)  # cached: no call
+        clock[0] += 2
+        assert REAL_ENABLED_REGIONS("p", "eu-west-1") == (["eu-south-2", "eu-west-1"], None)
+        assert listed == []
 
     def test_keys_by_profile_main_group_metadata(self):
         assert keys_by_profile(meta(access_keys={})) == {"default": ["ASIA1", "ASIA2"]}
@@ -1006,7 +1032,7 @@ class TestJournal:
 
     @pytest.mark.parametrize("level, said", [
         # Reads left out: a session that only read is the usual reason, said as such.
-        ("critical", "level critical leaves read calls out: --level low lists them"),
+        ("critical", "read calls are left out at this level: --level low lists them"),
         # Reads included and still nothing: another organization than the trail's.
         ("low", "are its accounts in this organization trail?"),
     ])
@@ -1021,11 +1047,111 @@ class TestJournal:
         monkeypatch.setattr(report_module, "collect_cloudtrail",
                             lambda meta, **k: looked_up.append(meta.session_id) or ([], [], window))
         monkeypatch.setattr(report_module, "collect_issue_events", lambda *a, **k: ([], []))
+        monkeypatch.setattr(report_module, "athena_table_missing_regions", lambda la: [])
         config = Config._from_dict({"logging_account": {"profile": "org-logging", "athena": True},
                                     "analysis": {"level": level}})
         assert run_report(m.session_id, config, layout, analyze=False) == 0
         assert looked_up == [m.session_id]
         assert said in capsys.readouterr().out
+
+    def test_a_table_deployed_by_an_older_version_is_said(self, journaled, monkeypatch, capsys):
+        """An update changes the template, never the table: the report says which regions it cannot see."""
+        layout, m = journaled
+        save_metadata(m, layout.session_dir(m.session_id))
+        monkeypatch.setattr(report_module, "collect_athena",
+                            lambda meta, la, **k: ([], ["Athena: 0 row(s)"], {"start": "s", "end": "e"}, []))
+        monkeypatch.setattr(report_module, "collect_cloudtrail", lambda meta, **k: ([], [], {"start": "s", "end": "e"}))
+        monkeypatch.setattr(report_module, "collect_issue_events", lambda *a, **k: ([], []))
+        monkeypatch.setattr(report_module, "athena_table_missing_regions", lambda la: ["mx-central-1"])
+        config = Config._from_dict({"logging_account": {"profile": "org-logging", "athena": True}})
+        assert run_report(m.session_id, config, layout, analyze=False) == 0
+        out = capsys.readouterr().out
+        assert "does not read 1 region(s) this version of Cactus reads (mx-central-1)" in out
+        assert "Run cactus setup again" in out
+
+
+class TestAthenaCoverage:
+    """Athena first, LookupEvents for each profile it found nothing for: one event must not hide another account."""
+
+    TWO = dict(profiles=["dev", "other"], accounts=["111111111111", "222222222222"],
+               regions={"dev": "eu-west-1", "other": "eu-west-1"}, access_key_ids=["ASIA1", "ASIA2"],
+               access_keys={"dev": ["ASIA1"], "other": ["ASIA2"]})
+
+    @pytest.fixture
+    def sources(self, monkeypatch):
+        calls = {"athena": [], "lookup": [], "athena_warnings": ["Athena: 1 row(s)"]}
+
+        def athena(meta, la, **k):
+            return list(calls["athena"]), list(calls["athena_warnings"]), {"start": "s", "end": "e"}, []
+
+        def lookup(meta, **k):
+            calls["lookup"].append(dict(meta.access_keys))
+            return [{"event_id": f"lookup-{p}", "time": "2024-05-01T10:30:00+00:00", "access_key_id": keys[0]}
+                    for p, keys in meta.access_keys.items()], [], {"start": "s", "end": "e", "regions": {}}
+
+        monkeypatch.setattr(report_module, "collect_athena", athena)
+        monkeypatch.setattr(report_module, "collect_cloudtrail", lookup)
+        return calls
+
+    def athena_event(self, key, event_id="a1"):
+        return {"event_id": event_id, "time": "2024-05-01T10:10:00Z", "access_key_id": key}
+
+    def test_an_account_athena_does_not_see_is_looked_up(self, sources):
+        """dev is in the organization trail, other is not: other's events come from LookupEvents."""
+        sources["athena"] = [self.athena_event("ASIA1")]
+        events, warnings, window, _records, looked_up = report_module.collect_from_trail(
+            meta(**self.TWO), object())
+        assert sources["lookup"] == [{"other": ["ASIA2"]}] and looked_up == ["other"]
+        assert [e["event_id"] for e in events] == ["a1", "lookup-other"]
+        assert any("profile(s) other (222222222222)" in w and "outside the organization trail" in w
+                   for w in warnings)
+        assert "regions" in window
+
+    def test_every_profile_covered_needs_no_lookup(self, sources):
+        sources["athena"] = [self.athena_event("ASIA1"), self.athena_event("ASIA2", "a2")]
+        events, _warnings, _window, _records, looked_up = report_module.collect_from_trail(meta(**self.TWO), object())
+        assert sources["lookup"] == [] and looked_up == [] and len(events) == 2
+
+    def test_a_failed_query_looks_up_every_profile(self, sources):
+        sources["athena_warnings"] = ["Athena query failed: boom"]
+        events, warnings, _window, _records, looked_up = report_module.collect_from_trail(meta(**self.TWO), object())
+        assert sources["lookup"] == [{"dev": ["ASIA1"], "other": ["ASIA2"]}] and looked_up == ["dev", "other"]
+        assert len(events) == 2 and not any("Athena found no" in w for w in warnings)
+
+    def test_the_same_event_in_both_is_kept_once(self, sources):
+        sources["athena"] = [self.athena_event("ASIA1", "lookup-other")]
+        events, *_ = report_module.collect_from_trail(meta(**self.TWO), object())
+        assert [e["event_id"] for e in events] == ["lookup-other"]
+
+    def table(self, regions):
+        class Glue:
+            def get_table(self, DatabaseName, Name):
+                assert (DatabaseName, Name) == ("cactus_audit", "cloudtrail")
+                return {"Table": {"Parameters": {"projection.region.values": regions}}}
+        return lambda config, service: Glue()
+
+    def logging_account(self):
+        return Config._from_dict({"logging_account": {"profile": "org-logging", "athena": {
+            "enabled": True, "database": "cactus_audit", "table": "cloudtrail"}}}).logging_account
+
+    def test_a_table_deployed_by_an_older_version_is_named(self, tmp_path):
+        template = tmp_path / "t.yaml"
+        template.write_text("          projection.region.values: 'us-east-1,eu-west-1,mx-central-1'\n")
+        missing = report_module.athena_table_missing_regions(self.logging_account(),
+                                                             self.table("us-east-1,eu-west-1"), template)
+        assert missing == ["mx-central-1"]
+        assert report_module.athena_table_missing_regions(
+            self.logging_account(), self.table("us-east-1,eu-west-1,mx-central-1"), template) == []
+
+    def test_the_shipped_template_lists_its_regions(self):
+        """The check reads them from the template: a reformatted line must not silently turn it off."""
+        missing = report_module.athena_table_missing_regions(self.logging_account(), self.table("us-east-1"))
+        assert "eu-west-1" in missing and "us-east-1" not in missing
+
+    def test_a_table_that_cannot_be_read_says_nothing(self):
+        def refused(config, service):
+            raise RuntimeError("AccessDenied")
+        assert report_module.athena_table_missing_regions(self.logging_account(), refused) == []
 
 
 class TestCodeOthersRun:
