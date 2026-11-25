@@ -42,6 +42,16 @@ class TestLevels:
                        "kinesis:PutRecord"):
             assert not statement_matches(deny, action), action
 
+    def test_on_also_denies_what_own_has_no_room_for(self):
+        [deny] = destructive_deny("on", "ws")
+        own = destructive_deny("own", "abc123def456")
+        for action in ("dynamodb:PartiQLDelete", "backup:UpdateRecoveryPointLifecycle"):
+            assert statement_matches(deny, action), action
+            assert not any(statement_matches(s, action) for s in own), action
+        # Reads and writes through PartiQL stay allowed.
+        for action in ("dynamodb:PartiQLSelect", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate"):
+            assert not statement_matches(deny, action), action
+
     def test_own_lets_through_what_is_named_with_the_marker_or_deleted_by_cloudformation(self):
         own, renamed, tagged, retag, aliases, imports, refactor = destructive_deny("own", "abc123def456")
         cfn = {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com"}}

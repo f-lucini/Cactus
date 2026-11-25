@@ -58,10 +58,13 @@ own (a Lambda function, a stack's service role: iam:PassRole, which the
 escalation guard's `medium` denies) is outside the session's policy. The
 indirect deletions that need no role are denied with the rest: S3 and ECR
 lifecycle rules, CloudWatch Logs retention, a shorter Kinesis retention,
-DynamoDB TTL, KMS key deletion. Not DynamoDB's item deletes through
-BatchWriteItem or PartiQL (BatchWriteItem carries puts too), nor a shorter
-Backup recovery point lifecycle: the largest combination of guards has no
-room left for them.
+DynamoDB TTL, KMS key deletion, and with `on` a PartiQL DELETE and a shorter
+Backup recovery point lifecycle (`own`, the largest combination of guards,
+has no room left for those two). Not DynamoDB's item deletes through
+BatchWriteItem, which carries puts too.
+
+Why each service is named: IAM takes no wildcard in the service prefix
+(`*:Delete*` is refused), so a generic deny is not possible.
 """
 
 import re
@@ -93,8 +96,9 @@ TAG_PATTERN = re.compile(r"^(?!aws:)(?!cactus:)([\w.:/+\-@ ]{1,128})=([\w.:/=+\-
 # The extra verbs delete by other means: lifecycle and retention rules, a shorter stream retention.
 # Written as the shortest pattern that takes them in (a deny that covers a little more costs nothing):
 # the largest combination of guards fills its three layers to within a few dozen characters.
-# Left out for that room: dynamodb:PartiQLDelete (item deletes stay open through BatchWriteItem anyway,
-# which would deny puts too) and backup:UpdateRecoveryPointLifecycle.
+# Left out of `own` for that room, denied by `on` only (ON_ONLY): dynamodb:PartiQLDelete and
+# backup:UpdateRecoveryPointLifecycle. Item deletes through BatchWriteItem stay open at both levels:
+# denying it would deny its puts too.
 _NAMED: dict[str, tuple[str, ...]] = {
     "s3": ("PutLifecycle*",), "dynamodb": ("UpdateTimeToLive",), "lambda": (), "ecs": (),
     "ecr": ("BatchDelete*", "PutLifecycle*"), "eks": (), "autoscaling": (), "logs": ("PutRetention*",), "sns": (),
@@ -119,6 +123,8 @@ NAMED_ACTIONS = _actions(_NAMED) + ["apigateway:DELETE"]
 RENAMED_ACTIONS = _actions(_RENAMED)
 TAGGED_ACTIONS = _actions(_TAGGED)
 DESTRUCTIVE_ACTIONS = NAMED_ACTIONS + RENAMED_ACTIONS + TAGGED_ACTIONS
+# `on` has room `own` lacks (no marker, no conditions): the deletes `own` cannot fit.
+ON_ONLY = ["dynamodb:PartiQLDelete", "backup:UpdateRecoveryPointLifecycle"]
 
 # What changes or deletes an existing stack, and so the resources in it (UpdateStack* and DeleteStack*
 # take in the stack sets and their instances; ImportStacksToStackSet would pull someone else's stack in).
@@ -168,7 +174,7 @@ def destructive_deny(level: str, workspace: str, tag: Optional[str] = None) -> l
         return []
     if level == DESTRUCTIVE_ON:
         return [{"Sid": DESTRUCTIVE_ALL_SID, "Effect": "Deny",
-                 "Action": [*DESTRUCTIVE_ACTIONS, *STACK_DELETES], "Resource": "*"}]
+                 "Action": [*DESTRUCTIVE_ACTIONS, *ON_ONLY, *STACK_DELETES], "Resource": "*"}]
     key, value = parse_tag(tag, workspace)
     direct = {"StringNotEquals": {"aws:CalledViaFirst": CLOUDFORMATION}}
     return [
