@@ -181,10 +181,8 @@ class TestTranscript:
 
 class TestCloudTrail:
     def test_recent_only_until_cloudtrail_settles(self):
-        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=3)) == {"minutes_since_end": 3, "settle_minutes": 15}
-        # 5 minutes is CloudTrail's average, not its bound: the organization trail's delivery often takes longer.
-        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=10))["minutes_since_end"] == 10
-        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=15)) is None
+        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=3)) == {"minutes_since_end": 3, "settle_minutes": 5}
+        assert cloudtrail_recent(meta(), now=END + timedelta(minutes=5)) is None
         assert cloudtrail_recent(meta(end_time=None), now=END + timedelta(days=2))["minutes_since_end"] == 0  # running
 
     def test_normalise(self):

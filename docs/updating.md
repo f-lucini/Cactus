@@ -23,7 +23,7 @@ cd ~/cactus                 # the folder you installed Cactus from
 3. **Checks** that the newest tag is signed, under its own name, by a key in `.github/release-signers` **of the version you have now**.
 4. **Shows** the version, changes, commit count and notes, and asks.
 5. **On `y`**, moves your branch to the release, reinstalls the Python package and, if you installed the Web UI, its server's packages and its page (`npm ci --ignore-scripts`; Node.js 20.19 or 22.12 and later, else it says so and leaves the page as it was).
-6. **Warns**, with the code just installed, when the release changes a template you may have deployed in AWS (the [Athena table](aws-setup.md#the-athena-table), the sign-in companion's hosting, the [cactus role](aws-setup.md#a-cactus-role)): what you deployed stays as it was until you deploy it again, and the warning says how. Updating from 0.2.0 or earlier, which does not warn: run `cactus setup` again where you deployed the Athena table, so it reads the regions AWS opened since.
+6. **Warns**, with the code just installed, when the release changes a template you may have deployed in AWS (the [Athena table](aws-setup.md#the-athena-table), the sign-in companion's hosting, the [cactus role](aws-setup.md#a-cactus-role)): what you deployed stays as it was until you deploy it again, and the warning says how. No warning: nothing to deploy again.
 
 Container images rebuild when next needed. Not installed from a git checkout? Update it the way you installed it.
 
