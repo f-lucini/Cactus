@@ -409,9 +409,15 @@ def editor_version(editor: Editor) -> tuple[Optional[str], Optional[str]]:
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if result.returncode != 0 or len(lines) < 2:
         return None, None
-    commit = lines[1] if len(lines[1]) == 40 and all(c in "0123456789abcdef" for c in lines[1]) else None
-    _VERSION_CACHE[command] = (time.monotonic(), (lines[0], commit))
-    return lines[0], commit
+    # The answer is "<version>\n<commit>\n<arch>", but on WSL, right after the editor updated, its `code`
+    # script first installs the matching WSL server and prints that ("Updating VS Code Server to
+    # version ...") before it: the commit is the first line that is one, the version the line above it.
+    for previous, line in zip(lines, lines[1:]):
+        if len(line) == 40 and all(c in "0123456789abcdef" for c in line):
+            _VERSION_CACHE[command] = (time.monotonic(), (previous, line))
+            return previous, line
+    # Not kept: an answer without the commit is asked again at the next step, not for minutes.
+    return lines[0], None
 
 
 def install_extension_command(editor: Editor) -> str:

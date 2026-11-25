@@ -174,6 +174,7 @@ What keeps the agent to its own: changing or deleting a stack not named with the
 | PartiQL `DELETE`, a shortened Backup recovery point lifecycle | `on` only | `on` and `own` |
 | Glue, Athena, SageMaker, CodeBuild, CodePipeline, Firehose, OpenSearch (its data's HTTP `DELETE` too), Elastic Beanstalk, Batch, EventBridge Scheduler and Pipes, CloudWatch alarms and dashboards, Glacier, Timestream, DAX, MSK, Amazon MQ, App Runner | Not covered | `on`; `own` by name, like the services above |
 | Redshift, CodeCommit (they can rename) | Not covered | `on`; `own` only through the agent's stacks |
+| With `on`, about fifty more: the security services (CloudTrail Lake, GuardDuty, Config, Security Hub, Macie), S3 Express (its buckets: objects are deleted through an S3 Express session, which the guard cannot tell from a read) and S3 Tables, Route 53 domains and Resolver, Cognito, AppSync, Amplify, ACM and Private CA, EMR (clusters terminated too) and EMR Serverless, SES, Lightsail, WorkSpaces, FSx, Transfer Family, DataSync, DMS, Bedrock, OpenSearch Serverless, MemoryDB, IoT, AppConfig, Cloud Map, WAF, Network Firewall, Storage Gateway, QuickSight, Lake Formation, Managed Airflow, CodeArtifact, CodeDeploy, Image Builder, Directory Service, Keyspaces, Redshift Serverless, Managed Grafana and Prometheus, Data Lifecycle Manager, X-Ray, CloudWatch Synthetics | Not covered | `on` only (with `own` they would need names the agent gives, which many of them do not carry in their ARNs) |
 
 
 ## Security

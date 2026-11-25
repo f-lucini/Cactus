@@ -81,6 +81,22 @@ class TestLevels:
         for action in ("glue:GetTable", "sagemaker:InvokeEndpoint", "es:ESHttpGet", "es:ESHttpPost", "cloudwatch:PutMetricAlarm"):
             assert not statement_matches(on_role, action), action
 
+    def test_on_on_a_role_covers_about_fifty_more_services(self):
+        """No marker to rely on: `on` on a role denies them whatever their ARNs hold; never on scoped credentials."""
+        [on_role] = destructive_deny("on", "ws", role=True)
+        [on] = destructive_deny("on", "ws")
+        own_role = destructive_deny("own", "abc123def456", role=True)
+        for action in ("cognito-idp:DeleteUserPool", "appsync:DeleteGraphqlApi", "s3express:DeleteBucket",
+                       "s3tables:DeleteTableBucket", "route53domains:DeleteDomain", "elasticmapreduce:TerminateJobFlows",
+                       "workspaces:TerminateWorkspaces", "bedrock:DeleteKnowledgeBase", "guardduty:DeleteDetector",
+                       "cloudtrail:DeleteEventDataStore", "cassandra:Drop", "aoss:DeleteCollection", "iot:DeleteThing"):
+            assert statement_matches(on_role, action), action
+            assert not statement_matches(on, action), action
+            assert not any(statement_matches(s, action) for s in own_role), action
+        for action in ("cognito-idp:AdminCreateUser", "appsync:GraphQL", "bedrock:InvokeModel", "s3express:CreateSession",
+                       "cassandra:Select", "iot:Publish"):
+            assert not statement_matches(on_role, action), action
+
     def test_the_grants_room_is_left(self):
         """
         With every guard on: on scoped credentials the guard layers hold `on` and the session layer keeps the

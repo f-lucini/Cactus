@@ -226,6 +226,24 @@ class TestEditors:
             a[0], 0, stdout="1.1.14\nf694ef1b025756b1ae27ae7c3d9ed4215b0160fe\nx64\n", stderr=""))
         assert launcher.editor_version(launcher.KIRO) == ("1.1.14", "f694ef1b025756b1ae27ae7c3d9ed4215b0160fe")  # a commit hash  # pragma: allowlist secret
 
+    def test_editor_version_after_the_wsl_server_install(self, monkeypatch):
+        """On WSL, right after an update, the `code` script installs the WSL server first and says so."""
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
+        monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+            a[0], 0, stdout=("Updating VS Code Server to version " + "b" * 40 + "\nRemoving previous installation...\n"
+                             "Installing VS Code Server for Linux x64 (" + "b" * 40 + ")\nUnpacked 1 files.\n"
+                             "1.148.0\n" + "b" * 40 + "\nx64\n"), stderr=""))
+        assert launcher.editor_version(launcher.VSCODE) == ("1.148.0", "b" * 40)
+
+    def test_editor_version_without_commit_is_not_kept(self, monkeypatch):
+        """A garbled answer is asked again at the next step: the server install may have finished since."""
+        outputs = iter(["Updating VS Code Server\nRemoving previous installation...\n", "1.148.0\n" + "b" * 40 + "\nx64\n"])
+        monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
+        monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+            a[0], 0, stdout=next(outputs), stderr=""))
+        assert launcher.editor_version(launcher.VSCODE)[1] is None
+        assert launcher.editor_version(launcher.VSCODE) == ("1.148.0", "b" * 40)
+
     def test_editor_version_is_asked_once_per_start(self, monkeypatch):
         """Three steps of a start ask it, each a Windows program on WSL: kept a few minutes, then asked again."""
         runs = []

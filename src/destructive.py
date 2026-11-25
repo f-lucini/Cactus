@@ -67,7 +67,9 @@ user's grants go in AssumeRole's policy, so the denies have layers of their
 own) both levels also cover Glue, Athena, SageMaker, CodeBuild,
 CodePipeline, Firehose, OpenSearch, Elastic Beanstalk, Batch, EventBridge
 Scheduler and Pipes, CloudWatch, Glacier, Timestream, DAX, MSK, Amazon MQ,
-App Runner, Redshift and CodeCommit (ROOMY_*). On scoped credentials denies
+App Runner, Redshift and CodeCommit (ROOMY_*), and `on` there about fifty
+more (ON_ROLE_ACTIONS: security services, Cognito, AppSync, Amplify, ACM,
+EMR, SES, Bedrock, IoT, QuickSight...). On scoped credentials denies
 that overflow the guard layers take the room of the grants a permission
 request adds, so they stay uncovered there; `own` there also has no room
 for ON_ONLY, which `on` denies.
@@ -151,6 +153,22 @@ _ROOMY_NAMED: dict[str, tuple[str, ...]] = {
 _ROOMY_RENAMED: dict[str, tuple[str, ...]] = {"redshift": (), "codecommit": ()}
 ROOMY_NAMED_ACTIONS = _actions(_ROOMY_NAMED) + ON_ONLY
 ROOMY_RENAMED_ACTIONS = _actions(_ROOMY_RENAMED)
+# `on` on a role: no marker, no name to rely on, so any service fits, ids in its ARNs or not. The room
+# left in the role's layers with every guard on pays for these, with a margin kept (tests). Checked
+# against AWS's Service Reference in November 2026: each prefix exists and has Delete* actions
+# (Keyspaces' deletes are Drop*); CloudTrail's StopLogging and DeleteTrail are the escalation guard's.
+_ON_ROLE: dict[str, tuple[str, ...]] = {
+    "cloudtrail": (), "guardduty": (), "config": (), "securityhub": (), "macie2": (),
+    "s3express": (), "s3tables": (), "route53domains": (), "route53resolver": (),
+    "cognito-idp": (), "cognito-identity": (), "appsync": (), "amplify": (), "acm": (), "acm-pca": (),
+    "elasticmapreduce": ("Terminate*",), "emr-serverless": (), "ses": (), "lightsail": (),
+    "workspaces": ("Terminate*",), "fsx": (), "transfer": (), "datasync": (), "dms": (),
+    "bedrock": ("BatchDelete*",), "aoss": (), "memorydb": (), "iot": (), "appconfig": (),
+    "servicediscovery": (), "wafv2": (), "network-firewall": (), "storagegateway": (), "quicksight": (),
+    "lakeformation": (), "airflow": (), "codeartifact": (), "codedeploy": (), "imagebuilder": (), "ds": (),
+    "redshift-serverless": (), "grafana": (), "aps": (), "dlm": (), "xray": (), "synthetics": (),
+}
+ON_ROLE_ACTIONS = _actions(_ON_ROLE) + ["cassandra:Drop*"]
 
 # What changes or deletes an existing stack, and so the resources in it (UpdateStack* and DeleteStack*
 # take in the stack sets and their instances; ImportStacksToStackSet would pull someone else's stack in).
@@ -198,7 +216,8 @@ def destructive_deny(level: str, workspace: str, tag: Optional[str] = None,
     """
     The guard's statements at `level` (none for `off`), the exceptions tied
     to `workspace` and `tag`; `role`: for a profile on a role (AssumeRole),
-    where `own` has room for the ROOMY_ services and ON_ONLY too.
+    where `own` has room for the ROOMY_ services and ON_ONLY too, and `on`
+    for ON_ROLE_ACTIONS besides.
     """
     level = normalize_level(level)
     if level == DESTRUCTIVE_OFF:
@@ -208,7 +227,8 @@ def destructive_deny(level: str, workspace: str, tag: Optional[str] = None,
     roomy = [*ROOMY_NAMED_ACTIONS, *ROOMY_RENAMED_ACTIONS] if role else []
     if level == DESTRUCTIVE_ON:
         return [{"Sid": DESTRUCTIVE_ALL_SID, "Effect": "Deny",
-                 "Action": [*DESTRUCTIVE_ACTIONS, *ON_ONLY, *roomy, *STACK_DELETES], "Resource": "*"}]
+                 "Action": [*DESTRUCTIVE_ACTIONS, *ON_ONLY, *roomy, *(ON_ROLE_ACTIONS if role else []),
+                            *STACK_DELETES], "Resource": "*"}]
     key, value = parse_tag(tag, workspace)
     direct = {"StringNotEquals": {"aws:CalledViaFirst": CLOUDFORMATION}}
     return [
