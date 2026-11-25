@@ -102,8 +102,14 @@ jobs:
   dco:
     name: Commits signed off (DCO)
     # A contribution's commits each carry their author's Signed-off-by
-    # (docs/contributing.md, "Issues and pull requests"); the owner's need none.
-    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != github.repository_owner
+    # (docs/contributing.md, "Issues and pull requests"); the owner's need none,
+    # nor Dependabot's: its commits are signed off by another address than
+    # their author's (support@github.com), and the [bot] suffix is reserved
+    # for GitHub Apps, so no person's pull request can claim that login.
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.user.login != github.repository_owner
+      && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
