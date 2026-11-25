@@ -859,6 +859,17 @@ class TestCodes:
         assert [answer[:2] for answer in h.session.handled] == [("2", "y")]
         assert all("61082" not in text for text, _ in h.client.sent)
 
+    def test_a_code_after_a_tool_call_is_deleted_and_spent(self, host, monkeypatch):
+        """/approve t1 <code>: a tool call needs no code, but the code typed leaves the chat and is spent."""
+        h = host(channel={"totp": True})
+        taken = []
+        monkeypatch.setattr(h, "check_code", lambda code: taken.append(code) or "ok")
+        h.on_event(Event(kind="text", text="/approve t1 610828", message_id="70"))
+        assert taken == ["610828"] and h.client.deleted == ["70"]
+        assert all("610828" not in text for text, _ in h.client.sent)
+        h.on_event(Event(kind="text", text="/deny t2", message_id="71"))
+        assert taken == ["610828"] and h.client.deleted == ["70"]
+
     def test_slips_and_a_used_code_are_not_wrong_codes(self, host):
         h = host(channel={"totp": True})
         h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*")),

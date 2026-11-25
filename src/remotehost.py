@@ -1060,6 +1060,12 @@ class RemoteHost(RequestAnswers):
             self.on_resume_command(args)
         elif command in ("/allow", "/always", "/approve", "/deny") and args and ASK_ID.match(args[0]):
             verdict = {"/allow": "allow", "/approve": "allow", "/always": "always", "/deny": "deny"}[command]
+            codes = [a for a in args[1:] if CODE.match(a)]
+            if codes:
+                # A tool call takes no code, but one typed after it must not stay in the chat, nor stay usable.
+                self.forget_code(event.message_id)
+                for code in codes:
+                    self.check_code(code)
             self.answer_ask(int(ASK_ID.match(args[0]).group(1)), verdict, event.message_id)
         elif command in ("/approve", "/deny") and args:
             self.answer_command(command == "/approve", args, event.message_id)
