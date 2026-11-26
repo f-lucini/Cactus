@@ -22,6 +22,7 @@ import { withChoices } from '../bars';
 import { RemoteCleanup } from './RemoteCleanup';
 import { RemoteSetup } from './RemoteSetup';
 import { InlinePolicyInput } from './PolicyJsonModal';
+import { CeilingSelect } from './ProfilePicker';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
 import { TemplatesEditor } from './TemplatesEditor';
@@ -309,8 +310,9 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
                   value={Object.entries(ceiling as Record<string, unknown>).map(([g, c]) => `${g}: ${c ?? 'none'}`).join(', ')} />}
               </KeyField>
             ) : (
-              <KeyField label="ceiling" hint="Scoped credentials: no session policy or grant goes past it. A policy name or a JSON file; per profile, a mapping in the file.">
-                {text(['ceiling'], 'none: your own permissions', { mono: true })}
+              <KeyField label="ceiling" hint="Scoped credentials: no session policy or grant goes past it. Per profile, a mapping in the file.">
+                {(id) => <CeilingSelect id={id} value={String(ceiling ?? '')} policies={d.common_policies} saved={[]}
+                  configValue="none" defaultTag="default" onChange={(v) => set(['ceiling'], v === '' || v === 'none' ? undefined : v)} />}
               </KeyField>
             );
           })()}

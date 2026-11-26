@@ -622,6 +622,30 @@ class TestOriginAndHost:
         extension = (root.parent / "vscode-extension" / "src" / "api.ts").read_text()
         assert int(re.search(r"export const API_REVISION = (\d+);", extension).group(1)) == main.API_REVISION
 
+    def test_measure_takes_the_start_options_and_creates_nothing(self, client, monkeypatch, tmp_path):
+        """The start form's meter: the same parsing as a start, a missing workspace left alone, no AWS: nothing."""
+        import cactus.session as session_module
+
+        seen = {}
+
+        def fake_measure(config, workspace, layout=None, guard_chosen=False):
+            seen.update(config=config, workspace=workspace, guard_chosen=guard_chosen)
+            return [{"profile": "dev", "role": False, "used": 1500, "room": 548, "grants": 0, "error": None}]
+
+        monkeypatch.setattr(session_module, "measure_layers", fake_measure)
+        monkeypatch.setattr("cactus.config.DEFAULT_CONFIG_PATH", tmp_path / "none.yaml")
+        ws = tmp_path / "not-yet"
+        r = client.post("/api/sessions/measure", json={
+            "workspace": str(ws), "create_workspace": True, "permissions": ["dev=readonly", "dev=AWSLambda_FullAccess"],
+            "settings": ["ceiling=netadmin"], "escalation_guard": "high"})
+        assert r.status_code == 200, r.text
+        assert r.json() == [{"profile": "dev", "role": False, "used": 1500, "room": 548, "grants": 0, "escalates": [],
+                             "error": None}]
+        assert not ws.exists() and seen["workspace"] is None and seen["guard_chosen"] is True
+        assert seen["config"].policies.rules[0].spec.managed == ["readonly", "AWSLambda_FullAccess"]
+        assert seen["config"].ceiling == "netadmin"
+        assert client.post("/api/sessions/measure", json={"workspace": str(ws), "no_aws": True}).json() == []
+
     def test_start_session_takes_the_cli_options(self, client, monkeypatch, tmp_path):
         """-p / --policy-file / --region / --ask-access / --ide none / --yes, parsed by the CLI's own code."""
         seen = {}
@@ -1264,6 +1288,11 @@ class TestOriginAndHost:
         assert not any(p["value"].startswith("job-function/") for p in policies)
         assert [p["value"] for p in policies if p.get("escalates")] == ["netadmin", "dbadmin", "sysadmin",
                                                                         "AdministratorAccess"]
+        # Cactus's own are labelled for each kind of credentials, under one value: on a role, the AWS policy.
+        netadmin = next(p for p in policies if p["value"] == "netadmin")
+        assert "NetworkAdministrator" in netadmin["label"] and netadmin["role_label"] == "netadmin (AWS NetworkAdministrator)"
+        assert next(p for p in policies if p["value"] == "readonly")["role_label"] == "readonly (AWS ReadOnlyAccess)"
+        assert "role_label" not in next(p for p in policies if p["value"] == "PowerUserAccess")
         assert not any("IAMFullAccess" in p["value"] for p in body["defaults"]["common_policies"])
 
         r = client.put("/api/config", json={"data": {"profiles": ["dev-*"], "escalation_guard": "medium", "agent_cli": True, "tools": ["jq"]}})

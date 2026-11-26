@@ -1,0 +1,111 @@
+"""session.measure_layers: the start form's meter of the session layer, worked out as a start does."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from cactus import session as session_module
+from cactus.config import Config, Layout, PoliciesConfig, PolicySpec
+from cactus.devcontainer import workspace_hash
+from cactus.policies import INLINE_POLICY_MAX_CHARS, save_grant
+from cactus.session import measure_layers
+
+
+@pytest.fixture
+def aws(monkeypatch):
+    """Profiles with an account and no IAM: Cactus's own policies need none. Counts the STS calls."""
+    calls = {"sts": 0, "iam": 0}
+    session_module._MEASURE_CACHE.clear()
+
+    def identity():
+        calls["sts"] += 1
+        return {"Account": "123456789012", "Arn": "arn:aws:sts::123456789012:assumed-role/Dev/jane.doe"}
+
+    def client(name):
+        calls["iam"] += 1
+        raise AssertionError(f"no {name} client expected")
+
+    sts = SimpleNamespace(meta=SimpleNamespace(service_model=SimpleNamespace(service_name="sts")),
+                          get_caller_identity=identity)
+    monkeypatch.setattr(session_module.Session, "_available_profiles", staticmethod(lambda: ["dev-a", "dev-b"]))
+    monkeypatch.setattr(session_module, "profile_session",
+                        lambda profile, region=None: SimpleNamespace(region_name="eu-west-1", client=client))
+    monkeypatch.setattr(session_module, "sts_client", lambda boto_session, region: sts)
+    return calls
+
+
+def _measure(config, tmp_path, workspace=None, **kwargs):
+    return measure_layers(config, workspace, Layout(tmp_path / ".cactus"), **kwargs)
+
+
+def test_readonly_is_measured_without_iam(aws, tmp_path):
+    [found] = _measure(Config(profiles=["dev-a"]), tmp_path)
+    assert found["error"] is None and not found["role"]
+    assert found["used"] + found["room"] == INLINE_POLICY_MAX_CHARS
+    assert 0 < found["room"] < INLINE_POLICY_MAX_CHARS
+    assert aws == {"sts": 1, "iam": 0}
+
+
+def test_the_account_is_read_once_in_a_while(aws, tmp_path):
+    config = Config(profiles=["dev-a"])
+    _measure(config, tmp_path)
+    _measure(config, tmp_path)
+    assert aws["sts"] == 1
+
+
+def test_a_glob_is_measured_per_profile(aws, tmp_path):
+    found = _measure(Config(profiles=["dev-*"]), tmp_path)
+    assert [m["profile"] for m in found] == ["dev-a", "dev-b"]
+
+
+def test_a_role_has_nothing_to_count(aws, tmp_path):
+    [found] = _measure(Config(profiles=["dev-a"], role_name="CactusAgentRole"), tmp_path)
+    assert found["role"] and found["used"] is None and found["error"] is None and found["escalates"] == []
+
+
+def _custom(tmp_path, actions):
+    inline = tmp_path / "mine.json"
+    inline.write_text(json.dumps({"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": actions, "Resource": "*"}]}))
+    return PoliciesConfig(default=PolicySpec(managed=[], inline_file=inline))
+
+
+@pytest.mark.parametrize("role_name", [None, "CactusAgentRole"])
+def test_escalation_is_read_from_the_statements_not_the_names(aws, tmp_path, role_name):
+    """A custom policy with iam:* escalates like AdministratorAccess does: the start raises the guard for it."""
+    [found] = _measure(Config(profiles=["dev-a"], role_name=role_name, policies=_custom(tmp_path, ["iam:*"])), tmp_path)
+    assert found["error"] is None and "iam:PassRole" in found["escalates"]
+    [plain] = _measure(Config(profiles=["dev-a"], role_name=role_name, policies=_custom(tmp_path, ["s3:GetObject"])),
+                       tmp_path)
+    assert plain["escalates"] == []
+
+
+def test_saved_grants_take_room(aws, tmp_path):
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    config = Config(profiles=["dev-a"])
+    [before] = _measure(config, tmp_path, str(workspace))
+    save_grant(Layout(tmp_path / ".cactus").workspace_policy_file(workspace_hash(str(workspace.resolve())), "dev-a"),
+               [{"Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::acme-bucket/*"}])
+    [after] = _measure(config, tmp_path, str(workspace))
+    assert after["grants"] == 1 and after["used"] > before["used"]
+
+
+def test_what_does_not_fit_says_why(aws, tmp_path):
+    inline = tmp_path / "big.json"
+    inline.write_text(json.dumps({"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": f"s3:GetObject{n}", "Resource": f"arn:aws:s3:::acme-bucket-{n}/*"}
+        for n in range(40)]}))
+    config = Config(profiles=["dev-a"], policies=PoliciesConfig(default=PolicySpec(managed=["readonly"],
+                                                                                   inline_file=inline)))
+    [found] = _measure(config, tmp_path)
+    assert found["error"] and found["used"] is None
+
+
+def test_an_escalating_policy_counts_the_raised_guard(aws, tmp_path):
+    config = Config(profiles=["dev-a"], policies=PoliciesConfig(default=PolicySpec(managed=["netadmin"])))
+    [raised] = _measure(config, tmp_path)
+    [chosen] = _measure(config, tmp_path, guard_chosen=True)
+    assert raised["error"] is None and chosen["error"] is None
+    assert raised["used"] >= chosen["used"]

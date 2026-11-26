@@ -22,6 +22,7 @@ import type {
   PermissionRequestInfo,
   PermissionStatement,
   PolicyFileSaved,
+  PolicyMeasure,
   SavedPolicy,
   RemotePlan,
   RemoteRow,
@@ -122,6 +123,11 @@ export async function getSession(sessionId: string): Promise<SessionDetail> {
 
 export async function startSession(options: StartSessionOptions): Promise<SessionStarted> {
   return apiFetch('/sessions', { method: 'POST', body: JSON.stringify(options) });
+}
+
+/** How much of the session layer each profile of these start options would use (no credential issued). */
+export async function measureStart(options: StartSessionOptions): Promise<PolicyMeasure[]> {
+  return apiFetch('/sessions/measure', { method: 'POST', body: JSON.stringify(options) });
 }
 
 /** Start a finished session again with the options it was started with (its `start_options`). */

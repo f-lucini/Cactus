@@ -451,6 +451,22 @@ class RevocationResult(BaseModel):
     warnings: list[str] = []
 
 
+class PolicyMeasure(BaseModel):
+    """How much of the session layer one profile would use at a start (session.measure_layers)."""
+    profile: str
+    # On a role the named policies go by ARN: nothing of theirs to measure.
+    role: bool = False
+    used: Optional[int] = None
+    # What is left for the requests approved in the session.
+    room: Optional[int] = None
+    # Statements saved for the workspace with "always", counted in `used`.
+    grants: int = 0
+    # The IAM escalation actions its policies allow, read from their statements: the guard is raised at start.
+    escalates: list[str] = []
+    # Why the profile would not start as chosen (does not fit), or could not be read (signed out).
+    error: Optional[str] = None
+
+
 class ReconfigureResult(RevocationResult):
     """What changing a running session's AWS access did."""
     # False when the change left every profile's credentials as they were (the warnings say so).

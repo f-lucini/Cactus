@@ -75,7 +75,8 @@ from cactus.ssologin import sso_region
 from cactus.escalation import level_costs
 from cactus.exfiltration import EXFILTRATION_LEVELS, exfiltration_costs
 from cactus.destructive import destructive_costs
-from cactus.policies import INLINE_POLICY_MAX_CHARS, PolicyError, load_inline_file, validate_inline_document
+from cactus.policies import (CACTUS_POLICIES, INLINE_POLICY_MAX_CHARS, PolicyError, load_inline_file,
+                             validate_inline_document)
 
 from ..models import (
     ConfigFileRequest,
@@ -103,9 +104,10 @@ POLICIES_DIR = Path.home() / BASE_DIR_NAME / "policies"
 # (measured in November 2026; AWS's ReadOnlyAccess, ViewOnlyAccess and
 # SecurityAudit are tens of thousands, hence `readonly`).
 COMMON_POLICIES: list[dict[str, Any]] = [
-    {"value": "readonly", "label": "readonly (Cactus's compact read-only)", "group": "Read-only"},
-    {"value": "viewonly", "label": "viewonly (Cactus's compact view-only)", "group": "Read-only"},
-    {"value": "orgreadonly", "label": "orgreadonly (Cactus's: AWS Organizations' reads)", "group": "Read-only"},
+    {"value": "readonly", "label": "readonly (Cactus's compact part of ReadOnlyAccess)", "group": "Read-only"},
+    {"value": "viewonly", "label": "viewonly (Cactus's compact part of ViewOnlyAccess)", "group": "Read-only"},
+    {"value": "orgreadonly", "label": "orgreadonly (Cactus's compact part of AWSOrganizationsReadOnlyAccess)",
+     "group": "Read-only"},
     {"value": "AmazonS3ReadOnlyAccess", "label": "AmazonS3ReadOnlyAccess", "group": "Read-only"},
     {"value": "AmazonEC2ReadOnlyAccess", "label": "AmazonEC2ReadOnlyAccess", "group": "Read-only"},
     {"value": "AmazonVPCReadOnlyAccess", "label": "AmazonVPCReadOnlyAccess", "group": "Read-only"},
@@ -135,18 +137,23 @@ COMMON_POLICIES: list[dict[str, Any]] = [
     # readonly, and on a cactus role they stand for the job function itself, passed by ARN.
     {"value": "PowerUserAccess", "label": "PowerUserAccess", "group": "Admin"},
     # Each may pass a few roles of its job function's (iam:PassRole): flagged like the escalation check flags it.
-    {"value": "netadmin", "label": "netadmin (Cactus's part of NetworkAdministrator; on a cactus role, all of it)",
-     "group": "Admin", "escalates": True},
-    {"value": "dbadmin", "label": "dbadmin (Cactus's part of DatabaseAdministrator; on a cactus role, all of it)",
-     "group": "Admin", "escalates": True},
-    {"value": "sysadmin", "label": "sysadmin (Cactus's part of SystemAdministrator; on a cactus role, all of it)",
-     "group": "Admin", "escalates": True},
+    {"value": "netadmin", "label": "netadmin (Cactus's compact part of NetworkAdministrator)", "group": "Admin",
+     "escalates": True},
+    {"value": "dbadmin", "label": "dbadmin (Cactus's compact part of DatabaseAdministrator)", "group": "Admin",
+     "escalates": True},
+    {"value": "sysadmin", "label": "sysadmin (Cactus's compact part of SystemAdministrator)", "group": "Admin",
+     "escalates": True},
     # `escalates`: this policy lets a session rewrite IAM (iam:PassRole, role
     # creation, policy versions), which is what raises the escalation guard to
     # medium at start. The UI says so before the session is started; the check
     # itself runs then, on the session policy (escalation.py).
     {"value": "AdministratorAccess", "label": "AdministratorAccess", "group": "Admin", "escalates": True},
 ]
+# `role_label`: what Cactus's own stand for on a cactus role (the AWS policy itself, by ARN). The value stays
+# the same, so a choice made before switching between scoped credentials and a role is the right one after.
+for _option in COMMON_POLICIES:
+    if _option["value"] in CACTUS_POLICIES:
+        _option["role_label"] = f"{_option['value']} (AWS {CACTUS_POLICIES[_option['value']][1].rsplit('/', 1)[-1]})"
 
 DEFAULTS: dict[str, Any] = {
     "profiles": [DEFAULT_SOURCE_PROFILE],

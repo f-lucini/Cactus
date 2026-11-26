@@ -18,11 +18,18 @@
  * precedence for that profile, as on the command line (-p PROFILE:ROLE over
  * -s role_name=, --policy-file PROFILE=PATH over --policy-file PATH, a
  * ceiling mapping's own entry over its "*").
+ *
+ * Cactus's own policies are listed as what they are for the profile's
+ * credentials (a compact part on scoped credentials, the AWS policy itself on
+ * a role): the value is the same, so a choice stays right when the credentials
+ * change. Under each policy, how much of the session layer's 2,048 characters
+ * the profile would use (`measures`, from the server: as a start works it out).
  */
 
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import * as api from '../api';
-import type { AwsProfile, ConfigResponse, PolicyOption, PolicySpec, SavedPolicy } from '../types';
+import { policyLabel, type AwsProfile, type ConfigResponse, type PolicyMeasure, type PolicyOption, type PolicySpec,
+  type SavedPolicy } from '../types';
 import { Button, DefaultSelect, colors, s } from '../ui';
 import { InlinePolicyInput, PolicyJsonModal } from './PolicyJsonModal';
 
@@ -166,6 +173,97 @@ function policyName(path: string): string {
   return path.split(/[\\/]/).pop()?.replace(/\.json$/, '') || path;
 }
 
+const OTHER_CEILING = '__other__';
+
+/**
+ * A ceiling (-s ceiling=): none, one of the listed policies, a saved one, or a name, an ARN or a JSON file
+ * typed in. '' is the default (the config's, or "For all profiles"'). A ceiling applies to scoped credentials
+ * only, so Cactus's own are listed as what they are there.
+ */
+export function CeilingSelect({ id, value, onChange, policies, saved, configValue, configLabel, defaultTag, onRole }: {
+  id?: string;
+  value: string;
+  onChange: (value: string) => void;
+  policies: PolicyOption[];
+  saved: SavedPolicy[];
+  configValue?: string | null;
+  configLabel?: string;
+  defaultTag?: string;
+  /** On a role the role's own policy is the ceiling: nothing to choose. */
+  onRole?: boolean;
+}) {
+  const options = [
+    { value: 'none', label: 'None: your own permissions' },
+    ...policies.filter((p) => p.value !== UNRESTRICTED).map((p) => ({ value: p.value, label: p.label, group: p.group })),
+    ...saved.map((p) => ({ value: p.path, label: `${p.name} (custom)`, group: 'Custom, saved' })),
+    { value: OTHER_CEILING, label: 'Name, ARN or JSON file…', group: 'Other' },
+  ];
+  const listed = value === '' || options.some((o) => o.value === value);
+  const [other, setOther] = useState(!listed);
+  const typing = other || !listed;
+  if (onRole) {
+    return (
+      <select id={id} style={s.input} disabled title="On a role, the role's own policy is the ceiling">
+        <option>The role&apos;s own policy</option>
+      </select>
+    );
+  }
+  return <>
+    <DefaultSelect id={id} value={typing ? OTHER_CEILING : value} options={options}
+      configValue={configValue} configLabel={configLabel} defaultTag={defaultTag}
+      title="The most the profile may get, whatever the session policy and the grants (scoped credentials)"
+      onChange={(v) => { setOther(v === OTHER_CEILING); onChange(v === OTHER_CEILING ? '' : v); }} />
+    {typing && (
+      <input style={{ ...s.input, ...s.mono, marginTop: 6 }} aria-label="Ceiling: a policy name, an ARN or a JSON file"
+        placeholder="arn:aws:iam::123456789012:policy/Mine, or ~/ceiling.json" value={value}
+        onChange={(ev) => onChange(ev.target.value.trim())} />
+    )}
+  </>;
+}
+
+/**
+ * How much of the session layer's characters a profile (or a glob's profiles: the tightest) would use, and
+ * what is left for the requests; why it would not start, when it would not.
+ */
+export function SizeMeter({ found, max }: { found: PolicyMeasure[]; max: number }) {
+  if (found.length === 0) return null;
+  const failed = found.find((m) => m.error);
+  const who = (m: PolicyMeasure) => (found.length > 1 ? `${m.profile}: ` : '');
+  if (failed) {
+    return <div role="status" style={{ ...s.hint, color: colors.danger, marginTop: 6 }}>{who(failed)}{failed.error}</div>;
+  }
+  const scoped = found.filter((m) => !m.role && m.used !== null);
+  if (scoped.length === 0) {
+    return (
+      <div style={{ ...s.hint, marginTop: 6 }}>
+        On a role: the named policies go by ARN, outside the {max.toLocaleString()} characters of an inline policy.
+      </div>
+    );
+  }
+  const tight = scoped.reduce((a, b) => ((b.used ?? 0) > (a.used ?? 0) ? b : a));
+  const used = tight.used ?? 0;
+  const room = tight.room ?? max - used;
+  const color = room < 300 ? colors.warning : colors.primary;
+  return (
+    <div role="status" style={styles.meter}
+      title="The session layer of the scoped credentials: the named policies (what one already allows is left out of the others), the inline policy, the grants saved for this workspace and the guards' denies their own layers have no room for. What is left takes the requests approved in the session.">
+      <div style={styles.meterTrack} aria-hidden>
+        <div style={{ ...styles.meterFill, width: `${Math.min(100, (used / max) * 100)}%`, backgroundColor: color }} />
+      </div>
+      <span>
+        {scoped.length > 1 ? `${tight.profile}, the tightest: ` : ''}{used.toLocaleString()} of {max.toLocaleString()} characters,{' '}
+        <b style={{ color: room < 300 ? colors.warning : undefined }}>{room.toLocaleString()} left for requests</b>
+        {tight.grants > 0 ? ` (with ${tight.grants} saved grant${tight.grants > 1 ? 's' : ''})` : ''}
+      </span>
+    </div>
+  );
+}
+
+/** The measures of a row: its profile's, or each host profile its glob matches. */
+export function measuresOf(name: string, measures: PolicyMeasure[] | null | undefined): PolicyMeasure[] {
+  return (measures || []).filter((m) => m.profile === name || (GLOB_CHARS.test(name) && globMatch(name, m.profile)));
+}
+
 export function ProfilePicker({
   hostProfiles,
   entries,
@@ -173,6 +271,7 @@ export function ProfilePicker({
   config,
   showAdvanced,
   shared,
+  measures,
 }: {
   hostProfiles: AwsProfile[];
   entries: ProfileEntry[];
@@ -181,6 +280,8 @@ export function ProfilePicker({
   showAdvanced: boolean;
   /** "For all profiles": each row's default, which the row's own choice overrides. */
   shared?: SharedChoices;
+  /** How much of the session layer each profile would use (null while unknown). */
+  measures?: PolicyMeasure[] | null;
 }) {
   // The label of each profile's inline policy points at an id made from it.
   const baseId = useId();
@@ -258,8 +359,9 @@ export function ProfilePicker({
     if (e.policy.endsWith('.json') && !saved.some((p) => p.path === e.policy)) {
       custom.push({ value: e.policy, label: `${policyName(e.policy)} (custom)`, group: 'Custom, saved' });
     }
+    const role = onRole(e, config, shared?.roleKind);
     return [...groups.flatMap((g) => policyOptions.filter((p: PolicyOption) => p.group === g)
-      .map((p) => ({ value: p.value, label: p.label, group: g }))),
+      .map((p) => ({ value: p.value, label: policyLabel(p, role), group: g }))),
       ...custom,
       { value: NEW_POLICY, label: 'New custom policy…', group: 'Custom, saved' },
       { value: CUSTOM, label: 'Names or ARNs…', group: 'Other' }];
@@ -384,17 +486,20 @@ export function ProfilePicker({
                   {e.policy !== UNRESTRICTED && !e.policy.endsWith('.json') && (
                     <select style={{ ...s.input, marginTop: 6, color: colors.muted }} value=""
                       aria-label={`Add a session policy for ${e.name}`}
-                      title="Another named policy beside this one (readonly + AWSLambda_FullAccess, readonly + orgreadonly...): together they must fit 2,048 characters; what readonly already allows is left out, and the start says when they do not fit"
+                      title={onRole(e, config, shared?.roleKind)
+                        ? 'Another named policy beside this one: on a role each goes by ARN (up to 10)'
+                        : 'Another named policy beside this one (readonly + AWSLambda_FullAccess, readonly + orgreadonly...): together they must fit 2,048 characters, as the line below counts; what one already allows is left out of the others'}
                       onChange={(ev) => { if (ev.target.value) addPolicy(e, ev.target.value); }}>
                       <option value="">+ Add a policy</option>
                       {groups.map((g) => (
                         <optgroup key={g} label={g}>
                           {policyOptions.filter((p: PolicyOption) => p.group === g && !namedOf(e).includes(p.value))
-                            .map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+                            .map((p) => <option key={p.value} value={p.value}>{policyLabel(p, onRole(e, config, shared?.roleKind))}</option>)}
                         </optgroup>
                       ))}
                     </select>
                   )}
+                  <SizeMeter found={measuresOf(e.name, measures)} max={config?.defaults.inline_policy_max_chars || 2048} />
                 </div>
                 <button type="button" aria-label={`Remove ${e.name}`} title="Remove from the session" onClick={() => onChange(entries.filter((x) => x.name !== e.name))} style={styles.remove}>
                   ✕
@@ -461,17 +566,10 @@ export function ProfilePicker({
                             Ceiling <span style={styles.key}>-s ceiling=</span>
                           </label>
                         </div>
-                        <input id={`${id}-ceiling`} style={{ ...s.input, ...s.mono }} list={`${id}-ceilings`}
-                          value={kind === 'role' ? '' : e.ceiling} disabled={kind === 'role'}
-                          title={kind === 'role' ? "On a role, the role's own policy is the ceiling"
-                            : 'The most this profile may get, whatever the session policy and the grants: a policy name or ARN, a JSON file, or none'}
-                          placeholder={kind === 'role' ? "the role's policy" : shared?.ceiling ? `${shared.ceiling} (${ALL})`
-                            : `${configCeiling ?? 'none: your permissions'} (config default)`}
-                          onChange={(ev) => update(e.name, { ceiling: ev.target.value.trim() })} />
-                        <datalist id={`${id}-ceilings`}>
-                          {['none', ...policyOptions.filter((p) => p.value !== UNRESTRICTED).map((p) => p.value), ...saved.map((p) => p.path)]
-                            .map((v) => <option key={v} value={v} />)}
-                        </datalist>
+                        <CeilingSelect id={`${id}-ceiling`} value={e.ceiling} onRole={kind === 'role'}
+                          onChange={(v) => update(e.name, { ceiling: v })} policies={policyOptions} saved={saved}
+                          configValue={shared?.ceiling || configCeiling || 'none'}
+                          defaultTag={shared?.ceiling ? ALL : undefined} />
                       </div>
                       <div style={{ minWidth: 0 }}>
                         <div style={styles.labelRow}>
@@ -559,4 +657,8 @@ const styles: Record<string, CSSProperties> = {
   credentials: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   unrestricted: { ...s.input, display: 'flex', alignItems: 'center', fontSize: 13, color: colors.muted, backgroundColor: colors.bg, minHeight: 36 },
   remove: { background: 'none', border: 'none', color: colors.muted, cursor: 'pointer', fontSize: 13, padding: '8px 6px', lineHeight: 1 },
+  // The session layer's characters: a thin bar, then what is used and what is left.
+  meter: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, fontSize: 12, color: colors.muted },
+  meterTrack: { flex: '0 0 90px', height: 6, borderRadius: 3, backgroundColor: colors.border, overflow: 'hidden' },
+  meterFill: { height: '100%', borderRadius: 3 },
 };

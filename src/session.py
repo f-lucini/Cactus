@@ -1558,10 +1558,7 @@ class Session:
         mcp_only the one that leaves AWS only to the AWS MCP Server, and the
         destructive guard's (`role`: a profile on a role, with more room).
         """
-        config = config or self.config
-        own = exfiltration_deny(account_id, config.exfiltration_guard)
-        return [*own, *self.extra_deny.get(account_id, []), *([MCP_ONLY_DENY] if config.mcp_only else []),
-                *destructive_deny(config.destructive_guard, self.ws_hash, config.destructive_tag, role)]
+        return account_deny(account_id, config or self.config, self.extra_deny, self.ws_hash, role)
 
     def _aws_rules(self) -> list[str]:
         """The agent's instructions on the destructive guard and the ceiling, when the session has them."""
@@ -3724,6 +3721,116 @@ def permission_summary(meta: SessionMetadata) -> list[str]:
         return entries
     options = meta.start_options or {}
     return [] if options.get("no_aws") else list(options.get("permissions") or [])
+
+
+def account_deny(account_id: str, config: Config, extra_deny: dict[str, list[dict[str, Any]]], ws_hash: str,
+                 role: bool = False) -> list[dict[str, Any]]:
+    """
+    The denies after the escalation guard's: the exfiltration guard's (written for the profile's account), the
+    remote instances' (`extra_deny`, remote.local_deny), with mcp_only the one that leaves AWS only to the AWS
+    MCP Server, and the destructive guard's (`role`: a profile on a role, with more room).
+    """
+    return [*exfiltration_deny(account_id, config.exfiltration_guard), *extra_deny.get(account_id, []),
+            *([MCP_ONLY_DENY] if config.mcp_only else []),
+            *destructive_deny(config.destructive_guard, ws_hash, config.destructive_tag, role)]
+
+
+class _CachedReads:
+    """
+    An IAM or STS client whose answers are kept for MEASURE_CACHE_SECONDS: the start form measures again at
+    every change, and reads the same policies each time. Errors are not kept. For the measure alone: a start
+    reads afresh.
+    """
+
+    def __init__(self, client: Any, cache: dict[Any, tuple[float, Any]]):
+        self._client, self._cache = client, cache
+
+    def __getattr__(self, name: str) -> Any:
+        method = getattr(self._client, name)
+        if not name.startswith("get_") or name == "get_paginator":
+            return method
+
+        def call(**kwargs: Any) -> Any:
+            key = (self._client.meta.service_model.service_name, name, json.dumps(kwargs, sort_keys=True))
+            hit = self._cache.get(key)
+            if hit and time.monotonic() - hit[0] < MEASURE_CACHE_SECONDS:
+                return hit[1]
+            result = method(**kwargs)
+            self._cache[key] = (time.monotonic(), result)
+            return result
+        return call
+
+
+MEASURE_CACHE_SECONDS = 300
+# Per profile: the reads of the start form's measures (_CachedReads).
+_MEASURE_CACHE: dict[str, dict[Any, tuple[float, Any]]] = {}
+# A glob can expand to many profiles: each one is an STS call. The form shows the tightest anyway.
+MEASURE_MAX_PROFILES = 20
+
+
+def measure_layers(config: Config, workspace: Optional[str], layout: Optional[Layout] = None,
+                   guard_chosen: bool = False) -> list[dict[str, Any]]:
+    """
+    How much of the session layer's INLINE_POLICY_MAX_CHARS each profile would use at a start, for the start
+    form's meter: worked out as a start does (_prepare_profile, _guard_broad_profiles), with no credential
+    issued. The named policies compacted, the inline file, the workspace's saved grants, the re-scoping deny
+    and the guards' denies the guard layers have no room for; what is left is the room for requests.
+
+    AWS calls, all reads: sts:GetCallerIdentity per profile (its account: the exfiltration guard's denies
+    name it) and iam:GetPolicy/GetPolicyVersion for the named policies Cactus does not know, kept a few
+    minutes. A profile on a role passes its named policies by ARN: there is nothing of theirs to measure.
+
+    `guard_chosen`: the escalation guard was chosen for this start, so a policy that escalates does not raise it.
+    Each entry: profile, role, used, room, grants (saved statements), escalates (the IAM escalation actions its
+    policies allow, read from their statements whatever their names: what raises the guard at a start; on a
+    role too), error (why it cannot start, or be read).
+
+    Raises:
+        PolicyError: the profiles cannot be expanded (a glob that matches nothing).
+    """
+    from .remote import local_deny
+    layout = layout or Layout()
+    ws_hash = workspace_hash(str(Path(workspace).expanduser().resolve())) if workspace else ""
+    extra = local_deny(layout, config)
+    profiles = expand_profiles(config.profiles, Session._available_profiles())[:MEASURE_MAX_PROFILES]
+    results: list[dict[str, Any]] = []
+    for profile in profiles:
+        role = bool(config.role_for(profile))
+        entry: dict[str, Any] = {"profile": profile, "role": role, "used": None, "room": None, "grants": 0,
+                                 "escalates": [], "error": None}
+        results.append(entry)
+        cache = _MEASURE_CACHE.setdefault(profile, {})
+        try:
+            spec = select_spec(profile, config.policies)
+            grants = load_grants(layout.workspace_policy_file(ws_hash, profile)) if ws_hash else []
+            entry["grants"] = len(grants)
+            boto_session = profile_session(profile, config.region)
+            region = boto_session.region_name or _sso_region_of(boto_session, profile) or "us-east-1"
+            account_id = _CachedReads(sts_client(boto_session, region), cache).get_caller_identity()["Account"]
+            ceiling_ref = None if role else config.ceiling_for(profile)
+            named_ceiling = bool(ceiling_ref) and not ceiling_ref.endswith(".json") and not is_readonly(ceiling_ref)
+            iam = (_CachedReads(boto_session.client("iam"), cache)
+                   if named_ceiling or any(not is_readonly(r) for r in spec.managed) else None)
+            ceiling = resolve_ceiling(ceiling_ref, account_id, iam) if ceiling_ref else None
+            deny = account_deny(account_id, config, extra, ws_hash, role)
+            policy = resolve_policy(spec, account_id, iam, grants,
+                                    inline_deny_statements(config.escalation_guard.level, config.escalation_guard.inline)
+                                    + deny, role=role, ceiling=ceiling)
+            entry["escalates"] = escalation_actions(policy)
+            if role:
+                continue  # the named policies go by ARN: nothing of theirs to count
+            level = config.escalation_guard.session_level
+            if (not guard_chosen and entry["escalates"]
+                    and ESCALATION_LEVELS_ORDER.index(level) < ESCALATION_LEVELS_ORDER.index("medium")):
+                policy = policy.with_denies([*inline_deny_statements("medium", enabled=True), *deny])
+            used = len(policy.layers()[-1])
+            entry.update(used=used, room=INLINE_POLICY_MAX_CHARS - used)
+        except PolicyError as e:
+            entry["error"] = str(e)
+        except (ClientError, BotoCoreError) as e:
+            entry["error"] = ("the AWS SSO session has expired: aws sso login" if _sso_expired(e)
+                              else f"cannot be read from AWS: {e}")
+    return results
 
 
 def list_sessions(layout: Layout, limit: int = 10) -> list[SessionMetadata]:

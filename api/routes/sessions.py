@@ -34,6 +34,7 @@ from ..models import (
     PermissionRequestInfo,
     ReconfigureResult,
     PermissionResponseRequest,
+    PolicyMeasure,
     RemoveRequest,
     RestartSessionRequest,
     SessionDetail,
@@ -175,6 +176,39 @@ def session_config(request: StartSessionRequest) -> tuple[Path, Config, dict[str
     if request.template or request.new_folder:
         options.update({"template": request.template, "new_folder": str(workspace) if request.new_folder else None})  # as cmd_start records it
     return workspace, config, options, config_path
+
+
+@router.post(
+    "/measure",
+    response_model=list[PolicyMeasure],
+    summary="Measure the session policy of a start",
+    description="For the start form's options, how many of the session layer's 2,048 characters each profile "
+                "would use, and what is left for the requests: worked out as a start does (named policies, inline "
+                "file, the workspace's saved grants, the guards), with no credential issued. Reads only: "
+                "sts:GetCallerIdentity per profile and the named policies from IAM, kept a few minutes.",
+    responses={400: {"model": ErrorResponse, "description": "Invalid options"}},
+)
+def measure_start(request: StartSessionRequest) -> list[PolicyMeasure]:
+    from cactus.policies import PolicyError
+    from cactus.session import measure_layers
+
+    if wants_no_aws(request.permissions, bool(request.no_aws)):
+        return []
+    try:
+        workspace: Optional[Path] = resolve_workspace(request.workspace) if request.workspace else None
+    except ValueError:
+        workspace = None  # not there yet: no saved grants
+    # The workspace only places the saved grants: a missing one is not this measure's error.
+    probe = request.model_copy(update={"workspace": str(workspace or Path.home()), "create_workspace": False,
+                                       "remote": False, "new_folder": None, "template": None, "task": None,
+                                       "continue_session": None})
+    try:
+        _workspace, config, _options, _path = session_config(probe)
+        found = measure_layers(config, str(workspace) if workspace else None,
+                               guard_chosen=bool(request.escalation_guard))
+    except (ValueError, PolicyError) as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    return [PolicyMeasure(**entry) for entry in found]
 
 
 def session_settings(request: StartSessionRequest) -> list[str]:

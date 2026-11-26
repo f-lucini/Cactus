@@ -404,6 +404,29 @@ export interface PolicyOption {
   group: string;
   /** This policy lets a session rewrite IAM, so the escalation guard is raised to medium at start. */
   escalates?: boolean;
+  /** Cactus's own: what it is on a cactus role (the AWS policy itself, by ARN); `label` is the scoped one. */
+  role_label?: string;
+}
+
+/** The label of a policy for a profile on a role or on scoped credentials: the value is the same for both. */
+export function policyLabel(p: PolicyOption, role: boolean): string {
+  return role && p.role_label ? p.role_label : p.label;
+}
+
+/** How much of the session layer a profile would use at a start (POST /api/sessions/measure). */
+export interface PolicyMeasure {
+  profile: string;
+  /** On a role the named policies go by ARN: nothing of theirs is measured. */
+  role: boolean;
+  used: number | null;
+  /** What is left for the requests approved in the session. */
+  room: number | null;
+  /** Statements saved for the workspace with "always", counted in `used`. */
+  grants: number;
+  /** The IAM escalation actions its policies allow, read from their statements (custom ones too). */
+  escalates: string[];
+  /** Why it would not start as chosen, or could not be read. */
+  error: string | null;
 }
 
 export interface DocSummary {

@@ -37,14 +37,16 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import * as api from '../api';
-import type { AnalysisEngine, AwsProfile, ConfigResponse, EgressMode, EscalationLevel, ExfiltrationGuard, GitCredential, OrgList, ReconfigureResult, RemotePlan, SavedGrants, ScheduleJob, StartSessionOptions } from '../types';
+import { policyLabel, type AnalysisEngine, type AwsProfile, type ConfigResponse, type EgressMode, type EscalationLevel, type ExfiltrationGuard,
+  type GitCredential, type OrgList, type PolicyMeasure, type ReconfigureResult, type RemotePlan, type SavedGrants, type SavedPolicy, type ScheduleJob,
+  type StartSessionOptions } from '../types';
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { ChipRow, type Chip } from './ChipRow';
 import { WhenField } from './WhenPicker';
 import { ATTACH_LABELS, CLOUDTRAIL_SOURCES, chipSettings, regionOptions, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
-import { CUSTOM, DEFAULT_ROLE_NAME, ProfilePicker, UNRESTRICTED, configCeilingFor, entryProblem, onRole, parsePermission, permissionArg,
-  type ProfileEntry, type RoleMode, type SharedChoices } from './ProfilePicker';
+import { CUSTOM, CeilingSelect, DEFAULT_ROLE_NAME, ProfilePicker, SizeMeter, UNRESTRICTED, configCeilingFor, entryProblem, onRole, parsePermission,
+  permissionArg, type ProfileEntry, type RoleMode, type SharedChoices } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { EMPTY_GIT_DRAFT, GitCredentialsEditor, gitDraftProblem, type GitCredentialDraft } from './GitCredentialsEditor';
@@ -538,6 +540,28 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       gitTokens, gitSshKey, gitSshKeyFile, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
       chips, picked, mcpOnlyAvailable, logArchive, allRoleChosen, allPolicy]);
 
+  // How much of the session layer each profile would use, measured by the server as a start works it out
+  // (reads only: the caller's account, the named policies from IAM), again a moment after an AWS option changes.
+  const [measures, setMeasures] = useState<PolicyMeasure[] | null>(null);
+  // The policies saved from the UI, offered as a ceiling too.
+  const [savedPolicies, setSavedPolicies] = useState<SavedPolicy[]>([]);
+  useEffect(() => { api.listPolicyFiles().then(setSavedPolicies).catch(() => setSavedPolicies([])); }, []);
+  const measureKey = JSON.stringify([options.permissions, options.policy_files, options.settings, options.escalation_guard,
+    options.exfiltration_guard, options.region, options.no_role, options.org, options.config_path, options.workspace]);
+  useEffect(() => {
+    if (noAws || !config) { setMeasures(null); return; }
+    let gone = false;
+    const timer = window.setTimeout(() => {
+      // Only the saved grants need the workspace: until it is typed in full, none.
+      const path = options.workspace;
+      api.measureStart({ ...options, workspace: path.startsWith('/') || path.startsWith('~') ? path : '~' })
+        .then((found) => { if (!gone) setMeasures(found); })
+        .catch(() => { if (!gone) setMeasures(null); });
+    }, 600);
+    return () => { gone = true; window.clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- measured again when an AWS option changes, not at every keystroke elsewhere
+  }, [measureKey, noAws, config]);
+
   // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
   const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org,
     new_folder: remote && onNewFolder ? (workspace.trim() || '<folder>') : null },
@@ -569,16 +593,18 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   };
   const configIdentity = config?.git?.identity === 'set' ? `${config.git.name} <${config.git.email}>` : config?.git?.identity || 'host';
 
-  // Profiles whose session policy lets them rewrite IAM (AdministratorAccess
-  // and the like). At start, cactus checks the effective permissions too and raises the guard to
-  // medium; the form says so first, so the choice is made before the container
-  // runs, and a level set here is kept as it is.
+  // Profiles whose session policy lets them rewrite IAM (AdministratorAccess, a custom policy with iam:*...).
+  // At start, cactus reads the policies' statements and raises the guard to medium; the form says so first,
+  // so the choice is made before the container runs, and a level set here is kept as it is. By content, from
+  // the measure (whatever the names); by name at once, before the measure comes back.
   const escalating = useMemo(() => {
     const broad = new Set([UNRESTRICTED, ...(config?.defaults.common_policies || []).filter((p) => p.escalates).map((p) => p.value)]);
-    return entries
+    const byName = entries
       .filter((e) => (e.policy === CUSTOM ? e.custom.split(/[\s,]+/).some((ref) => broad.has(ref)) : broad.has(e.policy)))
       .map((e) => e.name);
-  }, [entries, config]);
+    const byContent = (measures || []).filter((m) => m.escalates.length > 0).map((m) => m.profile);
+    return [...new Set([...byName, ...byContent])];
+  }, [entries, config, measures]);
 
   // Raised once, when such a policy is first chosen: the slider then shows
   // medium instead of off, and the AWS tab opens and scrolls to it, marked for
@@ -1149,7 +1175,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           </div>
           {!noAws && (
             <ProfilePicker hostProfiles={hostProfiles} entries={entries} onChange={setEntries} config={config} showAdvanced={profileDetails}
-              shared={shared} />
+              shared={shared} measures={measures} />
+          )}
+          {/* The config's profiles, none picked: their session layer all the same. */}
+          {!noAws && entries.length === 0 && measures && (
+            <SizeMeter found={measures} max={config?.defaults.inline_policy_max_chars || 2048} />
           )}
           {!noAws && savedHere.length > 0 && (
             <div role="note" style={{ ...styles.warning, marginTop: 8, marginBottom: 0 }}>
@@ -1302,7 +1332,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                       title={entries.length ? 'Each picked profile without a session policy of its own gets this one'
                         : "Pick profiles above: the config's profiles keep the config's policies"}
                       configLabel="each profile's from the config"
-                      options={(config?.defaults.common_policies || []).map((p) => ({ value: p.value, label: p.label, group: p.group }))} />}
+                      options={(config?.defaults.common_policies || []).map((p) => ({ value: p.value, label: policyLabel(p, allOnRole), group: p.group }))} />}
                   </Opt>
                   <Opt label="Credentials" flag="-s role_name=">
                     {(id) => <>
@@ -1344,11 +1374,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                     </>}
                   </Opt>
                   <Opt label="Ceiling" flag="-s ceiling=">
-                    {(id) => <input id={id} style={{ ...s.input, ...s.mono }} value={allOnRole ? '' : fieldSettings.ceiling ?? ''}
-                      disabled={allOnRole} title={allOnRole ? "On a role, the role's own policy is the ceiling" : 'A policy name or ARN, a JSON file, or none'}
-                      placeholder={allOnRole ? "the role's policy" : typeof config?.ceiling === 'object' && config.ceiling
-                        ? 'per profile (config default)' : `${config?.ceiling || 'none: your permissions'} (config default)`}
-                      onChange={(e) => setField('ceiling', e.target.value.trim() || undefined)} />}
+                    {(id) => <CeilingSelect id={id} value={fieldSettings.ceiling ?? ''} onRole={allOnRole}
+                      onChange={(v) => setField('ceiling', v || undefined)}
+                      policies={config?.defaults.common_policies || []} saved={savedPolicies}
+                      configValue={typeof config?.ceiling === 'object' && config.ceiling ? null : config?.ceiling || 'none'}
+                      configLabel={typeof config?.ceiling === 'object' && config.ceiling ? 'per profile' : undefined} />}
                   </Opt>
                   <Opt label="Inline policy" flag="--policy-file">
                     {(id) => <InlinePolicyInput id={id} value={globalPolicyFile} onChange={setGlobalPolicyFile} title="Inline policy for every profile" />}
