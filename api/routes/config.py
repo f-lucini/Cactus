@@ -130,16 +130,17 @@ COMMON_POLICIES: list[dict[str, Any]] = [
     {"value": "ElasticLoadBalancingFullAccess", "label": "ElasticLoadBalancingFullAccess", "group": "Development"},
     {"value": "AmazonRoute53FullAccess", "label": "AmazonRoute53FullAccess", "group": "Development"},
     # Broad: most of an account (PowerUserAccess: all but IAM, Organizations and the account) or a whole
-    # job function. AWS's job-function policies are thousands of characters: too large to copy into scoped
-    # credentials' 2,048-character layer, so they are offered for a cactus role, which passes them by ARN.
+    # job function. AWS's job-function policies are thousands of characters, too large for scoped
+    # credentials' 2,048-character layer: Cactus's own parts of them are offered instead, named in place of
+    # readonly, and on a cactus role they stand for the job function itself, passed by ARN.
     {"value": "PowerUserAccess", "label": "PowerUserAccess", "group": "Admin"},
-    # Labels as Cactus's own: the name, then whose policy it is and what to know, in brackets.
-    {"value": "job-function/NetworkAdministrator", "label": "NetworkAdministrator (AWS's job function, cactus role only)",
-     "group": "Admin"},
-    {"value": "job-function/DatabaseAdministrator", "label": "DatabaseAdministrator (AWS's job function, cactus role only)",
-     "group": "Admin"},
-    {"value": "job-function/SystemAdministrator", "label": "SystemAdministrator (AWS's job function, cactus role only)",
-     "group": "Admin"},
+    # Each may pass a few roles of its job function's (iam:PassRole): flagged like the escalation check flags it.
+    {"value": "netadmin", "label": "netadmin (Cactus's part of NetworkAdministrator; on a cactus role, all of it)",
+     "group": "Admin", "escalates": True},
+    {"value": "dbadmin", "label": "dbadmin (Cactus's part of DatabaseAdministrator; on a cactus role, all of it)",
+     "group": "Admin", "escalates": True},
+    {"value": "sysadmin", "label": "sysadmin (Cactus's part of SystemAdministrator; on a cactus role, all of it)",
+     "group": "Admin", "escalates": True},
     # `escalates`: this policy lets a session rewrite IAM (iam:PassRole, role
     # creation, policy versions), which is what raises the escalation guard to
     # medium at start. The UI says so before the session is started; the check

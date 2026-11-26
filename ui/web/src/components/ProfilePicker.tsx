@@ -238,6 +238,20 @@ export function ProfilePicker({
   const [saved, setSaved] = useState<SavedPolicy[]>([]);
   const [newFor, setNewFor] = useState<string | null>(null);
   useEffect(() => { api.listPolicyFiles().then(setSaved).catch(() => setSaved([])); }, []);
+  // The named policies a profile gets now: its own choice, the list typed under "Names or ARNs…", or the
+  // config's when it is one plain name; [] when nothing plain can be added to (a saved policy, unrestricted).
+  const namedOf = (e: ProfileEntry): string[] => {
+    if (e.policy === CUSTOM) return e.custom.split(',').map((x) => x.trim()).filter(Boolean);
+    if (e.policy) return e.policy === UNRESTRICTED || e.policy.endsWith('.json') ? [] : [e.policy];
+    const fromConfig = configPolicyFor(e.name, config);
+    return /^[\w./:+-]+$/.test(fromConfig) ? [fromConfig] : [];
+  };
+  // Several named policies for one profile (-p NAME=A -p NAME=B): what the start form's list adds becomes the
+  // "Names or ARNs…" list, which stays editable as text.
+  const addPolicy = (e: ProfileEntry, value: string) => {
+    const list = [...new Set([...namedOf(e), value])];
+    update(e.name, { policy: CUSTOM, custom: list.join(', ') });
+  };
   const choices = (e: ProfileEntry) => {
     const custom = saved.map((p) => ({ value: p.path, label: `${p.name} (custom)`, group: 'Custom, saved' }));
     // A saved policy no longer listed (a restarted session's), still shown as chosen.
@@ -366,6 +380,20 @@ export function ProfilePicker({
                       value={e.custom}
                       onChange={(ev) => update(e.name, { custom: ev.target.value })}
                     />
+                  )}
+                  {e.policy !== UNRESTRICTED && !e.policy.endsWith('.json') && (
+                    <select style={{ ...s.input, marginTop: 6, color: colors.muted }} value=""
+                      aria-label={`Add a session policy for ${e.name}`}
+                      title="Another named policy beside this one (readonly + AWSLambda_FullAccess, readonly + orgreadonly...): together they must fit 2,048 characters; what readonly already allows is left out, and the start says when they do not fit"
+                      onChange={(ev) => { if (ev.target.value) addPolicy(e, ev.target.value); }}>
+                      <option value="">+ Add a policy</option>
+                      {groups.map((g) => (
+                        <optgroup key={g} label={g}>
+                          {policyOptions.filter((p: PolicyOption) => p.group === g && !namedOf(e).includes(p.value))
+                            .map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+                        </optgroup>
+                      ))}
+                    </select>
                   )}
                 </div>
                 <button type="button" aria-label={`Remove ${e.name}`} title="Remove from the session" onClick={() => onChange(entries.filter((x) => x.name !== e.name))} style={styles.remove}>

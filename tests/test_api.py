@@ -1255,14 +1255,15 @@ class TestOriginAndHost:
         # Only what fits a session layer: AWS's ReadOnlyAccess never does, Cactus's readonly first.
         assert body["defaults"]["common_policies"][0]["value"] == "readonly"
         assert not any(p["value"] == "ReadOnlyAccess" for p in body["defaults"]["common_policies"])
-        # The broad ones in the Admin group: one that rewrites IAM; AWS's job functions, too large to scope,
-        # are said to be for a cactus role. Any other is still typed by name.
+        # The broad ones in the Admin group: AWS's job functions, too large to scope, as Cactus's parts of them
+        # (on a cactus role, the job functions themselves), usable either way. What may pass a role or rewrite
+        # IAM is flagged. Any other is still typed by name.
         policies = body["defaults"]["common_policies"]
         admin = [p["value"] for p in policies if p["group"] == "Admin"]
-        assert admin[0] == "PowerUserAccess" and admin[-1] == "AdministratorAccess"
-        assert "job-function/NetworkAdministrator" in admin
-        assert [p["value"] for p in policies if p.get("escalates")] == ["AdministratorAccess"]
-        assert all("cactus role only" in p["label"] for p in policies if p["value"].startswith("job-function/"))
+        assert admin == ["PowerUserAccess", "netadmin", "dbadmin", "sysadmin", "AdministratorAccess"]
+        assert not any(p["value"].startswith("job-function/") for p in policies)
+        assert [p["value"] for p in policies if p.get("escalates")] == ["netadmin", "dbadmin", "sysadmin",
+                                                                        "AdministratorAccess"]
         assert not any("IAMFullAccess" in p["value"] for p in body["defaults"]["common_policies"])
 
         r = client.put("/api/config", json={"data": {"profiles": ["dev-*"], "escalation_guard": "medium", "agent_cli": True, "tools": ["jq"]}})

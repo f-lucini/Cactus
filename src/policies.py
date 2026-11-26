@@ -234,6 +234,80 @@ def org_readonly_statements() -> list[dict[str, Any]]:
     return [{"Effect": "Allow", "Action": ["organizations:Describe*", "organizations:List*"], "Resource": "*"}]
 
 
+# `netadmin`, `sysadmin`, `dbadmin`: AWS's job functions (job-function/NetworkAdministrator,
+# SystemAdministrator, DatabaseAdministrator) are 2,400 to 7,900 characters, too large for scoped
+# credentials even compacted. These are parts of them that fit one layer with room for grants, named in
+# place of readonly: what each AWS policy allows on every resource, unconditioned, as the fewest
+# wildcards that take in nothing it leaves out (chosen against AWS's Service Reference in November
+# 2026, the most actions per character first: about 89%, 95% and 99% of those actions), and its other
+# statements (a role it may pass, a service-linked role it may create) as they are. Never wider than the
+# job function (the end-to-end check); what they leave out is asked for. On a cactus role, the job
+# function itself, by ARN.
+NETADMIN = "netadmin"
+SYSADMIN = "sysadmin"
+DBADMIN = "dbadmin"
+_JOB_FUNCTIONS: dict[str, tuple[list[str], list[dict[str, Any]]]] = {
+    NETADMIN: (["autoscaling:Describe*", "directconnect:*", "ec2:*AssignIpv6*", "ec2:*AssociateAddress*",
+               "ec2:*AssociateRouteTable*", "ec2:*Carrier*", "ec2:*CidrBlock*", "ec2:*Classic*",
+               "ec2:*ConnectionRoute*", "ec2:*Customer*", "ec2:*Dhcp*", "ec2:*Egress*", "ec2:*EndpointConnection*",
+               "ec2:*ForVpc*", "ec2:*GatewayRoutes*", "ec2:*GatewayVpc*", "ec2:*Gateways*", "ec2:*GroupIngress*",
+               "ec2:*GroupRule*", "ec2:*GroupVpc*", "ec2:*InternetGateway*", "ec2:*Moving*", "ec2:*NetworkAcl*",
+               "ec2:*NetworkInterface*", "ec2:*Pairs*", "ec2:*PrivateIp*", "ec2:*RouteTables*",
+               "ec2:*ServiceConfiguration*", "ec2:*Stale*", "ec2:*TablePropagation*", "ec2:*TableVpc*", "ec2:*Tags*",
+               "ec2:*ToVpc*", "ec2:*Vgw*", "ec2:*VpcAttribute*", "ec2:*VpcPeering*", "ec2:*Vpcs*", "ec2:*VpnGateway*",
+               "ec2:*Zones*", "ec2:CreateDefault*", "ec2:DescribeSecurity*", "ec2:DescribeVpcEndpoints*",
+               "ec2:GetVpn*", "ec2:ModifyVpn*", "ec2:ReplaceRoute*", "elasticbeanstalk:*Info*",
+               "elasticbeanstalk:Describe*", "elasticbeanstalk:List*", "elasticloadbalancing:*", "interconnect:*",
+               "logs:DescribeLog*", "networkmanager:*", "route53:*", "route53domains:*", "sns:*Topics*"],
+               [{"Effect": "Allow", "Action": ["iam:GetRole", "iam:ListRoles", "iam:PassRole"],
+                 "Resource": "arn:aws:iam::*:role/flow-logs-*"},
+                {"Effect": "Allow", "Action": ["iam:CreateServiceLinkedRole"], "Resource": "*",
+                 "Condition": {"StringLike": {"iam:AWSServiceName": ["transitgateway.amazonaws.com"]}}}]),
+    SYSADMIN: (["acm:Describe*", "acm:Get*", "acm:List*", "autoscaling:*", "cloudwatch:*", "codecommit:Get*",
+               "codecommit:List*", "codecommit:Put*", "codecommit:Update*", "codedeploy:*", "codepipeline:*",
+               "config:*", "ds:*", "ec2:*AddressTo*", "ec2:*Customer*", "ec2:*Datafeed*", "ec2:*Dhcp*",
+               "ec2:*GroupRule*", "ec2:*LaunchTemplate*", "ec2:*Link*", "ec2:*Pair*", "ec2:*PrivateIp*",
+               "ec2:*Purchase*", "ec2:*Tags*", "ec2:*Vgw*", "ec2:*VpcPeering*", "ec2:*VpnGateway*", "ec2:Allocate*",
+               "ec2:Associate*", "ec2:Cancel*", "ec2:Copy*", "ec2:Describe*", "ec2:GetConsole*", "ec2:Import*",
+               "ec2:Modify*", "ec2:Release*", "ec2:Replace*", "ec2:Request*", "ec2:Reset*", "ec2:Run*",
+               "elasticloadbalancing:*", "events:*", "iam:*For*", "iam:*Policies*", "iam:*Providers*",
+               "iam:GetAccount*", "iam:GetGroup*", "iam:GetPolicy*", "iam:GetRole*", "iam:GetUser*", "iam:Simulate*",
+               "iam:Upload*", "kms:*Encrypt*", "kms:Describe*", "kms:Get*", "kms:List*", "lambda:Create*",
+               "lambda:Delete*", "lambda:Get*", "lambda:List*", "lambda:Update*", "logs:*", "rds:Describe*",
+               "rds:List*", "rolesanywhere:Get*", "rolesanywhere:List*", "route53:*", "route53domains:*", "s3:*",
+               "ses:*", "sns:*", "sqs:*", "trustedadvisor:*"],
+               [{"Effect": "Allow", "Action": ["iam:GetRole", "iam:ListRoles", "iam:PassRole"],
+                 "Resource": ["arn:aws:iam::*:role/rds-monitoring-role", "arn:aws:iam::*:role/ec2-sysadmin-*",
+                              "arn:aws:iam::*:role/ecr-sysadmin-*", "arn:aws:iam::*:role/lambda-sysadmin-*"]}]),
+    DBADMIN: (["cloudwatch:*Actions*", "cloudwatch:Describe*", "cloudwatch:Get*", "cloudwatch:List*",
+              "datapipeline:Activate*", "datapipeline:Create*", "datapipeline:Delete*", "datapipeline:Describe*",
+              "datapipeline:List*", "datapipeline:Query*", "dynamodb:*", "ec2:*Vpcs*", "ec2:*Zones*",
+              "ec2:DescribeAddresses", "ec2:DescribeInternet*", "ec2:DescribeSubnets", "elasticache:*", "iam:*Roles*",
+              "iam:GetRole", "kms:ListKeys", "lambda:CreateEvent*", "lambda:CreateFunction", "lambda:DeleteEvent*",
+              "lambda:DeleteFunction", "lambda:ListEvent*", "lambda:ListFunctions", "logs:*Events*", "logs:Create*",
+              "logs:DescribeLog*", "logs:PutMetric*", "pi:*Key*", "pi:*Reports*", "pi:*Resource*", "pi:Create*",
+              "pi:Delete*", "pi:Get*", "rds:*", "redshift:*", "s3:*Accelerate*", "s3:*BucketTagging*",
+              "s3:*Lifecycle*", "s3:*Version*", "s3:Abort*", "s3:CreateBucket", "s3:DeleteObject*", "s3:Get*",
+              "s3:List*", "s3:PutBucketWebsite", "s3:PutObject*", "s3:PutReplication*", "s3:Replicate*",
+              "s3:Restore*", "sns:*Subscribe*", "sns:*Topic*", "sns:Get*", "sns:List*"],
+              [{"Effect": "Allow", "Action": ["iam:PassRole"],
+                "Resource": ["arn:aws:iam::*:role/rds-monitoring-role", "arn:aws:iam::*:role/rdbms-lambda-access",
+                             "arn:aws:iam::*:role/lambda_exec_role", "arn:aws:iam::*:role/lambda-dynamodb-*",
+                             "arn:aws:iam::*:role/lambda-vpc-execution-role",
+                             "arn:aws:iam::*:role/DataPipelineDefaultRole",
+                             "arn:aws:iam::*:role/DataPipelineDefaultResourceRole"]}]),
+}
+JOB_FUNCTION_ARNS = {NETADMIN: f"{AWS_MANAGED_PREFIX}job-function/NetworkAdministrator",
+                     SYSADMIN: f"{AWS_MANAGED_PREFIX}job-function/SystemAdministrator",
+                     DBADMIN: f"{AWS_MANAGED_PREFIX}job-function/DatabaseAdministrator"}
+
+
+def job_function_statements(name: str) -> list[dict[str, Any]]:
+    """One of `netadmin`, `sysadmin`, `dbadmin`: its Allow on every resource, then the job function's others."""
+    allow, others = _JOB_FUNCTIONS[name]
+    return [{"Effect": "Allow", "Action": list(allow), "Resource": "*"}, *json.loads(json.dumps(others))]
+
+
 # Cactus's own policies, known without IAM: name -> (their statements, the AWS managed policy a cactus
 # role gets in their place, by ARN, where size costs nothing).
 CACTUS_POLICIES: dict[str, tuple[Any, str]] = {
@@ -241,6 +315,7 @@ CACTUS_POLICIES: dict[str, tuple[Any, str]] = {
     VIEWONLY: (viewonly_statements, f"{AWS_MANAGED_PREFIX}job-function/ViewOnlyAccess"),
     UNRESTRICTED: (unrestricted_statements, f"{AWS_MANAGED_PREFIX}AdministratorAccess"),
     ORG_READONLY: (org_readonly_statements, f"{AWS_MANAGED_PREFIX}AWSOrganizationsReadOnlyAccess"),
+    **{name: (functools.partial(job_function_statements, name), arn) for name, arn in JOB_FUNCTION_ARNS.items()},
 }
 ROLE_CACTUS_ARNS = {arn: name for name, (_, arn) in CACTUS_POLICIES.items()}
 
@@ -761,6 +836,79 @@ def patterns_overlap(a: str, b: str) -> bool:
     return meet(0, 0)
 
 
+def pattern_covers(wider: str, narrower: str) -> bool:
+    """
+    Whether every action `narrower` matches, `wider` matches too (case-insensitive). Sound, never more:
+    a `*` in `narrower` is taken in only by a `*` of `wider`, so `ec2:*` covers `ec2:Describe*` and
+    `ec2:Describe*` covers `ec2:DescribeVpcs`, never the other way round.
+    """
+    q, p = wider.lower(), narrower.lower()
+
+    @functools.lru_cache(maxsize=None)
+    def match(i: int, j: int) -> bool:
+        if i == len(q):
+            return j == len(p)
+        if q[i] == "*":
+            return match(i + 1, j) or (j < len(p) and match(i, j + 1))
+        if j == len(p) or p[j] == "*" or (p[j] == "?" and q[i] != "?"):
+            return False
+        return (q[i] == "?" or q[i] == p[j]) and match(i + 1, j + 1)
+
+    return match(0, 0)
+
+
+def _actions_of(statement: dict[str, Any]) -> list[str]:
+    action = statement.get("Action")
+    return [action] if isinstance(action, str) else list(action or [])
+
+
+def compact_named(statements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    The named policies' statements as the session layer carries them, smaller and allowing the same:
+    an action another of them allows on every resource unconditioned (`ec2:DescribeVpcs` beside
+    readonly's `ec2:Describe*`) is left out, and statements alike but for their actions become one.
+    Only among the named policies, which stay for the whole session: a grant that is taken back later
+    must not take away what a named policy allowed. Statements with a Sid, NotAction or a Deny are kept
+    as they are. Measured in November 2026: readonly with each policy the start form offers fits one
+    layer this way (readonly with AWSLambda_FullAccess, 2,488 characters copied as they are, is 1,898).
+    """
+    broad = [(i, j, p) for i, s in enumerate(statements)
+             if s.get("Effect") == "Allow" and "Action" in s and "Sid" not in s and not s.get("Condition")
+             and s.get("Resource") in ("*", ["*"]) for j, p in enumerate(_actions_of(s))]
+
+    def covered(i: int, j: int, p: str) -> bool:
+        for i2, j2, q in broad:
+            if (i2, j2) == (i, j) or not pattern_covers(q, p):
+                continue
+            # The same actions written twice (or alike): the first one stays.
+            if not pattern_covers(p, q) or (i2, j2) < (i, j):
+                return True
+        return False
+
+    kept: list[dict[str, Any]] = []
+    for i, statement in enumerate(statements):
+        if statement.get("Effect") != "Allow" or "Action" not in statement or "Sid" in statement:
+            kept.append(statement)
+            continue
+        actions = [p for j, p in enumerate(_actions_of(statement)) if not covered(i, j, p)]
+        if actions:
+            kept.append({**statement, "Action": actions if len(actions) > 1 else actions[0]})
+    merged: list[dict[str, Any]] = []
+    alike: dict[str, int] = {}
+    for statement in kept:
+        if statement.get("Effect") != "Allow" or "Action" not in statement or "Sid" in statement:
+            merged.append(statement)
+            continue
+        key = json.dumps({k: v for k, v in statement.items() if k != "Action"}, sort_keys=True)
+        if key in alike:
+            target = merged[alike[key]]
+            target["Action"] = list(dict.fromkeys([*_actions_of(target), *_actions_of(statement)]))
+        else:
+            alike[key] = len(merged)
+            merged.append(dict(statement))
+    return merged
+
+
 def fit_denies(deny_statements: list[dict[str, Any]], session: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     The tool's denies, without the actions the session layer's statements can never allow: layers
@@ -890,7 +1038,7 @@ def resolve_policy(
             policy.warnings.append("ceiling: not applied on a cactus role, whose own policy is the ceiling")
         return policy
     managed_arns = resolve_managed(spec.managed, account_id, iam_client)
-    named = managed_statements(managed_arns, iam_client)
+    named = compact_named(managed_statements(managed_arns, iam_client))
     if not any(s.get("Effect") == "Allow" for s in [*named, *(_statements(custom) if custom else []), *grants]):
         raise PolicyError("the session policy contains no Allow statement: nothing would be permitted")
     inline_document, warnings = compose_inline(custom, grants, named)

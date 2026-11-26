@@ -481,6 +481,63 @@ class TestResolvePolicy:
         assert [s.get("Sid") for s in granted.to_dict()["guard"][0]["Statement"]] == [None, ASSUME_ROLE_DENY_SID]
 
 
+class TestJobFunctionParts:
+    """netadmin, dbadmin, sysadmin: Cactus's parts of AWS's job functions, which fit; the job functions on a role."""
+
+    @pytest.mark.parametrize("name, job", [("netadmin", "NetworkAdministrator"), ("dbadmin", "DatabaseAdministrator"),
+                                           ("sysadmin", "SystemAdministrator")])
+    def test_they_fit_with_room_for_grants_and_are_the_job_function_on_a_role(self, name, job):
+        policy = resolve_policy(PolicySpec(managed=[name]), ACCOUNT, None)
+        assert INLINE_POLICY_MAX_CHARS - len(policy.layers()[-1]) > 500
+        on_role = resolve_policy(PolicySpec(managed=[name]), ACCOUNT, None, role=True)
+        assert on_role.managed_arns == [f"arn:aws:iam::aws:policy/job-function/{job}"]
+
+
+class TestCompactNamed:
+    """policies.compact_named: what the named policies allow, in fewer characters."""
+
+    @pytest.mark.parametrize("wider, narrower, covers", [
+        ("ec2:*", "ec2:Describe*", True), ("ec2:Describe*", "ec2:DescribeVpcs", True), ("*", "s3:Get*", True),
+        ("ec2:Describe*", "ec2:*", False), ("ec2:DescribeVpcs", "ec2:Describe*", False),
+        ("s3:Get*", "s3:GetObject*", True), ("s3:Get?bject", "s3:GetObject", True), ("s3:GetObject", "s3:Get?bject", False),
+        ("EC2:describe*", "ec2:DescribeVpcs", True), ("logs:Describe*", "logs:DescribeLogGroups", True)])
+    def test_pattern_covers(self, wider, narrower, covers):
+        from cactus.policies import pattern_covers
+        assert pattern_covers(wider, narrower) is covers
+
+    def test_what_another_allows_everywhere_is_left_out_and_alike_statements_merge(self):
+        from cactus.policies import compact_named
+        named = [*readonly_statements(),
+                 {"Effect": "Allow", "Action": ["lambda:*", "ec2:DescribeVpcs", "logs:DescribeLogGroups"], "Resource": "*"},
+                 {"Effect": "Allow", "Action": "iam:PassRole", "Resource": "*",
+                  "Condition": {"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}}},
+                 {"Effect": "Allow", "Action": "ec2:CreateTags", "Resource": "arn:aws:ec2:*:*:subnet/*"},
+                 # Allowed everywhere by readonly already: nothing of it is left.
+                 {"Effect": "Allow", "Action": "ec2:DescribeSubnets", "Resource": "arn:aws:ec2:*:*:subnet/*"}]
+        compact = compact_named(named)
+        actions = [a for s in compact for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])]
+        # readonly's lambda:Get*/List* go under lambda:*; DescribeVpcs and DescribeLogGroups under readonly's.
+        assert "lambda:*" in actions and "lambda:Get*" not in actions and "ec2:DescribeVpcs" not in actions
+        assert "logs:DescribeLogGroups" not in actions and "ec2:Describe*" in actions
+        assert sum(1 for s in compact if s.get("Resource") == "*" and "Condition" not in s) == 1  # merged
+        # A conditioned statement, and one on other resources, are kept whole.
+        assert any(s.get("Condition") for s in compact)
+        assert [s["Action"] for s in compact if s.get("Resource") == "arn:aws:ec2:*:*:subnet/*"] == ["ec2:CreateTags"]
+
+    def test_alone_readonly_is_unchanged_and_a_duplicate_is_kept_once(self):
+        from cactus.policies import compact_named
+        assert compact_named(readonly_statements()) == readonly_statements()
+        twice = compact_named([*readonly_statements(), *readonly_statements()])
+        assert twice == readonly_statements()
+
+    def test_a_sid_and_a_deny_are_kept_as_they_are(self):
+        from cactus.policies import compact_named
+        own = [{"Effect": "Allow", "Action": "s3:*", "Resource": "*"},
+               {"Sid": "Mine", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"},
+               {"Effect": "Deny", "Action": "s3:GetObject", "Resource": "*"}]
+        assert compact_named(own) == own
+
+
 class TestFitDenies:
     """policies.fit_denies: a deny of what the session layer never allows only takes room."""
 
