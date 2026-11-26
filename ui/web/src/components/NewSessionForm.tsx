@@ -45,7 +45,7 @@ import { ChipRow, type Chip } from './ChipRow';
 import { WhenField } from './WhenPicker';
 import { ATTACH_LABELS, CLOUDTRAIL_SOURCES, chipSettings, regionOptions, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
-import { CUSTOM, CeilingSelect, DEFAULT_ROLE_NAME, ProfilePicker, SizeMeter, UNRESTRICTED, configCeilingFor, entryProblem, onRole, parsePermission,
+import { CUSTOM, CeilingSelect, DEFAULT_ROLE_NAME, ProfilePicker, UNRESTRICTED, configCeilingFor, entryProblem, onRole, parsePermission,
   permissionArg, type ProfileEntry, type RoleMode, type SharedChoices } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
@@ -552,7 +552,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // typing): the server answers in about a tenth of a second, its reads kept.
   const [measuring, setMeasuring] = useState(false);
   useEffect(() => {
-    if (noAws || !config) { setMeasures(null); setMeasuring(false); return; }
+    // Shown under the picked profiles only: none picked, nothing to measure.
+    if (noAws || !config || entries.length === 0) { setMeasures(null); setMeasuring(false); return; }
     let gone = false;
     setMeasuring(true);
     const timer = window.setTimeout(() => {
@@ -565,7 +566,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     }, 200);
     return () => { gone = true; window.clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- measured again when an AWS option changes, not at every keystroke elsewhere
-  }, [measureKey, noAws, config]);
+  }, [measureKey, noAws, config, entries.length === 0]);
 
   // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
   const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org,
@@ -1181,10 +1182,6 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           {!noAws && (
             <ProfilePicker hostProfiles={hostProfiles} entries={entries} onChange={setEntries} config={config} showAdvanced={profileDetails}
               shared={shared} measures={measures} measuring={measuring} />
-          )}
-          {/* The config's profiles, none picked: their session layer all the same. */}
-          {!noAws && entries.length === 0 && measures && (
-            <SizeMeter found={measures} max={config?.defaults.inline_policy_max_chars || 2048} stale={measuring} />
           )}
           {!noAws && savedHere.length > 0 && (
             <div role="note" style={{ ...styles.warning, marginTop: 8, marginBottom: 0 }}>
