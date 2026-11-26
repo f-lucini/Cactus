@@ -10,7 +10,8 @@ from typing import Any, Iterable, Optional, Sequence, Union
 import yaml
 
 from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, AWS_MCP_SERVER, AWS_MCP_TOOLS, CLAUDE_CODE, CLAUDE_EFFORTS, CODEX,
-                     CODEX_EFFORTS, DEFAULT_AGENT, HOST_LOGIN_MODES, HOST_LOGIN_SHARE, KIRO_EFFORTS, MCP_SERVER_NAME,
+                     CODEX_EFFORTS, DEFAULT_AGENT, HOST_LOGIN_MODES, HOST_LOGIN_SEPARATE, HOST_LOGIN_SHARE,
+                     KIRO_EFFORTS, MCP_SERVER_NAME,
                      NO_AGENT, Agent, McpServer, agent_named, as_agents, parse_agent_names)
 from .destructive import normalize_level as normalize_destructive_level, parse_tag as parse_destructive_tag
 from .exfiltration import EXFILTRATION_ACCOUNT, EXFILTRATION_LEVELS, EXFILTRATION_OFF
@@ -725,17 +726,19 @@ class AuthConfig:
     then run on Amazon Nova with `analysis.profile`, never copied. `region`
     defaults to the agent profile's, `model` (optional) pins the model.
 
-    `host_login` (with `login`): `share` (default) starts the containers with
-    the agent's login made on the host, and keeps the host's Claude Code
-    and Codex logins alive by writing a newer one back (login.py); `separate`
-    never reads nor writes the host's: the containers sign in on their own.
+    `host_login` (with `login`): `separate` (default) never reads nor writes
+    the host's login: the containers sign in on their own. `share` starts the
+    containers with the agent's login made on the host, and keeps the host's
+    Claude Code and Codex logins alive by writing a newer one back (login.py):
+    a convenience with a risk the host takes on, since a refresh token cannot
+    be checked without spending it (docs/design/container.md).
     """
 
     mode: str = AUTH_LOGIN
     agent_profile: Optional[str] = None
     region: Optional[str] = None
     model: Optional[str] = None
-    host_login: str = HOST_LOGIN_SHARE
+    host_login: str = HOST_LOGIN_SEPARATE
 
     @property
     def share_host_login(self) -> bool:
@@ -1762,7 +1765,7 @@ def _parse_auth(value: Any) -> AuthConfig:
     unknown = sorted(set(value) - {"mode", "agent_profile", "region", "model", "host_login"})
     if unknown:
         raise ValueError(f"auth: unknown keys {', '.join(unknown)}")
-    auth = AuthConfig(mode=value.get("mode") or AUTH_LOGIN, host_login=value.get("host_login") or HOST_LOGIN_SHARE)
+    auth = AuthConfig(mode=value.get("mode") or AUTH_LOGIN, host_login=value.get("host_login") or HOST_LOGIN_SEPARATE)
     if auth.mode not in AUTH_MODES:
         raise ValueError(f"auth.mode must be one of {', '.join(AUTH_MODES)}")
     if auth.host_login not in HOST_LOGIN_MODES:

@@ -41,11 +41,15 @@ servers' OAuth tokens among them, never reaches a container.
 Sharing one refresh token between the host and the containers would sign the
 host out: the first refresh in a container kills the host's copy. So with
 `share` a newer shared Claude Code or Codex login is written back into the
-host's file (HostLoginWriter), and only when its issuer says the token belongs
-to the account the host is signed in to. Kiro's IAM Identity Center refresh
-token is not single-use (the same one goes on refreshing), so Kiro's needs no
-writing back. `auth.host_login: separate` never reads nor writes the host's
-login: the containers sign in once on their own.
+host's file (HostLoginWriter), and only when its issuer says the access token
+belongs to the account the host is signed in to. The refresh token beside it
+cannot be checked without spending it, so a container can still pair a good
+access token with another account's refresh token: the host switches account
+at its next refresh, which HostLoginWriter then notices and says (`alerts`),
+too late to prevent. That is why `auth.host_login: separate`, the default,
+never reads nor writes the host's login: the containers sign in once on
+their own. Kiro's IAM Identity Center refresh token is not single-use (the
+same one goes on refreshing), so Kiro's needs no writing back.
 
 Kiro's own AI is shared the same way (KIRO_LOGIN). Its extension runs in the
 container when Kiro attaches over SSH, and reads its token from
@@ -605,9 +609,16 @@ class HostLoginWriter:
     token is written back only when its issuer says whose it is and that is
     the host's own: Anthropic's profile call against the account in the host's
     `.claude.json`, with no fewer scopes than the host's; OpenAI's userinfo
-    against the user and ChatGPT account of the host's own Codex login. Only
-    into a host login file that exists and still has tokens, and only typed,
-    bounded fields. A check that cannot be made writes nothing.
+    against the user and ChatGPT account of the host's own Codex login (and
+    Codex's ID token must name them too; its `account_id` is the one checked).
+    Only into a host login file that exists and still has tokens, and only
+    typed, bounded fields. A check that cannot be made writes nothing.
+
+    What no check covers is the refresh token (checking it would spend it).
+    So once a login was written into a host file, a different access token
+    found there later (the host's agent refreshed) is asked about too: of
+    another account, the host was switched, and nothing more is written into
+    that file while this session runs; `alerts` says so, for the user.
     """
 
     def __init__(self, verify=None, paths=None, agent: Agent = CLAUDE_CODE):
@@ -616,10 +627,15 @@ class HostLoginWriter:
         default = (lambda token: token_account(token)) if agent is CLAUDE_CODE else (lambda token: codex_identity(token))
         self._verify = verify or default
         self._paths = paths
-        self._checked: dict[str, tuple[bool, float]] = {}  # sha256 of the access token -> (same account, when)
+        self._checked: dict[str, tuple[Any, float]] = {}  # sha256 of the access token -> (its account, when asked)
+        # Host files written into: the account confirmed, and the access token now known to be of it.
+        self._confirmed: dict[Path, tuple[Any, str]] = {}
+        self._switched: set[Path] = set()  # host files found on another account after a write-back
         self._lock = threading.Lock()
+        self._busy = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self.notes: list[str] = []
+        self.alerts: list[str] = []
 
     def write_back_soon(self, shared: Path) -> None:
         """write_back on a thread of its own: it may wait on Anthropic, and the session's loop must not."""
@@ -638,6 +654,10 @@ class HostLoginWriter:
 
     def write_back(self, shared: Path) -> list[Path]:
         """Write the shared login into every host login it is newer than; the paths written."""
+        with self._busy:  # the thread of write_back_soon and the stop's own call, one at a time
+            return self._write_back(shared)
+
+    def _write_back(self, shared: Path) -> list[Path]:
         source = _read(shared, self.agent)
         fields = self._clean(source.content) if source is not None and source.has_tokens else None
         if fields is None:
@@ -645,11 +665,14 @@ class HostLoginWriter:
         written = []
         now_ms = int(time.time() * 1000)
         for path in self._paths if self._paths is not None else host_login_paths(self.agent):
-            host = _read(path, self.agent)
-            if host is None or not host.has_tokens or source.score(now_ms) <= host.score(now_ms):
-                # No login there to keep alive (none is created, and a sign-out is respected), or it is as new.
+            if path in self._switched:
                 continue
+            host = _read(path, self.agent)
+            if host is None or not host.has_tokens:
+                continue  # no login there to keep alive: none is created, and a sign-out is respected
             host_fields = self._clean(host.content) or {}
+            if not self._still_confirmed(path, host_fields) or source.score(now_ms) <= host.score(now_ms):
+                continue  # switched to another account (said in `alerts`), or as new as the shared one
             if self.agent is not CLAUDE_CODE and not host_fields:
                 continue  # Codex on an API key: nothing there refreshes
             if host_fields and self._access(host_fields) == self._access(fields):
@@ -668,21 +691,65 @@ class HostLoginWriter:
                 continue
             if not self._same_account(self._access(fields), account):
                 continue
-            if self._merge(path, host, fields):
+            merged = fields
+            if self.agent is not CLAUDE_CODE:
+                # The ID token is the host Codex's word on whose login it is: it must name the user and
+                # account just confirmed, and the account id written is the confirmed one, not the file's.
+                claims = _jwt_claims(fields["id_token"])
+                auth = claims.get(CODEX_AUTH_CLAIM) if isinstance(claims.get(CODEX_AUTH_CLAIM), dict) else {}
+                if claims.get("sub") != account[0] or auth.get("chatgpt_account_id", account[1]) != account[1]:
+                    self._note(f"the shared {self.agent.title} login's ID token names another user or account; "
+                               f"not written back")
+                    continue
+                merged = {**fields, "account_id": account[1]}
+            if self._merge(path, host, merged):
+                self._confirmed[path] = (account, self._access(merged))
                 written.append(path)
         return written
 
-    def _same_account(self, token: str, account: Any) -> bool:
-        key = hashlib.sha256(f"{account}\0{token}".encode()).hexdigest()
+    def _identify(self, token: str) -> Any:
+        """Whose the token is, as its issuer says (None: it could not tell), asked once per token."""
+        key = hashlib.sha256(token.encode()).hexdigest()
         done = self._checked.get(key)
-        if done is not None and (done[0] or time.time() - done[1] < VERIFY_RETRY_SECONDS):
+        if done is not None and (done[0] is not None or time.time() - done[1] < VERIFY_RETRY_SECONDS):
             return done[0]
-        same = self._verify(token) == account
-        self._checked[key] = (same, time.time())
+        who = self._verify(token)
+        self._checked[key] = (who, time.time())
+        return who
+
+    def _same_account(self, token: str, account: Any) -> bool:
+        same = self._identify(token) == account
         if not same:
             self._note(f"the shared {self.agent.title} login could not be confirmed as the host's account; "
                        f"not written back")
         return same
+
+    def _still_confirmed(self, path: Path, host_fields: dict[str, Any]) -> bool:
+        """
+        False when a host file this writer wrote into now holds a login of another account: its agent
+        refreshed with a refresh token a container paired with a good access token (the one thing the
+        checks cannot see). Said once in `alerts`; the file is not written again. An access token whose
+        issuer cannot be asked now is asked again later.
+        """
+        if path not in self._confirmed or not host_fields:
+            return True
+        account, known = self._confirmed[path]
+        token = self._access(host_fields)
+        if token == known:
+            return True
+        who = self._identify(token)
+        if who is None:
+            return True
+        if who == account:
+            self._confirmed[path] = (account, token)
+            return True
+        self._switched.add(path)
+        self.alerts.append(
+            f"{path} is now signed in to another account than the one confirmed when Cactus wrote a session's "
+            f"login into it. Unless you signed in to another account yourself, a session planted that login: "
+            f"sign out of {self.agent.title} on this computer and in again, and consider auth.host_login: "
+            f"separate. Nothing more is written into that file.")
+        return False
 
     def _merge(self, path: Path, host: _Login, fields: dict[str, Any]) -> bool:
         """The host's file with its tokens replaced, written atomically if unchanged since it was read."""
@@ -701,17 +768,20 @@ class HostLoginWriter:
         current = _read(path, self.agent)
         if current is None or current.content != host.content:
             return False  # the host's agent wrote it meanwhile: its own is the newer
-        fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-", suffix=".tmp")
+        temp = None
         try:
-            os.write(fd, json.dumps(data).encode())
-            os.close(fd)
+            fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-", suffix=".tmp")
+            with os.fdopen(fd, "wb") as out:
+                out.write(json.dumps(data).encode())
             os.chmod(temp, 0o600)
             os.replace(temp, path)
-        except OSError:
-            try:
-                os.unlink(temp)
-            except OSError:
-                pass
+        except OSError as e:
+            self._note(f"{path}: cannot be written ({e.strerror or e}); not written back")
+            if temp is not None:
+                try:
+                    os.unlink(temp)
+                except OSError:
+                    pass
             return False
         return True
 

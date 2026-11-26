@@ -78,7 +78,7 @@ Claude Code in VS Code is tested with every feature on WSL, Ubuntu and macOS (co
 
 Each is a pull request of its own; for a large one, open an issue first to agree on the design.
 
-- **Agents, editors and sign-in**: Gemini CLI; JetBrains Gateway; the sign-in modes [above](#adding-a-sign-in-mode-an-agent-or-an-editor), and Claude on Bedrock's Mantle endpoint.
+- **Agents, editors and sign-in**: Gemini CLI; JetBrains Gateway; the sign-in modes [above](#adding-a-sign-in-mode-an-agent-or-an-editor), and Claude on Bedrock's Mantle endpoint; `auth.host_login: share` without its last risk (a container can pair a confirmed access token with another account's refresh token: refreshing on the host instead, without racing the containers' own refreshes, [Signing in once](design/container.md#signing-in-once)).
 - **Closing the window at stop** outside WSL, with Cursor signed in and Kiro's workspace trusted ([Support status](agents-and-editors.md#support-status)); Kiro's own AI signed in in the container, and Cursor's hooks, checked in the editor.
 - **The container**: further hardening against reaching the host; the agent in a container of its own, apart from the editor's server, so it cannot drive the editor's channel to your machine ([Editors](design/container.md#editors)).
 - **Live monitoring**: alerts outside the Web UI, VS Code and the terminal (e-mail, chat).

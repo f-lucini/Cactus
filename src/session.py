@@ -743,6 +743,7 @@ class Session:
         self.api_owned = False
         self._login_warned: set[str] = set()  # the agents whose login sync failed, said once
         self._ssh_hosts: list[str] = []  # the workspace's SSH remotes (gitaccess.ssh_remote_hosts)
+        self._egress_granted: list[str] = []  # hosts the user approved for the allowlist in this session
         self.changed_other = False  # the last reconfigure changed git or the allowlist
         # auth.host_login: share: the host's own Claude Code login kept alive (login.py).
         # Claude Code's and Codex's; Kiro's IAM Identity Center refresh token is not single-use.
@@ -1929,6 +1930,13 @@ class Session:
                 if note not in self._host_login_said:
                     self._host_login_said.append(note)
                     print(f"\n{writer.agent.title} login on this computer: {note}")
+            for alert in writer.alerts:
+                if alert not in self._host_login_said:
+                    self._host_login_said.append(alert)
+                    print(f"\nWARNING: {writer.agent.title} login on this computer: {alert}")
+                    publish(Notification(session_id=self.session_id, severity="high", kind="login",
+                                         title=f"{writer.agent.title} on this computer switched to another account",
+                                         reasons=[alert], workspace=self.workspace_path), self.layout.notifications)
 
     # --- the agent's managed directory, cactus-perm, the journal -----------
 
@@ -2780,6 +2788,8 @@ class Session:
             return
         try:
             added = allow_hosts(self.egress, request.hosts)
+            # Approved in this session: kept when the allowlist is written again (_rewrite_allowlist).
+            self._egress_granted = list(dict.fromkeys([*self._egress_granted, *request.hosts]))
         except OSError as e:
             message = f"the proxy's allowlist could not be updated ({e}); nothing changed"
             print(f"Request {request.id}: {message}.")
@@ -2948,7 +2958,8 @@ class Session:
                                       "region or guards) while it runs: read the AWS access table of your "
                                       "instructions again before the next AWS call.")
                 return warnings
-            notes = self._apply_git(staged, config.git) if staged is not None else []
+            for_user: list[str] = []
+            notes = self._apply_git(staged, config.git, for_user) if staged is not None else []
             if egress_changed:
                 notes += self._apply_egress(config)
         finally:
@@ -2957,14 +2968,14 @@ class Session:
         self.changed_other = True
         save_metadata(self.metadata, self.session_dir)
         self._write_managed()
-        for note in notes:
+        for note in [*notes, *for_user]:
             print(f"\n{note}")
         if self._channel:
-            self._channel.log("session", "reconfigured", "; ".join(notes), extra={"warnings": warnings})
+            self._channel.log("session", "reconfigured", "; ".join([*notes, *for_user]), extra={"warnings": warnings})
         self.notify_agent("The user changed this session while it runs: " + " ".join(
             [*notes, *(["Its AWS access changed too."] if aws_changed else [])]) +
             " Your instructions say what applies now: read them again before relying on what changed.")
-        return [*(w for w in warnings if w != NOTHING_CHANGES_AWS), *notes]
+        return [*(w for w in warnings if w != NOTHING_CHANGES_AWS), *notes, *for_user]
 
     @staticmethod
     def _git_fields(git: GitConfig) -> tuple:
@@ -2983,11 +2994,13 @@ class Session:
             shutil.rmtree(staging, ignore_errors=True)
             raise SessionError(f"git: {e}; the session keeps what it had") from e
 
-    def _apply_git(self, staged: tuple[Path, GitSetup], git: GitConfig) -> list[str]:
+    def _apply_git(self, staged: tuple[Path, GitSetup], git: GitConfig, for_user: list[str]) -> list[str]:
         """
         The staged git files moved over the session's, which the container reads through a directory
         mount (a file replaced in it is what git reads next); what the new config no longer has is deleted.
-        The new token hosts reach the allowlist.
+        The token hosts follow in the allowlist: a new one is added, one no longer named is taken out (unless
+        something else allows it). A token taken away may still be in a copy the agent made: said to the user
+        (`for_user`), not to the agent.
         """
         staging, setup = staged
         target = self.layout.git_dir(self.session_id)
@@ -2998,14 +3011,34 @@ class Session:
             if name not in names:
                 (target / name).unlink(missing_ok=True)
         old_hosts = set(self.config.git.hosts)
+        had_key = bool(self.git and self.git.ssh_key)
         self.git = setup
         self.config = replace(self.config, git=replace(self.config.git, **{n: getattr(git, n) for n in LIVE_GIT_FIELDS}))
         self.metadata.git = {**(self.metadata.git or {}), **setup.to_dict()}
-        new_hosts = [h.split(":", 1)[0] for h in self.config.git.hosts if h not in old_hosts]
-        if self.egress is not None and new_hosts:
-            allow_hosts(self.egress, new_hosts)
-            self.metadata.egress = self.egress.to_dict()
+        if self.egress is not None and self.egress.config_file is not None and old_hosts != set(self.config.git.hosts):
+            self._rewrite_allowlist()
+        taken = sorted(old_hosts - set(self.config.git.hosts))
+        if taken or (had_key and not setup.ssh_key):
+            what = ", ".join([*(f"the token for {h}" for h in taken), *(["the SSH key"] if had_key and not setup.ssh_key
+                                                                          else [])])
+            for_user.append(f"Taken out of the session: {what}. The agent could read it while it was there: revoke it "
+                            f"where it was issued if it must no longer work.")
         return [setup.describe() + "."]
+
+    def _rewrite_allowlist(self) -> dict[str, Any]:
+        """
+        The proxy's allowlist written again from the session's config, the hosts saved for the workspace and
+        those approved in this session (_egress_granted); the proxy reads it at its next connection. The
+        upstream's sign-in stays in the proxy's environment.
+        """
+        approved = saved_hosts(self.layout.workspace_egress_file(self.ws_hash))
+        policy = egress_policy(self.config, [*approved, *self._egress_granted])
+        policy.pop(EGRESS_CREDENTIALS_KEY, None)
+        replace_policy(self.egress, policy)
+        # The record keeps the hosts approved in the session (the agent's instructions and the report list them).
+        approved_here = (self.metadata.egress or {}).get("approved")
+        self.metadata.egress = {**self.egress.to_dict(), **({"approved": approved_here} if approved_here else {})}
+        return policy
 
     def _apply_egress(self, config: Config) -> list[str]:
         """
@@ -3015,18 +3048,14 @@ class Session:
         for the next start.
         """
         egress = replace(self.config.egress, **{n: getattr(config.egress, n) for n in LIVE_EGRESS_FIELDS})
-        new = replace(self.config, egress=egress)
+        before, self.config = self.config, replace(self.config, egress=egress)
         if self.egress is None or self.egress.config_file is None:
-            self.config = new
             return ["Egress lists changed; this session's network is open, so they apply from its next start."]
-        approved = saved_hosts(self.layout.workspace_egress_file(self.ws_hash))
-        before = egress_policy(self.config, approved)["allow"]
-        granted = [h for h in self.egress.policy["allow"] if h not in before]  # this session's approvals
-        policy = egress_policy(new, [*approved, *granted])
-        policy.pop(EGRESS_CREDENTIALS_KEY, None)  # the upstream's sign-in stays in the proxy's environment
-        replace_policy(self.egress, policy)
-        self.config = new
-        self.metadata.egress = self.egress.to_dict()
+        try:
+            policy = self._rewrite_allowlist()
+        except OSError:
+            self.config = before  # the proxy still reads the old list
+            raise
         return [f"Egress allowlist changed: {len(policy['allow'])} hosts allowed, {len(policy['deny'])} denied "
                 f"(the proxy applies it at its next connection)."]
 

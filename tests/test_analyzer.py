@@ -602,15 +602,20 @@ class TestCodexSandbox:
         assert "api.openai.com" in policy["allow"] and "api.anthropic.com" not in policy["allow"]
 
     def test_a_login_made_on_the_host_is_used_before_any_session(self, tmp_path):
-        """`cactus scan` with no session yet: the host's own Claude login becomes the shared one."""
+        """
+        `cactus scan` with no session yet, with auth.host_login: share: the host's own Claude login becomes
+        the shared one. Separate (the default) never reads it.
+        """
         from cactus.analyzer import analysis_sandbox
-        from cactus.config import Config, Layout
+        from cactus.config import AuthConfig, Config, Layout
 
         host = tmp_path / "host-claude" / ".credentials.json"  # conftest's stand-in for ~/.claude
         host.parent.mkdir()
         expires = int(time.time() * 1000) + 3600 * 1000
         host.write_text(json.dumps({"claudeAiOauth": {"accessToken": "a", "refreshToken": "r", "expiresAt": expires}}))
-        sandbox = analysis_sandbox(Config(), Layout(tmp_path / "base"))
+        separate = analysis_sandbox(Config(), Layout(tmp_path / "apart"))
+        assert not separate.login_file.exists()
+        sandbox = analysis_sandbox(Config(auth=AuthConfig(host_login="share")), Layout(tmp_path / "base"))
         assert sandbox.login_file.read_bytes() == host.read_bytes()
 
 

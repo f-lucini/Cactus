@@ -1881,7 +1881,8 @@ class TestNetworkRequests:
 
         session = self.start(monkeypatch, layout, workspace)
         try:
-            session.egress.policy["allow"].append("approved.example.com")  # a request approved earlier
+            session._egress_granted.append("approved.example.com")  # a request approved earlier
+            session.metadata.egress = {**session.metadata.egress, "approved": ["approved.example.com"]}
             sts, _ = stubbed_sts(issues=0)
             use_sts(monkeypatch, sts)
             warnings = session.reconfigure(
@@ -1892,6 +1893,7 @@ class TestNetworkRequests:
             assert "registry.example.com" in policy["allow"] and "approved.example.com" in policy["allow"]
             assert "bad.example.com" in policy["deny"] and any("allowlist changed" in w for w in warnings)
             assert session.config.egress.allow == ["registry.example.com"]
+            assert session.metadata.egress["approved"] == ["approved.example.com"]  # the record keeps them
         finally:
             session.stop()
 
@@ -2337,6 +2339,68 @@ class TestChangingWhileRunning:
             stubber.add_response("get_caller_identity", IDENTITY)
             session.reconfigure(perm_config(), {"workspace": str(workspace)})
             assert not (git_dir / GIT_TOKENS).exists()
+        finally:
+            session.stop()
+
+    def test_token_hosts_follow_in_the_allowlist_and_approvals_stay(self, monkeypatch, quiet_host, layout, workspace,
+                                                                    tmp_path):
+        """
+        With the allowlist, a token host added live is allowed, and taken out again when its token is (it was
+        kept before, then counted as a session approval); hosts the user approved in the session stay. Taking a
+        token away tells the user, not the agent, that a copy may outlive it.
+        """
+        from cactus.config import EgressConfig, GitConfig, GitCredential
+        from cactus.egress import EgressSetup, session_policy
+
+        session, stubber = self.start(monkeypatch, layout, workspace)
+        told = []
+        monkeypatch.setattr(session, "notify_agent", told.append)
+        config_file = tmp_path / "egress.json"
+        policy = session_policy(session.config)
+        session.egress = EgressSetup(name="proxy", allow=list(policy["allow"]), log_file=tmp_path / "log",
+                                     config_file=config_file, policy=dict(policy))
+        session._egress_granted = ["approved.example.com"]  # a network request approved in this session
+        token = tmp_path / "git.token"
+        token.write_text("glpat-example\n")  # a placeholder  # pragma: allowlist secret
+        token.chmod(0o600)
+        git = GitConfig(credentials=[GitCredential(host="git.example.com", token_file=token, remotes=["*"])])
+        try:
+            stubber.add_response("get_caller_identity", IDENTITY)
+            session.reconfigure(perm_config(git=git), {"workspace": str(workspace)})
+            allow = json.loads(config_file.read_text())["allow"]
+            assert "git.example.com" in allow and "approved.example.com" in allow
+
+            stubber.add_response("get_caller_identity", IDENTITY)
+            warnings = session.reconfigure(perm_config(), {"workspace": str(workspace)})
+            allow = json.loads(config_file.read_text())["allow"]
+            assert "git.example.com" not in allow and "approved.example.com" in allow
+            assert any("Taken out of the session: the token for git.example.com" in w for w in warnings)
+            assert "Taken out" not in told[-1]
+
+            # An egress change later keeps the approval and does not bring the old token host back.
+            stubber.add_response("get_caller_identity", IDENTITY)
+            session.reconfigure(perm_config(egress=EgressConfig(allow=["docs.example.com"])),
+                                {"workspace": str(workspace)})
+            allow = json.loads(config_file.read_text())["allow"]
+            assert "docs.example.com" in allow and "approved.example.com" in allow and "git.example.com" not in allow
+        finally:
+            session.egress = None
+            session.stop()
+
+    def test_a_host_login_switched_to_another_account_is_a_high_alert(self, monkeypatch, quiet_host, layout, workspace,
+                                                                      capsys):
+        """HostLoginWriter's alert (auth.host_login: share) is printed and published once, as high."""
+        from cactus.agents import CLAUDE_CODE
+
+        session, _ = self.start(monkeypatch, layout, workspace)
+        try:
+            session._host_login[CLAUDE_CODE.name].alerts.append("~/.claude/.credentials.json is now signed in to "
+                                                                 "another account")
+            session._sync_login()
+            session._sync_login()
+            notices = [n for n in read_notifications(layout.notifications) if n["kind"] == "login"]
+            assert len(notices) == 1 and notices[0]["severity"] == "high"
+            assert capsys.readouterr().out.count("WARNING: Claude Code login on this computer") == 1
         finally:
             session.stop()
 

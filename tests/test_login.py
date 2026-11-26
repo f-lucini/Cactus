@@ -343,13 +343,100 @@ class TestHostLoginWriter:
         monkeypatch.setattr(login_module, "_ask_issuer", lambda url, t, timeout: {"sub": "someone-else"})
         assert real(token) is None
 
+    def test_a_host_switched_to_another_account_after_a_write_back_is_said_and_left_alone(self, tmp_path):
+        """
+        The refresh token cannot be checked: a container may pair a good access token with another account's
+        refresh token. The host's next refresh shows it: alerted, and that file is not written again.
+        """
+        writer, shared, host, asked = self.make(tmp_path)
+        accounts = {"new": "acct-1", "host-refreshed": "acct-1", "planted": "acct-evil"}
+        writer._verify = lambda token: asked.append(token) or accounts.get(token)
+        assert writer.write_back(shared) == [host]
+        # The host's own refresh, on the same account: asked once, fine.
+        data = json.loads(host.read_text())
+        data["claudeAiOauth"].update(accessToken="host-refreshed", expiresAt=time_ms() + 7_200_000)
+        host.write_text(json.dumps(data))
+        assert writer.write_back(shared) == [] and not writer.alerts and asked[-1] == "host-refreshed"
+        # Then a refresh that landed on another account.
+        data["claudeAiOauth"].update(accessToken="planted", expiresAt=time_ms() - 1)
+        host.write_text(json.dumps(data))
+        assert writer.write_back(shared) == [] and len(writer.alerts) == 1 and "another account" in writer.alerts[0]
+        write(shared, json.dumps({"claudeAiOauth": {"accessToken": "newer", "refreshToken": "r3",
+                                                    "expiresAt": time_ms() + 9_000_000}}), 3_000)
+        accounts["newer"] = "acct-1"
+        assert writer.write_back(shared) == [] and json.loads(host.read_text())["claudeAiOauth"]["accessToken"] == "planted"
+
+    def test_an_account_that_cannot_be_told_after_a_write_back_raises_no_alert(self, tmp_path):
+        writer, shared, host, _ = self.make(tmp_path)
+        assert writer.write_back(shared) == [host]
+        writer._verify = lambda token: None  # the issuer did not answer
+        data = json.loads(host.read_text())
+        data["claudeAiOauth"]["accessToken"] = "host-refreshed"
+        host.write_text(json.dumps(data))
+        assert writer.write_back(shared) == [] and not writer.alerts
+
+    def test_a_host_file_rewritten_during_the_check_is_not_overwritten(self, tmp_path):
+        writer, shared, host, _ = self.make(tmp_path)
+        rewritten = json.dumps({"claudeAiOauth": {"accessToken": "host-own", "refreshToken": "r9", "expiresAt": 5}})
+
+        def verify(token):
+            host.write_text(rewritten)  # the host's Claude Code refreshed while Anthropic was asked
+            return "acct-1"
+        writer._verify = verify
+        assert writer.write_back(shared) == [] and host.read_text() == rewritten
+
+    def test_a_host_folder_that_cannot_be_written_is_a_note(self, tmp_path):
+        writer, shared, host, _ = self.make(tmp_path)
+        host.parent.chmod(0o500)
+        try:
+            assert writer.write_back(shared) == [] and any("cannot be written" in n for n in writer.notes)
+        finally:
+            host.parent.chmod(0o700)
+
+    def test_a_linked_claude_json_names_no_account(self, tmp_path):
+        writer, shared, host, asked = self.make(tmp_path)
+        config = tmp_path / "home" / ".claude.json"
+        real = tmp_path / "elsewhere.json"
+        real.write_text(config.read_text())
+        config.unlink()
+        config.symlink_to(real)
+        assert writer.write_back(shared) == [] and asked == [] and writer.notes
+
+    def test_codex_s_id_token_must_name_the_confirmed_user_and_account(self, tmp_path):
+        writer, shared, host = self.codex(tmp_path)
+        data = json.loads(shared.read_text())
+        data["tokens"]["id_token"] = self.jwt(sub="user-2")
+        write(shared, json.dumps(data), 3_000)
+        before = host.read_text()
+        assert writer.write_back(shared) == [] and host.read_text() == before and writer.notes
+        writer, shared, host = self.codex(tmp_path / "b")
+        data = json.loads(shared.read_text())
+        data["tokens"]["id_token"] = self.jwt(sub="user-1", **{"https://api.openai.com/auth": {"chatgpt_account_id": "x"}})
+        write(shared, json.dumps(data), 3_000)
+        assert writer.write_back(shared) == []
+
+    def test_codex_s_account_id_written_is_the_confirmed_one(self, tmp_path):
+        writer, shared, host = self.codex(tmp_path)
+        data = json.loads(shared.read_text())
+        data["tokens"]["account_id"] = "acct-other"  # what the file says; the token's claims and OpenAI say acct-1
+        write(shared, json.dumps(data), 3_000)
+        assert writer.write_back(shared) == [host]
+        assert json.loads(host.read_text())["tokens"]["account_id"] == "acct-1"
+
+    def test_host_codex_identity(self):
+        token = self.jwt(sub="user-1")
+        assert login_module.host_codex_identity(json.dumps(
+            {"tokens": {"id_token": token, "account_id": "acct-1"}}).encode()) == ("user-1", "acct-1")
+        assert login_module.host_codex_identity(json.dumps({"tokens": {"id_token": token}}).encode()) is None
+        assert login_module.host_codex_identity(b"[1]") is None and login_module.host_codex_identity(b"{") is None
+
     def test_config(self, tmp_path):
         from cactus.config import Config
         path = tmp_path / "c.yaml"
-        path.write_text("auth: {mode: login, host_login: separate}\n")
-        assert Config.load(config_path=path).auth.share_host_login is False
-        path.write_text("auth: login\n")
+        path.write_text("auth: {mode: login, host_login: share}\n")
         assert Config.load(config_path=path).auth.share_host_login is True
+        path.write_text("auth: login\n")  # separate by default: the host's login is neither read nor written
+        assert Config.load(config_path=path).auth.share_host_login is False
         path.write_text("auth: {mode: login, host_login: maybe}\n")
         import pytest
         with pytest.raises(ValueError, match="host_login"):

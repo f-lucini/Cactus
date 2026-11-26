@@ -224,7 +224,7 @@ DEFAULTS: dict[str, Any] = {
     "exfiltration_levels": list(EXFILTRATION_LEVELS),
     "exfiltration_costs": exfiltration_costs(),
     "inline_policy_max_chars": INLINE_POLICY_MAX_CHARS,
-    "auth": {"mode": AUTH_LOGIN, "agent_profile": None, "region": None, "model": None, "host_login": "share"},
+    "auth": {"mode": AUTH_LOGIN, "agent_profile": None, "region": None, "model": None, "host_login": "separate"},
     "auth_modes": list(AUTH_MODES),
     "git": {"identity": GIT_IDENTITY_HOST, "credentials": [], "ssh_key": None, "host_config": [], "clone": False,
             "push_branches": list(DEFAULT_PUSH_BRANCHES)},

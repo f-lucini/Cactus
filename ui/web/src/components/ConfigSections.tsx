@@ -354,16 +354,16 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
       <Section id="agents">
         {!bedrockMode && (
           <div style={GRID}>
-            <KeyField label="auth.host_login" hint="Share: the login you made on this computer starts the containers, and Claude Code's and Codex's are kept alive here. Separate: the containers sign in on their own.">
+            <KeyField label="auth.host_login" hint="Separate: the containers sign in on their own; this computer's login is never read nor written. Share: the login you made on this computer starts the containers, and Claude Code's and Codex's are kept alive here by writing a session's newer login back; a session could then plant a login of another account on this computer (see Agent sign-in).">
               {(id) => (
                 <DefaultSelect id={id} value={String(getPath(data, ['auth', 'host_login']) ?? '')}
-                  configValue={config.auth.host_login ?? 'share'} defaultTag="default"
+                  configValue={config.auth.host_login ?? 'separate'} defaultTag="default"
                   onChange={(v) => set(['auth'], {
                     ...(typeof data.auth === 'string' ? { mode: data.auth } : asRecord(data.auth)),
                     host_login: v === '' ? undefined : v,
                   })}
-                  options={[{ value: 'share', label: 'Share with this computer' },
-                    { value: 'separate', label: 'Separate sign-in' }]} />
+                  options={[{ value: 'separate', label: 'Separate sign-in' },
+                    { value: 'share', label: 'Share with this computer' }]} />
               )}
             </KeyField>
           </div>
