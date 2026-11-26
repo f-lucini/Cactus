@@ -4,7 +4,7 @@
 
 <!-- cards -->
 - ☁️ [Runs on EC2](#starting-a-remote-session): your folder and your credentials, or a new folder cloned from a template.
-- 📱 [Followed on Telegram](#following-it-on-telegram): replies, instructions, permission requests and tool calls.
+- 📱 [On Telegram](#following-it-on-telegram): replies, instructions, permission requests and tool calls.
 - 🔁 [Continued later](#continuing-a-session-on-its-instance): on its instance, now or at a time.
 - 🛡️ [Isolated](#security): SSH only through an EC2 Instance Connect Endpoint, a disk key only you can use.
 
@@ -37,7 +37,7 @@ remote:
   subnet: subnet-0123456789abcdef0       # with a way out to the internet; or leave it out and Set up
 ```
 
-The instance is a spot `t3.large` running Debian ([other keys](configuration.md#7-remote)). Its AWS calls come from the NAT gateway's address (or, in a public subnet, its own, new at each start), which monitoring may flag and address-based policies may refuse. The first start makes a security group and the VPC's EC2 Instance Connect Endpoint (a few minutes, once), or reuses the VPC's endpoint, adding an SSH-out rule if needed. Each session gets its own disk key.
+The instance is a spot `t3.large` running Debian ([other keys](configuration.md#7-remote)). Its AWS calls come from the NAT gateway's address (in a public subnet, its own, new at each start): monitoring may flag it and address-based policies may refuse it. The first start makes a security group and the VPC's EC2 Instance Connect Endpoint (a few minutes, once), or reuses the VPC's endpoint, adding an SSH-out rule if needed. Each session gets its own disk key.
 
 ### Set up
 
@@ -52,13 +52,13 @@ The instance is a spot `t3.large` running Debian ([other keys](configuration.md#
 | *Build an image* (AMI) with Docker and the tools images | Off: each instance installs them at start (some minutes) |
 | The companion's page | Hosted when `remote.mobile_signin` is on |
 
-The image holds the tools images of your agents and `tools`, nothing of yours; a start whose agent or tools it lacks, or after a newer Cactus changed the tools image, installs them as without one. Run *Set up* again to rebuild it. A [template](#templates) can have its own (`--image-template NAME`). Costs: [What stays in the account](#what-stays-in-the-account).
+The image holds the tools images of your agents and `tools`, nothing of yours; what it lacks is installed at the start. Run *Set up* again to rebuild it. A [template](#templates) can have its own (`--image-template NAME`). Costs: [What stays in the account](#what-stays-in-the-account).
 
 ## The session's AWS credentials
 
-The instance gets your temporary credentials for each session profile, in memory, and scopes them down there for the agent with the session policy, as your computer does for a local session. Nothing is deployed for it.
+The instance gets your temporary credentials for each session profile, in memory, and scopes them down there with the session policy, as your computer does for a local session. Nothing is deployed for it.
 
-- **They last** until your profiles' session ends (a permission set: 1 to 12 hours), or longer with a mobile sign-in. Your SSO login stays home. When they end, the agent goes on without AWS, or the session ends (`remote.end_with_credentials`). Sign in just before the start for the longest run, with a longer permission set session (up to 12 hours, set in IAM Identity Center).
+- **They last** until your profiles' session ends (a permission set: 1 to 12 hours), or longer with a mobile sign-in. Your SSO login stays home. When they end, the agent goes on without AWS, or the session ends (`remote.end_with_credentials`). For the longest run, sign in just before the start, with a permission set session of up to 12 hours (set in IAM Identity Center).
 - **Renewed from your phone** (`remote.mobile_signin`, off): about 20 minutes before they end, the session asks you to sign in with [the companion](telegram.md#the-companion-signing-in-on-your-mobile-device); it needs session profiles on one IAM Identity Center portal ([risk](#your-credentials-the-mobile-sign-in)). For one session: **Renew from the phone** in the start panel's AWS tab, or `-s remote.mobile_signin=false`.
 - **An IAM user's keys never leave as such**: a session token of those keys goes instead, for the session's hours.
 
@@ -108,7 +108,7 @@ cactus start --remote -s remote.git_history=true --task "Merge upstream and fix 
 
 ### On a new folder
 
-A new folder sends nothing of your computer's: an empty folder, or a [template](#templates)'s repositories cloned on the instance. In the Web UI, give a workspace that does not exist: **Check what is sent** asks to use it as a new folder. On a terminal, `--new-folder` with a path, or a bare name that goes under `remote.folders` (`~/cactus-remote`). The folder is made only when the work comes back.
+A new folder sends nothing from your computer: it is empty, or holds a [template](#templates)'s repositories cloned on the instance. In the Web UI, give a workspace that does not exist: **Check what is sent** asks to use it as a new folder. On a terminal, use `--new-folder` with a path, or a bare name that goes under `remote.folders` (`~/cactus-remote`). The folder is made only when the work comes back.
 
 ```bash
 cactus start --remote --new-folder api-fix --template api --task "Fix issue 42"
@@ -146,8 +146,8 @@ remote:
 | `setup` | A command run in the container, as the agent's user, before the first turn; if it fails, you are told and the agent starts anyway |
 | `task`, `instructions` | The first instruction when none is given; text added to the agent's instructions |
 
-- **Cloning**: on the instance, outside the container, hooks off, HTTPS only, with the `git.credentials` token whose `remotes` name the repository (a private one needs it). A failed clone fails the start.
-- **Brought back**, each repository is cloned on your computer, at the commit the instance cloned, with the agent's changes on top (`git status` shows them). If that clone fails, the folder gets the files without git.
+- **Cloning**: on the instance, HTTPS only, with the `git.credentials` token whose `remotes` name the repository (a private one needs it). A failed clone fails the start.
+- **Brought back**, each repository is cloned on your computer at the commit the instance cloned, with the agent's changes on top (`git status` shows them). If that clone fails, the folder gets the files without git.
 - **On your own folder**, a template brings everything but `repos`.
 
 ## Following it on Telegram
@@ -166,11 +166,11 @@ Each session has its own chat, with a [session bot](telegram.md#session-bots-mad
 | `/allow t<n>`, `/always t<n>`, `/deny t<n>` | Answer tool call `t<n>` (or its buttons) |
 | `/resume [HH:MM \| +2h \| now \| off]` | When the agent resumes after its [usage limit](#when-the-agent-reaches-its-usage-limit) |
 
-**Permission requests**: one with no [warning](permission-requests.md) (a wildcard, a sensitive action, no expected calls) is low risk, its button approves it; with the checks on, Access Analyzer and the AI review must also have found nothing. Any other is high risk and needs your authenticator code (`/approve r1 123456`, or reply with it), which approves only that request.
+**Permission requests** follow the [same risk rules as a local session's chat](telegram.md#a-local-sessions-chat): a low-risk one is approved by its button, a high-risk one needs your authenticator code (`/approve r1 123456`, or reply with it), which approves only that request.
 
-- **With `analysis.auto_minutes: 0`** (default) the checks are off: the warnings alone decide. A high-risk request, without an authenticator, can only be denied from the phone.
-- **Five wrong codes** and the session takes no more; a missing code, or one already used in its 30 seconds, does not count: wait for the next. Messages carrying a code are deleted, and a code typed where a request's name goes (`/approve 123456`), or after a tool call's (`/approve t1 123456`, which needs none), is taken as a code, spent, never repeated.
-- **Too long to show, or partly masked**: only *Deny* from the phone; answer it at your computer, or let the agent ask for less. A request's reason and expected calls come last, cut to 300 characters each.
+- **With `analysis.auto_minutes: 0`** (default) the checks are off: the warnings alone decide.
+- **Too long to show, or partly masked**: only *Deny* from the phone; answer at your computer, or let the agent ask for less. A request's reason and expected calls come last, cut to 300 characters each.
+- **Codes**: five wrong ones and the session takes no more ([more](telegram.md#what-else-to-know)).
 
 ## When the agent reaches its usage limit
 
@@ -179,17 +179,17 @@ The chat says when the limit resets ([what is covered](usage-limits.md#what-is-s
 - **`resume.remote`** (default): the session waits on its instance (billed by the hour, idle end paused) and resumes at the reset with `resume.message`. Off: the chat asks (*Resume at 16:52*); no answer, and it ends as after any turn.
 - **`/resume 18:30`, `+2h`, `now`** move it; `/resume off` cancels it.
 - **Past `remote.max_hours`** it ends as usual: [continue it](#continuing-a-session-on-its-instance) later.
-- **Cursor's and Kiro's CLIs** say the limit in their own words and count credits, mostly monthly, so retrying later would fail too: the chat says so (with Kiro's reset day); add credits or raise the limit, then `/resume now`. A reset within the session's time is waited for.
+- **Cursor's and Kiro's CLIs** count credits, mostly monthly: add credits or raise the limit, then `/resume now`.
 
 ## When it ends, and bringing the work back
 
 A session ends:
 
-- **When the agent finishes the task.** It runs with no terminal, and every reply ends its turn, so it is told to settle routine choices itself and to end its final message with the line `CACTUS: DONE` once the whole task is complete. The chat then says *Task done* and the session ends 5 minutes later (or after `remote.idle_minutes`, if shorter) unless you reply: your reply starts the next turn and calls the end off. With no chat it ends at once. A message already queued for the agent, or its usage limit, comes first.
+- **When the agent finishes the task.** It has no terminal and every reply ends its turn, so it is told to settle routine choices itself and to end its final message with the line `CACTUS: DONE` once the whole task is complete. The chat then says *Task done* and the session ends 5 minutes later (or after `remote.idle_minutes`, if shorter) unless you reply: your reply starts the next turn. With no chat it ends at once. A message already queued for the agent, or its usage limit, comes first.
 - **`remote.idle_minutes` (15) after the agent's last unanswered turn**, when it stopped without the line (to ask you something, or with work left).
 - **At `remote.max_hours` (8)**, or with `/stop`.
 
-The instance commits the work, deletes every secret, tells you (with the reason) and stops. The work and the conversation wait on the stopped instance, which costs only its disk.
+The instance commits the work, deletes every secret, tells you why and stops. The work and conversation wait on the stopped instance, which costs only its disk.
 
 ### Continuing a session on its instance
 
@@ -201,8 +201,8 @@ cactus start --continue ~/proj --at 07:30 --task "Now update the docs"
 ```
 
 - **A run like a start**, after the same checks as Bring back: new credentials, bot token, logins and time limit (`remote.max_hours` from now), the template's instructions; the same conversation and folder. Bringing it back later brings every run's work.
-- **From your phone**: `/continue` in your [cactus chat](telegram.md#commands-in-your-cactus-chat). A spot instance EC2 stopped waits for EC2.
-- **At a time** (up to 8 days ahead): run by `cactus-ui` (which the VS Code extension can start) or `cactus schedule run`, one per computer, on your computer, which must be on ([The schedule](cli.md#the-schedule); [why](design/remote.md#carrying-a-session-on)). Up to 24 hours late it still runs (*ran late*); later, it is missed. Outcomes come as notifications, and a failed or missed one from your cactus bot too, with Telegram set up; a job keeps the config file it was scheduled with (`cactus start --continue -c`). *Sessions › Remote* lists the jobs and says when no cactus process runs the schedule.
+- **From your phone**: `/continue` in your [cactus chat](telegram.md#commands-in-your-cactus-chat). A spot instance stopped by EC2 waits for EC2.
+- **At a time** (up to 8 days ahead): run on your computer, which must be on, by `cactus-ui` or `cactus schedule run` ([The schedule](cli.md#the-schedule); [why](design/remote.md#carrying-a-session-on)). Up to 24 hours late it still runs (*ran late*); later, it is missed. A failed or missed one also comes from your cactus bot, with Telegram set up. A job keeps the config file it was scheduled with (`cactus start --continue -c`). *Sessions › Remote* lists the jobs and says when no cactus process runs the schedule.
 
 ### Bringing the work back
 
@@ -215,7 +215,7 @@ In *Sessions › Remote*:
 | Ended (*stopped*) | *Bring back* | The instance starts, the work comes back, it stops |
 | Brought back | *Apply* (*Make … here* for a new folder), *Terminate* | The changes go into your folder; instance and disk are deleted |
 
-On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there) does it all, asking first; `--discard` drops the work. If you changed the same files meanwhile, or the result would put a directory where a file was never sent (`.env`, a link), the changes go to `proj.cactus-<id>` instead. A [new folder](#on-a-new-folder) is made then, under `remote.folders` (`<name>.cactus-<id>` if the name was taken meanwhile). The records come back too, listed in *Reports* under your folder, and with `analysis.auto_minutes` (`--scan after=`) the [report](reports.md) is made on your computer once they are back. Until the work is back, Cactus reminds you, and *Terminate* asks first and offers to bring it back.
+On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there) does it all, asking first; `--discard` drops the work. If you changed the same files meanwhile, or the result would put a directory where a file was never sent (`.env`, a link), the changes go to `proj.cactus-<id>` instead. A [new folder](#on-a-new-folder) is made then, under `remote.folders` (`<name>.cactus-<id>` if the name was taken meanwhile). The records come back too, listed in *Reports* under your folder; with `analysis.auto_minutes` (`--scan after=`) the [report](reports.md) is made on your computer once they are back. Until the work is back, Cactus reminds you, and *Terminate* asks first and offers to bring it back.
 
 ## Security
 
@@ -260,13 +260,13 @@ On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there)
 
 ### What remains
 
-- **Telegram** keeps bot chats, not end-to-end encrypted: `channel.agent_replies: false` if the work must not leave the company. Cactus never asks in the chat for a password or sign-in code ([the anti-phishing rule](telegram.md#one-rule-against-phishing)).
+- **Telegram** keeps bot chats, not end-to-end encrypted: set `channel.agent_replies: false` if the work must not leave the company ([the anti-phishing rule](telegram.md#one-rule-against-phishing)).
 - **Your identity's administrators** can sign in as you; **the instance's software** comes unpinned from Debian, npm and PyPI; **the records brought back** are as trustworthy as the instance.
 - **The companion's page** could be altered by whoever can change its bucket or distribution (not the agent's sessions), or by Telegram, whose script it loads.
 
 ## What stays in the account
 
-**Clean up** (*Remote › Configure*, or `cactus setup remote --cleanup`) lists what Cactus keeps in the current profile's account and region, with its cost, and removes what no session needs: never an instance whose work is not back, that another computer started, or whose spot request it could not cancel, nor a key a disk uses. A start killed on your computer (a closed Web UI, a crash) is marked failed by the next start, Clean up or *Sessions › Remote*, freeing what it held. After the last session, Cactus says what remains.
+**Clean up** (*Remote › Configure*, or `cactus setup remote --cleanup`) lists what Cactus keeps in the current profile's account and region, with its cost, and removes what no session needs: never an instance whose work is not back, that another computer started, or whose spot request it could not cancel, nor a key a disk uses. A start killed on your computer (a closed Web UI, a crash) is marked failed by the next start, Clean up or *Sessions › Remote*. After the last session, Cactus says what remains.
 
 | What | Cost | Removed by |
 |---|---|---|
@@ -282,7 +282,7 @@ On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there)
 | Cactus's images (Set up), one per template built | Their snapshots, by the GB-month | Clean up |
 | The companion's page: S3 and CloudFront | Cents a month | Clean up |
 
-Prices: AWS pricing pages. **If you lose access to the account**, someone else there ends the costs: cancel the spot request first (it would otherwise start a new instance), terminate the instance (both tagged `cactus:remote`), schedule the key's deletion. Work not brought back is lost.
+Prices: AWS pricing pages. **If you lose access to the account**, someone else there can end the costs: cancel the spot request first (or it starts a new instance), terminate the instance (both tagged `cactus:remote`), schedule the key's deletion. Work not brought back is lost.
 
 ## When something goes wrong
 

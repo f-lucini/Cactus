@@ -6,7 +6,7 @@ Cactus records what the session did and compares it with what you asked, after t
 - 📜 [Tamper-proof log](#the-chat-journal): its CloudTrail events, and each prompt and tool call journaled on your machine first.
 - 🤖 [AI comparison](#what-a-report-contains): what you asked against what was done: unrequested or destructive actions, planted instructions.
 - 🚨 [Security alerts](#live-monitoring): actions the task does not need or that get around its limits; AWS best-practice breaks.
-- 📊 [Live monitoring](#getting-a-report): one report after the session, or a review every N minutes.
+- 📊 [Session reports](#getting-a-report): one report after the session, or a review every N minutes.
 
 **In short:** `cactus scan <session id>` a few minutes after a session ends, or set `analysis.auto_minutes` and `analysis.monitor_minutes`. The analyses send session data to a model, so they are **off until you turn them on**. They advise; you decide.
 
@@ -31,9 +31,9 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 
 - **Automatically**: `analysis.auto_minutes: 5` scans that long after each session (default `0`: off; one session: `--scan after=5`, or *Options › Analysis and budget*). It logs to `auto-report.log` and also turns on the [checks on permission requests](permission-requests.md#checks-before-you-answer). 0 events found: raise the delay.
 - **Permissions**: your own profiles read CloudTrail (`cloudtrail:LookupEvents`) in every region their account has enabled, listed with `ec2:DescribeRegions` (without it, every region, skipping those not enabled). The agent chooses the region of each call, so none is left out. The first scan builds the analysis sandbox image.
-- **A scan less than 5 minutes after the end** (or of a running session): the report warns that CloudTrail may not show the last calls yet and says when to scan again; the analysis then treats a call the chat shows but CloudTrail does not as possibly not delivered yet, not as a discrepancy.
+- **A scan less than 5 minutes after the end** (or of a running session): the report warns that CloudTrail may not show the last calls yet and says when to scan again; a call the chat shows but CloudTrail does not is then treated as possibly not delivered, not as a discrepancy.
 - **No AWS credentials** (`-p none`): with `auto_minutes` set, scanned as soon as it ends; otherwise the stop prints the `cactus scan` command. The report covers the chat, commands, tool calls, requests and refused connections.
-- **Events that could not be downloaded** (a lookup refused in a region, an Athena table missing with no fallback that works): the report opens with *CloudTrail events could not be downloaded* and each reason, never as a session that did nothing; the verdict is then *undetermined* rather than *no AWS activity*, and a notification says so.
+- **Events that could not be downloaded** (a lookup refused in a region, an Athena table missing with no fallback that works): the report opens with *CloudTrail events could not be downloaded* and each reason; the verdict is *undetermined*, not *no AWS activity*, and a notification says so.
 - **A failed scan** says why, usually an expired sign-in (`aws sso login --profile <name>`, then scan again), in `cactus scan`, *Analysis*, the timeline and VS Code. If only the model analysis failed, the report is still written, with the reason on top.
 
 ### When the settings apply
@@ -44,13 +44,13 @@ cactus scan <session id> --level low     # also read events: slower, costlier
 | Level, model, notifications, the CloudTrail source | At each scan. By default, the session's own: its configuration file and organization, and the choices made at its start (`--scan level=`, *Options › Analysis and budget*), read as those files are now |
 | A scan's own options (`--level`, `--engine`, `--athena`, `-c`, `--org`; the *Analysis* bar's unsaved choices) | Laid over the session's, for that scan only |
 
-A scan does not depend on the start: run one on any session, finished or still running (its report then covers up to now), as often as you like; each replaces the last. A session's start options are kept in its `meta.json` (*Start again* reuses them); approvals, revocations and budget actions are kept in its records and shown on its timeline.
+Scan any session, finished or still running (its report then covers up to now), as often as you like; each report replaces the last. A session's start options are kept in its `meta.json` (*Start again* reuses them); approvals, revocations and budget actions are kept in its records and shown on its timeline.
 
 ### What a report contains
 
 `~/.cactus/sessions/<id>/report.md`:
 
-- **Deterministic findings**, without a model: write events, `AccessDenied`, requests and answers, refused connections, changed files that run outside the container, who ran the session. Flagged: destructive actions, IAM/STS/KMS, network exposure, audit changes, code execution, and code or settings other principals run (functions, images, SSM documents, pipelines).
+- **Deterministic findings**, without a model: write events, `AccessDenied`, requests and answers, refused connections, changed files that run outside the container, who ran the session. Flagged: destructive actions, IAM/STS/KMS, network exposure, audit changes, code execution, and code or settings other principals run (functions, images, pipelines).
 - **The chat**, from the [journal](#the-chat-journal). For the editor's own AI, prompts and tool calls only ([why](agents-and-editors.md#the-editors-own-ai)).
 - **The analysis**, by a model: each discrepancy between request and actions, with its severity; dangerous actions, resources against AWS best practices, attempts to get around the limits, suspected prompt injection, [rewritten transcripts](#a-transcript-changed-after-the-fact).
 
@@ -67,7 +67,7 @@ logging_account:
   athena: {enabled: true, database: cactus_cloudtrail_db, table: cloudtrail_logs, workgroup: cactus-audit}
 ```
 
-`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)); in the Web UI they are in *Analysis › Configure › CloudTrail events*. One report: `--athena true|false`. Each of the session's profiles Athena finds nothing for (a failed query, an account outside the organization trail, a quiet session) is looked up with LookupEvents too, even when Athena found events of another: the report names them. A table deployed by an older version of Cactus may read fewer regions than this one: the report names those regions, and `cactus setup` again fixes it. [Live monitoring](#live-monitoring) uses the same source, the session's from its start: one query per window, billed by Athena per data scanned (the day's logs of the session's accounts so far), then LookupEvents for the profiles it found nothing for.
+`cactus setup` creates the table, the profile's `-reader` policy and these settings ([The Athena table](aws-setup.md#the-athena-table)); in the Web UI they are in *Analysis › Configure › CloudTrail events*. One report: `--athena true|false`. Each of the session's profiles Athena finds nothing for (a failed query, an account outside the organization trail, a quiet session) is looked up with LookupEvents too, even when Athena found events of another: the report names them. A table deployed by an older version of Cactus may read fewer regions: the report names them, and `cactus setup` again fixes it. [Live monitoring](#live-monitoring) uses the same source, the session's from its start: one query per window, billed by Athena per data scanned (the day's logs of the session's accounts so far), then LookupEvents for the profiles it found nothing for.
 
 - **Several organizations**: put each one's `logging_account` in [its configuration file](configuration.md) (`~/.cactus/orgs/<name>.yaml`), and none, or `athena: false`, in those whose sessions use LookupEvents. A session uses the log archive of the configuration it starts with (*Configuration* in the Web UI's start form, `--org`).
 - **One session**: *Options › Analysis and budget › CloudTrail events* (`-s logging_account.athena.enabled=false`), kept for its scans.
@@ -85,7 +85,7 @@ Reports, [request reviews](permission-requests.md#checks-before-you-answer), liv
 - **Not set**: the session's own agent (Claude Code if both), or Nova if `analysis.profile` is set; with only the editor's AI, the configuration's `agent:`, else Claude Code. Setting `claude` or `codex` chooses only when a session has both agents or none. One report: `--engine claude|codex|bedrock`; the analysis names its engine.
 - **With `auth: bedrock`**, the sandbox gets the agent profile's temporary credentials and reaches only Bedrock in that region ([The analysis sandbox](egress.md#the-analysis-sandbox)); its quick checks use Claude Haiku, so the profile needs access to it.
 
-**Amazon Nova** spends none of your Claude or OpenAI tokens: about half a US cent a report. The profile needs only `bedrock:InvokeModel` on Nova 2 Lite and Nova Micro (`us.`, `eu.`, `apac.` inference profiles; in `ap-*`, the `global.` one, which may run outside Asia-Pacific). Nova 2 Lite writes reports, Nova Micro reviews requests and windows. No Marketplace subscription, model access request or Athena. Smaller than Claude; the deterministic findings do not depend on it.
+**Amazon Nova** spends none of your Claude or OpenAI tokens: about half a US cent a report. The profile needs only `bedrock:InvokeModel` on Nova 2 Lite (writes reports) and Nova Micro (reviews requests and windows), through the `us.`, `eu.` or `apac.` inference profiles (in `ap-*`, the `global.` one, which may run outside Asia-Pacific). No Marketplace subscription, model access request or Athena. Smaller than Claude; the deterministic findings do not depend on it.
 
 ```yaml
 analysis:
@@ -105,7 +105,7 @@ One session: `--scan every=15`, or *Options › Analysis and budget*. A small mo
 
 - **Alerts** only on an anomaly: actions the task does not need, attempts to get around the limits, data sent to unrelated places, planted instructions. Without the model, deterministic checks decide. [Costly commitments](budget.md#costly-commitments) alert at once.
 - **Revoke**: an alert offers **Revoke AWS session** (a terminal asks); the container keeps running without AWS ([Taking permissions back](permission-requests.md#taking-permissions-back)).
-- **Files that run outside the container**: each check also runs the [git and workspace review](git.md#protecting-your-machines-git). A planted hook, risky git setting or `commondir` alerts as high, a changed `.claude/`, `.vscode/` or agent setting as medium, each once. New repositories and moved remote branches are listed at stop only.
+- **Files that run outside the container**: each check also runs the [git and workspace review](git.md#protecting-your-machines-git). A planted hook, risky git setting or `commondir` alerts as high, a changed `.claude/`, `.vscode/` or agent setting as medium, each once.
 
 Limits on tokens and AWS spend: [Session budget](budget.md).
 
@@ -115,13 +115,11 @@ Only when something is found (high-impact actions, planted instructions, an iden
 
 ## Who ran a session
 
-The agent's calls carry your own identity in CloudTrail, as your own work does: scoped credentials keep it. What tells the session apart is its access keys, which Cactus records for every credential it issues; the report finds the session's events by those keys, so your own work at the same time is left out. Who started it comes from the `GetScopedCredentials` event that issued the keys: its caller is the session STS authenticated, which nothing in the container can change. A conflict with Cactus's record is flagged. A [remote session](remote.md) is named the same way.
-
-There is no source identity on scoped credentials: a CloudTrail search by user name finds the agent's calls next to yours, and only the access key (or the report) separates them ([why](design/overview.md#who-the-agent-is-in-cloudtrail)).
+With scoped credentials the agent's calls carry your own identity in CloudTrail, as your own work does, so a search by user name finds both. The report separates them by the access keys Cactus records for every credential it issues, so your own work at the same time is left out. Who started the session comes from the `GetScopedCredentials` event that issued the keys, which nothing in the container can change; a conflict with Cactus's record is flagged. A [remote session](remote.md) is named the same way ([why](design/overview.md#who-the-agent-is-in-cloudtrail)).
 
 ## The chat journal
 
-The agent can rewrite its transcript, so your machine keeps its own copy in `~/.cactus/sessions/<id>/journal/`, out of the container's reach. Always on. Every prompt and tool call is recorded **before it runs**, by a hook the agent cannot change, so a command that erases its trace is recorded first. Transcripts are copied about once a second; the copy only grows. The editor's own AI (Cursor, Kiro): prompts and tool calls, not replies.
+The agent can rewrite its transcript, so your machine keeps its own copy in `~/.cactus/sessions/<id>/journal/`, out of the container's reach. Always on. Every prompt and tool call is recorded **before it runs**, by a hook the agent cannot change, so a command that erases its trace is recorded first. The copy only grows. The editor's own AI (Cursor, Kiro): prompts and tool calls, not replies. How: [The journal](design/overview.md#the-journal).
 
 ### When the host does not answer
 

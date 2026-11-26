@@ -76,8 +76,8 @@ The session gets at most what each profile can do itself: Cactus scopes the prof
 ### The -p option
 
 - **PROFILE**: a name or glob from `~/.aws/config`. `-p none`: no AWS credentials (with `auth: bedrock`, only the agent's profile); git and the editor still work.
-- **PROFILE** is scoped from its temporary credentials: an SSO permission set, a role it switches to (`role_arn`), a `credential_process`; an IAM user's access keys through a session token of them, which without MFA cannot call IAM ([Your permissions](aws-setup.md#your-permissions)).
-- **=POLICY**: `readonly` or `viewonly` (Cactus's compact read-only and view-only policies), `unrestricted` (no session policy of its own: the guards only; [Cactus's own](session-policies.md#cactuss-own-policies)), `poweruser`, `admin`, a managed policy name or an ARN, or a JSON file of your own (`=~/.cactus/policies/mine.json`, the Web UI's saved policies), never beyond what the profile itself can do. Its document is copied into the session policy, which holds 2,048 characters: AWS's `ReadOnlyAccess`, `ViewOnlyAccess` or `SecurityAudit` never fit. Without it, the configuration's (`readonly` by default).
+- **PROFILE** is scoped from its temporary credentials: an SSO permission set, a role it switches to (`role_arn`), a `credential_process`; for an IAM user, a session token of the access keys, which without MFA cannot call IAM ([Your permissions](aws-setup.md#your-permissions)).
+- **=POLICY**: `readonly` or `viewonly` (Cactus's compact read-only and view-only policies), `unrestricted` (no session policy of its own: the guards only; [Cactus's own](session-policies.md#cactuss-own-policies)), `poweruser`, `admin`, a managed policy name or an ARN, or a JSON file of your own (`=~/.cactus/policies/mine.json`, the Web UI's saved policies), never beyond what the profile itself can do. Its document is copied into the session policy, which holds 2,048 characters: AWS's `ReadOnlyAccess`, `ViewOnlyAccess` or `SecurityAudit` never fit. Without it, the configuration's applies (`readonly` by default).
 - **:ROLE**: a [cactus role](aws-setup.md#a-cactus-role) for this profile only (`-p dev:CactusAgentRole=poweruser`); `:none`, its own credentials scoped, whatever the configuration says. The Web UI's **Credentials, ceiling and inline policy per profile** sets the same.
 - **Which wins**: what names one profile wins over what is given for all of them. `-p dev:ROLE` over `-r` and `role_name` (but `roles:` in the file over `-r`), `--policy-file dev=…` over the bare `--policy-file`, a `ceiling:` entry for `dev` over its `"*"`. A saved policy (`-p dev=mine.json`) is an inline policy itself: the bare `--policy-file` leaves it alone, and `--policy-file dev=…` beside it is refused.
 
@@ -93,9 +93,9 @@ The session gets at most what each profile can do itself: Cactus scopes the prof
 
 ### Changing a setting for one session
 
-`-b`, `-w`, `--ide`, `--egress`, `--git` and `--scan` take items separated by commas, or repeated (`-w tool=jq -w tool=ripgrep`); any other key of their section works as with `-s` (`--scan level=low` is `-s analysis.level=low`).
+`-b`, `-w`, `--ide`, `--egress`, `--git` and `--scan` take comma-separated items, or repeated ones (`-w tool=jq -w tool=ripgrep`); any other key of their section works as with `-s` (`--scan level=low` is `-s analysis.level=low`).
 
-`-s KEY=VALUE` sets any [configuration](configuration.md) key, dotted (`egress.packages`); `KEY+=VALUE` adds to a list. VALUE is YAML (`true`, `[a, b]`, `{name: Ada}`); text YAML cannot read, such as `*.example.com`, stays as is; empty means the default. An unknown top-level key is an error here (in the file, a warning). The dedicated options win. To change a setting for every session, use [`cactus settings`](#settings-from-the-terminal).
+`-s KEY=VALUE` sets any [configuration](configuration.md) key, dotted (`egress.packages`); `KEY+=VALUE` adds to a list. VALUE is YAML (`true`, `[a, b]`, `{name: Ada}`); text YAML cannot read, such as `*.example.com`, stays as is; empty means the default. An unknown top-level key is an error here (in the file, a warning). The dedicated options win. For every session, use [`cactus settings`](#settings-from-the-terminal).
 
 ```bash
 cactus ~/proj -s 'policy_validation.critical_actions+=s3:DeleteBucket'
@@ -107,7 +107,7 @@ Before an `undeny`, read [AWS names refused by default](egress.md#aws-names-refu
 
 ### Without an editor
 
-`--ide none` starts the session and its container without an editor: the agents run from their CLI (`agent_cli` is on), and nothing of the editor's is installed or downloaded, even when it is on your machine. Once it runs, a box shows the commands to run from another terminal:
+`--ide none` starts the session and its container without an editor: the agents run from their CLI (`agent_cli` is on), and nothing of the editor's is installed or downloaded. Once it runs, a box shows the commands to run from another terminal:
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────────┐
@@ -118,9 +118,9 @@ Before an `undeny`, read [AWS names refused by default](egress.md#aws-names-refu
 └────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-`cactus shell <workspace>` opens a shell in the running session's container, as the agent's user, in the session's folder; with a command (`claude`, `codex --resume`), it runs that instead. It works with an editor too.
+`cactus shell <workspace>` opens a shell in the running session's container, as the agent's user, in the session's folder; with a command (`claude`, `codex --resume`), it runs that instead. It works with an editor too, on WSL, Linux and macOS.
 
-Keep the two apart: the container's shell starts its prompt with a green `[cactus container]`, and the session's terminal, which stays on your machine, asks its questions (permission requests, alerts, budget) with `cactus (host)` in front. The command works the same on WSL, Linux and macOS. With `--ide none,attach=dev-container` Cactus does not start the container: an editor's Dev Containers does when it opens the folder, or `devcontainer up --workspace-folder <folder>`.
+Keep the two apart: the container's shell prompt starts with a green `[cactus container]`; the session's terminal, which stays on your machine, asks its questions (permission requests, alerts, budget) with `cactus (host)` in front. With `--ide none,attach=dev-container` Cactus does not start the container: an editor's Dev Containers does when it opens the folder, or `devcontainer up --workspace-folder <folder>`.
 
 ## Stopping a session
 
@@ -149,7 +149,7 @@ With Cursor or Kiro and no agent, `--at` resumes their CLI's latest conversation
 
 ## The schedule
 
-Scheduled continuations, new sessions scheduled with `--at` (or in the Web UI, [Scheduling a session](usage-limits.md#scheduling-a-session)) are kept in `~/.cactus/schedule.json` and run by one cactus process on this computer: `cactus-ui`'s server, or `cactus schedule run`, which also reads your cactus chat's [commands](telegram.md#commands-in-your-cactus-chat) (`channel.commands`). `cactus schedule run` starts new remote sessions but not local ones: their permission requests are answered in the Web UI, so only `cactus-ui`'s server starts them. `Ctrl+C` stops it. A resume set on a running local session is held by that session's own process.
+Scheduled continuations and new sessions scheduled with `--at` (or in the Web UI, [Scheduling a session](usage-limits.md#scheduling-a-session)) are kept in `~/.cactus/schedule.json` and run by one cactus process on this computer: `cactus-ui`'s server, or `cactus schedule run`, which also reads your cactus chat's [commands](telegram.md#commands-in-your-cactus-chat) (`channel.commands`). `cactus schedule run` starts new remote sessions but not local ones (their permission requests are answered in the Web UI, so only `cactus-ui`'s server starts them). `Ctrl+C` stops it. A resume set on a running local session is held by that session's own process.
 
 ```bash
 cactus ~/proj --at 07:00 --task "Run the test suite and fix what fails"      # a new local session (cactus-ui)
@@ -206,11 +206,11 @@ cactus settings region=                           # remove a key: its default ap
 cactus settings -e                                # edit it in $VISUAL or $EDITOR
 ```
 
-Keys and values are written as with [`-s`](#changing-a-setting-for-one-session). The whole file is checked as a start checks it before anything is written, so a refused value never lands. Setting a key rewrites the file without its comments, after asking (`-y`: do not ask); `-e` keeps the file as you type it, and offers it again when it does not pass.
+Keys and values are written as with [`-s`](#changing-a-setting-for-one-session). The whole file is checked as a start checks it before anything is written, so a refused value never lands. Setting a key rewrites the file without its comments, after asking (`-y`: do not ask); `-e` keeps the file as you type it, and offers it again if it does not pass.
 
 ## Working with several accounts
 
-Map a policy to each host profile; the first match wins. The file is `~/.cactus/cactus.yaml` (or `--config`), on your machine only, edited by the Web UI's **Settings** ([Configuration](configuration.md), annotated [examples/cactus.yaml](../examples/cactus.yaml)).
+Map a policy to each host profile; the first match wins. The file is `~/.cactus/cactus.yaml` (or `--config`), on your machine only, edited by the Web UI's **Settings** ([Configuration](configuration.md), [examples/cactus.yaml](../examples/cactus.yaml)).
 
 ```yaml
 profiles: [dev-payments, dev-orders, "prod-*"]

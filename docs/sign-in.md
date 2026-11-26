@@ -17,9 +17,9 @@ Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in 
 | Picked up at start from (`auth.host_login: share`) | `~/.claude` (or `$CLAUDE_CONFIG_DIR`); on WSL, also `%USERPROFILE%\.claude` | `~/.codex/auth.json` (or `$CODEX_HOME`); on WSL, also `%USERPROFILE%\.codex\auth.json` | `~/.aws/sso/cache/kiro-auth-token.json`; on WSL, also `%USERPROFILE%\.aws\sso\cache` |
 | Kept in | `~/.cactus/claude-auth/` | `~/.cactus/codex-auth/auth.json` | `~/.cactus/kiro-auth/` |
 
-- **Your own Claude Code stays signed in** (`auth.host_login: share`, the default): a login token can be refreshed only once, so when a session refreshes the login it started with, the copy on your computer would stop working and Claude Code there would ask you to sign in again. Cactus writes the newer login back into your `.credentials.json` (only its `claudeAiOauth`; your MCP servers' logins in that file stay as they are, and never reach a container), and only after Anthropic confirms it belongs to the account your Claude Code is signed in to (`oauthAccount` in `~/.claude.json`) with no fewer scopes. It never creates that file, nor signs you back in after you signed out. A Claude Code already running on your computer may still ask once if it refreshes from the tokens it holds in memory.
-- **Codex signed in with ChatGPT** is kept signed in the same way: a newer login goes back into your `auth.json` (its `tokens` and `last_refresh`; an API key there stays as it is), only after OpenAI's userinfo endpoint confirms the token is one it issued to the same user, for the same ChatGPT account as your own login. Codex on an API key has nothing to refresh, and is left alone.
-- **Kiro signed in with IAM Identity Center** needs none of this: its refresh token is not single-use (the same one goes on refreshing, seen across the shared copies), so a session's refresh leaves your computer's login working.
+- **Your own Claude Code stays signed in** (`auth.host_login: share`, the default): a login token can be refreshed only once, so Cactus writes a newer login made in a session back into your `.credentials.json` (only its `claudeAiOauth`; your MCP servers' logins there stay as they are), and only after Anthropic confirms it belongs to the account your Claude Code is signed in to. It never creates that file, nor signs you back in after you signed out. A Claude Code already running on your computer may still ask once ([why](design/container.md#signing-in-once)).
+- **Codex signed in with ChatGPT** is kept signed in the same way, after OpenAI confirms the token belongs to the same user and ChatGPT account as your own login. Codex on an API key is left alone.
+- **Kiro signed in with IAM Identity Center** needs none of this: its refresh token is not single-use.
 - **Keeping them apart** (`auth.host_login: separate`, *Settings › Agents › This computer's sign-in*): your computer's login is never read nor written; sign in once in a session, and every session shares that login.
 - **macOS**: a Claude login in the Keychain is not read; sign in once in a session.
 - **Codex**: the start says which login it used. With both agents, each keeps its own. The container needs no Cursor account.
@@ -51,7 +51,7 @@ Claude Code then needs no login. Codex uses its `amazon-bedrock` provider: OpenA
 
 The [analyses](reports.md#which-model-runs-the-analyses) on an agent sign in as your sessions do: the shared login (picked up as at a start, so `cactus scan` works before any session), or the agent's profile with `auth: bedrock`. For Nova, `analysis.profile` must differ from `agent_profile`.
 
-- **A refused Claude login** (revoked, or barred by its organization): up to three other valid logins are tried (`~/.claude`, the workspaces' copies); the first that works becomes the shared one.
+- **A refused Claude login** (revoked, or barred by its organization): up to three other valid logins are tried; the first that works becomes the shared one.
 - **Claude on another account**: put `claude setup-token`'s output, or an Anthropic API key, in `~/.cactus/analyzer-token` (mode `0600`). It wins when present. Codex uses only its shared login.
 
 ## Security

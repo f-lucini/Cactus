@@ -1,20 +1,20 @@
 # Setting up AWS
 
-Nothing has to be deployed for a session. The agent gets **your own credentials, scoped down** on your computer with [`sts:GetScopedCredentials`](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetScopedCredentials.html): the same identity as your AWS sign-in, narrowed by the session's [policy](session-policies.md) and Cactus's guards, for half an hour at a time. Your own permissions in each account are the ceiling: a session can never do more than you can.
+Nothing has to be deployed for a session. The agent gets **your own credentials, scoped down** on your computer with [`sts:GetScopedCredentials`](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetScopedCredentials.html): your AWS sign-in's identity, narrowed by the session's [policy](session-policies.md) and Cactus's guards, for half an hour at a time. Your own permissions in each account are the ceiling: a session can never do more than you can.
 
-**Instead of scoped credentials, you can set up a role** for some profiles or all: deploy the **cactus role** in their accounts and name it in the configuration, and the agent works as that role, with the same policies and guards ([A cactus role](#a-cactus-role)). It gives what scoped credentials cannot: a ceiling set by whoever deploys it, revocation of one session, and an identity of the agent's own in CloudTrail ([the differences](#scoped-credentials-or-a-role)).
+**Instead, you can set up a role** for some profiles or all: deploy the **cactus role** in their accounts and name it in the configuration, and the agent works as that role, with the same policies and guards ([A cactus role](#a-cactus-role)). It gives what scoped credentials cannot: a ceiling set by whoever deploys it, revocation of one session, and an identity of the agent's own in CloudTrail ([the differences](#scoped-or-a-role)).
 
 <!-- cards -->
 - 🪪 [Your permissions](#your-permissions): what your permission set needs.
 - 🔍 [The Athena table](#the-athena-table): reports over the organization trail, every account and region.
-- 🧭 [Scoped credentials or a role](#scoped-credentials-or-a-role): where they differ, and when a role is the answer.
+- 🧭 [Scoped or a role](#scoped-or-a-role): where they differ, and when a role is the answer.
 - 🎭 [A cactus role](#a-cactus-role): deploying it and naming it in the configuration.
 
 ## Your permissions
 
-The profiles you start sessions with are your usual ones: an IAM Identity Center permission set (`aws sso login`), or a profile with a `role_arn`, or any profile whose credentials expire. An IAM user's access keys never reach the container: Cactus scopes a session token of them instead (`sts:GetSessionToken`, 12 hours, renewed), and a session token obtained without MFA cannot call IAM, so in such a session neither can the agent (a [remote session](remote.md)'s named policies are read on your computer, with the keys).
+Use your usual profiles: an IAM Identity Center permission set (`aws sso login`), a profile with a `role_arn`, or any profile whose credentials expire. An IAM user's access keys never reach the container: Cactus scopes a session token of them instead (`sts:GetSessionToken`, 12 hours, renewed). A session token obtained without MFA cannot call IAM, so neither can the agent (a [remote session](remote.md)'s named policies are read on your computer, with the keys).
 
-Your permission set needs, in every account a session works in, the actions of [cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json). An `AdministratorAccess` permission set has them all; `PowerUserAccess` has no IAM actions, so with it only `readonly` and inline files work as session policies (a named policy needs the IAM reads below):
+Your permission set needs, in every account a session works in, the actions of [cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json). `AdministratorAccess` has them all; `PowerUserAccess` has no IAM actions, so with it only `readonly` and inline files work as session policies (a named policy needs the IAM reads below):
 
 | Actions | Used for |
 |---|---|
@@ -30,7 +30,7 @@ GetScopedCredentials is called on STS's **regional** endpoint of each profile's 
 
 ## The Athena table
 
-Optional. Reports then see every account, region and data event in one query over the organization trail, instead of CloudTrail's LookupEvents in each account. [templates/cactus-athena-audit.yaml](../templates/cactus-athena-audit.yaml), in the log archive account: a Glue table over the existing organization trail, an Athena workgroup, a results bucket (a week's expiry) and the `-reader` policy ([Reports and monitoring](reports.md)).
+Optional. Reports then see every account, region and data event in one query over the organization trail, instead of CloudTrail's LookupEvents in each account. [templates/cactus-athena-audit.yaml](../templates/cactus-athena-audit.yaml), in the log archive account, creates a Glue table over the existing organization trail, an Athena workgroup, a results bucket (a week's expiry) and the `-reader` policy ([Reports and monitoring](reports.md)).
 
 ```bash
 cactus setup -a org-logging=my-org-cloudtrail-logs --org acme   # the organization id is read from the profile
@@ -47,11 +47,11 @@ logging_account:
 
 Deploying it needs an administrator of the log archive account (S3, Glue, Athena). Reading it: `logging_account.profile`'s permission set, assigned there only, needs the stack's `<stack name>-reader` policy (default `cactus-athena-audit-reader`).
 
-Where Lake Formation governs new databases (Control Tower and Security Lake set it up so), IAM alone cannot read a new table: only whoever created it could. `cactus setup` reads the account's Lake Formation settings and then hands this database and table back to IAM access control (`LakeFormationIamAccess`), so the `-reader` policy decides, as elsewhere; nothing else in the catalog changes. Deploying the stack by hand there, pass `LakeFormationIamAccess=true`. A scan that fails with *not authorized to access requested resources* says the same.
+Where Lake Formation governs new databases (Control Tower and Security Lake set it up so), IAM alone cannot read a new table. `cactus setup` detects it and hands this database and table back to IAM access control (`LakeFormationIamAccess`), so the `-reader` policy decides; nothing else in the catalog changes. Deploying the stack by hand there, pass `LakeFormationIamAccess=true`. A scan that fails with *not authorized to access requested resources* means the same.
 
 The stack keeps its results bucket (`cactus-athena-results-<account>-<region>`) when deleted: empty and delete it yourself.
 
-The table lists the regions it reads, every commercial one when your version of Cactus was released. An update changes the template, never the table: when a release changes it, the update says so and `cactus setup` again brings the table up to date, and until then a scan names the regions the table reads none of. Each query reads the logs of the session's accounts for the days it covers, every region, the finest cut the trail's S3 layout allows; live monitoring repeats it each window.
+The table reads the regions listed in it (every commercial one at your version's release). An update never changes the table: when a release does, the update says so, and `cactus setup` again brings it up to date; until then a scan names the regions the table reads none of. Each query reads the logs of the session's accounts for the days it covers, every region; live monitoring repeats it each window.
 
 ### Setup options
 
@@ -66,9 +66,9 @@ The table lists the regions it reads, every commercial one when your version of 
 
 A setup file has `profile`, `region`, `athena` (`profile`, `cloudtrail_bucket`, `organization_id`; optional `region`, `cloudtrail_prefix`, `kms_key_arn`, `database`, `table`, `workgroup`, `stack_name`) and `client.org`: [examples/setup/athena.yaml](../examples/setup/athena.yaml). `cactus setup remote` options: [Using the terminal](cli.md#setting-up-aws).
 
-## Scoped credentials or a role
+## Scoped or a role
 
-Only where they differ; everything else (requests, guards, deleting resources, your sign-in, reports, the Web UI) works the same, but for the guards' room.
+Only where they differ; everything else (requests, guards, sign-in, reports, the Web UI) works the same, but for the guards' room.
 
 | | Scoped credentials (default) | A cactus role |
 |---|---|---|
@@ -78,14 +78,14 @@ Only where they differ; everything else (requests, guards, deleting resources, y
 | **The agent in CloudTrail** | Your identity: told apart by the access keys Cactus issued, which the report follows | A role session of its own, `session-<id>`, with you as source identity |
 | **Named policies** | Copied into 2,048 characters: AWS's `ReadOnlyAccess` never fits, hence [Cactus's own](session-policies.md#cactuss-own-policies) | Up to ten by ARN, any size |
 | **Services** | All but a few (MemoryDB, AWS Quick, CloudSearch, older Neptune and some OpenSearch releases) | All |
-| **Room for the guards** | Shared with the named policies and your grants: the [destructive guard](session-policies.md#deleting-resources) covers fewer services, so permission requests keep their room | Layers of their own (named policies go by ARN, grants go in AssumeRole's policy): the destructive guard covers [about twenty services more, about seventy with `on`](session-policies.md#deleting-resources). Guards in scoped layers bring the scoped credentials' service limits |
+| **Room for the guards** | Two layers of their own, then the session layer's room: the [deletion guard](session-policies.md#deletion-guard)'s extra services only as far as those two layers have room | The inline policy, shared with your grants, then extra layers: the deletion guard always covers [its extra services](session-policies.md#deletion-guard). Guards moved to extra layers bring the scoped credentials' service limits |
 | **IAM user profiles** | No IAM calls without MFA | IAM as the role allows |
 
-Facts about AWS here are from the [GetScopedCredentials guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_getscopedcredentials.html) (November 2026): check them there before relying on them.
+AWS facts here come from the [GetScopedCredentials guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_getscopedcredentials.html): check them there before relying on them.
 
 ## A cactus role
 
-Optional, per profile. The agent works as an IAM role of the profile's account, assumed on your computer with your credentials (`sts:AssumeRole`), with the session policy and with you as source identity. Use it where the [table above](#scoped-credentials-or-a-role) says a role is the answer; everything else (requests, guards, reports, the Web UI) works the same.
+Optional, per profile. The agent works as an IAM role of the profile's account, assumed on your computer with your credentials (`sts:AssumeRole`), with the session policy and with you as source identity. Use it where the [table above](#scoped-or-a-role) says a role is the answer.
 
 **Deploy** [templates/cactus-agent-role.yaml](../templates/cactus-agent-role.yaml) in each account where sessions should use it. IAM is global: one region is enough. In one account:
 
@@ -132,13 +132,13 @@ In the Web UI: **Settings › AWS access › Cactus role**, or for one session t
 
 **One profile per role** in a session: two profiles that resolve to the same role (two regions of one account, say) are refused at start and in a change while running, since they would be one role session and revoking one would revoke the other. Keep one, or put the other on scoped credentials (`roles: {name: null}`); the agent can still name any region with `--region`.
 
-**Your permissions**, besides the [usual ones](#your-permissions): [cactus-role-user-policy.json](../examples/identity-center/cactus-role-user-policy.json), `sts:AssumeRole` and `sts:SetSourceIdentity` on the role, and `iam:GetRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` on it for revocation. A revocation writes a deny for that one session into the role's inline policy `RevokedSessions`; each start tidies away the entries that can no longer match. Without the IAM actions a revocation still withdraws the files, and says that a copy stays valid until it expires (30 minutes at most).
+**Your permissions**, besides the [usual ones](#your-permissions): [cactus-role-user-policy.json](../examples/identity-center/cactus-role-user-policy.json), `sts:AssumeRole` and `sts:SetSourceIdentity` on the role, and `iam:GetRolePolicy`, `iam:PutRolePolicy`, `iam:DeleteRolePolicy` on it for revocation. A revocation writes a deny for that one session into the role's inline policy `RevokedSessions`; each start removes the entries that can no longer match. Without the IAM actions a revocation still withdraws the files, and says that a copy stays valid until it expires (30 minutes at most).
 
-If AWS refuses `sts:SetSourceIdentity` (a trust policy of your own that grants it in a statement conditioned on `sts:RoleSessionName`, which is absent when AWS checks that action), the session starts without a source identity and the report names you from the `AssumeRole` event instead.
+If AWS refuses `sts:SetSourceIdentity` (a trust policy of your own grants it in a statement conditioned on `sts:RoleSessionName`, which is absent when AWS checks that action), the session starts without a source identity and the report names you from the `AssumeRole` event.
 
 ### Other roles (not recommended)
 
-For information: two ways from earlier versions still work, for a role that is not a cactus role. Neither has the template's boundary, its denies or its trust on session names and source identity: the role's own permissions are the only ceiling. Prefer scoped credentials or a cactus role.
+A session can also work as a role you already have, with no template deployed: the role a profile switches to (`role_arn`), or a role of the profile's account assumed from another profile. The session policy and the guards apply as usual. Not recommended, because such a role lacks what the template adds: no permissions boundary, so its own permissions are the only ceiling; no trust tied to the session's name and your identity, so CloudTrail cannot name you as surely; and revocation works only if the role may change its own policies.
 
 ```yaml
 roles:
@@ -149,6 +149,6 @@ roles:
                                        # sso_account_id), assumed from another profile
 ```
 
-For one session, as earlier versions wrote it: `-n` (every profile with a `role_arn` its own role, the others scoped), `-p PROFILE/n` (that profile's own role), `-p PROFILE:ROLE/n@SOURCE` (`ROLE` of the profile's account, from `SOURCE`); `-p PROFILE:ROLE` alone names a cactus role for that profile. Named policies are best given by ARN there (a name is looked up with the source profile's IAM). Revocation works when the role may change its own inline policies (as `OrganizationAccountAccessRole` can): Cactus assumes it without the session policy, under another session name, to write the deny.
+For one session: `-n` (every profile with a `role_arn` its own role, the others scoped), `-p PROFILE/n` (that profile's own role), `-p PROFILE:ROLE/n@SOURCE` (`ROLE` of the profile's account, from `SOURCE`); `-p PROFILE:ROLE` alone names a cactus role for that profile. Named policies are best given by ARN there (a name is looked up with the source profile's IAM). Revocation works when the role may change its own inline policies (as `OrganizationAccountAccessRole` can): Cactus assumes it without the session policy, under another session name, to write the deny.
 
 *How it works and why:* [AWS access](design/overview.md#aws-access).

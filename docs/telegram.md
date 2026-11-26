@@ -31,7 +31,7 @@ The token and pairing stay in `~/.cactus/channel/` (0600), never in the config f
 
 ![Mobile › Status: pairing Telegram, the authenticator and the companion; the bar above holds what reaches the phone](images/mobile-status.png)
 
-**The authenticator** (recommended): *Set it up* (`cactus setup channel --totp`) shows a QR code and key for your app, kept once a code matches. The QR needs `qrencode` (`./install.sh`, `apt` or `brew`); without it, type the key. Every remote session's instance gets that seed, so [starting an instance from the chat](#commands-in-your-cactus-chat) takes a second entry (`--totp-starts`), whose seed never leaves your computer: a code typed in a session's chat is good for 30 seconds in any chat that has not seen it, and must not start an instance.
+**The authenticator** (recommended): *Set it up* (`cactus setup channel --totp`) shows a QR code and key for your app, kept once a code matches. The QR needs `qrencode` (`./install.sh`, `apt` or `brew`); without it, type the key. Every remote session's instance gets that seed, so [starting an instance from the chat](#commands-in-your-cactus-chat) uses a second entry (`--totp-starts`) whose seed never leaves your computer: a code typed in a session's chat works for 30 seconds in any chat that has not seen it, and must not start an instance.
 
 A remote session's chat and commands: [Following it on Telegram](remote.md#following-it-on-telegram).
 
@@ -39,9 +39,9 @@ A remote session's chat and commands: [Following it on Telegram](remote.md#follo
 
 With `channel.notify: true` (*Mobile*, in the bar, or one session's `-s channel.notify=true`), a local session started from the Web UI or VS Code gets a [session bot](#session-bots-made-for-you) of its own while it runs:
 
-- **Its permission requests**, AWS and network, answerable there or on the computer: the first answer counts, and the other side shows it at once. Low risk (no warning: no wildcard, sensitive action or missing expected calls; with the [checks](permission-requests.md#checks-before-you-answer) on, they also found nothing): *Approve* and *Deny*. High risk: *Deny*, or approve by replying with a code from your [authenticator](#setting-up-the-bot); without one, only the computer approves it. Git pushes are reviewed on the computer, with their diff. The chat shows the request as the Web UI does; one the agent rewrote after it was shown is not applied, and is shown again.
-- **Its alerts**: the live monitor, the budget, an expired sign-in, a usage limit; the monitor's and the budget's with *Revoke AWS credentials* and *End the session*. Nothing that needs no answer (a login renewed, credentials rotated).
-- **`/status`, `/stop`, `/revoke`, `/help`.** Text typed there never reaches the agent: its instructions are typed in the editor.
+- **Its permission requests**, AWS and network, answerable there or on the computer: the first answer counts, and the other side shows it at once. Low risk (no warning: no wildcard, sensitive action or missing expected calls; with the [checks](permission-requests.md#checks-before-you-answer) on, they also found nothing): *Approve* and *Deny*. High risk: *Deny*, or approve by replying with a code from your [authenticator](#setting-up-the-bot); without one, only the computer approves it. Git pushes are reviewed on the computer, with their diff. A request the agent rewrote after it was shown is not applied, and is shown again.
+- **Its alerts**: the live monitor, the budget, an expired sign-in, a usage limit; the monitor's and the budget's come with *Revoke AWS credentials* and *End the session*. Nothing that needs no answer (a login renewed, credentials rotated).
+- **`/status`, `/stop`, `/revoke`, `/help`.** Text typed there never reaches the agent: type its instructions in the editor.
 
 **Current limit:** a session started in a terminal (`cactus start`) gets no chat: its requests are answered only at the terminal's prompt. Start it from the Web UI or VS Code to answer from the phone. A session bot's token stays on your computer: it is kept, not replaced, when the session ends.
 
@@ -58,7 +58,7 @@ With `channel.commands` (*Mobile*, in the bar), your cactus chat is a remote con
 | `/schedule`, `/cancel <job>` | What is scheduled, and cancel it |
 | `/help` | The commands |
 
-- **Starting an instance** (`/continue`, `/new`) costs money and sends your AWS credentials, so the chat shows the plan and waits for a code from your [authenticator](#setting-up-the-bot)'s entry for starts (reply within 10 minutes). Without that entry, refused. Five wrong codes and that cactus process takes no more.
+- **Starting an instance** (`/continue`, `/new`) costs money and sends your AWS credentials, so the chat shows the plan and waits for a code from your [authenticator](#setting-up-the-bot)'s entry for starts (reply within 10 minutes). Without that entry it is refused.
 - **The plan is your settings'**: the chat picks a session, template and task, never profiles, policies or permissions.
 - **Read only while your computer runs** `cactus-ui` or `cactus schedule run`. Off or asleep, the chat waits.
 
@@ -67,9 +67,9 @@ With `channel.commands` (*Mobile*, in the bar), your cactus chat is a remote con
 Each remote session, and each local one with `channel.notify`, has a bot of its own, made by your cactus bot, so sessions never mix.
 
 1. **Once**: turn on **Bot Management Mode** for your cactus bot in @BotFather's Mini App (*Open* › the bot › *Bot Settings* › *Bot Management Mode*). Telegram can take about 20 minutes to apply it.
-2. **When a session needs a bot**, tap *New session bot* in your cactus chat and confirm. Later sessions reuse it; sessions at the same time get one each, up to ten. `cactus setup channel bots --add` makes one ahead of time, so a second session at once needs no tap at its start.
+2. **When a session needs a bot**, tap *New session bot* in your cactus chat and confirm. Later sessions reuse it; sessions at the same time get one each, up to ten. `cactus setup channel bots --add` makes one ahead of time.
 
-Each bot's token is replaced once a remote session's work is back (the instance's copy dies; the next session gets the new one, which only your computer held), and it answers only you. A local session's never leaves your computer, so it is kept. `cactus setup channel bots` lists them; *Mobile › Status › Give them up* (`--cleanup`) re-keys the unused ones, takes Cactus's name and menu off, and forgets them. The Bot API cannot delete bots: use @BotFather's `/deletebot`, or keep them, free.
+Each bot answers only you. A remote session's bot token is replaced once its work is back; a local session's never leaves your computer, so it is kept. `cactus setup channel bots` lists them; *Mobile › Status › Give them up* (`--cleanup`) re-keys the unused ones, takes Cactus's name and menu off, and forgets them. The Bot API cannot delete bots: use @BotFather's `/deletebot`, or keep them, free. [Why](design/remote.md#two-kinds-of-bot).
 
 ## The companion: signing in on your mobile device
 
@@ -95,9 +95,9 @@ With `remote.mobile_signin` (off by default: [its risk](remote.md#your-credentia
 
 ### Where the companion's page lives
 
-In your `remote.profile` account, stack **`cactus-companion`**: a private S3 bucket (every version kept) read only by CloudFront, at an address like `https://d111abcdef.cloudfront.net/`. It holds no secret. The first deployment takes a few minutes. Cost: CloudFront's free tier and cents a month; *Clean up* removes it once no open session may ask for a sign-in.
+In your `remote.profile` account, stack **`cactus-companion`**: a private S3 bucket read only by CloudFront, at an address like `https://d111abcdef.cloudfront.net/`. It holds no secret. The first deployment takes a few minutes. Cost: CloudFront's free tier and cents a month; *Clean up* removes it once no open session may ask for a sign-in.
 
-Before every button that opens it, your computer checks the page is the one it sent; after a Cactus update, the next session start sends the new one. Changed outside Cactus or sent from another computer sharing `remote.profile`: no button, since the change may have read your pairing; pair again with a new key (*Mobile › Status › New key*, `cactus setup channel companion --new`). Between the check and the opening, only someone allowed to change its bucket or distribution could change it; the agent's sessions cannot.
+Your computer checks the page is the one it sent before every button that opens it; a Cactus update sends the new one at the next session start. If the page was changed outside Cactus, or sent from another computer sharing `remote.profile`, there is no button: pair again with a new key (*Mobile › Status › New key*, `cactus setup channel companion --new`). Only someone allowed to change its bucket or distribution could change it (the agent's sessions cannot): [why](design/remote.md#its-hosting).
 
 ![cactus setup channel companion: hosting the page, then the QR code and fingerprint to scan](images/companion-pairing-terminal.png)
 
@@ -111,7 +111,7 @@ Before every button that opens it, your computer checks the page is the one it s
 
 - **Not end-to-end encrypted**: Telegram keeps bot chats; `channel.agent_replies: false` keeps the agent's words out.
 - **Only you are read**, in your private chat with each bot. Your cactus bot's token stays on your computer; an instance gets only its session bot's.
-- **Whoever holds your chat** can answer the agent and approve low-risk requests (a remote session's, and a local one's with `channel.notify`), and with `channel.commands` list your sessions and resume a local one. High-risk requests and starting an instance need your authenticator code; five wrong codes end that. Messages carrying a code are deleted, and the code is spent wherever it lands. Each instance remembers only the codes it took, so within a code's 30 seconds whoever holds your chat can repeat it to another session's bot: that approves at most a high-risk request there, inside that session's policy, never a start, whose entry no instance holds.
+- **Whoever holds your chat** can answer the agent and approve low-risk requests (a remote session's, and a local one's with `channel.notify`), and with `channel.commands` list your sessions and resume a local one. High-risk requests and starting an instance need your authenticator code; five wrong codes end that. Messages carrying a code are deleted, and the code is spent wherever it lands. Each instance remembers only the codes it took, so within a code's 30 seconds whoever holds your chat can repeat it to another session's bot: that approves at most a high-risk request there, within that session's policy, never a start (no instance holds that entry).
 - **Still possible**: a phisher getting you to sign in from their link and send them the address it ends on. Your phrase and the rule make it harder.
 
 ## When something goes wrong
@@ -121,7 +121,7 @@ Before every button that opens it, your computer checks the page is the one it s
 | *turn on Bot Management Mode* | Turn it on ([above](#session-bots-made-for-you)), or wait up to 20 minutes |
 | *no session bot was made* | Start again, tap *New session bot*, confirm |
 | *was not started* | Open the session bot, tap *Start*, start the session again |
-| *Telegram will not give @… a new token before 18:30* | Telegram limits how often a bot's token is replaced, and each remote session replaces its bot's once (when its work is back), so a few sessions in a row reach it: start at that time, with another session bot (`cactus setup channel bots --add`), or now without the chat (`-s channel.type=`, with `remote.agent_permissions` `edits` or `all`) |
+| *Telegram will not give @… a new token before 18:30* | Telegram limits how often a bot's token is replaced: start at that time, with another session bot (`cactus setup channel bots --add`), or now without the chat (`-s channel.type=`, with `remote.agent_permissions` `edits` or `all`) |
 | *the companion's page is not hosted yet* | *Set up* with the sign-in ticked, or pair the companion |
 | *is not this release's companion* | *Set up* again |
 | *was changed outside cactus*, *was sent again since this computer last did*, *does not know which page it sent*, *is now at … not at …* | Pair again with a new key: *Mobile › Status › New key* (`cactus setup channel companion --new`) |

@@ -33,7 +33,7 @@ terraform plan -out=plan.tfplan && terraform show -json plan.tfplan > plan.json
 iam-policy-autopilot generate-policies plan.json --tf-dir ./infrastructure --pretty
 ```
 
-The draft is generous: the agent trims it to the task and fills in real ARNs before asking. It is told to avoid `--upload-policies` and `fix-access-denied`, which call AWS and can create IAM policies.
+The draft is generous: the agent trims it to the task and fills in real ARNs before asking. It is told to avoid `--upload-policies` and `fix-access-denied`, which can create IAM policies.
 
 ## Answering a request
 
@@ -62,7 +62,7 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 | Answer | Effect |
 |---|---|
 | `y` Approve | Added to the profile's session policy, with new credentials at once. It cannot give more than the profile itself can do: a grant your permission set lacks stays denied |
-| `a` Always | The same, and saved for this workspace: every later session there gets it on top of its session policy, whatever policy it starts with, a narrower one too (`N granted statement(s)` in the start table; the Web UI's start panel says so under **AWS profiles**). Review and remove them under *Permissions › Saved for workspaces* |
+| `a` Always | The same, saved for this workspace: every later session there gets it on top of its session policy, a narrower one too (`N granted statement(s)` in the start table; the Web UI's start panel says so under **AWS profiles**). Review and remove them under *Permissions › Saved for workspaces* |
 | `e` Edit | Opens the statements in the Web UI or your editor (`editor`, else `$VISUAL`, `$EDITOR`, `nano`, `vi`) to narrow them; you see the diff and answer again |
 | `n` Deny | Denied (also when nobody can answer); the agent is told not to ask again |
 
@@ -79,7 +79,7 @@ With `analysis.auto_minutes` set (off by default: it sends session data to a mod
 
 ## Requests for a host
 
-With `egress: allowlist`, the agent can ask for up to 10 hosts, or `*.domain` patterns (warned about). `y` lets them through at once; `a` also saves them in `~/.cactus/workspaces/<hash>/egress-allow.json` (delete a line to stop); `n` denies. Nothing to edit: deny, and the agent can ask for a narrower host.
+With `egress: allowlist`, the agent can ask for up to 10 hosts, or `*.domain` patterns (warned about). `y` lets them through at once; `a` also saves them in `~/.cactus/workspaces/<hash>/egress-allow.json` (delete a line to stop); `n` denies, and the agent can ask for a narrower host. There is nothing to edit.
 
 Sent back without asking you: hosts on the deny list (only `egress.undeny` lifts it), hosts already allowed (the proxy's `403` gave the real reason), and any request while the network is open. Approved hosts never reach private addresses; use `egress.allow`.
 
@@ -109,11 +109,11 @@ In [clone mode](git.md#clone-mode), the agent asks with the same command to push
 
 **The agent gives back** its own grants with `"remove": ["<id>"]` in a request, never session policies or [guard](session-policies.md#escalation-guard) denies:
 
-- **Only giving back** (`remove` and no `statements`): applied at once, without asking you, since it can only narrow the session; there is no security reason to make you approve it, and asking would keep the permission for as long as nobody answers. It shows under the session's grants as **Given back by the agent** (struck through, with the request that gave it back), on the timeline as *Permission given back by the agent* (`given_back` in the log), never as a pending request or a notification.
+- **Only giving back** (`remove` and no `statements`): applied at once, without asking you, since it can only narrow the session. It shows under the session's grants as **Given back by the agent** (struck through) and on the timeline as *Permission given back by the agent* (`given_back` in the log), never as a pending request or a notification.
 - **Together with new statements**: the request card says *new permissions, and gives back #id*; what it gives back is taken away only if you approve.
 - **A permission saved for the workspace** leaves the session only: it stays saved for later sessions, until you remove it under *Saved for workspaces*.
 
-Each action writes new credentials at once and deletes the old files, but STS cannot cancel scoped credentials: a copy taken before keeps working until it expires, at most 30 minutes later, and Cactus says until when ([why](design/overview.md#taking-access-back)). On a [cactus role](aws-setup.md#a-cactus-role) the earlier credentials are revoked in IAM instead, for a give-back by the agent as for your own removal. In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
+Each action writes new credentials at once and deletes the old files, but STS cannot cancel scoped credentials: a copy taken before keeps working until it expires, at most 30 minutes later, and Cactus says until when ([why](design/overview.md#taking-access-back)). On a [cactus role](aws-setup.md#a-cactus-role) the earlier credentials are revoked in IAM instead, for a give-back by the agent as for your removal. In a terminal, [live monitoring](reports.md#live-monitoring) alerts offer to revoke; `cactus stop` always works.
 
 ## Turning requests off
 

@@ -10,7 +10,7 @@ Git works in the container out of the box, and pushes with a token you give it. 
 
 **In short:** git works with no setup. To push, add a dedicated token to `git.credentials`. While a session runs, keep your machine's git out of its workspace, or use [clone mode](#clone-mode).
 
-Git reads only a read-only config Cactus writes for the session, plus the repository's `.git/config` (also read-only: [why](#protecting-your-machines-git)), so `git config --global` and `git config` in the workspace fail. Never your `~/.gitconfig`, credential helpers, SSH agent or editor account: a push uses the session's token or fails. A token can come from [your own git](#your-own-gits-credential-off-by-default), host by host, when you ask for it.
+Git reads only a read-only config Cactus writes for the session, plus the repository's `.git/config` (also read-only: [why](#protecting-your-machines-git)), so `git config --global` and `git config` in the workspace fail. Your `~/.gitconfig`, credential helpers, SSH agent and editor account are never used: a push uses the session's token or fails. A token can come from [your own git](#your-own-gits-credential-off-by-default), host by host, when you ask.
 
 ## Identity
 
@@ -42,7 +42,7 @@ git:
 
 Git uses it over HTTPS (SSH remotes on that host become HTTPS), for the listed repositories only; the agent is told where it can push. It is read at start (a missing file stops the start), delivered read-only, deleted at stop or revocation, and its host passes the allowlist.
 
-**One session**: *Options › Git*, ticking the tokens it gets or adding one under **Tokens for this session** (the form sends the file's path, never the token; a token typed but not added with **Add** holds the start back, as it holds back *Save* in *Guardrails › Git*), or `--git token=HOST|none`, `-s 'git.credentials+={…}'`.
+**One session**: *Options › Git*, ticking the tokens it gets or adding one under **Tokens for this session** (the form sends the file's path, never the token; a token typed but not added with **Add** holds back the start, and *Save* in *Guardrails › Git*), or `--git token=HOST|none`, `-s 'git.credentials+={…}'`.
 
 ### Your own git's credential (off by default)
 
@@ -60,7 +60,7 @@ At start Cactus asks your git for it (`git credential fill`), never interactivel
 
 | Platform | Usual helper | Without asking? |
 |---|---|---|
-| WSL | `store` in WSL, or Git Credential Manager of Git for Windows: when your WSL git has nothing, Cactus asks `git.exe` on your Windows PATH, then the manager where Git for Windows installs it (or point your WSL git's `credential.helper` at `git-credential-manager.exe`) | Yes once you signed in with git, in WSL or on Windows; Cactus tells it never to open a window |
+| WSL | `store` in WSL, or Git Credential Manager of Git for Windows: when your WSL git has nothing, Cactus asks `git.exe` on your Windows PATH, then the manager (or point your WSL git's `credential.helper` at `git-credential-manager.exe`) | Yes once you signed in with git, in WSL or on Windows; no window is opened |
 | Linux | `store`, `cache`, `libsecret` (GNOME Keyring), Git Credential Manager, `gh auth git-credential` | `libsecret` needs an unlocked keyring (a desktop session); `cache` only while its daemon holds it |
 | macOS | `osxkeychain` (Apple's and Homebrew's git) | Needs the login keychain unlocked (a desktop session); over SSH it fails |
 
@@ -81,11 +81,11 @@ For one session: `--git ssh_key=~/.ssh/deploy_key` (`--git ssh_key=false` leaves
 
 It is delivered read-only, used as git's only identity, and deleted with the tokens. **Anything in the container can read it** and use it wherever it is accepted: use a deploy or access key for the repositories the task needs, never your personal key.
 
-**Host keys**: the keys your computer already trusts for the workspace's SSH remotes (`~/.ssh/known_hosts`, found with `ssh-keygen -F`) are pinned in the session, so a changed key is refused; a host your computer never connected to is trusted on first use, since no terminal is there to answer ssh's question for the agent.
+**Host keys**: the keys your computer already trusts for the workspace's SSH remotes (`~/.ssh/known_hosts`) are pinned in the session, so a changed key is refused; a host your computer never connected to is trusted on first use.
 
 **With the [allowlist](egress.md)**, only HTTPS on port 443 leaves the container: SSH does not. Use a token there (SSH remotes on a token's host become HTTPS), or an open network for that session.
 
-For example, repositories on Bitbucket with `git@bitbucket.org:` remotes: either a repository or workspace **access token** in a `token_file` for `bitbucket.org` (the remotes keep working, as HTTPS), or an **access key** (SSH, read-only, set per repository) or a key of a dedicated account, with `--git ssh_key=PATH`.
+For example, on Bitbucket with `git@bitbucket.org:` remotes: a repository or workspace **access token** in a `token_file` for `bitbucket.org` (the remotes keep working, as HTTPS), or an **access key** (SSH, read-only, per repository) or a dedicated account's key, with `--git ssh_key=PATH`.
 
 ## Clone mode
 
@@ -137,9 +137,9 @@ GIT REVIEW: this session added or changed files that run OUTSIDE ITS CONTAINER: 
 | The agent's settings kept for the next session | Hooks, MCP servers, permissions, instructions, skills |
 | Remote branches that moved | What the session pushed or fetched, which CI or others may run |
 
-A config file the review cannot read as git does is reported whole; hooks and tool files are compared in full up to 16 MiB, by size beyond. Nothing is removed (a legitimate `git init` or `.vscode/tasks.json` looks the same): review the list. A failed review warns you to check `.git` yourself.
+Hooks and tool files are compared in full up to 16 MiB, by size beyond. Nothing is removed (a legitimate `git init` or `.vscode/tasks.json` looks the same): review the list. A failed review warns you to check `.git` yourself.
 
-With [live monitoring](reports.md#live-monitoring) it also runs at every check and alerts at once; a new repository alone (`git init`, a submodule) raises none. It is kept in the session's report, and covers a crashed session once `cactus stop <workspace>` or the Web UI's server cleans up.
+With [live monitoring](reports.md#live-monitoring) it also runs at every check and alerts at once (a new repository alone, `git init` or a submodule, raises none). It is kept in the session's report, and covers a crashed session once `cactus stop <workspace>` or the Web UI's server cleans up.
 
 > **Warning** While a session runs, do not run git on your machine in its workspace or a linked worktree, nor open it with an agent or editor outside Cactus. Use the attached editor, or clone mode.
 

@@ -21,7 +21,7 @@ egress:
 
 One session: `--egress allowlist|open`, or *Options › Network*. The agent is told what it can reach, and to report a refusal rather than work around it.
 
-The allowlist also turns on the [exfiltration guard](#exfiltration-guard) at `account`: copies inside AWS, such as `aws s3 cp` to someone else's bucket, never pass the proxy. Choose another level with `egress.exfiltration_guard: off|org|account` (`org`: writes allowed in your AWS Organization), or `--egress exfiltration=LEVEL` for one session.
+The allowlist also turns on the [exfiltration guard](#exfiltration-guard) at `account`, since copies inside AWS (`aws s3 cp` to someone else's bucket) never pass the proxy. Choose another level with `egress.exfiltration_guard: off|org|account` (`org`: writes allowed in your AWS Organization), or `--egress exfiltration=LEVEL` for one session.
 
 ## What is reachable
 
@@ -40,7 +40,7 @@ Plain HTTP, other ports and IP addresses are refused; a built-in name must resol
 
 ## Letting the agent reach a host
 
-To let the agent reach a host that is not allowed, add it to `egress.allow`, or let the agent [ask for it](permission-requests.md#requests-for-a-host) during the session.
+Add the host to `egress.allow`, or let the agent [ask for it](permission-requests.md#requests-for-a-host) during the session.
 
 ```yaml
 egress:
@@ -78,7 +78,7 @@ cactus start --egress 'undeny=*.execute-api.*.amazonaws.com' ~/proj
 
 ## Exfiltration guard
 
-Denies against moving data out through AWS's own APIs, which the allowlist cannot see, added to every profile's inline policy for that profile's account. A setting of the network section:
+Denies against moving data out through AWS's own APIs, which the allowlist cannot see, added to every profile's inline policy for its account. A network setting:
 
 ```yaml
 egress:
@@ -100,9 +100,9 @@ Unset, it is `account` when `egress.mode` is `allowlist` and `off` otherwise. Fo
 | `DenyExfilShare` | Sharing your own data: S3 bucket and access point policies, ACLs, replication (S3 and ECR); AMI, EBS snapshot and RDS or Aurora snapshot permissions; ECR repository policies; AWS RAM shares |
 | `DenyExfilFn` | Lambda permissions (functions and layers) for anything but an AWS service: no public function URL, no other account |
 
-- **Only writes differ between the levels.** `org` compares the resource's organization (`aws:ResourceOrgID`) with the session's (`${aws:PrincipalOrgID}`). Sharing and Lambda permissions stay denied at both: no condition key says whom a policy or a snapshot permission grants, so a share inside your organization cannot be told from a public one.
-- **`org` never fails open.** A session whose account is in no organization, or a resource whose account is in none, gets `account`; so does a request with no resource account at all (an SNS text message), denied at both levels.
-- **About 600 characters** of the guards' layers, beside every other guard ([size limits](session-policies.md#size-limits)).
+- **Only writes differ between the levels.** Sharing and Lambda permissions stay denied at both: IAM cannot say whom a policy or a snapshot permission grants, so a share inside your organization looks like a public one.
+- **`org` never fails open.** A session or a resource whose account is in no organization gets `account`; a request with no resource account at all (an SNS text message) is denied at both levels.
+- **About 600 characters** of the guards' layers ([size limits](session-policies.md#size-limits)).
 - **It blocks infrastructure code** that writes bucket, access point or repository policies, ACLs or RAM shares; with `account`, copies to your other accounts too: a deny always wins.
 - **A mitigation, not a perimeter.** Not covered: SQS and SNS policies (set as attributes), KMS grants and key policies, other services' resource policies, backup copies, log subscriptions, a public endpoint the agent deploys, and uploads signed with someone else's keys (presigned URLs), which only the allowlist can stop. For an organization, SCPs and resource control policies go further; for a list of your own, a [data perimeter](session-policies.md#keeping-data-in-your-accounts).
 
@@ -110,7 +110,7 @@ Unset, it is `account` when `egress.mode` is `allowlist` and `off` otherwise. Fo
 
 `egress.upstream: http://proxy.corp.example:8080` (`--egress upstream=…`, *Guardrails › Network*): the session's proxy checks the allowlist, then connects through yours. The analysis sandbox uses it too.
 
-- **Only `http://HOST:PORT`**, without credentials in it: the setting is kept in the session's directory for its report.
+- **Only `http://HOST:PORT`**, without credentials in it (the setting is kept in the session's directory for its report).
 - **A user name and password** (Basic sign-in) go in a file of yours, one line `USER:PASSWORD`, readable only by you (`chmod 600`), named by `egress.upstream_credentials: ~/.cactus/proxy-credentials`. It is read at each start and reaches only the session's proxy, which signs in to yours: never the session's directory or the work container.
 
   ```yaml

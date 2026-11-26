@@ -3,7 +3,7 @@
 How a session runs on an EC2 instance and reaches your mobile device, and why. User guide: [Remote sessions](../remote.md).
 
 <!-- cards -->
-- ☁️ [Host on the instance](#the-host-moves-with-the-container): the same session code, on an instance.
+- ☁️ [Instance as host](#the-host-moves-with-the-container): the same session code, on an instance.
 - 🔐 [Private instance](#keeping-the-instance-to-the-user): no Systems Manager, an SSH key, a disk key only you use.
 - 🔁 [Continuing](#carrying-a-session-on): from your computer's schedule, nothing in AWS.
 - 📱 [Mobile channel](#the-mobile-channel): Telegram as a transport, never an authority.
@@ -29,11 +29,11 @@ Nobody is there to answer a prompt, and a CLI run without a terminal refuses wha
 
 File edits need no answer, except outside the folder, into the agents' and editors' settings (`.claude`, `.codex`, `.git`, `.mcp.json`, `.vscode`, `.devcontainer`), whose hooks and MCP servers run later, outside any tool call, or where the target cannot be told: a patch line that only looks like a file line, a symbolic link or `..` in the path (each part is checked; a link made between check and write by a leftover process remains), a clipped input (then only *Deny* from the phone). These get no *Always*: one *Always Write* for a file in `/tmp` would let the next write change the settings unasked.
 
-*Always* allows the tool for the rest of the session: one *Always* on a shell command allows every shell command. Allowing only the exact command was weighed: asking about each new command was more than anyone answers on a phone. The editors' CLIs run no hooks headless, so `ask` is refused for them. Whoever holds the chat can allow commands, as they can allow low-risk AWS requests; the container, the session policy and the egress allowlist stay the limits.
+*Always* allows the tool for the rest of the session: one *Always* on a shell command allows every shell command. Allowing only the exact command was weighed: asking about each new command was more than anyone answers on a phone. The editors' CLIs run no hooks headless, so `ask` is refused for them. Whoever holds the chat can allow commands, as they can allow low-risk AWS requests; the container, the session policy and the egress allowlist remain the limits.
 
 ### The end of the task
 
-Each turn ends when the CLI exits, whether the task is complete or the agent stopped to ask, and an idle end would keep a finished session billed for `remote.idle_minutes` more. So the agent's instructions say it runs headless (decide routine choices, ask only what only you can answer) and to end its final message with the line `CACTUS: DONE` when the whole task is complete. The host reads only the reply's last line, whatever Markdown or terminal colours wrap it, so the marker quoted in a message ends nothing; it is taken out of what the chat shows. With a chat the session waits 5 minutes for a reply, which starts a new turn and calls the end off; without one nobody could reply, so it ends at once. A queued message or the usage limit comes first.
+Each turn ends when the CLI exits, whether the task is complete or the agent stopped to ask, and an idle end would keep a finished session billed for `remote.idle_minutes` more. So the agent's instructions say it runs headless (decide routine choices, ask only what only you can answer) and to end its final message with the line `CACTUS: DONE` when the whole task is complete. The host reads only the reply's last line, whatever Markdown or terminal colours wrap it, so a quoted marker ends nothing; it is taken out of what the chat shows. With a chat the session waits 5 minutes for a reply, which starts a new turn and calls the end off; without one nobody could reply, so it ends at once. A queued message or the usage limit comes first.
 
 The marker is the container's writing, so it can only do what any idle end does: end the session early, its work committed and continued later. It never approves or extends anything.
 
@@ -74,7 +74,7 @@ The instance gets your temporary *source* credentials from the computer (a permi
 
 ### No Systems Manager
 
-Systems Manager authenticates with IAM alone, with no second factor to add: anyone the account allows Session Manager, Run Command or an automation on an instance could read what it holds. So the instance has none. Weighed and dropped: just-in-time node access adds approvals only once standing permissions are removed, for sessions only, at the organization's level; WorkSpaces has a login of its own, but its directory's administrators can reset it.
+Systems Manager authenticates with IAM alone, with no second factor to add: anyone the account allows Session Manager, Run Command or an automation on an instance could read what it holds. So the instance has none. Weighed and dropped: just-in-time node access (approvals only once standing permissions are removed, at the organization's level); WorkSpaces (its directory's administrators can reset the login).
 
 ### A key as the second factor
 
@@ -165,7 +165,7 @@ Telegram, through a module with a two-step pairing (shared by the terminal and t
 
 ### Two kinds of bot
 
-A bot's token is all it takes to act as the bot: read and write its chats, and open any page as its Mini App, where that bot's device storage (SecureStorage, DeviceStorage: per bot, not per page) is readable. So what reaches an instance must be worth little elsewhere, and what protects the sign-in stays on the computer.
+A bot's token is all it takes to act as the bot: read and write its chats, and open any page as its Mini App, where that bot's device storage (per bot, not per page) is readable. So what reaches an instance must be worth little elsewhere, and what protects the sign-in stays on the computer.
 
 - **The cactus bot,** made by you, with Bot Management Mode on. Its token never leaves the computer. It is the companion, takes the commands for the computer, and manages the session bots.
 - **Session bots** (Telegram's managed bots), one per remote session, and one per local session with `channel.notify`, whose token alone goes to the instance (a local session's stays on the computer, so its release keeps it): worth only that session's chat while it runs, and no page that can read the companion's storage (a page it opens gets its own, empty storage). Made by a tap in the cactus chat, confirmed in Telegram's own window, and pooled, since the Bot API can re-key managed bots but not delete them. One per session, because a bot's updates have one reader at a time. Bots others make through the management link are ignored.
@@ -183,7 +183,7 @@ When the work is back, or the instance gone, the computer replaces the bot's tok
 
 ### A local session's chat
 
-A local session gets a chat only when asked (`channel.notify`, off by default): a notification with nothing to answer was noise on a phone, so the chat carries what can be answered (requests, the alerts that offer Revoke or End) and leaves out the rest. Its requests follow the same rules as a remote session's, by the same code: the phone is one more place to answer, not a weaker one. Two places may answer one request, so the chat's answer takes the Web UI's own path (the server's lock, the first answer wins, the other side told), and the checks behind the risk run once for both. What the chat shows is the server's copy of the request, not its own read of the file, and its answer carries that copy's fingerprint: the server refuses it if its copy differs, so a request the container rewrites in between is never approved in a version the phone did not show. A session in a terminal has none: its prompt blocks until answered there, and nothing else could answer it meanwhile. Text typed in the chat never reaches the agent, whose instructions come from the editor.
+A local session gets a chat only when asked (`channel.notify`, off by default): a notification with nothing to answer was noise on a phone, so the chat carries only what can be answered (requests, the alerts that offer Revoke or End). Its requests follow the same rules as a remote session's, by the same code: the phone is one more place to answer, not a weaker one. Two places may answer one request, so the chat's answer takes the Web UI's own path (the server's lock, the first answer wins, the other side told), and the checks behind the risk run once for both. What the chat shows is the server's copy of the request, not its own read of the file, and its answer carries that copy's fingerprint: the server refuses it if its copy differs, so a request the container rewrites in between is never approved in a version the phone did not show. A session in a terminal has none: its prompt blocks until answered there, and nothing else could answer it meanwhile. Text typed in the chat never reaches the agent, whose instructions come from the editor.
 
 **Voice messages** are fetched only from the paired account and Telegram's own host, and transcribed on the instance by faster-whisper, installed at boot, so the audio goes to no other service.
 
@@ -240,7 +240,7 @@ Hosts weighed:
 
 ## Not done, on purpose
 
-- **No Lambda, queue or scheduler to wake a stopped instance:** it would need credentials and a grant on the disk key that you alone hold, the bot token in one more place, and a stopped instance has no secrets left to resume with. The computer's schedule continues it instead ([Carrying a session on](#carrying-a-session-on)).
+- **No Lambda, queue or scheduler to wake a stopped instance** ([why](#carrying-a-session-on)): the computer's schedule continues it instead.
 - **No network made by surprise:** only through Set up, which you confirm, and a NAT gateway kept only when ticked.
 - **No Teams:** its bots need a public endpoint.
 - **No cactus code anywhere but the computer and the instance:** no Lambda, webhook or hosting that runs logic; only the companion's static page is served. A bot Serverless hosts gets a Telegram webhook, which would stop the cactus bot's long polling: another reason the page is not hosted on the cactus bot.

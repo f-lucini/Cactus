@@ -18,7 +18,7 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - ⏱️ [Just-in-time access](docs/permission-requests.md): the agent asks for exact permissions and says why; you approve, edit or deny, and revoke any time.
 - 🎯 [Least privilege](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts each request with AWS's IAM Policy Autopilot, from the very code it is about to run.
 - 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): assuming a role is always denied; where a session could rewrite IAM, Cactus proposes escalation denies.
-- 🗑️ [Deleting resources](docs/session-policies.md#deleting-resources): optionally no delete, terminate or purge, or only of what the agent creates itself.
+- 🗑️ [Deletion guard](docs/session-policies.md#deletion-guard): optionally no delete, terminate or purge, or only of what the agent creates itself.
 
 ![The journal and CloudTrail feed deterministic findings and a sandboxed AI analysis: a report at the end, alerts while it runs](docs/images/cactus-observability.png)
 
@@ -41,14 +41,14 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 <!-- cards -->
 - ☁️ [Remote on EC2](docs/remote.md): the agent keeps working with your computer off, on your folder or one from a template. *Experimental.*
 - 🔁 [Usage limits](docs/usage-limits.md): Cactus resumes the agent when its plan's usage limit resets, and starts sessions at the time you set.
-- 📱 [Telegram](docs/telegram.md): notifications, approvals and AWS sign-in, with voice messages and authenticator codes. *Experimental.*
+- 📱 [Telegram](docs/telegram.md): notifications, approvals and authenticator codes; answer a remote session's agent by voice. *Experimental.*
 - 🖥️ [UI and terminal](docs/ui.md): start sessions, answer requests and read reports in the browser, your editor or [the terminal](docs/cli.md).
 
 ## Where to start
 
 <!-- cards -->
 - ⌨️ [Getting started](docs/getting-started.md): install and run a first session, in about 10 minutes.
-- 🪪 [Setting up AWS](docs/aws-setup.md): what your permissions need, the optional Athena table, scoped credentials and a cactus role compared.
+- 🪪 [Setting up AWS](docs/aws-setup.md): what your permissions need, the optional Athena table, scoped credentials and a role compared.
 - 🔐 [Session policies](docs/session-policies.md): what a session may do in AWS, how you choose it and how it widens.
 - ⚙️ [Configuration](docs/configuration.md): every setting of the configuration file, with its default value.
 
@@ -57,6 +57,10 @@ How it works inside: [Architecture and design](docs/design/overview.md). To cont
 ## Is it vibe coded?
 
 Coding agents write the code; architecture and design reviews are not left to them. Each change starts from a written design and is steered as it is built. Extensive tests and up-to-date design documents make the result reviewable by its behaviour, without reading every line. Every change also gets a security review and static analysis of the code and its dependencies, against a threat model of the use case: untrusted code acting with your cloud access.
+
+## Support status
+
+A personal project for now: no support guarantees, updates on a best-effort basis. The current version's support level is the classic *it works on my machine*, and my machine is WSL with Ubuntu and VS Code: the one setup really tested by hand; the rest runs on automated tests. Which agents, editors and platforms are supported and which are experimental: [Support status](docs/agents-and-editors.md#support-status) and [Platforms](docs/platforms.md).
 
 ## License
 

@@ -83,22 +83,22 @@ tools: [jq, ripgrep, postgresql-client]
 
 ## Read-only folders
 
-A session works on one workspace; the agent can also read other folders you name, for instance a shared library or a design document next to the project:
+The agent can also read other folders you name, such as a shared library or a design document:
 
 ```yaml
 read_only_folders: [~/work/shared-lib, ~/work/specs]
 ```
 
 - **Where**: in the container at `/read-only/<name>` (`shared-lib`, `specs`; a second folder of the same name gets `-2`), and the agent is told so. For one session: `-s read_only_folders=[~/work/shared-lib]`, or the start panel's **Container › Read-only folders**.
-- **Read-only**: a write there fails. Nothing the agent does there can run on your machine later (no git hook, no git config), so they need no review and no lock, and other sessions may use them too. To change them, start a session on them.
+- **Read-only**: a write there fails. Nothing the agent does there can run on your machine later (no git hook, no git config), so they need no review and no lock, and other sessions may use them too. To change one, start a session on it.
 - **Refused**, as a workspace would be: your home, its parents, a Windows user's home seen from WSL, anything under `~/.aws`, `~/.ssh`, `~/.cactus`, `~/.config` and the like, cactus's own folder, and the workspace itself or folders around it. A symbolic link is judged where it leads.
 - **The agent reads all of it**: leave out folders with secrets (`.env` files, keys). With the [network allowlist](egress.md) on, what it reads still cannot leave but to the hosts you allowed.
-- **In a remote session** a copy of each goes with the folder, as the folder goes (its `.gitignore` applied, likely secrets and files over 50 MB left out, listed in *Check what is sent*), and is mounted read-only on the instance; it never comes back, and a [continued](remote.md#continuing-a-session-on-its-instance) run keeps it as it was sent.
+- **In a remote session** a copy of each goes with the folder (its `.gitignore` applied, likely secrets and files over 50 MB left out, listed in *Check what is sent*) and is mounted read-only on the instance; it never comes back, and a [continued](remote.md#continuing-a-session-on-its-instance) run keeps it as sent.
 - On macOS with colima, the folders must be under your home, as the workspace.
 
 ## Rebuilding the image
 
-It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway: `docker rmi` the `cactus-devcontainer*` images and start a session (with Dev Containers, also **Rebuild Container**). The editor's image (`…-vscode`, `…-cursor`, `…-kiro`) rebuilds on its own after an editor update or a new tools image, and weekly for its extensions.
+It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway: `docker rmi` the `cactus-devcontainer*` images and start a session (with Dev Containers, also **Rebuild Container**). The editor's image (`…-vscode`, `…-cursor`, `…-kiro`) rebuilds by itself after an editor update or a new tools image, and weekly for its extensions.
 
 ## Security
 

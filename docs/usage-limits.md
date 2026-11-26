@@ -14,7 +14,7 @@ When the agent stops at its plan's usage limit, Cactus tells you and can carry t
 
 ## When the agent reaches its usage limit
 
-Claude Code and Codex signed in to a plan (claude.ai, ChatGPT) stop at its usage limit and say when it resets. Cactus reads it in the [journal](reports.md#the-chat-journal)'s copy of the chat, **always tells you**, and offers to resume the agent two minutes after the reset.
+Claude Code and Codex signed in to a plan (claude.ai, ChatGPT) stop at its usage limit and say when it resets. Cactus reads this in the [journal](reports.md#the-chat-journal)'s copy of the chat, **always tells you**, and offers to resume the agent two minutes after the reset.
 
 ### Answering
 
@@ -26,7 +26,7 @@ Claude Code and Codex signed in to a plan (claude.ai, ChatGPT) stop at its usage
 | Any terminal | `cactus ~/proj --continue`, `--at 18:30`, `--at now`; `cactus schedule cancel ~/proj` ([Using the terminal](cli.md#continuing-a-session)) |
 | Your phone | In the [session's chat](telegram.md#a-local-sessions-chat) with `channel.notify`; *Resume* buttons under `/sessions` with [phone commands](telegram.md#commands-in-your-cactus-chat) |
 
-With `resume.local: true` (*Local › Configure*, or **At the usage limit** in the start panel for one session, started now or scheduled) the resume is set without asking; you can still move or cancel it in the same places.
+With `resume.local: true` (*Local › Configure*, or **At the usage limit** in the start panel for one session) the resume is set without asking; you can still move or cancel it in the same places.
 
 ```yaml
 resume:
@@ -38,7 +38,7 @@ resume:
 
 ## What is supported
 
-The editor does not matter for Claude Code and Codex: they are covered in VS Code, Cursor and Kiro alike. What differs is the AI that works.
+The editor does not matter for Claude Code and Codex (VS Code, Cursor and Kiro alike). What differs is the AI that works.
 
 | The AI that works | Local: told | Local: resumed | Remote: told | Remote: resumed | Remote *Continue* |
 |---|---|---|---|---|---|
@@ -50,12 +50,12 @@ The editor does not matter for Claude Code and Codex: they are covered in VS Cod
 | Kiro's CLI (no agent), in the container | As Cursor's, with its reset day | Yes, at your time (`--resume`) | Yes, with its reset day | As Cursor's | Yes |
 
 - **Two agents in one local session**: each one's limit is told and resumed on its own. A remote session runs one agent.
-- **Cursor's and Kiro's AI in the editor**: their hooks report an error without its cause, and their chat stays outside the container. Their plans count credits by the month: check them in the editor.
-- **Their CLIs in the container** (`cursor-agent`, `kiro-cli`, installed and signed in by you): Cactus cannot see the limit, but you can set when to go on: `cactus ~/proj --continue --at 18:30`, *Resume its CLI at…* in the session's details, or `/resume L1 18:30` from your phone. If still limited then, you are told, in its words.
+- **Cursor's and Kiro's AI in the editor**: Cactus cannot see their limit. Their plans count credits by the month: check them in the editor.
+- **Their CLIs in the container** (`cursor-agent`, `kiro-cli`, installed and signed in by you): Cactus cannot see the limit, but you can set when to go on: `cactus ~/proj --continue --at 18:30`, *Resume its CLI at…* in the session's details, or `/resume L1 18:30` from your phone. If still limited then, you are told in its words.
 
 ## When the resume runs
 
-At that time the session runs the agent's CLI in its container, in the same conversation (`claude -p --resume`, `codex exec resume`), with `resume.message` as the instruction. Open the conversation in the editor to see the turn.
+The session runs the agent's CLI in its container, in the same conversation (`claude -p --resume`, `codex exec resume`), with `resume.message` as the instruction. Open the conversation in the editor to see the turn.
 
 | | |
 |---|---|
@@ -67,11 +67,11 @@ At that time the session runs the agent's CLI in its container, in the same conv
 
 ## Remote sessions
 
-With `resume.remote` (default; *Remote › Configure*, or **At the usage limit** in the start panel) a remote session waits on its instance and resumes at the reset; its chat says when, and `/resume` moves or cancels it ([Remote sessions](remote.md#when-the-agent-reaches-its-usage-limit)). Waiting keeps the instance billed by the hour.
+With `resume.remote` (default; *Remote › Configure*, or **At the usage limit** in the start panel) a remote session waits on its instance and resumes at the reset: [Remote sessions](remote.md#when-the-agent-reaches-its-usage-limit). Waiting keeps the instance billed by the hour.
 
 ## Scheduled continuations
 
-A remote session whose run ended can carry on its conversation on its instance, now or at a time, whatever the limit: *Continue…* on its card, `cactus start --continue`, or `/continue` from your phone ([Continuing a session](remote.md#continuing-a-session-on-its-instance)). Scheduled ones are kept on your computer and run by `cactus-ui` or `cactus schedule run` ([The schedule](cli.md#the-schedule)): your computer must be on.
+A remote session whose run ended can carry on its conversation on its instance, now or at a time, whatever the limit: [Continuing a session](remote.md#continuing-a-session-on-its-instance). Scheduled ones run from your computer ([The schedule](cli.md#the-schedule)), which must be on.
 
 ## Scheduling a session
 
@@ -86,13 +86,13 @@ A remote session whose run ended can carry on its conversation on its instance, 
 *Scheduled*, on *Local* and *Remote*, lists them, local resumes after a usage limit included, each with **Cancel**; *Recent*, what the last ones did. In the terminal: `cactus start --at`, `cactus schedule` ([The schedule](cli.md#the-schedule)). Each outcome is a notification.
 
 - **Your computer must be on**, with `cactus-ui` running for a new local session (its permission requests are answered there); `cactus schedule run` starts the remote ones only. A local session given an instruction must still be running then.
-- **The options are checked twice**: when you schedule, and when it starts, on the configuration of then.
-- **What the agent may do unattended** follows `resume.permissions`, as for a resume.
+- **The options are checked twice**: when you schedule, and when it starts (on the configuration of then).
+- **Unattended, the agent may do** what `resume.permissions` allows, as for a resume.
 
 ## Security
 
 - **A resume gives the agent a turn with nobody watching**, within the session's limits: keep `resume.permissions: edits` unless you need more.
-- **`resume.local` acts without asking**: off by default; you can still move or cancel it.
-- **A scheduled session starts with nobody at the computer**: with the access its options give, which you chose when scheduling.
+- **`resume.local` acts without asking**: off by default.
+- **A scheduled session starts with nobody at the computer**, with the access you chose when scheduling.
 
 *How it works and why:* the limit is read on your machine from the journal, with no model call: [Usage limits](design/overview.md#usage-limits).

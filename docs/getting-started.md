@@ -13,18 +13,18 @@ git clone https://github.com/f-lucini/Cactus.git cactus && cd cactus
                           # at the end it asks whether to add the Web UI (--ui: add it, --no-ui: skip)
 ```
 
-The script checks each prerequisite and installs only what is missing; it is safe to run again. Every prerequisite can also be installed by hand instead: [Installing by hand](#installing-by-hand).
+The script installs only what is missing and is safe to run again. You can also install everything by hand: [Installing by hand](#installing-by-hand).
 
 | | |
 |---|---|
-| **Installs** (apt on Debian and Ubuntu, Homebrew on macOS) | git, curl, `qrencode`, Python 3.10+ with `venv`, the AWS CLI v2, a container engine (Docker Engine; on macOS colima and the Docker CLI), Node.js and the OpenSSH client, the editor (on WSL, on Windows with `winget`) and its extension to attach to the container. Then Cactus itself, in the folder's `venv/`, with `cactus` linked into `~/.local/bin`, added to your `PATH`. The [Web UI](ui.md) only with `--ui`, or if you answer yes at the end: its server, its page (which needs Node.js 20.19 or 22.12 and later: an older one is left to you, with the command) and `cactus-ui`. The VS Code extension stays a step of its own ([The VS Code extension](ui.md#the-vs-code-extension)) |
+| **Installs** (apt on Debian and Ubuntu, Homebrew on macOS) | git, curl, `qrencode`, Python 3.10+ with `venv`, the AWS CLI v2, a container engine (Docker Engine; on macOS colima and the Docker CLI), Node.js and the OpenSSH client, the editor (on WSL, on Windows with `winget`) and its extension to attach to the container. Then Cactus itself, in the folder's `venv/`, with `cactus` linked into `~/.local/bin`, added to your `PATH`. The [Web UI](ui.md) only with `--ui`, or if you answer yes at the end: its server, its page (needs Node.js 20.19 or 22.12 and later: an older one is left to you, with the command) and `cactus-ui`. The VS Code extension is a separate step ([The VS Code extension](ui.md#the-vs-code-extension)) |
 | **Prints for you to run**, under *Run these yourself* | What needs a permission it lacks (no `sudo`), starting an engine that is installed but does not answer, opening a new terminal once you are in the `docker` group (on WSL, `wsl --shutdown` first), Cursor and Kiro on Linux (from their sites) |
 
-The editor is VS Code unless you pass `--ide cursor` or `--ide kiro`. It attaches to the container [over SSH](agents-and-editors.md#over-ssh) (the default, nothing forwarded), so the script installs its Remote - SSH extension (Kiro: Open Remote - SSH); `--attach dev-container` installs VS Code's or Cursor's [Dev Containers](agents-and-editors.md#with-dev-containers) instead, which forwards your SSH agent and credentials into the container.
+The editor is VS Code unless you pass `--ide cursor` or `--ide kiro`. It attaches [over SSH](agents-and-editors.md#over-ssh) (the default, nothing forwarded), so the script installs its Remote - SSH extension (Kiro: Open Remote - SSH). `--attach dev-container` installs VS Code's or Cursor's [Dev Containers](agents-and-editors.md#with-dev-containers) instead, which forwards your SSH agent and credentials into the container.
 
 On Fedora, RHEL, Arch and openSUSE (not tested) it installs all but Docker and VS Code, whose commands it prints ([Linux](platforms.md#linux)); on other distributions it only checks: install [by hand](#installing-by-hand).
 
-Then add `"window.restoreWindows": "none"` to your editor's **user** settings, so it does not reopen finished sessions ([Platforms](platforms.md#keep-the-editor-from-reopening-a-finished-session)): the script does not change your settings.
+Then add `"window.restoreWindows": "none"` to your editor's **user** settings, so it does not reopen finished sessions ([Platforms](platforms.md#keep-the-editor-from-reopening-a-finished-session)). The script does not change your settings.
 
 ## Step 2: Sign in to AWS
 
@@ -33,7 +33,7 @@ aws sso login --profile <name>                    # if your profile needs a sign
 aws sts get-caller-identity --profile <name>      # who the agent will be, with less: assumed-role/<permission set>/<you>
 ```
 
-Nothing is deployed in AWS: Cactus scopes your profile's own temporary credentials down with `sts:GetScopedCredentials`. Your permission set must allow that action, and the profile must give temporary credentials (SSO, a role, a `credential_process`), not access keys ([Setting up AWS](aws-setup.md)).
+Cactus scopes your profile's own temporary credentials down with `sts:GetScopedCredentials`. Your permission set must allow it, and the profile must give temporary credentials (SSO, a role, a `credential_process`), not access keys ([Setting up AWS](aws-setup.md)).
 
 ## Step 3: Start a session
 
@@ -42,14 +42,14 @@ cactus ~/my-project -p <name>                 # read-only (readonly); -p <name>=
 cactus ~/my-project -p 'acme-*'               # every profile of ~/.aws/config whose name matches, each read-only
 ```
 
-Quote a pattern, so the shell does not expand it. Cactus asks before creating a missing folder, shows the accounts, whose credentials each session is scoped from, and the policies, and waits for `y`:
+Quote a pattern, so the shell does not expand it. Cactus asks before creating a missing folder, shows the accounts, what each session is scoped from and the policies, and waits for `y`:
 
 ```
 Profile  Account       Scoped from                       Session policies (named)  Inline
 default  111122223333  AWSReservedSSO_Dev_.../jane.doe   readonly (cactus)         -
 ```
 
-It scopes your credentials down with that policy, builds the tools image the first time, and opens the editor on the container. **Leave the terminal open**: it renews the credentials every 15 minutes and shows the agent's requests, and warns half an hour before your SSO sign-in ends: run `aws sso login` again, since the session's credentials never outlive yours. Every option: [Using the terminal](cli.md#starting-a-session).
+It scopes your credentials down with that policy, builds the tools image the first time, and opens the editor on the container. **Leave the terminal open**: it renews the credentials every 15 minutes, shows the agent's requests, and warns half an hour before your SSO sign-in ends (run `aws sso login` again: the session's credentials never outlive yours). Every option: [Using the terminal](cli.md#starting-a-session).
 
 In the [Web UI](ui.md), **New session** opens the same options as a panel: the workspace, the profiles and their session policy, the guards, and the command it stands for.
 
@@ -98,7 +98,7 @@ What Cactus promises, whatever the agent does: [Security invariants](design/over
 
 ## Installing by hand
 
-For a distribution the script does not support, or to install each part yourself. On Windows, all but the editor go inside WSL.
+For an unsupported distribution, or to install each part yourself. On Windows, all but the editor go inside WSL.
 
 **1. The prerequisites**, each with a command that checks it:
 

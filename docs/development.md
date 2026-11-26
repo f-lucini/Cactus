@@ -21,9 +21,9 @@ Seconds, with no Docker, AWS or model: AWS stubbed with `botocore.stub.Stubber`,
 
 ### Functional tests on AWS Emulator
 
-`tests/functional/` (part of `pytest`) runs Cactus's AWS side end to end on [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html), AWS's own local emulator of its APIs: no account, nothing sent to AWS: `cactus setup` deploying the Athena stack, and sessions from start to stop on the emulator's IAM user (a session token of its keys, scoped as any IAM user's). The session scenarios first ask the emulator for `sts:GetScopedCredentials` and are skipped, saying so, while it does not implement it (1.0.545, November 2026: *unknown action*); until then the unit tests (stubbed STS) and the `aws` end-to-end tests (real STS) cover sessions.
+`tests/functional/` (part of `pytest`) runs Cactus's AWS side end to end on [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html), AWS's own local emulator: no account, nothing sent to AWS. It covers `cactus setup` deploying the Athena stack, and sessions from start to stop on the emulator's IAM user. The session scenarios are skipped, saying so, while the emulator lacks `sts:GetScopedCredentials` (1.0.545, November 2026: *unknown action*); until then the unit tests (stubbed STS) and the `aws` end-to-end tests (real STS) cover sessions.
 
-Each test starts an emulator of its own on a free port of 127.0.0.1, with its keys and certificate under the test's tmp directory and telemetry off, and stops it at the end; your `~/.aws` and environment are never used. Where the emulator comes from:
+Each test starts its own emulator on a free port of 127.0.0.1 and stops it at the end; your `~/.aws` and environment are never used. Where the emulator comes from:
 
 ```bash
 # Debian, Ubuntu, WSL: the latest release, its signature checked, extracted without root
@@ -31,9 +31,9 @@ export CACTUS_AWS_EMULATOR=$(tests/functional/get-aws-emulator.sh)
 pytest tests/functional
 ```
 
-The latest release is what AWS recommends: security fixes go only there. If a new one changes the results, hold on to the one before while you look (`get-aws-emulator.sh ~/.local/aws-emulator 1.0.365`, versions in [versions.json](https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/versions.json)): a release can fix a response the tests relied on, so the test may be the one to change. Its Linux package installed (`aws-emulator` on `PATH`) works as well. On macOS and Windows, build the image named `aws-emulator` from the [user guide's Dockerfile](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html): the tests run it with `docker run` (on macOS with colima, add `--basetemp ~/emulator-tmp`, as for the end-to-end tests). Without any of them the tests are skipped. GitHub's Linux runner gets the emulator with the script above.
+The latest release is what AWS recommends: security fixes go only there. If a new one changes the results, use the one before while you look (`get-aws-emulator.sh ~/.local/aws-emulator 1.0.365`, versions in [versions.json](https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/versions.json)): a release can fix a response the tests relied on, so the test may be the one to change. Its Linux package (`aws-emulator` on `PATH`) works as well. On macOS and Windows, build the image named `aws-emulator` from the [user guide's Dockerfile](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html): the tests run it with `docker run` (on macOS with colima, add `--basetemp ~/emulator-tmp`, as for the end-to-end tests). Without any of them the tests are skipped. GitHub's Linux runner gets the emulator with the script above.
 
-What the emulator does not promise: it does not evaluate IAM as AWS does (its guide says not to use it to test security; today, for instance, it refuses an S3 or IAM write outside the session policy but not an EC2 one), its CloudTrail records IAM, STS and CloudFormation calls but not S3's, and it holds one account (`000000000000`) and one region. A passing test here says Cactus asks AWS for the right things and handles the answers; what a policy really allows or refuses stays with the `aws` end-to-end tests below.
+What the emulator does not promise: it does not evaluate IAM as AWS does (its guide says not to use it to test security), its CloudTrail records IAM, STS and CloudFormation calls but not S3's, and it holds one account (`000000000000`) and one region. A passing test says Cactus asks AWS for the right things and handles the answers; what a policy really allows stays with the `aws` end-to-end tests below.
 
 ## End-to-end tests
 
@@ -112,7 +112,7 @@ CACTUS_EXT_TESTS=1 CACTUS_PYTHON=$(command -v python) CACTUS_EXT_ARTIFACTS=/tmp/
 
 ## Platform test runs
 
-What GitHub's Linux runner cannot check ([what it runs](contributing.md#tests-for-a-change)) — the extension in Cursor and Kiro, the desktop checks with every agent in every editor, the AWS scenarios, WSL and macOS — runs on throwaway machines: Ubuntu and WSL on AWS Spot, macOS on a Scaleway Mac mini or an EC2 Mac. [`tests/infra/`](../tests/infra/README.md) creates them; `tests/infra/scripts/full-run.sh` runs everything and collects JUnit results and coverage. Use them for platform-specific changes, and before a release.
+What GitHub's Linux runner cannot check ([what it runs](contributing.md#tests-for-a-change)) — the extension in Cursor and Kiro, the desktop checks with every agent in every editor, the AWS scenarios, WSL and macOS — runs on throwaway machines: Ubuntu and WSL on AWS Spot, macOS on a Scaleway Mac mini or an EC2 Mac. [`tests/infra/`](../tests/infra/README.md) creates them; `tests/infra/scripts/full-run.sh` runs everything and collects JUnit results and coverage. Use them for platform-specific changes and before a release.
 
 They create billable resources, so run them only on purpose. Before creating anything:
 
@@ -165,8 +165,8 @@ python -m api.docs_site --serve 8000      # builds into ui/web/dist-docs, then h
 
 The workflows in `.github/workflows` run pull requests' code, so they hold nothing worth stealing and pin what they run.
 
-- **No secrets, read-only token.** `tests.yml` and `security.yml` get `contents: read`; `actions/checkout` leaves no token in `.git/config`. Only CodeQL (to code scanning; it runs no code) and the docs deploy (to Pages, from `github-pages`) write. A step needing a secret or write permission never runs a pull request's code: no `pull_request_target` or `workflow_run` with its checkout.
-- **No cache**, which one run would leave for the next, on other branches too.
+- **No secrets, read-only token.** `tests.yml` and `security.yml` get `contents: read`; `actions/checkout` leaves no token in `.git/config`. Only CodeQL and the docs deploy (to Pages, from `github-pages`) write. A step needing a secret or write permission never runs a pull request's code: no `pull_request_target` or `workflow_run` with its checkout.
+- **No cache**, which one run would leave for the next.
 - **Pinned.** Actions by full commit SHA (release in a comment), updated monthly by Dependabot for releases a week old: read their notes before merging. Analysers, Playwright and the Dev Containers CLI by version; npm from lock files with `--ignore-scripts`; Python from `pyproject.toml`'s ranges, as users get them.
 - **Checked.** `zizmor` checks the workflows: change one only with it clean. CodeQL (Python, TypeScript, workflows) runs on pull requests, pushes to `main` and weekly; dismiss a false positive in the **Security** tab with its reason. The dependency review fails a pull request adding a dependency with a known high or critical vulnerability.
 - **Not removed unnoticed.** A pull request runs its own copy of the workflows, which it could weaken, so:

@@ -4,7 +4,7 @@ Every setting, with its default. All are optional; most people set only the firs
 
 ## Where settings come from
 
-Cactus reads `~/.cactus/cactus.yaml` (or `--config`), with the selected [organization's file](cli.md#settings-per-organization) laid over it. The Web UI edits the same file on the page each area belongs to, in its bar and its *Configure* tab ([Each page's settings](ui.md#each-pages-settings)); *Settings › Find a setting* finds any key. Annotated example: [examples/cactus.yaml](../examples/cactus.yaml).
+Cactus reads `~/.cactus/cactus.yaml` (or `--config`), with the selected [organization's file](cli.md#settings-per-organization) laid over it. The Web UI edits the same file on each area's page, in its bar and *Configure* tab ([Each page's settings](ui.md#each-pages-settings)); *Settings › Find a setting* finds any key. Annotated example: [examples/cactus.yaml](../examples/cactus.yaml).
 
 Precedence, highest first: command-line options (including [`--set KEY=VALUE`](cli.md#changing-a-setting-for-one-session), for any key), the organization file, the main file, the defaults. An unknown top-level key is ignored with a warning; an unknown key inside a section (`remote`, `git`, `egress`, …) or an invalid value stops the command before any AWS call.
 
@@ -27,7 +27,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `policies.rules[]` | `[]` | `match` (glob or list), `managed` (up to 10 names, short forms or ARNs, copied in), `inline` (a JSON policy file); together within 2,048 characters. CLI: `-p`, `--policy-file` |
 | `escalation_guard` | `off` | `off`, `low`, `medium` or `high`: denies against privilege escalation ([Escalation guard](session-policies.md#escalation-guard)). CLI: `-g` |
 | `mcp_only` | `false` | AWS only through the AWS MCP Server: a deny on every other request in each session's guard layer, the server given to the agents ([AWS through MCP only](session-policies.md#aws-through-mcp-only)). CLI: `-s mcp_only=true` |
-| `destructive_guard` | `off` | `off`, `on` (no delete, terminate or purge) or `own` (only what the agent creates: named with the workspace's marker, EC2, ELB, EFS and VPC Lattice tagged at creation, and its stacks) ([Deleting resources](session-policies.md#deleting-resources)). CLI: `-s destructive_guard=own` |
+| `destructive_guard` | `off` | `off`, `on` (no delete, terminate or purge) or `own` (only what the agent creates: named with the workspace's marker, EC2, ELB, EFS and VPC Lattice tagged at creation, and its stacks) ([Deletion guard](session-policies.md#deletion-guard)). CLI: `-s destructive_guard=own` |
 | `destructive_tag` | `workspace=<marker>` | With `own`: the tag (`key=value`) the agent's EC2, ELB, EFS and VPC Lattice resources get at creation. CLI: `-s destructive_tag=owner=agent` |
 | `ceiling` | none | A policy name or a JSON file under your own permissions that no session policy or grant goes past (scoped credentials; [The ceiling](session-policies.md#the-ceiling)); or a mapping of profile globs to one (or `null`), first match wins |
 
@@ -57,7 +57,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md). `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |
 | `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image; always on without an editor (`--ide none`) |
 | `lock_installs` | `false` | No MCP server, hook, plugin or editor extension added inside the session: only this config's ([Locking installs](container.md#locking-installs)). CLI: `-s lock_installs=true` |
-| `read_only_folders` | `[]` | Other folders the agent may read, mounted read-only at `/read-only/<name>`: other repositories, documentation; a remote session gets a copy of each, never brought back. Your home, its parents and `~/.aws`, `~/.ssh`, `~/.cactus`… are refused ([Read-only folders](container.md#read-only-folders)). CLI: `-s read_only_folders=[~/work/lib]` |
+| `read_only_folders` | `[]` | Other folders the agent may read (repositories, documentation), mounted read-only at `/read-only/<name>`; a remote session gets a copy of each, never brought back. Your home, its parents and `~/.aws`, `~/.ssh`, `~/.cactus`… are refused ([Read-only folders](container.md#read-only-folders)). CLI: `-s read_only_folders=[~/work/lib]` |
 | `mcp_servers` | none | The MCP servers cactus gives the agents: `name: {command, args, env}` or `name: {url}`. Claude Code then runs only these. No secrets: the agent can read them ([Locking installs](container.md#locking-installs)) |
 
 **`models`**: the model and reasoning effort each agent starts with, by agent (`claude-code`, `codex`, `kiro`, `cursor`), each optional:
@@ -70,9 +70,9 @@ models:
 
 - **Claude Code and Codex** take them in every session, through their managed settings; you can still change them in a session. With `auth: bedrock`, a local Claude Code session runs `auth.model` instead.
 - **Kiro's and Cursor's CLI** take them in [remote sessions](remote.md), where a session with Kiro or Cursor and no agent runs their CLI.
-- **Model**: any model name or alias the agent takes. The Web UI suggests common ones (Claude Code's aliases `opus`, `sonnet`, `haiku`, `opusplan`, `fable`, `opus[1m]`, `sonnet[1m]`, which follow the latest models; for the others, models their documentation names); what your account may use is listed by `/model` in Codex, `kiro-cli chat --list-models` and Cursor's `agent models`.
-- **Effort**, by agent, as the model supports: Claude Code `low` to `max` (`low`, `medium`, `high`, `xhigh`, `max`; `max` is set through `CLAUDE_CODE_EFFORT_LEVEL`, since its settings keep it for one session only), Codex `minimal` to `xhigh`, Kiro's CLI `none` to `max`; Cursor takes none (the model's variant carries it). A level an agent does not take is not passed to it.
-- **Web UI**: the start panel shows a model and an effort for each agent of a remote session (with no agent, for Kiro's or Cursor's CLI) and of a scheduled local one, under its first instruction (a local session started now takes them in the editor); *Local › Configure* for each agent the configuration picks, and for the editor's own AI; the others are set in *Raw YAML*.
+- **Model**: any model name or alias the agent takes. The Web UI suggests common ones (Claude Code's aliases `opus`, `sonnet`, `haiku`, `opusplan`, `fable`, `opus[1m]`, `sonnet[1m]`, which follow the latest models; for the others, models their documentation names). What your account may use: `/model` in Codex, `kiro-cli chat --list-models`, Cursor's `agent models`.
+- **Effort**, as the model supports: Claude Code `low`, `medium`, `high`, `xhigh`, `max` (`max` is set through `CLAUDE_CODE_EFFORT_LEVEL`, since its settings keep it for one session only), Codex `minimal` to `xhigh`, Kiro's CLI `none` to `max`; Cursor takes none (the model's variant carries it). A level an agent does not take is not passed to it.
+- **Web UI**: the start panel shows a model and an effort for each agent of a remote session (with no agent, for Kiro's or Cursor's CLI) and of a scheduled local one, under its first instruction (a local session started now takes them in the editor). *Local › Configure* shows them for each agent the configuration picks and for the editor's own AI; the others are set in *Raw YAML*.
 
 ## 5. Network and git
 
@@ -172,7 +172,7 @@ models:
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests need an authenticator code. `false` does not relax that: they then cannot be approved from the phone |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
-| `channel.commands` | `false` | Your cactus chat takes [commands](telegram.md#commands-in-your-cactus-chat): resume, continue, start on a new folder (a code from the authenticator's entry for starts, `cactus setup channel --totp-starts`, to start an instance). Read while `cactus-ui` or `cactus schedule run` runs |
+| `channel.commands` | `false` | Your cactus chat takes [commands](telegram.md#commands-in-your-cactus-chat): resume, continue, start on a new folder (starting an instance needs a code from the authenticator's entry for starts, `cactus setup channel --totp-starts`). Read only while `cactus-ui` or `cactus schedule run` runs |
 
 The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts it in the account of `remote.profile`.
 
