@@ -36,7 +36,8 @@ Throwaway machines that run every Cactus test on every platform: native Ubuntu, 
 - the network ([below](#network));
 - an S3 bucket for the code, the results and the logs, emptied after 7 days;
 - one instance per platform turned on with `enable_ubuntu`, `enable_wsl`, `enable_mac`, all off by default;
-- the instances' role, `cactus-platform-tests-instance` (SSM, and the [AWS scenarios](#the-aws-scenarios) with `aws_scenarios`).
+- the instances' role, `cactus-platform-tests-instance` (SSM, and the [AWS scenarios](#the-aws-scenarios) with `aws_scenarios`);
+- the run's **deadline** (`terminate_at`, set by `full-run.sh --max-hours`): an EventBridge Scheduler schedule, and its role allowed to terminate only this run's instances, that terminates them at that time whatever happens to the run, to the computer that started it or to your AWS sign-in. What is left after it costs nothing by the hour; `destroy` removes it.
 
 Ubuntu and WSL run on **Spot** (`use_spot`, on by default). AWS may take a Spot instance back at any time: it is then terminated, `full-run.sh` reports it, and the run starts over.
 
@@ -115,7 +116,8 @@ tests/infra/scripts/full-run.sh --platforms ubuntu --suites "unit ui" --no-deskt
 | `--slow` | With `--aws`: also the scenarios that wait for CloudTrail delivery (`cactus scan`, up to 20 minutes; `CACTUS_E2E_SLOW=1`). With `--model` too, the scan's analysis runs on Bedrock |
 | `--model` | Also the scenarios that send a few tokens to a model (`CACTUS_E2E_MODEL=1`) |
 | `--var name=value` | Passed to Terraform: the [network](#network), instance types, `region`, `az` |
-| `--keep` | Leaves the machines up at the end (for a look with SSM; then [Cleanup](#cleanup)) |
+| `--max-hours` | The instances are terminated this many hours after the start (default 4), even if the run, the computer or the AWS sign-in dies first: the most a run can cost. A full run with WSL needs 3 |
+| `--keep` | Leaves the machines up at the end, until the deadline (for a look with SSM; then [Cleanup](#cleanup)) |
 | `--estimate` | Prints the prices and stops |
 
 **Results** go to `tests/infra/out/<run>/` (never committed):
@@ -275,11 +277,12 @@ The same as `full-run.sh`, one step at a time, for example after a failure with 
 export CACTUS_TEST_PROFILE=<the profile the user named>
 cd tests/infra/terraform
 terraform init
-terraform plan -var profile=$CACTUS_TEST_PROFILE -var enable_ubuntu=true -out plan.tfplan   # add enable_wsl / enable_mac
+terraform plan -var profile=$CACTUS_TEST_PROFILE -var enable_ubuntu=true \
+  -var terminate_at=$(date -u -d '+4 hours' +%Y-%m-%dT%H:%M:%S) -out plan.tfplan   # add enable_wsl / enable_mac
 terraform apply plan.tfplan
 ```
 
-Every later `plan` or `apply` must pass **all** the `enable_*` flags in use, or Terraform destroys the machines left out. Wait until an instance is *Online* in SSM (`aws ssm describe-instance-information`): a few minutes, 15-30 for an EC2 Mac.
+Every later `plan` or `apply` must pass **all** the `enable_*` flags in use, or Terraform destroys the machines left out, and the same `terminate_at`, or it moves the deadline (an empty one removes it). Wait until an instance is *Online* in SSM (`aws ssm describe-instance-information`): a few minutes, 15-30 for an EC2 Mac.
 
 | Script | What for |
 |---|---|

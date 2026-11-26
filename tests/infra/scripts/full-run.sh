@@ -5,7 +5,8 @@
 # (../README.md); `--estimate` prints the current prices and stops.
 #
 #   full-run.sh [--platforms ubuntu,wsl] [--aws [--slow] [--model]]
-#               [--suites "unit e2e ui ext ext-editors"] [--no-desktop] [--var name=value ...] [--keep] [--estimate]
+#               [--suites "unit e2e ui ext ext-editors"] [--no-desktop] [--var name=value ...]
+#               [--max-hours 4] [--keep] [--estimate]
 #
 #   --platforms     any of ubuntu, wsl, scaleway, mac. Default: ubuntu,wsl.
 #                   scaleway = a Scaleway Mac mini (scaleway-mac.sh: 24 hours at least, reused
@@ -17,6 +18,9 @@
 #   --model         also the scenarios that send a few tokens to a model (CACTUS_E2E_MODEL=1)
 #   --var name=value  passed to Terraform: the network (enable_nat=true, existing_subnet_id=...,
 #                   existing_subnet_public_ip=...), instance types, region, az
+#   --max-hours N   the AWS instances are terminated N hours after the start (default 4), by
+#                   EventBridge Scheduler (terraform/deadline.tf): even if this script, the computer
+#                   or the AWS sign-in dies first, and even with --keep
 #   --keep          leave the machines up at the end (destroy later: ../README.md, Cleanup)
 #
 # With CACTUS_TEST_LOGINS set (a folder in your home: logins.sh), the agents' and editors' logins are
@@ -31,10 +35,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 INFRA=$(cd "$here/.." && pwd)
 export AWS_PROFILE=$CACTUS_TEST_PROFILE
 
-platforms=ubuntu,wsl; keep=0; estimate=0; desktop=1; aws=0; extra=()
+platforms=ubuntu,wsl; keep=0; estimate=0; desktop=1; aws=0; extra=(); max_hours=4
 while [ $# -gt 0 ]; do
   case $1 in
     --platforms) platforms=$2; shift ;;
+    --max-hours) max_hours=$2; shift ;;
     --aws) aws=1 ;;
     --var) extra+=(-var "$2"); shift ;;
     --model) export CACTUS_E2E_MODEL=1 ;;
@@ -53,6 +58,10 @@ for v in "${extra[@]}"; do case $v in region=*) region=${v#region=} ;; esac; don
 if [ $aws = 0 ] && [ -n "${CACTUS_E2E_SLOW:-}" ]; then
   echo "--slow needs --aws" >&2; exit 2
 fi
+case $max_hours in ''|*[!0-9.]*|.*|*.*.*) echo "--max-hours takes a number of hours" >&2; exit 2 ;; esac
+# python3 rather than date -d, which macOS's date lacks.
+terminate_at=$(python3 -c 'import datetime as d, sys
+print((d.datetime.now(d.timezone.utc) + d.timedelta(hours=float(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%S"))' "$max_hours")
 
 if [ $estimate = 1 ]; then
   # Spot prices move: the last few per type, and what the platforms chosen cost per hour.
@@ -67,6 +76,7 @@ if [ $estimate = 1 ]; then
   echo "Plus about 0.005 \$/h per public IPv4 address and the EBS volumes while they exist."
   case " ${extra[*]} " in *enable_nat=true*) echo "enable_nat: plus the NAT gateway, about 0.05 \$/h and its traffic." ;; esac
   echo "A full run (setup + suites + desktop checks) takes about 2-3 hours on WSL, 1-1.5 on Ubuntu."
+  echo "Whatever happens, the instances are terminated after $max_hours hours (--max-hours): the most a run can cost."
   has mac && echo "mac: an EC2 Mac dedicated host is billed 24 hours at least (see ../README.md)."
   has scaleway && echo "scaleway: a Mac mini is billed 24 hours at least (see ../README.md, macOS on Scaleway)."
   exit 0
@@ -77,14 +87,16 @@ for p in ubuntu wsl mac; do
   if has $p; then flags+=(-var "enable_$p=true"); else flags+=(-var "enable_$p=false"); fi
 done
 flags+=(-var "aws_scenarios=$([ $aws = 1 ] && echo true || echo false)")
+flags+=(-var "terminate_at=$terminate_at")
 flags+=("${extra[@]}")
 run=$(date +%Y%m%d-%H%M%S)
 OUT="$INFRA/out/$run"; mkdir -p "$OUT"
 echo "run $run: platforms $platforms; logs and results in $OUT"
+echo "the instances are terminated at $terminate_at UTC at the latest (--max-hours $max_hours)"
 
 destroy() {
   [ -n "${TEST_LOGINS:-}" ] && "$here/logins.sh" delete
-  if [ $keep = 1 ]; then echo "--keep: the machines stay up; destroy them with: terraform -chdir=$INFRA/terraform destroy ${flags[*]}"; return; fi
+  if [ $keep = 1 ]; then echo "--keep: the machines stay up until $terminate_at UTC; destroy them with: terraform -chdir=$INFRA/terraform destroy ${flags[*]}"; return; fi
   echo "destroying everything"
   terraform -chdir="$INFRA/terraform" destroy -auto-approve -input=false "${flags[@]}" > "$OUT/destroy.log" 2>&1 \
     || echo "destroy failed (a Mac host cannot be released for 24 hours): see $OUT/destroy.log and ../README.md, Cleanup"
