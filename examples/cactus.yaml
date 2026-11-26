@@ -77,7 +77,7 @@ escalation_guard: "off"
 # CLI: -s mcp_only=true
 mcp_only: false
 
-# Deleting resources (docs/session-policies.md, Deleting resources): off, on
+# Deletion guard (docs/session-policies.md, Deletion guard): off, on
 # (no delete, terminate or purge), or own (only what the agent creates: named
 # with the workspace's marker, EC2/ELB/EFS tagged at creation, its stacks).
 # CLI: -s destructive_guard=own

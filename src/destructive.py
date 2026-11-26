@@ -71,8 +71,10 @@ App Runner, Redshift and CodeCommit (ROOMY_*), and `on` there about fifty
 more (ON_ROLE_ACTIONS: security services, Cognito, AppSync, Amplify, ACM,
 EMR, SES, Bedrock, IoT, QuickSight...). On scoped credentials denies
 that overflow the guard layers take the room of the grants a permission
-request adds, so they stay uncovered there; `own` there also has no room
-for ON_ONLY, which `on` denies.
+request adds, so these come only as far as the guard layers have room left
+(destructive_spare, policies.fill_guard_room): all of them with `on` and the
+other guards low, some or none with `own`, whose denies are larger (ON_ONLY
+among them, which `on` always denies).
 
 Why each service is named: IAM takes no wildcard in the service prefix
 (`*:Delete*` is refused), so a generic deny is not possible.
@@ -265,6 +267,24 @@ def destructive_deny(level: str, workspace: str, tag: Optional[str] = None,
     ]
 
 
+def destructive_spare(level: str, workspace: str, role: bool = False) -> list[dict[str, Any]]:
+    """
+    On scoped credentials, what a role's room pays for (the ROOMY_ services, ON_ONLY for `own`, and
+    ON_ROLE_ACTIONS for `on`), in that order: added only as far as the guard layers have room left
+    (policies.fill_guard_room), never in the session layer. None on a role, which has them all.
+    """
+    level = normalize_level(level)
+    if role or level == DESTRUCTIVE_OFF:
+        return []
+    if level == DESTRUCTIVE_ON:
+        return [{"Effect": "Deny", "Action": [*(a for a in ROOMY_NAMED_ACTIONS if a not in ON_ONLY),
+                                              *ROOMY_RENAMED_ACTIONS, *ON_ROLE_ACTIONS], "Resource": "*"}]
+    direct = {"StringNotEquals": {"aws:CalledViaFirst": CLOUDFORMATION}}
+    return [{"Effect": "Deny", "Action": list(ROOMY_NAMED_ACTIONS), "NotResource": f"arn:*:*:*:*:*{marker(workspace)}*",
+             "Condition": direct},
+            {"Effect": "Deny", "Action": list(ROOMY_RENAMED_ACTIONS), "Resource": "*", "Condition": direct}]
+
+
 def destructive_level(statements: list[dict[str, Any]]) -> str:
     """The level of the guard's statements among the tool's denies (`off` without them)."""
     sids = {s.get("Sid") for s in statements}
@@ -285,13 +305,13 @@ def destructive_lines(level: str, workspace: str, tag: Optional[str] = None) -> 
     level = normalize_level(level)
     if level == DESTRUCTIVE_ON:
         return ["- Deleting, terminating and purging AWS resources, and taking them apart (disabling, detaching, "
-                "disassociating, releasing, removing, deregistering), is denied in this session (destructive guard): "
+                "disassociating, releasing, removing, deregistering), is denied in this session (deletion guard): "
                 "do not try, and do not look for another way; say what should be done and let the user do it."]
     if level == DESTRUCTIVE_OWN:
         key, value = parse_tag(tag, workspace)
         name = marker(workspace)
         return [f"- Deleting AWS resources, and taking them apart (disabling, detaching, disassociating, releasing, "
-                f"removing, deregistering), is denied (destructive guard), except what you create yourself: "
+                f"removing, deregistering), is denied (deletion guard), except what you create yourself: "
                 f"give every resource a name starting with `{name}` (S3 buckets, Lambda functions, DynamoDB tables, "
                 f"SQS queues, SNS topics, log groups, ECR repositories, ECS, EKS, secrets, parameters, rules, state "
                 f"machines, CloudFormation and CDK stacks...), and tag EC2, Elastic Load Balancing, EFS and VPC "

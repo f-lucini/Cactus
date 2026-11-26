@@ -848,7 +848,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // Likewise the tag of "Only what the agent creates", which the options leave out when it is not key=value.
   const destructiveTag = (fieldSettings.destructive_guard || config?.destructive_guard) === 'own' ? fieldSettings.destructive_tag?.trim() || '' : '';
   const destructiveTagProblem = destructiveTag && !DESTRUCTIVE_TAG.test(destructiveTag)
-    ? `Deleting resources: ${destructiveTag} is not a tag: key=value, the key not starting with aws: or cactus:.`
+    ? `Deletion guard: ${destructiveTag} is not a tag: key=value, the key not starting with aws: or cactus:.`
     : null;
   // What "For all profiles" gives each picked profile's row as its default.
   const shared: SharedChoices = { policy: allPolicy, roleKind: allKind, roleName: roleSetting && roleSetting !== 'none' ? roleSetting : '',
@@ -1011,7 +1011,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         {live && (
           <div style={{ ...styles.note, ...styles.liveNote }}>
             Applied at once, the container left running: the profiles and their credentials, session policies,
-            ceiling and region, the escalation, exfiltration and destructive guards, the allowlist&apos;s hosts, and
+            ceiling and region, the escalation, exfiltration and deletion guards, the allowlist&apos;s hosts, and
             git&apos;s identity, tokens, SSH key and settings. New credentials replace the session&apos;s; copies of
             the earlier ones keep their permissions until they expire (30 minutes at most). Claude Code is told what
             changed at its next step. The agent, the editor, the network mode, clone mode and the analyses stay as
@@ -1139,7 +1139,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 </Field>
               </div>
               <div style={styles.gridSelects}>
-                <Opt label="Agent CLI" flag="-s agent_cli=">
+                <Opt label="Agent CLI" flag="-s agent_cli="
+                  hint={chosenAgents.length === 0 ? 'No agent of Cactus: no CLI to add.' : undefined}>
                   {(id) => <DefaultSelect id={id} value={fieldSettings.agent_cli || ''} onChange={(v) => setField('agent_cli', v)}
                     configValue={String(config?.agent_cli ?? false)} options={ON_OFF} />}
                 </Opt>
@@ -1307,7 +1308,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   onChange={(v) => setField('mcp_only', v)} disabled={!mcpOnlyAvailable}
                   configValue={String(config?.mcp_only ?? false)} options={ON_OFF} />}
               </Opt>}
-              <Opt label="Deleting resources" flag="-s destructive_guard=">
+              <Opt label="Deletion guard" flag="-s destructive_guard=">
                 {(id) => <DefaultSelect id={id} value={fieldSettings.destructive_guard || ''}
                   onChange={(v) => setField('destructive_guard', v)}
                   configValue={config?.destructive_guard ?? 'off'}
@@ -1593,7 +1594,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   configValue={String(Boolean(logArchive && config?.logging_account.athena.enabled))}
                   options={CLOUDTRAIL_SOURCES} />}
               </Opt>
-              <Opt label="Model" flag="-s analysis.engine=" wide>
+              <Opt label="Model" flag="-s analysis.engine=" wide
+                hint={chosenAgents.length === 0
+                  ? `Analyses run on Claude, Codex or Nova only: ${ideLabel(chosenIdeKey)}'s own AI has no login on your computer for them.`
+                  : undefined}>
                 {(id) => <DefaultSelect id={id} value={fieldSettings['analysis.engine'] || ''} onChange={(v) => setField('analysis.engine', v)}
                   // Unset in the config, the engine the agents imply is still one of the options: listed once, as the default.
                   configValue={config?.analysis.engine_set ? config.analysis.engine_preference ?? config.analysis.engine
@@ -1609,7 +1613,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               {chosenAgents.length === 0 && analysisEngine === 'codex' && <> That needs a Codex login from an earlier session.</>}
             </div>
             <div style={styles.gridSelects}>
-              <Opt label="Token budget" flag="-b tokens=">
+              <Opt label="Token budget" flag="-b tokens="
+                hint={chosenAgents.length === 0 ? `${ideLabel(chosenIdeKey)}'s own AI is not counted: nothing to budget.` : undefined}>
                 {(id) => <input id={id} style={s.input} type="number" min={0} step={1000} placeholder={`config: ${config?.budget?.agent_tokens ?? 'none'}`} value={tokenBudget} onChange={(e) => setTokenBudget(e.target.value)} />}
               </Opt>
               <Opt label="AWS budget, USD" flag="-b aws=" hint={noAws ? 'No AWS access: nothing to spend.' : monitorOn ? undefined : 'Needs live checks.'}>

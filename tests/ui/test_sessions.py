@@ -361,7 +361,7 @@ def test_deleting_resources_and_its_tag(session_form, expect):
     page = session_form
     command = open_advanced(page)
     launch_tab(page, "AWS")
-    choice = page.get_by_label("Deleting resources (-s destructive_guard=)", exact=True)
+    choice = page.get_by_label("Deletion guard (-s destructive_guard=)", exact=True)
     expect(choice.locator("option:checked")).to_have_text("Allowed (config default)")
     expect(page.get_by_label("Tag at creation (EC2, ELB, EFS) (-s destructive_tag=)", exact=True)).to_have_count(0)
     choice.select_option(label="Only what the agent creates")

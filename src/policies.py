@@ -803,8 +803,8 @@ def compose_role_inline(
         warnings.append(f"inline session policy is {len(document)}/{INLINE_POLICY_MAX_CHARS} characters")
     if layers:
         warnings.append("the guards do not fit the role's inline policy: they are added as scoped layers on the role's "
-                        "session, which the services that refuse scoped credentials (MemoryDB, Quick, CloudSearch) "
-                        "then refuse")
+                        "session; MemoryDB, AWS Quick and CloudSearch do not accept scoped credentials, so they are out "
+                        "of reach this session")
     return RoleInline(document, warnings, layers)
 
 
@@ -1013,6 +1013,46 @@ def guard_layers(deny_statements: list[dict[str, Any]], ceiling: Optional[list[d
     return pack_layers(deny_statements, ceiling, rescope=False)
 
 
+def fill_guard_room(deny_statements: list[dict[str, Any]], spare: list[dict[str, Any]],
+                    ceiling: Optional[list[dict[str, Any]]] = None) -> list[dict[str, Any]]:
+    """
+    `deny_statements` and as much of `spare` as the guard layers still hold: each spare statement with the
+    longest run of its actions, in their order, that pack_layers places beside the rest without the session
+    layer growing, so the room of the grants is never taken. Stops at the first one that does not fit whole
+    (the order is the priority). Sized with every deny whole, before fit_denies cuts what the session layer
+    cannot allow: a grant that brings those back finds them room. A guard's level or a ceiling changes what fits.
+    """
+    kept = list(deny_statements)
+
+    def session_size(statements: list[dict[str, Any]]) -> Optional[int]:
+        try:
+            return len(pack_layers(statements, ceiling, [])[-1])
+        except PolicyError:
+            return None
+
+    baseline = session_size(kept) if spare else None
+    if baseline is None:
+        return kept
+
+    def fits(statements: list[dict[str, Any]]) -> bool:
+        size = session_size(statements)
+        return size is not None and size <= baseline
+    for statement in spare:
+        actions = _actions_of(statement)
+        low, high = 0, len(actions)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if fits([*kept, {**statement, "Action": actions[:middle]}]):
+                low = middle
+            else:
+                high = middle - 1
+        if low:
+            kept.append({**statement, "Action": actions[:low]})
+        if low < len(actions):
+            break
+    return kept
+
+
 # --- everything together ----------------------------------------------------
 
 
@@ -1122,7 +1162,7 @@ def describe_inline(policy: ResolvedPolicy) -> str:
         parts.append("AWS through MCP only")
     destructive = destructive_level(policy.deny_statements)
     if destructive != DESTRUCTIVE_OFF:
-        parts.append(f"destructive guard {destructive}")
+        parts.append(f"deletion guard {destructive}")
     if policy.ceiling:
         parts.append("ceiling")
     if parts:

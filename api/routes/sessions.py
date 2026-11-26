@@ -278,7 +278,7 @@ def restart_session(session_id: str, request: Optional[RestartSessionRequest] = 
     response_model=ReconfigureResult,
     summary="Change a running session's AWS access, git and allowlist",
     description="The start form's options for a running session: its profiles, their credentials, session "
-                "policies, ceiling and region, and the escalation, exfiltration and destructive guards apply at "
+                "policies, ceiling and region, and the escalation, exfiltration and deletion guards apply at "
                 "once (new credentials, the container left running); so do git's identity, tokens, SSH key, "
                 "carried settings and push branches, and the allowlist's own lists (allow, deny, undeny, package "
                 "registries). Any other option differing from the ones the session started with is refused: "

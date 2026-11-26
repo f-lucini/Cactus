@@ -99,7 +99,7 @@ from .egress import (
     start_proxy,
     stop_proxy,
 )
-from .destructive import destructive_deny, destructive_lines
+from .destructive import destructive_deny, destructive_lines, destructive_spare
 from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
 from .exfiltration import exfiltration_deny
 from .gitaccess import (CREDENTIALS_FILE as GIT_CREDENTIALS_FILE, HELPER as GIT_HELPER,
@@ -165,6 +165,7 @@ from .policies import (
     INLINE_POLICY_MAX_CHARS,
     MCP_ONLY_DENY,
     TOKEN_UTILIZATION_WARN_PERCENT,
+    compose_role_inline,
     resolve_ceiling,
     PolicyError,
     ResolvedPolicy,
@@ -172,6 +173,7 @@ from .policies import (
     describe_managed,
     escalation_actions,
     expand_profiles,
+    fill_guard_room,
     is_readonly,
     load_grants,
     load_inline_file,
@@ -1445,8 +1447,8 @@ class Session:
         deny = inline_deny_statements(config.escalation_guard.level, config.escalation_guard.inline)
         try:
             ceiling = resolve_ceiling(ceiling_ref, account_id, iam) if ceiling_ref else None
-            account_deny = self._account_deny(account_id, config, role=bool(role_name))
-            policy = resolve_policy(spec, account_id, iam, grants, deny + account_deny,
+            policy = resolve_policy(spec, account_id, iam, grants,
+                                    self._denies(deny, account_id, config, bool(role_name), ceiling),
                                     role=bool(role_name), ceiling=ceiling)
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
@@ -1540,8 +1542,8 @@ class Session:
             if state.name not in broad:
                 continue
             try:
-                state.policy = state.policy.with_denies([*medium, *self._account_deny(state.account_id, config,
-                                                                                    role=bool(state.role))])
+                state.policy = state.policy.with_denies(self._denies(medium, state.account_id, config,
+                                                                     bool(state.role), state.policy.ceiling or None))
                 if state.role:
                     state.role.inline_policy = state.policy.inline_document or None
             except PolicyError as e:
@@ -1559,6 +1561,11 @@ class Session:
         destructive guard's (`role`: a profile on a role, with more room).
         """
         return account_deny(account_id, config or self.config, self.extra_deny, self.ws_hash, role)
+
+    def _denies(self, head: list[dict[str, Any]], account_id: str, config: Optional[Config] = None,
+                role: bool = False, ceiling: Optional[list[dict[str, Any]]] = None) -> list[dict[str, Any]]:
+        """Every deny of a profile: `head`, the escalation guard's, then the rest (session_denies)."""
+        return session_denies(head, account_id, config or self.config, self.extra_deny, self.ws_hash, role, ceiling)
 
     def _aws_rules(self) -> list[str]:
         """The agent's instructions on the destructive guard and the ceiling, when the session has them."""
@@ -3735,6 +3742,18 @@ def account_deny(account_id: str, config: Config, extra_deny: dict[str, list[dic
             *destructive_deny(config.destructive_guard, ws_hash, config.destructive_tag, role)]
 
 
+def session_denies(head: list[dict[str, Any]], account_id: str, config: Config,
+                   extra_deny: dict[str, list[dict[str, Any]]], ws_hash: str, role: bool = False,
+                   ceiling: Optional[list[dict[str, Any]]] = None) -> list[dict[str, Any]]:
+    """
+    Every deny of a profile: `head` (the escalation guard's), account_deny's, and on scoped credentials as
+    much of the destructive guard's spare services as the guard layers still hold (`ceiling` takes room in
+    the first one): free room there costs the grants nothing.
+    """
+    deny = [*head, *account_deny(account_id, config, extra_deny, ws_hash, role)]
+    return fill_guard_room(deny, destructive_spare(config.destructive_guard, ws_hash, role), ceiling)
+
+
 class _CachedReads:
     """
     An IAM or STS client whose answers are kept for MEASURE_CACHE_SECONDS: the start form measures again at
@@ -3845,21 +3864,24 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
             named_ceiling = bool(ceiling_ref) and not ceiling_ref.endswith(".json") and not is_readonly(ceiling_ref)
             iam = clients.iam() if named_ceiling or any(not is_readonly(r) for r in spec.managed) else None
             ceiling = resolve_ceiling(ceiling_ref, account_id, iam) if ceiling_ref else None
-            deny = account_deny(account_id, config, extra, ws_hash, role)
-            policy = resolve_policy(spec, account_id, iam, grants,
-                                    inline_deny_statements(config.escalation_guard.level, config.escalation_guard.inline)
-                                    + deny, role=role, ceiling=ceiling)
+            policy = resolve_policy(spec, account_id, iam, grants, session_denies(
+                inline_deny_statements(config.escalation_guard.level, config.escalation_guard.inline),
+                account_id, config, extra, ws_hash, role, ceiling), role=role, ceiling=ceiling)
             entry["escalates"] = escalation_actions(policy)
             level = config.escalation_guard.session_level
             if (not guard_chosen and entry["escalates"]
                     and ESCALATION_LEVELS_ORDER.index(level) < ESCALATION_LEVELS_ORDER.index("medium")):
-                policy = policy.with_denies([*inline_deny_statements("medium", enabled=True), *deny])
+                policy = policy.with_denies(session_denies(inline_deny_statements("medium", enabled=True),
+                                                           account_id, config, extra, ws_hash, role, ceiling))
             if role:
                 # AssumeRole's inline policy: the guards' denies, the inline file and the grants (the named
                 # policies go by ARN). Past it the denies move to scoped layers on the role's session.
                 used = len(policy.inline_document)
+                # The guards' share: their scoped layers, or what they take of the inline policy (it without them).
+                guard_used = (sum(len(layer) for layer in policy.role_layers) if policy.role_layers
+                              else used - len(compose_role_inline([], policy.custom, policy.grants).document))
                 entry.update(used=used, room=INLINE_POLICY_MAX_CHARS - used, guard_layers=len(policy.role_layers),
-                             guard_used=sum(len(layer) for layer in policy.role_layers), named=len(policy.managed_arns))
+                             guard_used=guard_used, named=len(policy.managed_arns))
             else:
                 layers = policy.layers()
                 used = len(layers[-1])

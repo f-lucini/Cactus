@@ -78,7 +78,7 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
 // What each key is, in plain English, before the key itself (which stays the field's label).
 export const KEY_TITLES: Record<string, string> = {
   default_profile: 'Default profile', region: 'Region', role_name: 'Cactus role (optional)',
-  ceiling: 'Ceiling', destructive_guard: 'Deleting resources', destructive_tag: 'Tag at creation',
+  ceiling: 'Ceiling', destructive_guard: 'Deletion guard', destructive_tag: 'Tag at creation',
   'policies.default': 'Default session policy', 'policies.rules': 'Policy rules',
   escalation_guard: 'Escalation guard', mcp_only: 'AWS through MCP only',
   ask_access: 'Permission requests', editor: 'Editor for requests',

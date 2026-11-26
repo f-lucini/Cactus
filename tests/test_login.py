@@ -320,7 +320,7 @@ class TestHostLoginWriter:
         assert writer.write_back(shared) == [host]
         data = json.loads(host.read_text())
         assert data["tokens"]["refresh_token"] == "rt-new" and data["last_refresh"] == "2026-11-26T10:00:00Z"
-        assert data["OPENAI_API_KEY"] == "sk-host-key" and data["auth_mode"] == "chatgpt"  # the rest kept
+        assert data["OPENAI_API_KEY"] == "sk-host-key" and data["auth_mode"] == "chatgpt"  # the rest kept; a placeholder key  # pragma: allowlist secret
 
     def test_codex_s_login_of_another_user_or_account_is_never_written(self, tmp_path):
         for verified in (("user-2", "acct-1"), ("user-1", "acct-2"), None):

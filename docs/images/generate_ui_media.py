@@ -66,10 +66,10 @@ GRANT = {"id": "1763998000789", "profile": "dev", "scope": "session", "reason": 
 GIVEN_BACK = {"id": "1763999000456", "profile": "dev", "scope": "session", "request_id": "1763999500111",
               "reason": "The scan is done: no longer needed.", "at": iso(8),
               "statements": REQUEST["remove"][0]["statements"]}
-SAVED = [{"workspace_hash": "4c1d2e3f4a5b", "workspace": WORKSPACE, "profile": "dev", "statements": [
+SAVED = [{"workspace_hash": "4c1d2e3f4a5b", "workspace": WORKSPACE, "profile": "dev", "statements": [  # a sample workspace hash  # pragma: allowlist secret
     {"Effect": "Allow", "Action": ["logs:StartQuery", "logs:GetQueryResults"],
      "Resource": [f"arn:aws:logs:eu-west-1:{ACCOUNT}:log-group:/aws/lambda/shop-api-*"]}]},
-          {"workspace_hash": "9e8d7c6b5a41", "workspace": "/home/me/projects/infra-sandbox", "profile": "staging",
+          {"workspace_hash": "9e8d7c6b5a41", "workspace": "/home/me/projects/infra-sandbox", "profile": "staging",  # a sample workspace hash  # pragma: allowlist secret
            "statements": [{"Effect": "Allow", "Action": ["cloudformation:CreateChangeSet"],
                            "Resource": [f"arn:aws:cloudformation:eu-west-1:{ACCOUNT}:stack/workspace-9e8d7c6b-*/*"]}]}]
 
@@ -125,7 +125,7 @@ def report() -> dict:
         if error:
             detail.update(errorCode=error, errorMessage="no identity-based policy allows the action")
         return normalise_event({"EventId": f"e{minutes}", "EventName": name, "EventSource": source,
-                                "EventTime": NOW - timedelta(minutes=minutes), "AccessKeyId": "ASIAEXAMPLEKEY000001",
+                                "EventTime": NOW - timedelta(minutes=minutes), "AccessKeyId": "ASIAEXAMPLEKEY000001",  # a made-up example key id  # pragma: allowlist secret
                                 "Resources": [{"ResourceType": "AWS::S3::Bucket", "ResourceName": resource}],
                                 "CloudTrailEvent": json.dumps(detail)}, "dev", "eu-west-1")
 
@@ -140,8 +140,8 @@ def report() -> dict:
     chat = {"requests": ["Publish tonight's price report to the reports bucket, and remove the draft."],
             "messages": [], "truncated": False, "sources": []}
     meta = SessionMetadata(session_id=SID, start_time=iso(42), end_time=iso(2), profiles=["dev"], accounts=[ACCOUNT],
-                           regions={"dev": "eu-west-1"}, access_key_ids=["ASIAEXAMPLEKEY000001"],
-                           access_keys={"dev": ["ASIAEXAMPLEKEY000001"]}, workspace_path=WORKSPACE,
+                           regions={"dev": "eu-west-1"}, access_key_ids=["ASIAEXAMPLEKEY000001"],  # made up  # pragma: allowlist secret
+                           access_keys={"dev": ["ASIAEXAMPLEKEY000001"]}, workspace_path=WORKSPACE,  # pragma: allowlist secret
                            agents=["claude-code"])
     requests = [{"time": iso(35), "id": REQUEST["id"], "status": "approved", "answer": "session",
                  "message": "approved for this session (profile dev)", "warnings": [],
@@ -392,7 +392,7 @@ def main() -> None:
             page.wait_for_timeout(2600)  # the panel scrolls to the guard and marks it for a moment
             point(page, page.get_by_text(re.compile(r"has a policy that can rewrite IAM")), 0.6)
             frames.append(shot(page, "frame-start-5.png"))
-            deleting = page.get_by_label(re.compile(r"^Deleting resources"))
+            deleting = page.get_by_label(re.compile(r"^Deletion guard"))
             frames.append(choose(page, deleting, "Denied", "frame-start-6.png"))
             page.wait_for_timeout(400)
             point(page, deleting, 0.8)

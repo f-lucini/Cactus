@@ -6,11 +6,11 @@ import pytest
 
 from cactus.config import Config, PolicySpec
 from cactus.destructive import (DESTRUCTIVE_ACTIONS, TAG_KEY, destructive_costs, destructive_deny, destructive_level,
-                                destructive_lines, marker, parse_tag)
+                                destructive_lines, destructive_spare, marker, parse_tag)
 from cactus.escalation import inline_deny_statements, statement_matches
 from cactus.exfiltration import exfiltration_deny
 from cactus.policies import (INLINE_POLICY_MAX_CHARS, MCP_ONLY_DENY, PolicyError, compose_role_inline,
-                             describe_inline, fit_denies, guard_layers, pack_layers, readonly_statements,
+                             describe_inline, fill_guard_room, fit_denies, guard_layers, pack_layers, readonly_statements,
                              resolve_ceiling, resolve_policy)
 from cactus.remote import instance_deny_statements
 
@@ -115,8 +115,8 @@ class TestLevels:
     def test_own_lets_through_what_is_named_with_the_marker_or_deleted_by_cloudformation(self):
         own, renamed, tagged, retag, aliases, imports, refactor = destructive_deny("own", "abc123def456")
         cfn = {"StringNotEquals": {"aws:CalledViaFirst": "cloudformation.amazonaws.com"}}
-        assert own["NotResource"] == f"arn:*:*:*:*:*{marker('abc123def456')}*" and own["Condition"] == cfn
-        assert marker("abc123def456") == "workspace-abc123de"
+        assert own["NotResource"] == f"arn:*:*:*:*:*{marker('abc123def456')}*" and own["Condition"] == cfn  # a sample workspace hash  # pragma: allowlist secret
+        assert marker("abc123def456") == "workspace-abc123de"  # a sample workspace hash  # pragma: allowlist secret
         for action in ("s3:DeleteBucket", "lambda:DeleteFunction", "sqs:PurgeQueue", "cloudformation:DeleteStack",
                        "cloudformation:ExecuteChangeSet", "cloudformation:DeleteStackSet",
                        "cloudformation:ImportStacksToStackSet"):
@@ -204,7 +204,7 @@ class TestLevels:
     def test_the_policy_table_names_it(self):
         policy = resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None,
                                 deny_statements=destructive_deny("own", "ws"))
-        assert "destructive guard own" in describe_inline(policy)
+        assert "deletion guard own" in describe_inline(policy)
 
     @pytest.mark.parametrize("value, level", [("on", "on"), (True, "on"), (False, "off"), ("own", "own"),
                                               ("tagged", "own")])
@@ -262,3 +262,48 @@ class TestCeiling:
         path.write_text("ceiling: [x]\n")
         with pytest.raises(ValueError, match="ceiling must be"):
             Config.load(config_path=path)
+
+
+class TestSpareRoom:
+    """On scoped credentials the guard layers' free room takes the services a role covers (destructive_spare)."""
+
+    WORKSPACE = "abcdef0123456789"
+    ALLOW_ALL = [{"Effect": "Allow", "Action": "*", "Resource": "*"}]
+
+    def denies(self, level, escalation="low", exfiltration="account", extra=()):
+        return [*inline_deny_statements(escalation, True), *exfiltration_deny(ACCOUNT, exfiltration), *extra,
+                *destructive_deny(level, self.WORKSPACE)]
+
+    def spare_actions(self, level, **kwargs):
+        deny = self.denies(level, **kwargs)
+        filled = fill_guard_room(deny, destructive_spare(level, self.WORKSPACE))
+        return deny, filled, [a for s in filled[len(deny):] for a in s["Action"]]
+
+    def test_on_with_the_usual_guards_gets_every_service_a_role_gets(self):
+        _, _, added = self.spare_actions("on")
+        assert {"glue:Delete*", "cognito-idp:Delete*", "memorydb:Delete*", "cassandra:Drop*"} <= set(added)
+
+    @pytest.mark.parametrize("level", ["on", "own"])
+    @pytest.mark.parametrize("escalation", ["low", "medium", "high"])
+    @pytest.mark.parametrize("exfiltration", ["off", "account", "org"])
+    @pytest.mark.parametrize("more", [False, True])
+    def test_never_in_the_session_layer(self, level, escalation, exfiltration, more):
+        """The grants' room stays what it was without them, whatever the other guards take."""
+        extra = [MCP_ONLY_DENY, *instance_deny_statements()] if more else []
+        deny, filled, _ = self.spare_actions(level, escalation=escalation, exfiltration=exfiltration, extra=extra)
+        before = pack_layers(deny, None, self.ALLOW_ALL)
+        after = pack_layers(filled, None, self.ALLOW_ALL)
+        assert len(after[-1]) <= len(before[-1])
+
+    def test_the_guard_layers_full_leave_them_out(self):
+        _, _, added = self.spare_actions("own", escalation="high", exfiltration="org")
+        assert added == []
+
+    def test_none_on_a_role_or_off(self):
+        assert destructive_spare("on", self.WORKSPACE, role=True) == []
+        assert destructive_spare("off", self.WORKSPACE) == []
+        assert fill_guard_room(self.denies("off"), []) == self.denies("off")
+
+    def test_own_s_spare_keeps_the_marker(self):
+        spare = destructive_spare("own", self.WORKSPACE)
+        assert spare[0]["NotResource"] == f"arn:*:*:*:*:*{marker(self.WORKSPACE)}*" and "Sid" not in spare[0]

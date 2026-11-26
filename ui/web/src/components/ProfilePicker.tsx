@@ -240,27 +240,49 @@ export function SizeMeter({ found, max, stale }: { found: PolicyMeasure[]; max: 
   const color = room < 300 ? colors.warning : colors.primary;
   const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
   const grants = tight.grants > 0 ? `, with ${plural(tight.grants, 'saved grant')}` : '';
+  // The guards' own room: 2 layers of their own on scoped credentials; on a role, the inline policy they share
+  // with the grants, or up to 3 extra layers once they no longer fit it.
+  const guardsOut = tight.role && tight.guard_layers > 0;
+  const guardMax = tight.role ? (guardsOut ? 3 * max : max) : 2 * max;
+  const guardText = !tight.role
+    ? `${tight.guard_used.toLocaleString()} of ${guardMax.toLocaleString()} characters in their own 2 layers, not shared with requests`
+    : guardsOut
+      ? `${tight.guard_used.toLocaleString()} characters in ${plural(tight.guard_layers, 'extra layer')} on the role's session`
+      : `${tight.guard_used.toLocaleString()} of the inline policy's ${max.toLocaleString()} characters`;
   return (
-    <div role="status" style={{ ...styles.meter, opacity: stale ? 0.55 : 1 }}
-      title={tight.role
-        ? "On a role the named policies go by ARN, outside these characters. AssumeRole's inline policy holds the guards' denies, the inline policy and the grants: once the grants leave no room, the denies move to scoped layers on the role's session, which MemoryDB, Quick and CloudSearch refuse."
-        : "The session layer of the scoped credentials: the named policies (what one already allows is left out of the others), the inline policy, the grants saved for this workspace and the guards' denies their own layers (up to 2) have no room for. What is left takes the requests approved in the session. A guard's level changes this only once its own layers are full."}>
-      <div style={styles.meterTrack} aria-hidden>
-        <div style={{ ...styles.meterFill, width: `${Math.min(100, (used / max) * 100)}%`, backgroundColor: color }} />
+    <div role="status" style={{ opacity: stale ? 0.55 : 1 }}>
+      <div style={styles.meter}
+        title={tight.role
+          ? "On a role the named policies go by ARN, outside these characters. AssumeRole's inline policy holds the guards, the inline policy and the grants: once the grants leave the guards no room, the guards move to extra layers on the role's session."
+          : "The session layer of the scoped credentials: the named policies (what one already allows is left out of the others), the inline policy, the grants saved for this workspace and the guards' denies their own layers have no room for. What is left takes the requests approved in the session."}>
+        <div style={styles.meterTrack} aria-hidden>
+          <div style={{ ...styles.meterFill, width: `${Math.min(100, (used / max) * 100)}%`, backgroundColor: color }} />
+        </div>
+        <span>
+          {measured.length > 1 ? `${tight.profile}, the tightest: ` : ''}
+          {tight.role ? 'Inline policy: ' : 'Session layer: '}{used.toLocaleString()} of {max.toLocaleString()} characters{grants},{' '}
+          <b style={{ color: room < 300 ? colors.warning : undefined }}>
+            {room.toLocaleString()} left {tight.role ? 'for requests before the guards move out' : 'for requests'}
+          </b>
+          {tight.role ? ` · ${tight.named} of ${tight.max_named} policies by ARN` : ''}
+        </span>
       </div>
-      <span>
-        {measured.length > 1 ? `${tight.profile}, the tightest: ` : ''}
-        {tight.role ? 'inline policy ' : ''}{used.toLocaleString()} of {max.toLocaleString()} characters{grants},{' '}
-        <b style={{ color: room < 300 ? colors.warning : undefined }}>
-          {room.toLocaleString()} left {tight.role ? 'for requests before the guards move out' : 'for requests'}
-        </b>
-        {tight.role
-          ? ` · ${tight.named} of ${tight.max_named} policies by ARN`
-          : tight.guard_layers > 0 ? ` · the guards: ${tight.guard_used.toLocaleString()} of ${(2 * max).toLocaleString()} in their own layers` : ''}
-        {tight.role && tight.guard_layers > 0 && (
-          <span style={{ color: colors.warning }}> · the guards are in scoped layers: MemoryDB, Quick and CloudSearch refuse them</span>
-        )}
-      </span>
+      {tight.guard_used > 0 && (
+        <div style={styles.meter}
+          title={tight.role
+            ? "The guards: escalation, exfiltration, deletion and the remote instances' denies."
+            : "The guards: escalation, exfiltration, deletion and the remote instances' denies. Room left here costs the requests nothing; the deletion guard fills it with more services."}>
+          <div style={styles.meterTrack} aria-hidden>
+            <div style={{ ...styles.meterFill, width: `${Math.min(100, (tight.guard_used / guardMax) * 100)}%`, backgroundColor: guardsOut ? colors.warning : colors.muted }} />
+          </div>
+          <span>
+            Guards: {guardText}
+            {guardsOut && (
+              <span style={{ color: colors.warning }}> · as scoped credentials, which MemoryDB, AWS Quick and CloudSearch do not accept: those services are out of reach this session</span>
+            )}
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -667,7 +689,7 @@ const styles: Record<string, CSSProperties> = {
   unrestricted: { ...s.input, display: 'flex', alignItems: 'center', fontSize: 13, color: colors.muted, backgroundColor: colors.bg, minHeight: 36 },
   remove: { background: 'none', border: 'none', color: colors.muted, cursor: 'pointer', fontSize: 13, padding: '8px 6px', lineHeight: 1 },
   // The session layer's characters: a thin bar, then what is used and what is left.
-  meter: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, fontSize: 12, color: colors.muted },
+  meter: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, fontSize: 12, color: colors.muted },
   meterTrack: { flex: '0 0 90px', height: 6, borderRadius: 3, backgroundColor: colors.border, overflow: 'hidden' },
   meterFill: { height: '100%', borderRadius: 3 },
 };

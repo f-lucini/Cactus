@@ -292,7 +292,7 @@ elif need "AWS CLI v2"; then
     have gpg || pkg_install gnupg
     tmp="$(mktemp -d)"
     # Its signature checked against AWS's key, as the container image does (src/devcontainer-image/Dockerfile).
-    awscli_signer="FB5DB77FD5C118B80511ADA8A6310ACC4672475C"
+    awscli_signer="FB5DB77FD5C118B80511ADA8A6310ACC4672475C"  # the AWS CLI's public signing key fingerprint  # pragma: allowlist secret
     url="https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip"
     if curl -fsSL "$url" -o "$tmp/awscliv2.zip" && curl -fsSL "$url.sig" -o "$tmp/awscliv2.sig" \
         && mkdir -m 700 "$tmp/gnupg" \

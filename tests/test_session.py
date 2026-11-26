@@ -2290,7 +2290,8 @@ class TestChangingWhileRunning:
         session, stubber = self.start(monkeypatch, layout, workspace, broad=True)
         try:
             stubber.add_response("get_caller_identity", IDENTITY)
-            add_scoped_issue(stubber, "ASIARECONF0000001", layers=2)
+            # `on` fills the guard layers' free room with its spare services: two guard layers, then the session's.
+            add_scoped_issue(stubber, "ASIARECONF0000001", layers=3)
             warnings = session.reconfigure(perm_config(policies=self.BROAD, destructive_guard="on"),
                                            {"workspace": str(workspace), "settings": ["destructive_guard=on"]})
             stubber.assert_no_pending_responses()
@@ -2302,7 +2303,7 @@ class TestChangingWhileRunning:
             assert meta.start_options["settings"] == ["destructive_guard=on"] and meta.profiles == ["default"]
             log = [json.loads(line) for line in layout.permission_log(session.session_id).read_text().splitlines()]
             assert log[-1]["status"] == "reconfigured" and log[-1]["profiles"] == ["default"]
-            assert "destructive guard" in (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            assert "deletion guard" in (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
         finally:
             session.stop()
 
@@ -2437,11 +2438,12 @@ class TestChangingWhileRunning:
             assert [(g.id, g.scope) for g in session.grants] == [("101", "workspace"), ("102", "session")]
 
             stubber.add_response("get_caller_identity", IDENTITY)
-            add_scoped_issue(stubber, "ASIARECONF0000001", layers=2)
+            # `on` fills a second guard layer with its spare services.
+            add_scoped_issue(stubber, "ASIARECONF0000001", layers=3)
             session.reconfigure(perm_config(policies=self.BROAD, destructive_guard="on"), {"workspace": str(workspace)})
             assert [(g.id, g.scope) for g in session.grants] == [("101", "workspace"), ("102", "session")]
 
-            add_scoped_issue(stubber, "ASIAGIVEBACK00001", layers=2)
+            add_scoped_issue(stubber, "ASIAGIVEBACK00001", layers=3)
             drop_request(session, "103", {"reason": "done", "remove": ["101"]})
             session.handle_requests(prompt_input=lambda _: pytest.fail("asked"))
             assert read_response(session, "103")["status"] == "approved"
@@ -2852,7 +2854,7 @@ class TestGuardsInTheSession:
             assert "DenyDestroyAll" in layers_text(state)
             assert '"Action":"*"' not in state.policy.guard_layers()[0]  # the ceiling, not Allow *
             instructions = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
-            assert "destructive guard" in instructions and "A ceiling set by the user" in instructions
+            assert "deletion guard" in instructions and "A ceiling set by the user" in instructions
             assert f"workspace=workspace-{session.ws_hash[:8]}" in destructive_lines("own", session.ws_hash)[0]
             stubber.assert_no_pending_responses()
         finally:

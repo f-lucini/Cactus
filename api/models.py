@@ -468,7 +468,8 @@ class PolicyMeasure(BaseModel):
     # Scoped credentials: the guards' own layers before the session layer. On a role: the scoped layers the
     # guards' denies moved to, not fitting its inline policy (services that refuse scoped credentials refuse it).
     guard_layers: int = 0
-    # Their characters, the opening Allow included (a guard's level changes them).
+    # Their characters, the opening Allow included (a guard's level changes them); on a role with no scoped
+    # layers, what the guards' denies take of the inline policy.
     guard_used: int = 0
     # The named policies (on a role, passed by ARN: at most max_named).
     named: int = 0
