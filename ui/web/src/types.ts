@@ -361,6 +361,8 @@ export interface StartSessionOptions {
   git_credentials?: string[] | null;
   /** false: the configured git.ssh_key is not copied into this session. */
   git_ssh_key?: boolean | null;
+  /** --git ssh_key=PATH: a private key file on this computer for this session, in place of the config's. */
+  git_ssh_key_file?: string | null;
   /** git.clone: the container works on a copy of the repository (null: the config's). */
   git_clone?: boolean | null;
   /** git.push_branches: in clone mode, the branches the agent may have pushed back, instead of the config's. */
@@ -557,6 +559,8 @@ export interface AuthConfig {
   agent_profile: string | null;
   region: string | null;
   model: string | null;
+  /** login: the host's sign-in shared with the containers (and Claude Code's kept alive there), or not. */
+  host_login?: 'share' | 'separate';
 }
 
 export type EgressMode = 'open' | 'allowlist';

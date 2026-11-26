@@ -1388,8 +1388,8 @@ def wait_for(predicate, timeout=10.0):
 
 
 class TestSessionManager:
-    def start(self, monkeypatch, layout, workspace, issues=2, config=None):
-        sts, stubber = stubbed_sts(issues=issues)
+    def start(self, monkeypatch, layout, workspace, issues=2, config=None, layers=1):
+        sts, stubber = stubbed_sts(issues=issues, layers=layers)
         use_sts(monkeypatch, sts)
         manager = SessionManager(layout=layout)
         events = []
@@ -1555,7 +1555,8 @@ class TestSessionManager:
     def test_a_network_request_is_shown_and_answered(self, monkeypatch, quiet_host, layout, workspace):
         from cactus.config import EgressConfig
 
-        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, issues=1,
+        # The allowlist brings the exfiltration guard, whose ecr upload deny readonly can meet: a guard layer.
+        manager, sid, events, _ = self.start(monkeypatch, layout, workspace, issues=1, layers=2,
                                              config=perm_config(egress=EgressConfig(mode="allowlist")))
         try:
             session = self.session(manager, sid)
@@ -1739,7 +1740,7 @@ class TestSessionManager:
             assert r.status_code == 400 and "agent" in r.json()["detail"] and "only when a session starts" in r.json()["detail"]
             stubber.add_response("get_caller_identity", {"Account": "123456789012", "UserId": "AROAEXAMPLE:jane.doe",
                                  "Arn": "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"})
-            add_scoped_issue(stubber, "ASIARECONF0000002")
+            add_scoped_issue(stubber, "ASIARECONF0000002", layers=2)  # `high` brings a guard layer readonly meets
             r = client.post(f"/api/sessions/{sid}/reconfigure", json={"workspace": str(workspace), "escalation_guard": "high"})
             assert r.status_code == 200, r.text
             session = self.session(manager, sid)

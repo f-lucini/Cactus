@@ -164,6 +164,10 @@ class StartSessionRequest(BaseModel):
     git_ssh_key: Optional[bool] = Field(
         None, strict=True, description="--git ssh_key=false: the configured git.ssh_key is not copied into this session (default from config)",
     )
+    git_ssh_key_file: Optional[str] = Field(
+        None, max_length=4096, description="--git ssh_key=PATH: a private key file on this computer for this session's "
+                                           "SSH remotes, in place of the config's (its path only: the key is read at start)",
+    )
     git_clone: Optional[bool] = Field(
         None, strict=True, description="--git clone=BOOL (git.clone): the container works on a copy of the repository, "
                                        "never the workspace (default from config)",
@@ -610,7 +614,7 @@ class ConfigResponse(BaseModel):
     # The organization's log archive account: Athena over the organizational
     # trail. Absent unless configured.
     logging_account: dict[str, Any] = {}
-    # How the agent signs in: {mode: login|bedrock, agent_profile, region, model}.
+    # How the agent signs in: {mode: login|bedrock, agent_profile, region, model, host_login: share|separate}.
     auth: dict[str, Any] = {}
     # Git in the container: {identity: host|none|set, name, email, credentials: [{host, token_file, username, remotes}]}.
     git: dict[str, Any] = {}

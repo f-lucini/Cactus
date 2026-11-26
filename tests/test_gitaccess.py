@@ -189,6 +189,56 @@ class TestGitDirectory:
         # Revoking a session takes the key away with the tokens.
         assert gitaccess.remove_tokens(tmp_path / "git") is True and not copied.exists()
 
+    def test_with_a_key_the_host_keys_this_computer_trusts_are_pinned(self, tmp_path):
+        """
+        The workspace's SSH remotes get this computer's known_hosts entries; a host never seen is trusted on
+        first use (no terminal answers ssh's question for the agent); git reads the command back whole.
+        """
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / ".git" / "config").write_text(
+            '[remote "origin"]\n\turl = git@bitbucket.org:acme/app.git\n'
+            '[remote "gl"]\n\turl = ssh://git@gitlab.example.com:2222/acme/app.git\n'
+            '[remote "web"]\n\turl = https://github.com/acme/app.git\n\tpushurl = git@github.com:acme/app.git\n'
+            '[remote "local"]\n\turl = /srv/repos/app.git\n')
+        hosts = gitaccess.ssh_remote_hosts(repo)
+        assert hosts == ["bitbucket.org", "[gitlab.example.com]:2222", "github.com"]
+
+        known = tmp_path / "known_hosts"
+        known.write_text("bitbucket.org ssh-ed25519 AAAAexample\n")
+        asked = []
+
+        def fake_run(cmd, **kwargs):
+            asked.append(cmd)
+            found = "# Host bitbucket.org found: line 1\nbitbucket.org ssh-ed25519 AAAAexample\n" if cmd[2] == "bitbucket.org" else ""
+            return SimpleNamespace(returncode=0 if found else 1, stdout=found, stderr="")
+        assert gitaccess.known_host_lines(hosts, fake_run, known) == ["bitbucket.org ssh-ed25519 AAAAexample"]
+        assert [c[:3] for c in asked] == [["ssh-keygen", "-F", h] for h in hosts]
+
+        key = tmp_path / "id_deploy"
+        key.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----")  # a placeholder key  # pragma: allowlist secret  gitleaks:allow
+        monkey_known = lambda hs, run: ["bitbucket.org ssh-ed25519 AAAAexample"] if hs else []  # noqa: E731
+        original, gitaccess.known_host_lines = gitaccess.known_host_lines, monkey_known
+        try:
+            gitaccess.prepare(GitConfig(identity="none", ssh_key=key), tmp_path / "git", ssh_hosts=hosts)
+        finally:
+            gitaccess.known_host_lines = original
+        assert (tmp_path / "git" / gitaccess.KNOWN_HOSTS_FILE).read_text() == "bitbucket.org ssh-ed25519 AAAAexample\n"
+        command = subprocess.run(["git", "config", "-f", str(tmp_path / "git" / gitaccess.GITCONFIG_FILE),
+                                  "core.sshCommand"], capture_output=True, text=True, check=True).stdout.strip()
+        assert command == (f"ssh -o IdentityAgent=none -o IdentitiesOnly=yes -i {gitaccess.GIT_MOUNT}/ssh-key "
+                           f"-o StrictHostKeyChecking=accept-new "
+                           f'-o "UserKnownHostsFile=~/.ssh/known_hosts {gitaccess.GIT_MOUNT}/known_hosts"')
+        assert gitaccess.remove_tokens(tmp_path / "git") and not (tmp_path / "git" / gitaccess.KNOWN_HOSTS_FILE).exists()
+
+    def test_a_remote_that_is_a_link_or_too_large_is_not_read(self, tmp_path):
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        target = tmp_path / "elsewhere"
+        target.write_text('[remote "o"]\n\turl = git@example.com:a/b.git\n')
+        (repo / ".git" / "config").symlink_to(target)
+        assert gitaccess.ssh_remote_hosts(repo) == [] and gitaccess.ssh_remote_hosts(tmp_path / "none") == []
+
     def test_chosen_settings_are_carried_from_the_host_config(self, tmp_path):
         """git.host_config: the settings the user works with, as real git sections."""
         calls = []

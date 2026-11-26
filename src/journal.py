@@ -74,7 +74,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, Sequence
 
-from .agents import NO_AGENT, Agent
+from .agents import CLAUDE_CODE, NO_AGENT, Agent
 from .credentials import atomic_write, same_file
 
 # What cactus-record waits for an answer; it refuses the call after that.
@@ -120,6 +120,9 @@ PATCH_FILE = re.compile(r"\*\*\* (?:Add File|Update File|Delete File|Move to): (
 PATCH_LIKE = re.compile(r"(?i)\*\s*\*\s*\*.{0,16}?(?:(?:add|update|delete)\s*file|move\s*to)")
 MAX_TARGETS = 100
 MAX_TARGET_CHARS = 4096
+# notify(): what cactus-record prints is cut at 4,000 bytes, JSON and all.
+MAX_NOTICE_CHARS = 1000
+MAX_NOTICES = 3
 
 
 @dataclass
@@ -180,6 +183,7 @@ class Journal:
         """
         self.gate = gate
         self._held: dict[str, float] = {}
+        self._notices: list[str] = []  # notify(): for the agent's next prompt or tool call
         # One lock for a pass and for decide(), which the host calls from its own thread; reentrant, as a pass
         # writes events and may decide at once.
         self._lock = threading.RLock()
@@ -324,7 +328,10 @@ class Journal:
             if name in readable:
                 gated = None if name in refusals else self._gated(record_id, events[name])
                 try:
-                    if gated is None:
+                    notice = None if gated is not None or name in refusals else self._notice_for(events[name])
+                    if notice is not None:  # the call runs as usual; what cactus-record prints carries the notice
+                        atomic_write(self.ack_dir / f"{record_id}.allow", notice, 0o644)
+                    elif gated is None:
                         atomic_write(self.ack_dir / record_id, refusals.get(name, ""), 0o644)
                     elif gated[0] == "hold":
                         with self._lock:
@@ -340,6 +347,31 @@ class Journal:
                 self._done_records.add(name)
         self._records += len(readable)
         return len(readable)
+
+    def notify(self, text: str) -> None:
+        """
+        Something the agent should know (the user changed the session while it runs): handed to Claude
+        Code once, with the answer to its next prompt or tool call, as the hook's `additionalContext`
+        (what Claude Code adds to the conversation: checked in its CLI, version 2.1, for both events).
+        Written by the host, read-only in the container, like every answer. Codex and the editors' own AI
+        are not told this way: their hooks' output is not checked to take it.
+        """
+        with self._lock:
+            self._notices.append(_clip(text, MAX_NOTICE_CHARS))
+            del self._notices[:-MAX_NOTICES]
+
+    def _notice_for(self, event: dict[str, Any]) -> Optional[str]:
+        """What the hook prints for this record: the pending notices, for a Claude Code record; None otherwise."""
+        if not self._notices or event.get("editor") or event.get("event") not in RECORDED_EVENTS:
+            return None
+        agent = event.get("agent") or (self.agents[0].name if len(self.agents) == 1 and "transcript" in event else None)
+        if agent != CLAUDE_CODE.name:
+            return None
+        text = "\n".join(f"cactus: {n}" for n in self._notices)
+        self._notices.clear()
+        output = {"hookSpecificOutput": {"hookEventName": event["event"], "additionalContext": text}}
+        self._event({"time": _now(), "kind": "notice", "text": _clip(text, 2000)})
+        return json.dumps(output)
 
     def _gated(self, record_id: str, event: dict[str, Any]) -> Optional[tuple[str, str]]:
         """The gate's answer for a tool call; a gate that fails refuses it (what cannot be asked does not run)."""

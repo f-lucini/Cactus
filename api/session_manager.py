@@ -1143,7 +1143,7 @@ class SessionManager:
         # Changed when a profile came, went or was given new credentials: the core keeps the very same
         # state, credentials included, for a profile whose access is the same.
         after = list(session._states)
-        changed = len(after) != len(before) or any(
+        changed = session.changed_other or len(after) != len(before) or any(
             state is not old or state.credentials is not credentials
             for state, (old, credentials) in zip(after, before, strict=False))  # lengths compared first
         denied = self._deny_removed_profiles(session_id, session)

@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -27,7 +28,7 @@ import boto3
 import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
-from .config import OWN_ROLE, PROFILE_PATTERN, Config, Layout, added, builtin_extensions, session_extensions
+from .config import OWN_ROLE, PROFILE_PATTERN, Config, GitConfig, Layout, added, builtin_extensions, session_extensions
 from .context import aws_mcp_lines, read_only_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
@@ -82,14 +83,16 @@ from .devcontainer import (
     workspace_hash,
     write_devcontainer_json,
 )
-from .agents import (AGENTS, Agent, BedrockAccess, McpServer, agents_title, aws_mcp_server, editor_ai_files,
-                     managed_files)
+from .agents import (AGENTS, CLAUDE_CODE, Agent, BedrockAccess, McpServer, agents_title, aws_mcp_server,
+                     editor_ai_files, managed_files)
 from .egress import (
+    CREDENTIALS_KEY as EGRESS_CREDENTIALS_KEY,
     EgressError,
     EgressSetup,
     allow_hosts,
     analysis_policy,
     matches as egress_matches,
+    replace_policy,
     save_hosts,
     saved_hosts,
     session_policy as egress_policy,
@@ -99,7 +102,9 @@ from .egress import (
 from .destructive import destructive_deny, destructive_lines
 from .escalation import ESCALATION_LEVELS_ORDER, inline_deny_statements
 from .exfiltration import exfiltration_deny
-from .gitaccess import GitAccessError, GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens
+from .gitaccess import (CREDENTIALS_FILE as GIT_CREDENTIALS_FILE, HELPER as GIT_HELPER,
+                        KNOWN_HOSTS_FILE as GIT_KNOWN_HOSTS_FILE, SSH_KEY_FILE as GIT_SSH_KEY_FILE, GitAccessError,
+                        GitSetup, prepare as prepare_git, remove_tokens as remove_git_tokens, ssh_remote_hosts)
 from .gitclone import (
     CloneError,
     GitClone,
@@ -121,7 +126,7 @@ from .notify import Notification, desktop_hint, publish
 from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
 from .launcher import (ATTACH_DEV_CONTAINER, ATTACH_SSH, close_editor_window, editor_named, editor_version, install_extension_command,
                        open_in_devcontainer, ssh_host)
-from .login import EDITOR_LOGINS, LoginOwner, has_login, refresh_shared_login, sync_login
+from .login import EDITOR_LOGINS, HostLoginWriter, LoginOwner, has_login, refresh_shared_login, sync_login
 from . import bridges, sshremote
 from .permissions import (
     STATUS_APPROVED,
@@ -338,17 +343,30 @@ def start_options(
     return record
 
 
+# How often a running session compares the host's own Claude Code login with the shared one (auth.host_login).
+HOST_LOGIN_SECONDS = 30
+
 # What a running session can change (Session.reconfigure): its AWS access, which lives in the credential
 # files and the policies the host scopes them with, both renewed every few minutes anyway. The rest is
-# fixed when the container starts (agents, editor, image, mounts, network, git, analyses, budget,
-# mcp_only, whose MCP server the agents load at their start) and changes only at the next start.
+# fixed when the container starts (agents, editor, image, mounts, network, git clone mode, analyses,
+# budget, mcp_only, whose MCP server the agents load at their start) and changes only at the next start.
 LIVE_CONFIG_FIELDS = ("profiles", "role_name", "roles", "ceiling", "region", "policies", "escalation_guard",
                       "destructive_guard", "destructive_tag")
+NOTHING_CHANGES_AWS = "nothing changes for the session's AWS access"
+# Beside it, what the container's git and the egress proxy read again at each use: the session's git config,
+# tokens and key (a directory mount: a file replaced there is what git reads next), the push check's branches
+# (read on the host), and the allowlist's own lists (the proxy reads its file at each connection). Not
+# git.clone, nor the egress mode: the container's folder and network are set when it starts.
+LIVE_GIT_FIELDS = ("identity", "name", "email", "credentials", "ssh_key", "host_config", "push_branches")
+LIVE_EGRESS_FIELDS = ("allow", "deny", "undeny", "packages")
 # The start options (start_options' keys, the Web UI's fields) that stand for them, and their `-s` keys.
 LIVE_OPTIONS = {"permissions", "policy_files", "roles", "no_role", "region", "escalation_guard",
-                "exfiltration_guard", "settings", "create_workspace"}
+                "exfiltration_guard", "settings", "create_workspace",
+                "git_identity", "git_tokens", "git_credentials", "git_ssh_key", "git_ssh_key_file", "git_host_config",
+                "git_push_branches", "egress_allow", "egress_deny", "egress_undeny", "egress_packages"}
 LIVE_SETTINGS = {"profiles", "role_name", "roles", "ceiling", "region", "policies", "escalation_guard",
-                 "destructive_guard", "destructive_tag", "egress.exfiltration_guard"}
+                 "destructive_guard", "destructive_tag", "egress.exfiltration_guard",
+                 *(f"git.{name}" for name in LIVE_GIT_FIELDS), *(f"egress.{name}" for name in LIVE_EGRESS_FIELDS)}
 
 
 def options_needing_restart(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
@@ -393,6 +411,8 @@ def option_settings(options: dict[str, Any]) -> list[str]:
         items.append(f"git.credentials+={json.dumps(tokens)}")
     if options.get("git_ssh_key") is False:
         items.append("git.ssh_key=")
+    if options.get("git_ssh_key_file"):  # a key of this session's own, in place of the config's
+        items.append(f"git.ssh_key={json.dumps(options['git_ssh_key_file'])}")
     if options.get("git_clone") is not None:
         items.append(f"git.clone={json.dumps(options['git_clone'])}")
     if options.get("git_push_branches"):
@@ -720,6 +740,12 @@ class Session:
         # server's, so `cactus stop` asks for this session alone to stop.
         self.api_owned = False
         self._login_warned: set[str] = set()  # the agents whose login sync failed, said once
+        self._ssh_hosts: list[str] = []  # the workspace's SSH remotes (gitaccess.ssh_remote_hosts)
+        self.changed_other = False  # the last reconfigure changed git or the allowlist
+        # auth.host_login: share: the host's own Claude Code login kept alive (login.py).
+        self._host_login = HostLoginWriter()
+        self._host_login_checked = 0.0
+        self._host_login_said: list[str] = []
         self._expired_warned: set[str] = set()  # the profiles whose expired SSO login was notified, once
         # Permissions granted on top of the configured policies (the workspace's
         # saved ones, then this session's approvals), and whether the user has
@@ -1318,7 +1344,7 @@ class Session:
                     print(f"[{state.name}] scoped credentials cannot be revoked apart from your own session; "
                           f"{valid_until(state)}.")
         try:
-            self._sync_login()  # a refresh in the last second must reach the shared copy
+            self._sync_login(final=True)  # a refresh in the last second must reach the shared copy, and the host
             self._report_git_findings()
             teardown_container(self.workspace_path, self.ws_hash, self.session_dir,
                                recreated=self.editor.recreates_container)
@@ -1845,22 +1871,40 @@ class Session:
         """
         return self.layout.agent_auth(agent) / agent.login_file
 
-    def _adopt_login(self, agent: LoginOwner) -> None:  # an agent's with auth `login`, or the editor's
-        """The newest login among the workspaces' copies and the host's own becomes the shared one; see login.py."""
+    def _adopt_login(self, agent: LoginOwner, quiet: bool = False,
+                     write_back: bool = True) -> None:  # an agent's with auth `login`, or the editor's
+        """
+        The newest login among the workspaces' copies and (auth.host_login: share) the host's own becomes the
+        shared one; see login.py. With `share` Claude Code's is then written back to the host when newer.
+        """
+        share = self.config.auth.share_host_login
         try:
-            adopted = refresh_shared_login(self._shared_login(agent), self.layout.workspaces, agent)
+            adopted = refresh_shared_login(self._shared_login(agent), self.layout.workspaces, agent, host=share)
         except Exception as e:  # the workspaces' copies were written by containers: never fatal
             print(f"Warning: cannot refresh the shared {agent.title} login: {e}")
             return
-        if adopted:
+        if adopted and not quiet:
             print(f"{agent.title} login: using the newer one found at {adopted}")
+        if share and agent is CLAUDE_CODE and write_back:
+            self._host_login.write_back_soon(self._shared_login(agent))
 
-    def _sync_login(self) -> None:
+    def _sync_login(self, final: bool = False) -> None:
         """
         Keep each shared login and this workspace's copy equal (newest wins);
         see login.py. With `auth: bedrock` the agents have no sign-in of
         their own, so none of theirs is copied into the workspace.
+
+        With `auth.host_login: share`, every HOST_LOGIN_SECONDS the host's own
+        Claude Code login is compared too, both ways: one refreshed on the host
+        comes in, one refreshed in the container is written back (login.py,
+        HostLoginWriter), so neither side's refresh signs the other out.
+        `final` (the stop): the write-back is waited for.
         """
+        host_turn = self.config.auth.share_host_login and CLAUDE_CODE in self._logins() and (
+            final or time.monotonic() - self._host_login_checked >= HOST_LOGIN_SECONDS)
+        if host_turn:
+            self._host_login_checked = time.monotonic()
+            self._adopt_login(CLAUDE_CODE, quiet=True, write_back=not final)  # at stop: written back below, waited for
         for agent in self._logins():
             try:
                 sync_login(self._shared_login(agent),
@@ -1869,6 +1913,14 @@ class Session:
                 if agent.name not in self._login_warned:
                     self._login_warned.add(agent.name)
                     print(f"\nWarning: cannot sync the {agent.title} login with {self._shared_login(agent).parent}: {e}")
+        if final and host_turn:
+            try:
+                self._host_login.write_back(self._shared_login(CLAUDE_CODE))
+            except OSError:
+                pass
+        for note in self._host_login.notes[len(self._host_login_said):]:
+            self._host_login_said.append(note)
+            print(f"\nClaude Code login on this computer: {note}")
 
     # --- the agent's managed directory, cactus-perm, the journal -----------
 
@@ -2240,8 +2292,10 @@ class Session:
         names any (gitaccess.py). Tokens are read here, before any AWS call, so
         a broken token file stops the start.
         """
+        # The workspace's SSH remotes, read before the container runs: a key's host keys are pinned for them.
+        self._ssh_hosts = ssh_remote_hosts(Path(self.workspace_path))
         try:
-            self.git = prepare_git(self.config.git, self.layout.git_dir(self.session_id))
+            self.git = prepare_git(self.config.git, self.layout.git_dir(self.session_id), ssh_hosts=self._ssh_hosts)
         except (GitAccessError, OSError) as e:
             raise SessionError(f"git: {e}") from e
         self.metadata.git = {**self.git.to_dict(), **({"clone": self.clone.to_dict()} if self.clone else {})}
@@ -2320,10 +2374,14 @@ class Session:
         if unknown:
             request.notes.append(f"remove: no granted permission {', '.join(unknown)} on profile {state.name}; ignored")
         from .permissions import statement_actions
-        outside = state.policy.outside_ceiling([a for st in request.statements if st.get("Effect") == "Allow"
-                                                for a in statement_actions(st)])
+        asked = [a for st in request.statements if st.get("Effect") == "Allow" for a in statement_actions(st)]
+        outside = state.policy.outside_ceiling(asked)
         if outside:
             request.notes.append(f"outside the ceiling (ceiling:), denied even if approved: {', '.join(outside)}")
+        guarded = state.policy.guard_denied(asked)
+        if guarded:
+            request.notes.append(f"denied by this session's guards even if approved (a wildcard: in part): "
+                                 f"{', '.join(guarded)}")
         remaining = without_statements(state.policy.grants, [st for g in removed for st in g.statements])
         try:
             candidate = state.policy.with_grants(remaining + request.statements)
@@ -2846,10 +2904,125 @@ class Session:
         save_metadata(self.metadata, self.session_dir)
         if self.config.ask_access:
             self._write_managed()
+        if chosen:
+            self.notify_agent(f"The user took back granted permission(s) {', '.join(g.id for g in chosen)}: what "
+                              f"they allowed is now denied. Ask again with cactus-perm if the task still needs it.")
         return warnings
 
     @_one_change_at_a_time
     def reconfigure(self, config: Config, options: dict[str, Any]) -> list[str]:
+        """
+        Change a running session, the container left as it is: its AWS access (_reconfigure_aws), and what
+        the container's git and the egress proxy read at each use (LIVE_GIT_FIELDS, LIVE_EGRESS_FIELDS): the
+        session's git config, tokens and key, and the allowlist. The git files are written aside first, so
+        a token that cannot be read stops the change before anything applies; then the AWS access changes;
+        then the git files replace the old ones (one rename each: git never reads half a file) and the proxy's
+        list is rewritten. The agent is told what changed (notify_agent).
+
+        Raises:
+            SessionError: the change cannot be applied: the session keeps what it had.
+        """
+        self.changed_other = False
+        git_changed = self._git_fields(config.git) != self._git_fields(self.config.git)
+        egress_changed = self._egress_fields(config) != self._egress_fields(self.config)
+        staged = self._stage_git(config.git) if git_changed else None
+        try:
+            if self.config.no_aws and config.no_aws:
+                self.metadata.start_options = options
+                save_metadata(self.metadata, self.session_dir)
+                warnings: list[str] = [NOTHING_CHANGES_AWS]
+            else:
+                warnings = self._reconfigure_aws(config, options)
+            aws_changed = warnings != [NOTHING_CHANGES_AWS]
+            if not (git_changed or egress_changed):
+                if aws_changed:
+                    self.notify_agent("The user changed this session's AWS access (profiles, session policies, "
+                                      "region or guards) while it runs: read the AWS access table of your "
+                                      "instructions again before the next AWS call.")
+                return warnings
+            notes = self._apply_git(staged, config.git) if staged is not None else []
+            if egress_changed:
+                notes += self._apply_egress(config)
+        finally:
+            if staged is not None:
+                shutil.rmtree(staged[0], ignore_errors=True)
+        self.changed_other = True
+        save_metadata(self.metadata, self.session_dir)
+        self._write_managed()
+        for note in notes:
+            print(f"\n{note}")
+        if self._channel:
+            self._channel.log("session", "reconfigured", "; ".join(notes), extra={"warnings": warnings})
+        self.notify_agent("The user changed this session while it runs: " + " ".join(
+            [*notes, *(["Its AWS access changed too."] if aws_changed else [])]) +
+            " Your instructions say what applies now: read them again before relying on what changed.")
+        return [*(w for w in warnings if w != NOTHING_CHANGES_AWS), *notes]
+
+    @staticmethod
+    def _git_fields(git: GitConfig) -> tuple:
+        return tuple(getattr(git, name) for name in LIVE_GIT_FIELDS)
+
+    @staticmethod
+    def _egress_fields(config: Config) -> tuple:
+        return tuple(getattr(config.egress, name) for name in LIVE_EGRESS_FIELDS)
+
+    def _stage_git(self, git: GitConfig) -> tuple[Path, GitSetup]:
+        """The session's git files for `git`, written aside (tokens read now). Raises SessionError."""
+        staging = Path(tempfile.mkdtemp(prefix="git-next-", dir=self.session_dir))
+        try:
+            return staging, prepare_git(git, staging, ssh_hosts=self._ssh_hosts)
+        except (GitAccessError, OSError) as e:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise SessionError(f"git: {e}; the session keeps what it had") from e
+
+    def _apply_git(self, staged: tuple[Path, GitSetup], git: GitConfig) -> list[str]:
+        """
+        The staged git files moved over the session's, which the container reads through a directory
+        mount (a file replaced in it is what git reads next); what the new config no longer has is deleted.
+        The new token hosts reach the allowlist.
+        """
+        staging, setup = staged
+        target = self.layout.git_dir(self.session_id)
+        names = {p.name for p in staging.iterdir()}
+        for name in names:
+            os.replace(staging / name, target / name)
+        for name in (GIT_CREDENTIALS_FILE, GIT_SSH_KEY_FILE, GIT_KNOWN_HOSTS_FILE, GIT_HELPER):
+            if name not in names:
+                (target / name).unlink(missing_ok=True)
+        old_hosts = set(self.config.git.hosts)
+        self.git = setup
+        self.config = replace(self.config, git=replace(self.config.git, **{n: getattr(git, n) for n in LIVE_GIT_FIELDS}))
+        self.metadata.git = {**(self.metadata.git or {}), **setup.to_dict()}
+        new_hosts = [h.split(":", 1)[0] for h in self.config.git.hosts if h not in old_hosts]
+        if self.egress is not None and new_hosts:
+            allow_hosts(self.egress, new_hosts)
+            self.metadata.egress = self.egress.to_dict()
+        return [setup.describe() + "."]
+
+    def _apply_egress(self, config: Config) -> list[str]:
+        """
+        The allowlist's own lists (egress.allow, deny, undeny, packages) changed: the proxy's file is written
+        again, which it reads at each connection. The hosts approved earlier (this session's requests and the
+        workspace's saved ones) stay. Without the allowlist there is no list to change: the config keeps them
+        for the next start.
+        """
+        egress = replace(self.config.egress, **{n: getattr(config.egress, n) for n in LIVE_EGRESS_FIELDS})
+        new = replace(self.config, egress=egress)
+        if self.egress is None or self.egress.config_file is None:
+            self.config = new
+            return ["Egress lists changed; this session's network is open, so they apply from its next start."]
+        approved = saved_hosts(self.layout.workspace_egress_file(self.ws_hash))
+        before = egress_policy(self.config, approved)["allow"]
+        granted = [h for h in self.egress.policy["allow"] if h not in before]  # this session's approvals
+        policy = egress_policy(new, [*approved, *granted])
+        policy.pop(EGRESS_CREDENTIALS_KEY, None)  # the upstream's sign-in stays in the proxy's environment
+        replace_policy(self.egress, policy)
+        self.config = new
+        self.metadata.egress = self.egress.to_dict()
+        return [f"Egress allowlist changed: {len(policy['allow'])} hosts allowed, {len(policy['deny'])} denied "
+                f"(the proxy applies it at its next connection)."]
+
+    def _reconfigure_aws(self, config: Config, options: dict[str, Any]) -> list[str]:
         """
         Change a running session's AWS access, the container left as it is: the profiles (added, removed),
         their credentials (scoped or a cactus role), session policies, ceiling and region, and the escalation,
@@ -2935,7 +3108,7 @@ class Session:
             self.metadata.start_options = options
             self.config, self.grants = new, grants
             save_metadata(self.metadata, self.session_dir)
-            return ["nothing changes for the session's AWS access"]
+            return [NOTHING_CHANGES_AWS]
 
         with self._lock:  # no renewal between the new credentials and the files that hold them
             if self.credentials_revoked:
@@ -3044,7 +3217,20 @@ class Session:
                               extra={"copies_valid_until": {s.name: s.credentials.expiration.isoformat()
                                                             for s in self._states if s.credentials and not s.role},
                                      "revocation_failed": failed})
+        self.notify_agent("The user revoked this session's AWS credentials (and its git tokens): AWS calls now "
+                          "fail and permission requests are refused. Do not look for other credentials; tell the "
+                          "user what is left to do.")
         return warnings
+
+    def notify_agent(self, text: str) -> None:
+        """
+        Tell the agent something the user changed while it works (a reconfigure, permissions taken back, the
+        credentials revoked): Claude Code gets it with the answer to its next prompt or tool call (journal.py,
+        Journal.notify). Text the host writes, never what the container wrote. Without the journal, or for
+        Codex, the rewritten instructions and failing calls are what it meets.
+        """
+        if self.journal is not None:
+            self.journal.notify(text)
 
     # --- the optional cactus role: revocation in IAM ----------------------------
 

@@ -202,11 +202,104 @@ class TestAdoptNewestLogin:
         assert refresh_shared_login(shared, workspaces) == host
         assert '"host"' in shared.read_text()
 
-        # The host file is only read: a newer workspace login goes to the shared copy, never to ~/.claude.
+        # Adopting is reading: a newer workspace login goes to the shared copy; writing it back to the host is
+        # HostLoginWriter's, after its checks (TestHostLoginWriter).
         write(workspaces / "h2" / "claude-data" / CREDENTIALS_FILE, LOGIN.replace('"a"', '"ws2"'), 4_000)
         assert refresh_shared_login(shared, workspaces) == workspaces / "h2" / "claude-data" / CREDENTIALS_FILE
         assert '"ws2"' in shared.read_text() and '"host"' in host.read_text()
         assert refresh_shared_login(shared, tmp_path / "no-workspaces") is None
+
+    def test_separate_never_looks_at_the_host(self, tmp_path):
+        """auth.host_login: separate: the host's login is not a candidate."""
+        shared = tmp_path / "auth" / CREDENTIALS_FILE
+        write(tmp_path / "host-claude" / CREDENTIALS_FILE, LOGIN, 3_000)
+        assert refresh_shared_login(shared, tmp_path / "workspaces", host=False) is None
+        assert not shared.exists()
+
+    def test_only_the_login_of_the_host_s_file_is_shared(self, tmp_path):
+        """The host's file also holds its MCP servers' OAuth tokens: they never reach the shared copy."""
+        shared = tmp_path / "auth" / CREDENTIALS_FILE
+        host = tmp_path / "host-claude" / CREDENTIALS_FILE
+        write(host, json.dumps({**json.loads(LOGIN), "mcpOAuth": {"server": {"accessToken": "mcp-secret"}}}), 3_000)
+        assert refresh_shared_login(shared, tmp_path / "workspaces") == host
+        assert json.loads(shared.read_text()) == json.loads(LOGIN)
+        # A workspace's copy is the container's own: copied as it is.
+        ws = tmp_path / "workspaces" / "h1" / "claude-data" / CREDENTIALS_FILE
+        write(ws, json.dumps({**json.loads(login_with_expiry(9_999_999_999)), "mcpOAuth": {"x": {}}}), 4_000)
+
+
+class TestHostLoginWriter:
+    """auth.host_login: share: a newer shared Claude login written back to the host, only for the host's account."""
+
+    def make(self, tmp_path, host_scopes=("user:inference",), shared_scopes=("user:inference", "user:profile"),
+              account="acct-1", host_text=None):
+        from cactus.login import HostLoginWriter
+        now = time_ms()
+        shared = tmp_path / "auth" / CREDENTIALS_FILE
+        host = tmp_path / "home" / ".claude" / CREDENTIALS_FILE
+        write(shared, json.dumps({"claudeAiOauth": {"accessToken": "new", "refreshToken": "r2", "expiresAt": now + 3_600_000,
+                                                    "scopes": list(shared_scopes), "extra": "dropped"}}), 2_000)
+        write(host, host_text or json.dumps({"claudeAiOauth": {"accessToken": "old", "refreshToken": "r1",
+                                                               "expiresAt": now - 1000, "scopes": list(host_scopes)},
+                                             "mcpOAuth": {"s": {"accessToken": "keep"}}}), 1_000)
+        (tmp_path / "home" / ".claude.json").write_text(json.dumps({"oauthAccount": {"accountUuid": "acct-1"}}))
+        asked = []
+
+        def verify(token):
+            asked.append(token)
+            return account
+        return HostLoginWriter(verify=verify, paths=[host]), shared, host, asked
+
+    def test_the_same_account_is_written_back_and_the_rest_of_the_file_kept(self, tmp_path):
+        writer, shared, host, asked = self.make(tmp_path)
+        assert writer.write_back(shared) == [host]
+        data = json.loads(host.read_text())
+        assert data["claudeAiOauth"]["accessToken"] == "new" and "extra" not in data["claudeAiOauth"]
+        assert data["mcpOAuth"] == {"s": {"accessToken": "keep"}} and asked == ["new"]
+        assert writer.write_back(shared) == []  # as new as the shared one now: nothing to do, nothing asked
+        assert asked == ["new"]
+
+    def test_another_account_is_never_written(self, tmp_path):
+        writer, shared, host, _ = self.make(tmp_path, account="someone-else")
+        before = host.read_text()
+        assert writer.write_back(shared) == [] and host.read_text() == before and writer.notes
+
+    def test_an_unanswered_check_writes_nothing(self, tmp_path):
+        writer, shared, host, _ = self.make(tmp_path, account=None)
+        assert writer.write_back(shared) == []
+
+    def test_fewer_scopes_than_the_host_s_are_not_written(self, tmp_path):
+        writer, shared, host, asked = self.make(tmp_path, host_scopes=("user:inference", "user:profile"),
+                                                 shared_scopes=("user:inference",))
+        assert writer.write_back(shared) == [] and asked == []
+
+    def test_a_signed_out_or_missing_host_login_is_left_alone(self, tmp_path):
+        writer, shared, host, asked = self.make(tmp_path, host_text=LOGGED_OUT)
+        assert writer.write_back(shared) == [] and host.read_text() == LOGGED_OUT
+        host.unlink()
+        assert writer.write_back(shared) == [] and not host.exists() and asked == []
+
+    def test_without_the_host_s_account_nothing_is_written(self, tmp_path):
+        writer, shared, host, asked = self.make(tmp_path)
+        (tmp_path / "home" / ".claude.json").unlink()
+        assert writer.write_back(shared) == [] and asked == []
+
+    def test_a_malformed_shared_login_is_not_written(self, tmp_path):
+        writer, shared, host, asked = self.make(tmp_path)
+        write(shared, json.dumps({"claudeAiOauth": {"accessToken": ["x"], "refreshToken": "r", "expiresAt": 9}}), 3_000)
+        assert writer.write_back(shared) == [] and asked == []
+
+    def test_config(self, tmp_path):
+        from cactus.config import Config
+        path = tmp_path / "c.yaml"
+        path.write_text("auth: {mode: login, host_login: separate}\n")
+        assert Config.load(config_path=path).auth.share_host_login is False
+        path.write_text("auth: login\n")
+        assert Config.load(config_path=path).auth.share_host_login is True
+        path.write_text("auth: {mode: login, host_login: maybe}\n")
+        import pytest
+        with pytest.raises(ValueError, match="host_login"):
+            Config.load(config_path=path)
 
 
 class TestOtherLogins:

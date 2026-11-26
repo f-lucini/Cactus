@@ -273,6 +273,36 @@ class TestRecords:
         assert json.loads(event["tool_input"]) == {"command": "aws s3 ls"}
         assert event["transcript"] == "projects/-w/s.jsonl" and event["tool_use_id"] == "toolu_1"
 
+    def test_a_notice_reaches_claude_code_once_with_its_next_step(self, world):
+        """notify(): the answer to the next prompt or tool call carries it as additionalContext; then plain."""
+        world.journal.notify("The user changed this session: a git token for bitbucket.org.")
+        world.hook()
+        world.poll(0.2)
+        answer = json.loads((world.acks / "1790000000000-1-2.allow").read_text())
+        assert answer == {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext":
+                          "cactus: The user changed this session: a git token for bitbucket.org."}}
+        assert read_events(world.dir)[-1]["kind"] == "notice"
+        world.hook(record_id="1790000000000-1-3")
+        world.poll(0.2)
+        assert (world.acks / "1790000000000-1-3").read_text() == ""
+
+    def test_a_notice_waits_for_claude_code(self, tmp_path):
+        """Codex's hooks are not known to take it, nor the editor's own AI's: the notice is not spent on them."""
+        world = World(tmp_path, agent=CODEX)
+        world.journal.notify("changed")
+        world.hook(data={**HOOK, "transcript_path": f"{CODEX.home}/sessions/s.jsonl"})
+        world.poll(0.2)
+        assert os.listdir(world.acks) == ["1790000000000-1-2"] and world.journal._notices == ["changed"]
+
+    def test_a_refused_call_carries_no_notice(self, tmp_path):
+        world = World(tmp_path)
+        world.journal.allowed_tools = ["Read"]
+        world.journal.notify("changed")
+        world.hook()
+        world.poll(0.2)
+        assert "not on this session's allowed tools" in (world.acks / "1790000000000-1-2").read_text()
+        assert world.journal._notices == ["changed"]
+
     def test_the_editors_own_ai_is_told_apart(self, world):
         """`cactus-record kiro`: the record's name says whose it is, and the answer goes to the same id."""
         world.hook(record_id="1790000000000-1-3.kiro", data={"hook_event_name": "PreToolUse", "tool_name": "executeBash",

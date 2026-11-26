@@ -38,6 +38,7 @@ Tokens are deleted at stop, and when the user revokes the session.
 """
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -53,6 +54,13 @@ GIT_MOUNT = "/run/cactus/git"
 GITCONFIG_FILE = "gitconfig"
 CREDENTIALS_FILE = "credentials"
 SSH_KEY_FILE = "ssh-key"
+# The host keys this computer already trusts for the SSH hosts of the workspace's remotes (git.ssh_key).
+KNOWN_HOSTS_FILE = "known_hosts"
+MAX_GIT_CONFIG_BYTES = 1024 * 1024
+# `url = ssh://[user@]host[:port]/path` or the scp-like `[user@]host:path` of a remote.
+SSH_URL = re.compile(r"^ssh://(?:[^@/]+@)?(\[[^\]]+\]|[^:/]+)(?::(\d+))?/")
+SCP_URL = re.compile(r"^(?:[^@/:]+@)?([A-Za-z0-9.-]+):(?!//)")
+HOST_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
 HELPER = "cactus-git-credential"
 HELPER_SOURCE = Path(__file__).resolve().parent / "container-bin" / HELPER
 TOKEN_MAX_BYTES = 4096
@@ -245,7 +253,8 @@ def host_credential(host: str, run: Callable[..., subprocess.CompletedProcess] =
                   "credential.helper at Windows' git-credential-manager.exe)" if detect_platform() == WSL else "")
         raise GitAccessError(f"git.credentials: your git has no credential for {host} that it gives without asking "
                              f"(git credential fill){on_wsl}. Sign in to {host} with git once, or give a token_file "
-                             f"instead")
+                             f"instead. A repository you reach over SSH (git@{host}:...) has no HTTPS credential to "
+                             f"take: give a token_file, or an SSH key (git.ssh_key, --git ssh_key=PATH)")
     if len(password) > TOKEN_MAX_BYTES or any(ch.isspace() or not ch.isprintable() for ch in password):
         raise GitAccessError(f"git.credentials: the credential your git has for {host} is not a single token")
     username = _clean(values.get("username"), 128) or ""
@@ -280,9 +289,14 @@ def render_gitconfig(name: Optional[str], email: Optional[str], hosts: list[str]
             lines.append(f"\temail = {_quote(email)}")
     lines += _host_config_lines(host_config or [])
     # git's ssh must not use an SSH agent VS Code may have forwarded from the host,
-    # and uses this session's key only, when there is one (git.ssh_key).
-    identity = f" -i {GIT_MOUNT}/{SSH_KEY_FILE}" if ssh_key else ""
-    lines += ["[core]", f"\tsshCommand = ssh -o IdentityAgent=none -o IdentitiesOnly=yes{identity}"]
+    # and uses this session's key only, when there is one (git.ssh_key). With a key, the host keys this
+    # computer trusts for the workspace's SSH remotes are pinned (a changed key is refused), and a host it
+    # never connected to is trusted on first use: no terminal answers ssh's question for the agent.
+    command = "ssh -o IdentityAgent=none -o IdentitiesOnly=yes"
+    if ssh_key:
+        command += (f" -i {GIT_MOUNT}/{SSH_KEY_FILE} -o StrictHostKeyChecking=accept-new"
+                    f' -o "UserKnownHostsFile=~/.ssh/known_hosts {GIT_MOUNT}/{KNOWN_HOSTS_FILE}"')
+    lines += ["[core]", f"\tsshCommand = {_quote(command)}"]
     # No inherited credential helper, whatever the container's environment says:
     # a prompt must not be answered by the host's git or VS Code account.
     lines += ["[credential]", "\thelper ="]
@@ -311,12 +325,71 @@ def _host_config_lines(pairs: list[tuple[str, str]]) -> list[str]:
     return [line for header, entries in sections.items() for line in (header, *entries)]
 
 
+def ssh_remote_hosts(repository: Path) -> list[str]:
+    """
+    The SSH hosts the repository's remotes name (`url`, `pushurl` in its
+    `.git/config`), as `known_hosts` names them (`host`, `[host]:port`).
+    The file is read as text, never with git (the workspace is the container's
+    to write), without following a link, size-capped; what does not parse is
+    skipped.
+    """
+    path = repository / ".git" / "config"
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_GIT_CONFIG_BYTES:
+            return []
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    hosts: list[str] = []
+    for line in text.splitlines():
+        key, _, value = line.strip().partition("=")
+        if key.strip().lower() not in ("url", "pushurl"):
+            continue
+        url = value.strip().strip('"')
+        found = SSH_URL.match(url)
+        if found:
+            host, port = found.group(1).strip("[]"), found.group(2)
+        elif "://" not in url and (found := SCP_URL.match(url)):
+            host, port = found.group(1), None
+        else:
+            continue
+        if HOST_NAME.match(host):
+            hosts.append(f"[{host}]:{port}" if port and port != "22" else host)
+    return list(dict.fromkeys(hosts))
+
+
+def known_host_lines(hosts: list[str], run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+                     known_hosts: Optional[Path] = None) -> list[str]:
+    """
+    This computer's `known_hosts` entries for `hosts` (`ssh-keygen -F`, which
+    also finds hashed entries): keys the user already accepted, pinned in the
+    session. None when ssh-keygen or the file is missing.
+    """
+    known_hosts = known_hosts or Path.home() / ".ssh" / "known_hosts"
+    if not hosts or not known_hosts.is_file():
+        return []
+    lines: list[str] = []
+    for host in hosts[:20]:
+        try:
+            result = run(["ssh-keygen", "-F", host, "-f", str(known_hosts)], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return lines
+        for line in (result.stdout or "").splitlines() if result.returncode == 0 else []:
+            if line and not line.startswith("#") and len(line) < 16384 and line.isprintable():
+                lines.append(line)
+    return list(dict.fromkeys(lines))
+
+
 def prepare(git: GitConfig, git_dir: Path,
-            run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> GitSetup:
+            run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+            ssh_hosts: Optional[list[str]] = None) -> GitSetup:
     """
     Write the session's git directory: the config, and with credentials the
     token file and the helper. Tokens are read now, so a broken token file
-    stops the session before anything else happens.
+    stops the session before anything else happens. With a key, `ssh_hosts`
+    (the workspace's SSH remotes, ssh_remote_hosts) get this computer's known
+    host keys.
 
     Raises:
         GitAccessError: a token file cannot be used.
@@ -345,6 +418,8 @@ def prepare(git: GitConfig, git_dir: Path,
     if key:
         atomic_write(git_dir / SSH_KEY_FILE, key, 0o600)
         setup.ssh_key = True
+        pinned = known_host_lines(ssh_hosts or [], run)
+        atomic_write(git_dir / KNOWN_HOSTS_FILE, "".join(f"{line}\n" for line in pinned), 0o600)
     if entries:
         atomic_write(git_dir / CREDENTIALS_FILE, "\n".join(entries) + "\n", 0o600)
         helper = git_dir / HELPER
@@ -375,7 +450,7 @@ def _read_ssh_key(path: Optional[Path]) -> Optional[str]:
 def remove_tokens(git_dir: Path) -> bool:
     """Delete the session's git tokens and key; True if there were any."""
     existed = False
-    for name in (CREDENTIALS_FILE, SSH_KEY_FILE):
+    for name in (CREDENTIALS_FILE, SSH_KEY_FILE, KNOWN_HOSTS_FILE):
         path = git_dir / name
         existed = path.exists() or existed
         path.unlink(missing_ok=True)

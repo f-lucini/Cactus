@@ -172,10 +172,11 @@ def analysis_sandbox(config: Config, layout: Layout) -> Sandbox:
     else:
         sandbox = Sandbox(CLAUDE_CODE, ANALYZER_IMAGE, ANALYZER_DIR, layout.claude_auth / CREDENTIALS_FILE,
                           ANALYZER_TOKEN_FILE, bedrock=bedrock,
-                          other_logins=() if bedrock else tuple(login_candidates(layout.workspaces)), ca=ca)
+                          other_logins=() if bedrock else tuple(login_candidates(
+                              layout.workspaces, host=config.auth.share_host_login)), ca=ca)
     if bedrock is None:
         try:
-            refresh_shared_login(sandbox.login_file, layout.workspaces, sandbox.agent)
+            refresh_shared_login(sandbox.login_file, layout.workspaces, sandbox.agent, host=config.auth.share_host_login)
         except Exception:  # the workspaces' copies were written by containers: never fatal, as in a session  # nosec B110
             pass
     return sandbox

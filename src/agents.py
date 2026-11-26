@@ -99,6 +99,11 @@ KIRO_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 AUTH_LOGIN = "login"
 AUTH_BEDROCK = "bedrock"
 AUTH_MODES = (AUTH_LOGIN, AUTH_BEDROCK)
+# auth.host_login: the agent's login made on the host shared with the containers (and Claude Code's kept
+# alive on the host), or kept apart from them.
+HOST_LOGIN_SHARE = "share"
+HOST_LOGIN_SEPARATE = "separate"
+HOST_LOGIN_MODES = (HOST_LOGIN_SHARE, HOST_LOGIN_SEPARATE)
 
 # The hook command both agents run (container-bin/cactus-record, mounted read-only).
 RECORD_COMMAND = "/usr/local/bin/cactus-record"

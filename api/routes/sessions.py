@@ -190,7 +190,7 @@ def recorded_settings(request: StartSessionRequest) -> dict[str, Any]:
             given[key] = list(getattr(request, key))
     if request.git_tokens:
         given["git_tokens"] = [t.model_dump(exclude_none=True) for t in request.git_tokens]
-    for key in ("egress_packages", "git_identity", "git_credentials", "git_ssh_key", "git_clone"):
+    for key in ("egress_packages", "git_identity", "git_credentials", "git_ssh_key", "git_ssh_key_file", "git_clone"):
         if getattr(request, key) is not None:
             given[key] = getattr(request, key)
     return given
@@ -242,12 +242,14 @@ def restart_session(session_id: str, request: Optional[RestartSessionRequest] = 
 @router.post(
     "/{session_id}/reconfigure",
     response_model=ReconfigureResult,
-    summary="Change a running session's AWS access",
+    summary="Change a running session's AWS access, git and allowlist",
     description="The start form's options for a running session: its profiles, their credentials, session "
                 "policies, ceiling and region, and the escalation, exfiltration and destructive guards apply at "
-                "once (new credentials, the container left running). Any other option differing from the ones "
-                "the session started with is refused: those apply only at a start. Copies of earlier scoped "
-                "credentials keep the earlier permissions until they expire, which the warnings say.",
+                "once (new credentials, the container left running); so do git's identity, tokens, SSH key, "
+                "carried settings and push branches, and the allowlist's own lists (allow, deny, undeny, package "
+                "registries). Any other option differing from the ones the session started with is refused: "
+                "those apply only at a start. Copies of earlier scoped credentials keep the earlier permissions "
+                "until they expire, which the warnings say. Claude Code is told what changed at its next step.",
     responses={
         400: {"model": ErrorResponse, "description": "Invalid options, an option that needs a new start, or the "
                                                       "change could not be applied"},

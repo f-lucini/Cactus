@@ -1509,7 +1509,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
             # local session adopts it: the shared copy may be one whose token was refreshed elsewhere.
             layout.ensure_dirs(layout.agent_auth(agent))
             try:
-                refresh_shared_login(source, layout.workspaces, agent)
+                refresh_shared_login(source, layout.workspaces, agent, host=config.auth.share_host_login)
             except OSError as e:
                 bundle.notes.append(f"{agent.title}'s login could not be brought up to date ({e})")
             if not has_login(source, agent):

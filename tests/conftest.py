@@ -25,12 +25,14 @@ def no_host_login(monkeypatch, tmp_path):
     `~/.codex/auth.json`, Kiro's `~/.aws/sso/cache/kiro-auth-token.json`) is
     a candidate for the shared login: point the
     lookup at an empty directory under tmp so the developer's real login never
-    reaches a test layout.
+    reaches a test layout, nor is written back to. No test asks Anthropic
+    whose a token is (login.token_account).
     """
     from cactus import login
 
     monkeypatch.setattr(login, "host_login_paths",
                         lambda agent=login.CLAUDE_CODE: [tmp_path / f"host-{agent.host_home.lstrip('.')}" / agent.login_file])
+    monkeypatch.setattr(login, "token_account", lambda token, timeout=0: None)
 
 
 @pytest.fixture(autouse=True)
@@ -216,11 +218,13 @@ def fake_docker(monkeypatch):
     return fake
 
 
-def stubbed_sts(account: str = "123456789012", caller_arn: str = None, issues: int = 1, layers: int = 2):
+def stubbed_sts(account: str = "123456789012", caller_arn: str = None, issues: int = 1, layers: int = 1):
     """
     An STS client with get_caller_identity and `issues` scoped issues queued:
-    each one `layers` get_scoped_credentials calls (the guard layer, then the
-    session layer), whose last returns ASIAEXAMPLE<n>.
+    each one `layers` get_scoped_credentials calls (the guard layers, then the
+    session layer), whose last returns ASIAEXAMPLE<n>. One by default: the
+    default session (`readonly`, no guard) has only the session layer, since a
+    deny of what `readonly` never allows is dropped (policies.fit_denies).
     """
     caller_arn = caller_arn or f"arn:aws:sts::{account}:assumed-role/AWSReservedSSO_Admin_abc/jane.doe"
     sts = boto3.client("sts", region_name="us-east-1")
@@ -235,7 +239,7 @@ def stubbed_sts(account: str = "123456789012", caller_arn: str = None, issues: i
     return sts, stubber
 
 
-def add_scoped_issue(stubber: Stubber, access_key_id: str, layers: int = 2, minutes: int = 30) -> None:
+def add_scoped_issue(stubber: Stubber, access_key_id: str, layers: int = 1, minutes: int = 30) -> None:
     """One issue of scoped credentials: `layers` calls, the last returning `access_key_id`."""
     for n in range(layers - 1):
         stubber.add_response("get_scoped_credentials", scoped_response(f"ASIALAYER{n}{access_key_id[-6:]}", minutes))

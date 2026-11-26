@@ -10,8 +10,8 @@ from typing import Any, Iterable, Optional, Sequence, Union
 import yaml
 
 from .agents import (AUTH_BEDROCK, AUTH_LOGIN, AUTH_MODES, AWS_MCP_SERVER, AWS_MCP_TOOLS, CLAUDE_CODE, CLAUDE_EFFORTS, CODEX,
-                     CODEX_EFFORTS, DEFAULT_AGENT, KIRO_EFFORTS, MCP_SERVER_NAME, NO_AGENT, Agent, McpServer, agent_named,
-                     as_agents, parse_agent_names)
+                     CODEX_EFFORTS, DEFAULT_AGENT, HOST_LOGIN_MODES, HOST_LOGIN_SHARE, KIRO_EFFORTS, MCP_SERVER_NAME,
+                     NO_AGENT, Agent, McpServer, agent_named, as_agents, parse_agent_names)
 from .destructive import normalize_level as normalize_destructive_level, parse_tag as parse_destructive_tag
 from .exfiltration import EXFILTRATION_ACCOUNT, EXFILTRATION_LEVELS, EXFILTRATION_OFF
 from .launcher import ATTACH_MODES, DEFAULT_ATTACH, DEFAULT_EDITOR, EDITORS, Editor, editor_named
@@ -724,12 +724,22 @@ class AuthConfig:
     config (temporary credentials only, renewed by the host); the analyses
     then run on Amazon Nova with `analysis.profile`, never copied. `region`
     defaults to the agent profile's, `model` (optional) pins the model.
+
+    `host_login` (with `login`): `share` (default) starts the containers with
+    the agent's login made on the host, and keeps the host's Claude Code
+    login alive by writing a newer one back to it (login.py); `separate`
+    never reads nor writes the host's: the containers sign in on their own.
     """
 
     mode: str = AUTH_LOGIN
     agent_profile: Optional[str] = None
     region: Optional[str] = None
     model: Optional[str] = None
+    host_login: str = HOST_LOGIN_SHARE
+
+    @property
+    def share_host_login(self) -> bool:
+        return not self.bedrock and self.host_login == HOST_LOGIN_SHARE
 
     @property
     def bedrock(self) -> bool:
@@ -1739,19 +1749,24 @@ BEDROCK_AGENT_MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:/_-]{1,255}(\
 
 
 def _parse_auth(value: Any) -> AuthConfig:
-    """`auth:` - `login`, `bedrock` (needs a profile, so only as a mapping), or {mode, agent_profile, region, model}."""
+    """
+    `auth:` - `login`, `bedrock` (needs a profile, so only as a mapping), or {mode, agent_profile, region, model,
+    host_login}.
+    """
     if value is None:
         return AuthConfig()
     if isinstance(value, str):
         value = {"mode": value}
     if not isinstance(value, dict):
         raise ValueError(f"auth must be one of {', '.join(AUTH_MODES)} or a mapping with 'mode'")
-    unknown = sorted(set(value) - {"mode", "agent_profile", "region", "model"})
+    unknown = sorted(set(value) - {"mode", "agent_profile", "region", "model", "host_login"})
     if unknown:
         raise ValueError(f"auth: unknown keys {', '.join(unknown)}")
-    auth = AuthConfig(mode=value.get("mode") or AUTH_LOGIN)
+    auth = AuthConfig(mode=value.get("mode") or AUTH_LOGIN, host_login=value.get("host_login") or HOST_LOGIN_SHARE)
     if auth.mode not in AUTH_MODES:
         raise ValueError(f"auth.mode must be one of {', '.join(AUTH_MODES)}")
+    if auth.host_login not in HOST_LOGIN_MODES:
+        raise ValueError(f"auth.host_login must be one of {', '.join(HOST_LOGIN_MODES)}")
     for key, pattern, what in (("agent_profile", PROFILE_PATTERN, "a host profile name"),
                                ("region", REGION_PATTERN, "an AWS region name"),
                                ("model", BEDROCK_AGENT_MODEL_PATTERN, "a Bedrock model or inference profile id")):

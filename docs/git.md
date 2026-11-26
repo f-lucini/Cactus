@@ -64,20 +64,28 @@ At start Cactus asks your git for it (`git credential fill`), never interactivel
 | Linux | `store`, `cache`, `libsecret` (GNOME Keyring), Git Credential Manager, `gh auth git-credential` | `libsecret` needs an unlocked keyring (a desktop session); `cache` only while its daemon holds it |
 | macOS | `osxkeychain` (Apple's and Homebrew's git) | Needs the login keychain unlocked (a desktop session); over SSH it fails |
 
-When your git has nothing it can give without asking, the start stops and says so: sign in to the host with git once (on WSL, in WSL or with Git for Windows), or use a token file.
+When your git has nothing it can give without asking, the start stops and says so: sign in to the host with git once (on WSL, in WSL or with Git for Windows), or use a token file. A repository you reach over SSH (`git@host:` remotes) has no HTTPS credential to take: use a token file, or an [SSH key](#ssh-keys).
 
 > **Warning** This is usually your personal credential, with all your access: everything in the container can read it, and on a remote instance it sits in memory until the session ends. Keep `remotes` narrow, and prefer a [dedicated token](#pushing-and-private-repositories) where the host offers one.
 
 ## SSH keys
 
-A token is better: it is limited to repositories, and expires. When the remote only takes SSH, one private key can be copied in (off by default; `--git ssh_key=false` leaves it out for one session):
+A token is better: it is limited to repositories, and expires. When the remote only takes SSH (`git@host:owner/repo.git`), one private key can be copied in, off by default:
 
 ```yaml
 git:
   ssh_key: ~/.cactus/git/deploy_key      # the private key, not the .pub
 ```
 
-It is delivered read-only, used as git's only identity, and deleted with the tokens. **Anything in the container can read it** and use it wherever it is accepted: use a deploy key for one repository, never your personal key.
+For one session: `--git ssh_key=~/.ssh/deploy_key` (`--git ssh_key=false` leaves the config's out), or *Options › Git › SSH key for this session* in the Web UI (the form sends the file's path, never the key). It can also be added or changed while the session runs (*Changing a running session*, [Web UI](ui.md#local-and-remote)).
+
+It is delivered read-only, used as git's only identity, and deleted with the tokens. **Anything in the container can read it** and use it wherever it is accepted: use a deploy or access key for the repositories the task needs, never your personal key.
+
+**Host keys**: the keys your computer already trusts for the workspace's SSH remotes (`~/.ssh/known_hosts`, found with `ssh-keygen -F`) are pinned in the session, so a changed key is refused; a host your computer never connected to is trusted on first use, since no terminal is there to answer ssh's question for the agent.
+
+**With the [allowlist](egress.md)**, only HTTPS on port 443 leaves the container: SSH does not. Use a token there (SSH remotes on a token's host become HTTPS), or an open network for that session.
+
+For example, repositories on Bitbucket with `git@bitbucket.org:` remotes: either a repository or workspace **access token** in a `token_file` for `bitbucket.org` (the remotes keep working, as HTTPS), or an **access key** (SSH, read-only, set per repository) or a key of a dedicated account, with `--git ssh_key=PATH`.
 
 ## Clone mode
 

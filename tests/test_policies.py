@@ -473,8 +473,49 @@ class TestResolvePolicy:
         assert [s.get("Sid") for s in json.loads(resolved.inline_document)["Statement"]] == [None, "Extra",
                                                                                               "DenyRescope"]
         assert resolved.to_dict()["managed"] == [READONLY]
-        assert [s.get("Sid") for s in resolved.to_dict()["guard"][0]["Statement"]] == [None, ASSUME_ROLE_DENY_SID]
-        assert len(resolved.layers()) == 2 and resolved.layers()[-1] == resolved.inline_document
+        # The always-on deny of sts:AssumeRo* is left out: neither readonly nor the file allows it.
+        assert resolved.to_dict()["guard"] == []
+        assert len(resolved.layers()) == 1 and resolved.layers()[-1] == resolved.inline_document
+        # A grant that allows it brings the deny back, in a guard layer of its own.
+        granted = resolved.with_grants([{"Sid": "G", "Effect": "Allow", "Action": "sts:AssumeRole", "Resource": "*"}])
+        assert [s.get("Sid") for s in granted.to_dict()["guard"][0]["Statement"]] == [None, ASSUME_ROLE_DENY_SID]
+
+
+class TestFitDenies:
+    """policies.fit_denies: a deny of what the session layer never allows only takes room."""
+
+    @pytest.mark.parametrize("a, b, overlap", [
+        ("ec2:*", "ec2:Delete*", True), ("s3:Get*", "s3:Delete*", False), ("*", "kms:Schedule*", True),
+        ("iam:*AccessKey", "iam:Get*", True), ("ec2:DeleteVpc", "ec2:Delete*", True), ("ec2:DeleteVpc", "ec2:Get*", False),
+        ("EC2:delete*", "ec2:DELETEvpc", True), ("s3:?etObject", "s3:GetObject", True), ("sqs:Purge*", "sns:*", False),
+        ("apigateway:DELETE", "apigateway:GET", False)])
+    def test_patterns_overlap(self, a, b, overlap):
+        from cactus.policies import patterns_overlap
+        assert patterns_overlap(a, b) is overlap and patterns_overlap(b, a) is overlap
+
+    def test_only_what_the_session_can_reach_is_denied(self):
+        from cactus.destructive import destructive_deny
+        from cactus.policies import MCP_ONLY_DENY, fit_denies
+        [on] = destructive_deny("on", "ws")
+        assert fit_denies([on], readonly_statements()) == []
+        [kept] = fit_denies([on], allow_doc("s3:*", "lambda:InvokeFunction")["Statement"])
+        assert kept["Sid"] == on["Sid"] and {a.split(":")[0] for a in kept["Action"]} == {"s3"}
+        # Allow * and NotAction allow nearly everything: nothing is left out.
+        assert fit_denies([on], [{"Effect": "Allow", "Action": "*", "Resource": "*"}]) == [on]
+        assert fit_denies([on], [{"Effect": "Allow", "NotAction": "iam:*", "Resource": "*"}]) == [on]
+        # A NotAction deny (mcp_only) is never cut.
+        assert fit_denies([MCP_ONLY_DENY], readonly_statements()) == [MCP_ONLY_DENY]
+
+    def test_a_request_for_what_a_guard_denies_is_named(self):
+        from cactus.destructive import destructive_deny
+        policy = resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None,
+                                deny_statements=destructive_deny("on", "ws"))
+        assert policy.guard_denied(["ec2:DisableTransitGatewayRouteTablePropagation", "ec2:*", "s3:GetObject"]) == [
+            "ec2:DisableTransitGatewayRouteTablePropagation", "ec2:*"]
+        # `own` depends on the resource: not named here.
+        own = resolve_policy(PolicySpec(managed=["readonly"]), ACCOUNT, None,
+                             deny_statements=destructive_deny("own", "ws"))
+        assert own.guard_denied(["ec2:TerminateInstances"]) == []
 
     def test_inline_only_with_allow_is_fine(self, tmp_path):
         f = tmp_path / "only.json"

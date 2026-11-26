@@ -84,7 +84,7 @@ export const KEY_TITLES: Record<string, string> = {
   'policy_validation.validate': 'Validate requests', 'policy_validation.auto_fix': 'Fix requests automatically',
   'policy_validation.check_access_not_granted': 'Check access not granted', 'policy_validation.critical_actions': 'Critical actions',
   agent: 'Coding agents', ide: 'Editor', attach: 'Attach with', 'auth.mode': 'Sign-in', 'auth.agent_profile': 'Bedrock profile',
-  'auth.region': 'Bedrock region', 'auth.model': 'Model', extensions: 'Extensions', tools: 'Tools in the image',
+  'auth.region': 'Bedrock region', 'auth.model': 'Model', 'auth.host_login': "This computer's sign-in", extensions: 'Extensions', tools: 'Tools in the image',
   agent_cli: 'Agent CLI in the terminal', lock_installs: 'Lock installs', read_only_folders: 'Read-only folders',
   'egress.mode': 'Network', 'egress.packages': 'Package registries', 'egress.analysis': 'Confine the analysis sandbox',
   'egress.exfiltration_guard': 'Exfiltration guard',
@@ -350,6 +350,22 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
       </Section>
 
       <Section id="agents">
+        {!bedrockMode && (
+          <div style={GRID}>
+            <KeyField label="auth.host_login" hint="Share: the login you made on this computer starts the containers, and Claude Code's is kept alive here. Separate: the containers sign in on their own.">
+              {(id) => (
+                <DefaultSelect id={id} value={String(getPath(data, ['auth', 'host_login']) ?? '')}
+                  configValue={config.auth.host_login ?? 'share'} defaultTag="default"
+                  onChange={(v) => set(['auth'], {
+                    ...(typeof data.auth === 'string' ? { mode: data.auth } : asRecord(data.auth)),
+                    host_login: v === '' ? undefined : v,
+                  })}
+                  options={[{ value: 'share', label: 'Share with this computer' },
+                    { value: 'separate', label: 'Separate sign-in' }]} />
+              )}
+            </KeyField>
+          </div>
+        )}
         {bedrockMode && (
           <div style={GRID}>
             <KeyField label="auth.agent_profile" hint="Its temporary credentials reach the container.">

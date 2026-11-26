@@ -182,9 +182,10 @@ class TestLifecycle:
         assert meta.access_key_ids == ["ASIAEXAMPLE000000"]
         assert meta.access_keys == {"default": ["ASIAEXAMPLE000000"]}
         assert meta.session_policies["default"]["managed"] == [RO]
-        # The guard layer (Allow * and the always-on deny), then the session layer (readonly's reads).
-        guard = meta.session_policies["default"]["guard"]
-        assert [s.get("Sid") for s in guard[0]["Statement"]] == [None, ASSUME_ROLE_DENY_SID]
+        # The session layer alone (readonly's reads): the always-on deny of sts:AssumeRo* is left out, since
+        # readonly never allows it (policies.fit_denies); it is in the guard layer of a policy that does.
+        assert meta.session_policies["default"]["guard"] == []
+        assert session._states[0].policy.deny_statements[0]["Sid"] == ASSUME_ROLE_DENY_SID
         assert "s3:Get*" in meta.session_policies["default"]["inline"]["Statement"][0]["Action"]
         assert meta.session_policies["default"]["inline_file"] is None
         assert meta.end_time is None
@@ -226,7 +227,7 @@ class TestLifecycle:
         """escalation_guard.inline + level medium: the inline policy carries the level's deny set (O2)."""
         from cactus.config import EscalationConfig
 
-        sts, stubber = stubbed_sts()
+        sts, stubber = stubbed_sts(layers=2)
         use_sts(monkeypatch, sts)
         config = Config(escalation_guard=EscalationConfig(level="medium", inline=True))
         session = make_session(config, workspace, layout)
@@ -244,7 +245,7 @@ class TestLifecycle:
     def test_exfiltration_guard_adds_its_denies_for_the_profiles_account(self, monkeypatch, quiet_host, layout,
                                                                           workspace):
         """egress.exfiltration_guard: the three statements, written for the account the profile is in."""
-        sts, stubber = stubbed_sts()
+        sts, stubber = stubbed_sts(layers=2)
         use_sts(monkeypatch, sts)
         session = make_session(Config(egress=EgressConfig(exfiltration_guard="org")), workspace, layout,
                                options=start_options(str(workspace), exfiltration_guard="org"))
@@ -263,7 +264,7 @@ class TestLifecycle:
             session.stop()
 
     def test_the_raised_medium_guard_keeps_the_exfiltration_denies(self, monkeypatch, quiet_host, layout, workspace):
-        sts, stubber = stubbed_sts()
+        sts, stubber = stubbed_sts(layers=2)
         use_sts(monkeypatch, sts)
         monkeypatch.setattr(session_module, "escalation_actions", lambda policy: ["iam:PassRole"])
         session = make_session(Config(egress=EgressConfig(exfiltration_guard="account")), workspace, layout)
@@ -277,7 +278,7 @@ class TestLifecycle:
 
     def test_mcp_only_leaves_aws_to_the_aws_mcp_server(self, monkeypatch, quiet_host, layout, workspace):
         """mcp_only: the deny in the session policy, the server given to the agent, the agent told so."""
-        sts, stubber = stubbed_sts()
+        sts, stubber = stubbed_sts(layers=2)
         use_sts(monkeypatch, sts)
         session = make_session(perm_config(mcp_only=True), workspace, layout)
         session.start()
@@ -322,7 +323,7 @@ class TestLifecycle:
 
     def test_mcp_only_without_requests_still_tells_the_agent(self, monkeypatch, quiet_host, layout, workspace):
         """No permission requests, so no AWS rules: the way to AWS is said all the same."""
-        sts, stubber = stubbed_sts()
+        sts, stubber = stubbed_sts(layers=2)
         use_sts(monkeypatch, sts)
         session = make_session(Config(ask_access=False, mcp_only=True), workspace, layout)
         session.start()
@@ -335,7 +336,7 @@ class TestLifecycle:
             session.stop()
 
     def test_the_raised_medium_guard_keeps_the_mcp_only_deny(self, monkeypatch, quiet_host, layout, workspace):
-        sts, stubber = stubbed_sts()
+        sts, stubber = stubbed_sts(layers=2)
         use_sts(monkeypatch, sts)
         monkeypatch.setattr(session_module, "escalation_actions", lambda policy: ["iam:PassRole"])
         session = make_session(Config(mcp_only=True), workspace, layout)
@@ -351,7 +352,7 @@ class TestLifecycle:
         """remotehost.py: the profiles of the instance's account get the deny on it; other accounts do not."""
         from cactus.remote import instance_deny_statements
 
-        sts, stubber = stubbed_sts()
+        sts, stubber = stubbed_sts(layers=2)
         use_sts(monkeypatch, sts)
         session = make_session(Config(), workspace, layout)
         session.extra_deny = {"123456789012": instance_deny_statements()}
@@ -379,7 +380,7 @@ class TestLifecycle:
 
         RemoteState(id="r20260101-100000-aaaaaa", workspace="/w", ws_hash="h", profile="sandbox", region="eu-west-1",
                     status="fetched", instance_account="123456789012").save(layout)
-        sts, stubber = stubbed_sts()
+        sts, stubber = stubbed_sts(layers=2)
         use_sts(monkeypatch, sts)
         session = make_session(Config(), workspace, layout)
         session.start()
@@ -392,7 +393,7 @@ class TestLifecycle:
 
     def test_broad_iam_privileges_raise_the_guard_to_medium(self, monkeypatch, quiet_host, layout, workspace):
         """Admin session on an admin role: medium is applied without a terminal (UI, --yes) and recorded."""
-        sts, stubber = stubbed_sts()
+        sts, stubber = stubbed_sts(layers=2)
         use_sts(monkeypatch, sts)
         monkeypatch.setattr(session_module, "escalation_actions",
                             lambda policy: ["iam:PassRole", "iam:CreateRole"])
@@ -597,14 +598,15 @@ class TestLifecycle:
             return original(**kwargs)
         sts.get_scoped_credentials = recording
         use_aws(monkeypatch, lambda p: {"sts": sts, "credentials": host_credentials(hours=0.25)})
-        session = make_session(Config(), workspace, layout)
+        # A guard whose deny readonly can meet (ecr's uploads), so there is a guard layer before the session's.
+        session = make_session(Config(egress=EgressConfig(exfiltration_guard="account")), workspace, layout)
         session.start()
         try:
             first, second = asked
             assert 600 < first["DurationSeconds"] <= 15 * 60 - 60  # what the host has left, less a margin
             assert "DurationSeconds" not in second  # the session layer inherits the guard layer's end
             assert first["ScopedSessionDescription"] == second["ScopedSessionDescription"] == session.session_id.removeprefix("cactus-")
-            assert '"Action":"*"' in first["Policy"] and "DenyAssumeRole" in first["Policy"]
+            assert '"Action":"*"' in first["Policy"] and "DenyExfilWrite" in first["Policy"]
             assert "s3:Get*" in second["Policy"]
             stubber.assert_no_pending_responses()
         finally:
@@ -672,7 +674,6 @@ class TestLifecycle:
         sts = boto3.client("sts", region_name="us-east-1")
         stubber = Stubber(sts)
         stubber.add_response("get_caller_identity", {"Account": "1" * 12, "Arn": "arn:aws:iam::111111111111:user/x", "UserId": "u"})
-        stubber.add_response("get_scoped_credentials", scoped_response("ASIALAYER0000000"))
         stubber.add_response("get_scoped_credentials", {**scoped_response(), "SessionTokenUtilization": 91})
         stubber.activate()
         use_sts(monkeypatch, sts)
@@ -1651,7 +1652,8 @@ class TestPermissionRequests:
             session.handle_requests(prompt_input=lambda _: "n")
             response = read_response(session, "300")
             assert response["status"] == "denied" and "Do not repeat" in response["message"]
-            assert ASSUME_ROLE_DENY_SID in layers_text(session._states[0]) and "Grant300" not in layers_text(session._states[0])
+            assert "Grant300" not in layers_text(session._states[0])
+            assert session._states[0].policy.deny_statements[0]["Sid"] == ASSUME_ROLE_DENY_SID
             assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
             stubber.assert_no_pending_responses()  # no second AssumeRole
         finally:
@@ -1863,7 +1865,8 @@ class TestNetworkRequests:
     def start(self, monkeypatch, layout, workspace, egress="allowlist"):
         from cactus.config import EgressConfig
 
-        sts, _ = stubbed_sts(issues=1)
+        # An allowlist brings the exfiltration guard, whose ecr upload deny readonly can meet: a guard layer.
+        sts, _ = stubbed_sts(issues=1, layers=2 if egress == "allowlist" else 1)
         use_sts(monkeypatch, sts)
         session = make_session(perm_config(egress=EgressConfig(mode=egress)), workspace, layout)
         session.start()
@@ -1871,6 +1874,26 @@ class TestNetworkRequests:
 
     def proxy_allow(self, session):
         return json.loads(session.egress.config_file.read_text())["allow"]
+
+    def test_the_allowlist_changes_while_running(self, monkeypatch, quiet_host, layout, workspace):
+        """egress.allow and deny changed mid-session: the proxy's file rewritten, approvals kept."""
+        from cactus.config import EgressConfig
+
+        session = self.start(monkeypatch, layout, workspace)
+        try:
+            session.egress.policy["allow"].append("approved.example.com")  # a request approved earlier
+            sts, _ = stubbed_sts(issues=0)
+            use_sts(monkeypatch, sts)
+            warnings = session.reconfigure(
+                perm_config(egress=EgressConfig(mode="allowlist", allow=["registry.example.com"],
+                                                deny=["bad.example.com"])),
+                {"workspace": str(workspace), "egress_allow": ["registry.example.com"]})
+            policy = json.loads(session.egress.config_file.read_text())
+            assert "registry.example.com" in policy["allow"] and "approved.example.com" in policy["allow"]
+            assert "bad.example.com" in policy["deny"] and any("allowlist changed" in w for w in warnings)
+            assert session.config.egress.allow == ["registry.example.com"]
+        finally:
+            session.stop()
 
     def test_approved_hosts_reach_the_proxy_at_once(self, monkeypatch, quiet_host, layout, workspace, capsys):
         session = self.start(monkeypatch, layout, workspace)
@@ -2252,20 +2275,24 @@ IDENTITY = {"Account": "123456789012", "Arn": "arn:aws:sts::123456789012:assumed
 class TestChangingWhileRunning:
     """Session.reconfigure: the AWS access of a running session, the container left as it is."""
 
-    def start(self, monkeypatch, layout, workspace, **config):
-        sts, stubber = stubbed_sts(issues=1)
+    # A session policy that can delete: on readonly the destructive guard would change no layer (readonly
+    # never deletes, so its denies are left out), and nothing would be issued again.
+    BROAD = PoliciesConfig(default=PolicySpec(managed=["unrestricted"]))
+
+    def start(self, monkeypatch, layout, workspace, broad=False, **config):
+        sts, stubber = stubbed_sts(issues=1, layers=2 if broad else 1)
         use_sts(monkeypatch, sts)
-        session = make_session(perm_config(**config), workspace, layout)
+        session = make_session(perm_config(**({"policies": self.BROAD} if broad else {}), **config), workspace, layout)
         session.start()
         return session, stubber
 
     def test_a_guard_raised_while_running(self, monkeypatch, quiet_host, layout, workspace):
-        session, stubber = self.start(monkeypatch, layout, workspace)
+        session, stubber = self.start(monkeypatch, layout, workspace, broad=True)
         try:
             stubber.add_response("get_caller_identity", IDENTITY)
-            add_scoped_issue(stubber, "ASIARECONF0000001")
-            warnings = session.reconfigure(perm_config(destructive_guard="on"), {"workspace": str(workspace),
-                                                                                 "settings": ["destructive_guard=on"]})
+            add_scoped_issue(stubber, "ASIARECONF0000001", layers=2)
+            warnings = session.reconfigure(perm_config(policies=self.BROAD, destructive_guard="on"),
+                                           {"workspace": str(workspace), "settings": ["destructive_guard=on"]})
             stubber.assert_no_pending_responses()
             assert "DenyDestroyAll" in layers_text(session._states[0])
             assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIARECONF0000001"
@@ -2278,6 +2305,62 @@ class TestChangingWhileRunning:
             assert "destructive guard" in (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
         finally:
             session.stop()
+
+    def test_git_changes_while_running_and_the_agent_is_told(self, monkeypatch, quiet_host, layout, workspace, tmp_path):
+        """A token added mid-session: the files git reads replaced in place, the AWS access untouched."""
+        from cactus.config import GitConfig, GitCredential
+        from cactus.gitaccess import CREDENTIALS_FILE as GIT_TOKENS, GITCONFIG_FILE
+
+        session, stubber = self.start(monkeypatch, layout, workspace)
+        told = []
+        monkeypatch.setattr(session, "notify_agent", told.append)
+        token = tmp_path / "bitbucket.token"
+        token.write_text("ATBBexample\n")  # a placeholder  # pragma: allowlist secret
+        token.chmod(0o600)
+        git = GitConfig(credentials=[GitCredential(host="bitbucket.org", token_file=token, remotes=["acme/*"])])
+        try:
+            key_before = (session.aws_dir / "default.json").read_text()
+            stubber.add_response("get_caller_identity", IDENTITY)
+            warnings = session.reconfigure(perm_config(git=git), {"workspace": str(workspace),
+                                                                  "git_tokens": [{"host": "bitbucket.org"}]})
+            stubber.assert_no_pending_responses()
+            git_dir = layout.git_dir(session.session_id)
+            assert "bitbucket.org" in (git_dir / GIT_TOKENS).read_text()
+            assert "cactus-git-credential" in (git_dir / GITCONFIG_FILE).read_text()
+            assert session.changed_other and any("bitbucket.org" in w for w in warnings)
+            assert (session.aws_dir / "default.json").read_text() == key_before  # the AWS access is the same
+            assert told and "bitbucket.org" in told[-1]
+            assert "bitbucket.org" in (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+
+            # Taken away again: the token file goes with it.
+            stubber.add_response("get_caller_identity", IDENTITY)
+            session.reconfigure(perm_config(), {"workspace": str(workspace)})
+            assert not (git_dir / GIT_TOKENS).exists()
+        finally:
+            session.stop()
+
+    def test_a_git_token_that_cannot_be_read_changes_nothing(self, monkeypatch, quiet_host, layout, workspace, tmp_path):
+        from cactus.config import GitConfig, GitCredential
+        from cactus.gitaccess import GITCONFIG_FILE
+
+        session, _ = self.start(monkeypatch, layout, workspace)
+        before = (layout.git_dir(session.session_id) / GITCONFIG_FILE).read_text()
+        git = GitConfig(credentials=[GitCredential(host="bitbucket.org", token_file=tmp_path / "absent", remotes=["*"])])
+        try:
+            with pytest.raises(SessionError, match="keeps what it had"):
+                session.reconfigure(perm_config(git=git), {"workspace": str(workspace)})
+            assert (layout.git_dir(session.session_id) / GITCONFIG_FILE).read_text() == before
+            assert not session.config.git.credentials
+        finally:
+            session.stop()
+
+    def test_git_and_egress_options_are_live(self):
+        from cactus.session import options_needing_restart
+        old = {"workspace": "/w", "git_identity": "host", "egress_allow": ["a.example.com"]}
+        new = {"workspace": "/w", "git_identity": "none", "egress_allow": ["b.example.com"], "git_ssh_key_file": "/k",
+               "settings": ["git.credentials+=[]", "egress.deny=[x.example.com]"]}
+        assert options_needing_restart(old, new) == []
+        assert options_needing_restart(old, {**new, "git_clone": True, "egress": "allowlist"}) == ["egress", "git_clone"]
 
     def test_nothing_new_issues_nothing(self, monkeypatch, quiet_host, layout, workspace):
         session, stubber = self.start(monkeypatch, layout, workspace)
@@ -2310,13 +2393,14 @@ class TestChangingWhileRunning:
             session.stop()
 
     def test_a_refusal_changes_nothing(self, monkeypatch, quiet_host, layout, workspace):
-        session, stubber = self.start(monkeypatch, layout, workspace)
+        session, stubber = self.start(monkeypatch, layout, workspace, broad=True)
         before = (session.aws_dir / "default.json").read_text()
         try:
             stubber.add_response("get_caller_identity", IDENTITY)
             stubber.add_client_error("get_scoped_credentials", "AccessDenied")
             with pytest.raises(SessionError, match="keeps its access"):
-                session.reconfigure(perm_config(destructive_guard="on"), {"workspace": str(workspace)})
+                session.reconfigure(perm_config(policies=self.BROAD, destructive_guard="on"),
+                                    {"workspace": str(workspace)})
             assert session.config.destructive_guard == "off" and "DenyDestroy" not in layers_text(session._states[0])
             assert (session.aws_dir / "default.json").read_text() == before
             assert session.metadata.start_options is None  # as it started (make_session records none)
@@ -2340,9 +2424,9 @@ class TestChangingWhileRunning:
 
     def test_grants_keep_their_ids(self, monkeypatch, quiet_host, layout, workspace):
         """An `always` grant approved in this session keeps its request's id: a later give-back names it."""
-        sts, stubber = stubbed_sts(issues=3)
+        sts, stubber = stubbed_sts(issues=3, layers=2)
         use_sts(monkeypatch, sts)
-        session = make_session(perm_config(), workspace, layout)
+        session = make_session(perm_config(policies=self.BROAD), workspace, layout)
         session.start()
         try:
             drop_request(session, "101", REQUEST)
@@ -2353,11 +2437,11 @@ class TestChangingWhileRunning:
             assert [(g.id, g.scope) for g in session.grants] == [("101", "workspace"), ("102", "session")]
 
             stubber.add_response("get_caller_identity", IDENTITY)
-            add_scoped_issue(stubber, "ASIARECONF0000001")
-            session.reconfigure(perm_config(destructive_guard="on"), {"workspace": str(workspace)})
+            add_scoped_issue(stubber, "ASIARECONF0000001", layers=2)
+            session.reconfigure(perm_config(policies=self.BROAD, destructive_guard="on"), {"workspace": str(workspace)})
             assert [(g.id, g.scope) for g in session.grants] == [("101", "workspace"), ("102", "session")]
 
-            add_scoped_issue(stubber, "ASIAGIVEBACK00001")
+            add_scoped_issue(stubber, "ASIAGIVEBACK00001", layers=2)
             drop_request(session, "103", {"reason": "done", "remove": ["101"]})
             session.handle_requests(prompt_input=lambda _: pytest.fail("asked"))
             assert read_response(session, "103")["status"] == "approved"
@@ -2759,7 +2843,9 @@ class TestGuardsInTheSession:
                                                                           workspace):
         sts, stubber = stubbed_sts(layers=3)
         use_sts(monkeypatch, sts)
-        session = make_session(perm_config(destructive_guard="on", ceiling="readonly"), workspace, layout)
+        # A session policy that can delete (on readonly the guard's denies are left out: nothing to deny).
+        session = make_session(perm_config(destructive_guard="on", ceiling="readonly",
+                                           policies=TestChangingWhileRunning.BROAD), workspace, layout)
         session.start()
         try:
             state = session._states[0]

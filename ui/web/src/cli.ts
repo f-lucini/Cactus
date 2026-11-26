@@ -111,7 +111,8 @@ function gitItems(options: Partial<StartSessionOptions>): string[] {
   }
   const identity = options.git_identity;
   if (identity) items.push(`identity=${typeof identity === 'string' ? identity : `${identity.name} <${identity.email}>`}`);
-  if (options.git_ssh_key === false) items.push('ssh_key=false');
+  if (options.git_ssh_key_file) items.push(`ssh_key=${options.git_ssh_key_file}`);
+  else if (options.git_ssh_key === false) items.push('ssh_key=false');
   items.push(...prefixed('host_config', options.git_host_config));
   if (options.git_clone != null) items.push(`clone=${options.git_clone}`);
   items.push(...prefixed('push_branches', options.git_push_branches));

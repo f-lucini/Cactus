@@ -10,8 +10,8 @@ from cactus.destructive import (DESTRUCTIVE_ACTIONS, TAG_KEY, destructive_costs,
 from cactus.escalation import inline_deny_statements, statement_matches
 from cactus.exfiltration import exfiltration_deny
 from cactus.policies import (INLINE_POLICY_MAX_CHARS, MCP_ONLY_DENY, PolicyError, compose_role_inline,
-                             describe_inline, guard_layers, pack_layers, readonly_statements, resolve_ceiling,
-                             resolve_policy)
+                             describe_inline, fit_denies, guard_layers, pack_layers, readonly_statements,
+                             resolve_ceiling, resolve_policy)
 from cactus.remote import instance_deny_statements
 
 ACCOUNT = "123456789012"
@@ -110,7 +110,7 @@ class TestLevels:
         for level in ("on", "own"):
             inline = compose_role_inline([*base, *destructive_deny(level, "abc123def456", role=True)])
             assert len(inline.document) < 200
-            assert sum(INLINE_POLICY_MAX_CHARS - len(layer) for layer in inline.layers) > 500
+            assert sum(INLINE_POLICY_MAX_CHARS - len(layer) for layer in inline.layers) > 300
 
     def test_own_lets_through_what_is_named_with_the_marker_or_deleted_by_cloudformation(self):
         own, renamed, tagged, retag, aliases, imports, refactor = destructive_deny("own", "abc123def456")
@@ -164,15 +164,27 @@ class TestLevels:
         assert destructive_deny("tagged", "ws") == destructive_deny("own", "ws")
 
     def test_every_combination_fits_three_layers(self):
-        """With the start form's largest choices, a remote host's denies and readonly, nothing is refused."""
-        assert destructive_costs()["on"] < 900
+        """
+        With the start form's largest choices and a remote host's denies, nothing is refused, whatever the
+        session policy: on one that allows everything the denies are all there (fit_denies keeps them), and
+        the session layer keeps room for the grants.
+        """
+        assert destructive_costs()["on"] < 1300
+        for level in ("on", "own"):
+            denies = [*inline_deny_statements("high", True), *exfiltration_deny(ACCOUNT, "org"), MCP_ONLY_DENY,
+                      *instance_deny_statements(), *destructive_deny(level, "abc123def456")]
+            for session in (readonly_statements(), [{"Effect": "Allow", "Action": "*", "Resource": "*"}],
+                            [{"Effect": "Allow", "NotAction": ["iam:*", "organizations:*", "account:*"], "Resource": "*"}]):
+                layers = pack_layers(fit_denies(denies, session), None, session)
+                assert len(layers) <= 3 and all(len(layer) <= INLINE_POLICY_MAX_CHARS for layer in layers)
+                assert INLINE_POLICY_MAX_CHARS - len(layers[-1]) > 600, (level, session)
         denies = [*inline_deny_statements("high", True), *exfiltration_deny(ACCOUNT, "org"), MCP_ONLY_DENY,
                   *instance_deny_statements(), *destructive_deny("own", "abc123def456")]
-        layers = pack_layers(denies, None, readonly_statements())
-        assert len(layers) == 3 and all(len(layer) <= INLINE_POLICY_MAX_CHARS for layer in layers)
+        layers = pack_layers(denies, None, [{"Effect": "Allow", "Action": "*", "Resource": "*"}])
         packed = [s for layer in layers for s in json.loads(layer)["Statement"]]
         for action in ("iam:PassRole", "s3:PutBucketPolicy", "ec2:TerminateInstances", "rds:DeleteDBInstance",
-                       "s3:GetObject"):
+                       "s3:GetObject", "ec2:DisableTransitGatewayRouteTablePropagation", "ec2:ReleaseAddress",
+                       "kms:DisableKey", "events:RemoveTargets", "lambda:RemovePermission"):
             assert any(statement_matches(s, action) for s in packed), action
         # On a cactus role, what does not fit its inline policy is scoped onto its session; `own` there
         # also denies what has no room on scoped credentials.

@@ -183,15 +183,17 @@ interface NewSessionFormProps {
    */
   draft?: { kind: DraftKind; fromDraft?: boolean };
   /**
-   * A running session's options (initialOptions are its start options): only its AWS access can change
-   * (profiles, credentials, policies, ceiling, region, guards), applied at once (POST /sessions/{id}/reconfigure);
-   * the rest is hidden and sent as it started, since it changes only at a start.
+   * A running session's options (initialOptions are its start options): its AWS access (profiles, credentials,
+   * policies, ceiling, region, guards), the allowlist's lists and git's access can change, applied at once
+   * (POST /sessions/{id}/reconfigure); the rest is hidden and sent as it started, since it changes only at a start.
    */
   live?: { sessionId: string; onApplied: (result: ReconfigureResult) => void };
 }
 
-// A running session's form shows only what it can change: the AWS tab, and the exfiltration guard.
-const LIVE_TABS: Tab[] = ['aws', 'network'];
+// A running session's form shows only what it can change: its AWS access, the allowlist's lists and the
+// exfiltration guard, and git's identity, tokens, key and settings (src/session.py, LIVE_*). Not the network
+// mode, clone mode, agents, editor or analyses: the container is set up with them when it starts.
+const LIVE_TABS: Tab[] = ['aws', 'network', 'git'];
 
 export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onCancel, submitLabel, where, chips, onScheduled, draft, live }: NewSessionFormProps) {
   const [config, setConfig] = useState<ConfigResponse | null>(null);
@@ -255,6 +257,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // typed there and not added holds the start back (gitDraftProblem) instead of being dropped.
   const [gitTokenDraft, setGitTokenDraft] = useState<GitCredentialDraft>(EMPTY_GIT_DRAFT);
   const [gitSshKey, setGitSshKey] = useState(initialOptions?.git_ssh_key !== false);
+  // A key file of this session's own (its path only), in place of the config's git.ssh_key.
+  const [gitSshKeyFile, setGitSshKeyFile] = useState(String(initialOptions?.git_ssh_key_file ?? ''));
   const [gitClone, setGitClone] = useState<'' | 'true' | 'false'>(initialOptions?.git_clone == null ? '' : initialOptions.git_clone ? 'true' : 'false');
   const [gitPushBranches, setGitPushBranches] = useState<string[]>(initialOptions?.git_push_branches || []);
   // A recorded -r ROLE comes back in the Cactus role field; a recorded -n is carried over as it was.
@@ -523,14 +527,15 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       // the server would refuse the start.
       git_credentials: config && gitCredentials ? gitCredentials.filter((h) => tokenHosts.includes(h)) : gitCredentials,
       git_tokens: gitTokens,
-      git_ssh_key: config?.git?.ssh_key && !gitSshKey ? false : null,
+      git_ssh_key: config?.git?.ssh_key && !gitSshKey && !gitSshKeyFile.trim() ? false : null,
+      git_ssh_key_file: gitSshKeyFile.trim() || null,
       git_clone: gitClone === '' ? null : gitClone === 'true',
       git_push_branches: gitPushBranches,
     };
   }, [entries, noAws, allOwn, allSource, workspace, region, askAccess, escalation, exfiltration, egress, agents, ide, attach,
       extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, onNewFolder, template,
       egressAllow, egressDeny, egressUndeny, egressPackages, allowlistOn, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials,
-      gitTokens, gitSshKey, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
+      gitTokens, gitSshKey, gitSshKeyFile, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
       chips, picked, mcpOnlyAvailable, logArchive, allRoleChosen, allPolicy]);
 
   // "Main config only" needs saying (--org '') only when Settings selects an organization; else it is the default.
@@ -637,7 +642,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     // the options leave out when it is invalid, instead of a session started without it).
     const awsProblems = noAws ? [] : [...entries.map((x) => entryProblem(x)), allRoleProblem, destructiveTagProblem];
     // A git token typed and not added would start the session without it.
-    const gitProblem = live ? null : gitDraftProblem(gitTokenDraft);
+    const gitProblem = gitDraftProblem(gitTokenDraft);
     if (awsProblems.some(Boolean) || gitProblem) {
       if (awsProblems.some(Boolean)) {
         setProfileDetails(true);
@@ -817,7 +822,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         fieldSettings.destructive_guard, ...allFields]).filter(Boolean).length,
     network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, !noAws && exfiltration,
       fieldSettings['egress.analysis']].filter(Boolean).length,
-    git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitClone, gitPushBranches.length].filter(Boolean).length,
+    git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitSshKeyFile.trim(), gitClone, gitPushBranches.length].filter(Boolean).length,
     scans: [reportAfter, monitorEvery, tokenBudget, !noAws && awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'],
       fieldSettings['analysis.notify'], fieldSettings['analysis.engine'],
       !noAws && logArchive && fieldSettings['logging_account.athena.enabled']].filter(Boolean).length,
@@ -953,10 +958,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         {live && (
           <div style={{ ...styles.note, ...styles.liveNote }}>
             Applied at once, the container left running: the profiles and their credentials, session policies,
-            ceiling and region, and the escalation, exfiltration and destructive guards. New credentials replace the
-            session&apos;s; copies of the earlier ones keep their permissions until they expire (30 minutes at most).
-            The agent, the editor, the container, the network, git and the analyses stay as they started: they change
-            with <b>Modify options and start</b>, after a stop.
+            ceiling and region, the escalation, exfiltration and destructive guards, the allowlist&apos;s hosts, and
+            git&apos;s identity, tokens, SSH key and settings. New credentials replace the session&apos;s; copies of
+            the earlier ones keep their permissions until they expire (30 minutes at most). Claude Code is told what
+            changed at its next step. The agent, the editor, the network mode, clone mode and the analyses stay as
+            they started: they change with <b>Modify options and start</b>, after a stop.
           </div>
         )}
         {whereChoices.length > 1 && (
@@ -1352,26 +1358,21 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             </div>
           </>}
 
-          {tab === 'network' && live && (
-            <div style={styles.gridSelects}>
-              <Opt label="Exfiltration guard" flag="--egress exfiltration="
-                hint={noAws ? 'A deny on the AWS profiles: none without AWS.' : exfiltrationHint(exfiltrationLevel)}>
-                {(id) => (
-                  <DefaultSelect id={id} value={noAws ? '' : exfiltration} disabled={noAws} onChange={(v) => setExfiltration(v as '' | ExfiltrationGuard)}
-                    configValue={configExfiltration}
-                    options={(config?.defaults.exfiltration_levels || ['off', 'org', 'account']).map((l) => ({ value: l, label: EXFILTRATION_LABELS[l] ?? l }))} />
-                )}
-              </Opt>
+          {tab === 'network' && live && !allowlistOn && (
+            <div style={{ ...styles.note, marginBottom: 12 }}>
+              This session&apos;s network is open: there is no allowlist to change. The network itself (open or
+              allowlist) changes only at a start.
             </div>
           )}
-          {tab === 'network' && !live && <>
+          {tab === 'network' && <>
             <div style={styles.gridSelects}>
-              <Opt label="Network" flag="--egress">
+              {/* The container's network is set when it starts: not offered on a running session. */}
+              {!live && <Opt label="Network" flag="--egress">
                 {(id) => (
                   <DefaultSelect id={id} value={egress} onChange={(v) => setEgress(v as EgressMode | '')} configValue={config?.egress?.mode || 'open'}
                     options={[{ value: 'open', label: 'Open' }, { value: 'allowlist', label: 'Allowlist' }]} />
                 )}
-              </Opt>
+              </Opt>}
               {allowlistOn && (
                 <Opt label="Package registries" flag="--egress packages=">
                   {(id) => (
@@ -1388,10 +1389,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                     options={(config?.defaults.exfiltration_levels || ['off', 'org', 'account']).map((l) => ({ value: l, label: EXFILTRATION_LABELS[l] ?? l }))} />
                 )}
               </Opt>
-              <Opt label="Confine the analysis sandbox" flag="--egress analysis=">
+              {!live && <Opt label="Confine the analysis sandbox" flag="--egress analysis=">
                 {(id) => <DefaultSelect id={id} value={fieldSettings['egress.analysis'] || ''} onChange={(v) => setField('egress.analysis', v)}
                   configValue={String(config?.egress?.analysis ?? false)} options={ON_OFF} />}
-              </Opt>
+              </Opt>}
             </div>
             {allowlistOn && (
               <div style={styles.grid2}>
@@ -1439,11 +1440,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
 
           {tab === 'git' && <>
             <div style={styles.gridSelects}>
-              <Opt label="Where the agent works" flag="--git clone=">
+              {/* The container's folder is set when it starts: not offered on a running session. */}
+              {!live && <Opt label="Where the agent works" flag="--git clone=">
                 {(id) => <DefaultSelect id={id} value={gitClone} onChange={(v) => setGitClone(v as '' | 'true' | 'false')}
                   configValue={String(Boolean(config?.git?.clone))}
                   options={[{ value: 'false', label: 'In the workspace' }, { value: 'true', label: 'On a copy (clone mode)' }]} />}
-              </Opt>
+              </Opt>}
               <Opt label="Identity" flag="--git identity=">
                 {(id) => <DefaultSelect id={id} value={gitIdentity} onChange={(v) => setGitIdentity(v as '' | 'host' | 'none' | 'set')}
                   configValue={config?.git?.identity === 'set' ? null : config?.git?.identity || 'host'} configLabel={configIdentity}
@@ -1488,13 +1490,18 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                     <span>HTTPS token for <code style={s.mono}>{host}</code></span>
                   </label>
                 ))}
-                {config?.git?.ssh_key && (
+                {config?.git?.ssh_key && !gitSshKeyFile && (
                   <label style={{ ...s.row, gap: 6, cursor: 'pointer' }} title="Whatever runs in the container can read it">
                     <input type="checkbox" checked={gitSshKey} onChange={(e) => setGitSshKey(e.target.checked)} />
                     <span>SSH key <code style={s.mono}>{config.git.ssh_key}</code></span>
                   </label>
                 )}
               </div>
+            </Field>
+            <Field label="SSH key for this session (--git ssh_key=PATH)"
+              hint="A private key on this computer for SSH remotes (git@host:...), in place of the config's. Anything in the container can read it: use a deploy or access key, never your personal key.">
+              {(id) => <PathInput id={id} value={gitSshKeyFile} onChange={setGitSshKeyFile} mode="file"
+                placeholder="~/.ssh/deploy_key (not the .pub)" title="Choose the private key" />}
             </Field>
             <Field label="Tokens for this session (git.credentials)" hint="The container can read them: use fine-grained tokens.">
               <GitCredentialsEditor value={gitTokens} onChange={setGitTokens} draft={gitTokenDraft} onDraft={setGitTokenDraft} />

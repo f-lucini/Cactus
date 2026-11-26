@@ -36,6 +36,7 @@ PolicyError, and the session does not start.
 """
 
 import fnmatch
+import functools
 import json
 import re
 from dataclasses import dataclass, field, replace
@@ -114,9 +115,15 @@ MCP_ONLY_DENY = {"Sid": MCP_ONLY_SID, "Effect": "Deny", "NotAction": "sts:GetSco
 # tests/e2e/test_cactus_policies_aws_e2e.py), so a verb is narrowed where the
 # service has a read AWS leaves out (Athena's GetSessionEndpoint, which hands
 # out a session's token; Glue's GetConnection, which returns its password).
+# The services are the ones build and operations sessions read most (compute, storage, databases, queues,
+# networking, deployment, logs and metrics, identity, keys, DNS and CDN): the layer is full to within the
+# grants' room, so a service comes in only in place of another. Organizations is not among them: from a
+# workload account, where sessions run, most of its reads are refused (only the management account or a
+# delegated administrator makes them); ec2:Search* (transit and local gateway routes) took its place.
 READONLY = "readonly"
 READONLY_SERVICES: dict[str, tuple[str, ...]] = {
-    "ec2": ("Describe*", "Get*"),
+    # Search*: a transit gateway's routes and multicast groups, a local gateway's routes.
+    "ec2": ("Describe*", "Get*", "Search*"),
     "s3": ("Get*", "List*"),
     "lambda": ("Get*", "List*"),
     "logs": ("Describe*", "Get*", "ListTags*", "FilterLogEvents"),
@@ -146,7 +153,6 @@ READONLY_SERVICES: dict[str, tuple[str, ...]] = {
     "glue": ("GetDatabase*", "GetTable*"),
     "elasticache": ("Describe*",),
     "codebuild": ("BatchGet*", "List*"),
-    "organizations": ("Describe*", "List*"),
     "tag": ("Get*",),
 }
 
@@ -166,7 +172,8 @@ def readonly_statements() -> list[dict[str, Any]]:
 VIEWONLY = "viewonly"
 VIEWONLY_SERVICES: dict[str, tuple[str, ...]] = {
     "ec2": ("DescribeInstance*", "DescribeVpc*", "DescribeSubnets", "DescribeSecurityGroup*", "DescribeRouteTables",
-            "DescribeNetwork*", "DescribeImages", "DescribeVolume*", "DescribeRegions", "DescribeTags"),
+            "DescribeNetwork*", "DescribeImages", "DescribeVolume*", "DescribeRegions", "DescribeTags",
+            "DescribeTransitGateway*", "Search*"),
     "s3": ("ListAllMyBuckets", "ListBucket"),
     "lambda": ("List*",),
     "logs": ("Describe*",),
@@ -300,7 +307,20 @@ class ResolvedPolicy:
         if self.role:
             return list(self.role_layers)
         session = [*self.managed_statements, *(_statements(self.custom) if self.custom else []), *self.grants]
-        return pack_layers(self.deny_statements, self.ceiling, session)
+        return pack_layers(fit_denies(self.deny_statements, session), self.ceiling, session)
+
+    def guard_denied(self, actions: list[str]) -> list[str]:
+        """
+        The `actions` (or patterns) a deny of the tool refuses, wholly or in part (a wildcard), on every
+        resource whatever the conditions (the destructive guard's `on`, the escalation guard's): a grant of
+        them stays denied. Conditional denies (`own`, the exfiltration guard) depend on the resource, and are
+        left to the request's checks.
+        """
+        absolute = [p for s in self.deny_statements if s.get("Effect") == "Deny" and "Action" in s
+                    and not s.get("Condition") and "*" in ([s.get("Resource")] if isinstance(s.get("Resource"), str)
+                                                           else (s.get("Resource") or []))
+                    for p in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])]
+        return [a for a in actions if any(patterns_overlap(a, p) for p in absolute)]
 
     def with_grants(self, grants: list[dict[str, Any]]) -> "ResolvedPolicy":
         """The same policy with `grants` in place of the current ones (raises PolicyError if too large)."""
@@ -701,6 +721,61 @@ def compose_role_inline(
 
 def _size(statements: list[dict[str, Any]]) -> int:
     return len(_document(statements))
+
+
+def patterns_overlap(a: str, b: str) -> bool:
+    """
+    Whether some action name matches both IAM action patterns (`*` any run of characters, `?` one;
+    case-insensitive, as IAM compares actions): `ec2:*` and `ec2:Delete*` do, `s3:Get*` and `s3:Delete*` do
+    not. Exact, not a heuristic: a search for one string both patterns accept.
+    """
+    a, b = a.lower(), b.lower()
+
+    @functools.lru_cache(maxsize=None)
+    def meet(i: int, j: int) -> bool:
+        if i == len(a) and j == len(b):
+            return True
+        if i < len(a) and a[i] == "*":
+            # The star matches nothing, or takes in the next character the other pattern produces.
+            return meet(i + 1, j) or (j < len(b) and meet(i, j + 1))
+        if j < len(b) and b[j] == "*":
+            return meet(i, j + 1) or (i < len(a) and meet(i + 1, j))
+        if i == len(a) or j == len(b):
+            return False
+        return (a[i] == b[j] or a[i] == "?" or b[j] == "?") and meet(i + 1, j + 1)
+
+    return meet(0, 0)
+
+
+def fit_denies(deny_statements: list[dict[str, Any]], session: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    The tool's denies, without the actions the session layer's statements can never allow: layers
+    intersect, so an action no Allow of the session layer matches is refused whatever the other layers
+    say, and denying it again only takes room. A `readonly` session then carries none of the destructive
+    guard's deletes, and the room they took is the grants'; a grant that allows them brings them back
+    (every grant recomposes the layers), and is refused when they no longer fit.
+
+    Kept whole: a session with a NotAction Allow (it allows nearly everything), and every deny written
+    with NotAction (MCP only) or without an Action list. Matching is by pattern alone: the resources and
+    conditions of the Allows are ignored, which can only keep more.
+    """
+    allows = [s for s in session if s.get("Effect") == "Allow"]
+    if any("NotAction" in s or "Action" not in s for s in allows):
+        return list(deny_statements)
+    allowed = [p for s in allows for p in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])]
+    if "*" in allowed:
+        return list(deny_statements)
+    fitted = []
+    for statement in deny_statements:
+        actions = statement.get("Action")
+        if statement.get("Effect") != "Deny" or actions is None:
+            fitted.append(statement)
+            continue
+        listed = [actions] if isinstance(actions, str) else list(actions)
+        kept = [p for p in listed if any(patterns_overlap(p, q) for q in allowed)]
+        if kept:
+            fitted.append({**statement, "Action": kept if isinstance(actions, list) else kept[0]})
+    return fitted
 
 
 def pack_layers(deny_statements: list[dict[str, Any]], ceiling: Optional[list[dict[str, Any]]] = None,

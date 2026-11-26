@@ -110,20 +110,28 @@ TAG_PATTERN = re.compile(r"^(?!aws:)(?!cactus:)([\w.:/+\-@ ]{1,128})=([\w.:/=+\-
 # Left out of `own` on scoped credentials for that room (ON_ONLY): dynamodb:PartiQLDelete and
 # backup:UpdateRecoveryPointLifecycle, denied by `on`, and by `own` on a role. Item deletes through
 # BatchWriteItem stay open at every level: denying it would deny its puts too.
+# Besides deleting, what takes a working resource apart without deleting it (a rule's targets, a function's
+# permission to be called, a subscription, a key that encrypts data, a route table's propagation, an Elastic
+# IP given back for good): Disable*, Disassociate*, Detach*, Release*, Remove*, Deregister*, Unsubscribe,
+# where the service has such actions and an agent session meets them. Not Stop* (started again as easily),
+# Revoke* (a security group rule taken away is a tightening as often as an outage) or Modify*/Update*/Put*
+# (an overwrite, which no guard tells from a change).
 _NAMED: dict[str, tuple[str, ...]] = {
-    "s3": ("PutLifecycle*",), "dynamodb": ("UpdateTimeToLive",), "lambda": (), "ecs": (),
-    "ecr": ("BatchDelete*", "PutLifecycle*"), "eks": (), "autoscaling": (), "logs": ("PutRetention*",), "sns": (),
-    "sqs": ("Purge*",), "secretsmanager": (), "ssm": (), "events": (), "states": (), "elasticache": (), "backup": (),
-    "kinesis": ("Decrease*",),
+    "s3": ("PutLifecycle*",), "dynamodb": ("UpdateTimeToLive",), "lambda": ("Remove*",), "ecs": ("Deregister*",),
+    "ecr": ("BatchDelete*", "PutLifecycle*"), "eks": ("Disassociate*", "Deregister*"), "autoscaling": ("Detach*",),
+    "logs": ("PutRetention*", "Disassociate*"), "sns": ("Unsubscribe",),
+    "sqs": ("Purge*", "Remove*"), "secretsmanager": (), "ssm": (), "events": ("Disable*", "Remove*"), "states": (),
+    "elasticache": (), "backup": (), "kinesis": ("Decrease*",),
     # Ids, not names, in the ARN (KMS keys, hosted zones, distributions): the marker never matches,
     # so these stay CloudFormation's; listed here only because it costs nothing more.
-    "kms": ("Schedule*",), "route53": (), "cloudfront": (),
+    "kms": ("Schedule*", "Disable*"), "route53": ("Disassociate*",), "cloudfront": (),
 }
 # Renamed after creation (rds:ModifyDB* with a new identifier, iam:UpdateUser/Group): CloudFormation only.
-_RENAMED: dict[str, tuple[str, ...]] = {"rds": (), "iam": ()}
+_RENAMED: dict[str, tuple[str, ...]] = {"rds": ("Remove*",), "iam": ()}
 # Ids in the ARN, tag-on-create provable (`<service>:CreateAction`).
-_TAGGED: dict[str, tuple[str, ...]] = {"ec2": ("Terminate*", "Deregister*"), "elasticloadbalancing": (),
-                                       "elasticfilesystem": (), "vpc-lattice": ()}
+_TAGGED: dict[str, tuple[str, ...]] = {
+    "ec2": ("Terminate*", "Deregister*", "Disable*", "Disassociate*", "Detach*", "Release*"),
+    "elasticloadbalancing": ("Deregister*", "Remove*"), "elasticfilesystem": (), "vpc-lattice": ("Deregister*",)}
 
 
 def _actions(services: dict[str, tuple[str, ...]]) -> list[str]:
@@ -276,12 +284,14 @@ def destructive_lines(level: str, workspace: str, tag: Optional[str] = None) -> 
     """What the agent's instructions say about the guard (none for `off`)."""
     level = normalize_level(level)
     if level == DESTRUCTIVE_ON:
-        return ["- Deleting, terminating and purging AWS resources is denied in this session (destructive guard): "
-                "do not try, and do not look for another way; say what should be deleted and let the user do it."]
+        return ["- Deleting, terminating and purging AWS resources, and taking them apart (disabling, detaching, "
+                "disassociating, releasing, removing, deregistering), is denied in this session (destructive guard): "
+                "do not try, and do not look for another way; say what should be done and let the user do it."]
     if level == DESTRUCTIVE_OWN:
         key, value = parse_tag(tag, workspace)
         name = marker(workspace)
-        return [f"- Deleting AWS resources is denied (destructive guard), except what you create yourself: "
+        return [f"- Deleting AWS resources, and taking them apart (disabling, detaching, disassociating, releasing, "
+                f"removing, deregistering), is denied (destructive guard), except what you create yourself: "
                 f"give every resource a name starting with `{name}` (S3 buckets, Lambda functions, DynamoDB tables, "
                 f"SQS queues, SNS topics, log groups, ECR repositories, ECS, EKS, secrets, parameters, rules, state "
                 f"machines, CloudFormation and CDK stacks...), and tag EC2, Elastic Load Balancing, EFS and VPC "

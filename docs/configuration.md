@@ -52,6 +52,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `ide` | `vscode` | `vscode`, `cursor` or `kiro`. CLI: `--ide` |
 | `attach` | `ssh` | `ssh`, or `dev-container` (VS Code and Cursor; forwards your SSH agent and credentials). Kiro always attaches over SSH ([how](agents-and-editors.md#how-the-editor-attaches)). CLI: `--ide NAME,attach=WAY` |
 | `auth` | `login` | `login`, or `{mode: bedrock, agent_profile, region, model}`: `agent_profile` is the host profile copied in for the agent ([Agent sign-in](sign-in.md)) |
+| `auth.host_login` | `share` | With `login`: `share` starts the sessions with the login made on your computer and keeps your Claude Code signed in (a newer login written back, its account checked); `separate` leaves your computer's login alone ([Agent sign-in](sign-in.md#signing-in-with-a-login)) |
 | `extensions` | `[]` | Extra editor extensions, besides the agents' own and Live Preview (VS Code). `-ms-vscode.live-server` leaves Live Preview out ([Agent tools](container.md)). CLI: `-w ext=` |
 | `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md). `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |
 | `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image; always on without an editor (`--ide none`) |

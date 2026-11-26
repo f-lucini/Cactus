@@ -56,7 +56,8 @@ SENSITIVE_ACTIONS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"^(iam|sts|organizations|sso|sso-admin|identitystore):", re.I), "identity action (IAM/STS/Identity Center)"),
     (re.compile(r"^(cloudtrail|config|guardduty|securityhub|access-analyzer):", re.I), "audit or security service"),
     (re.compile(r"^kms:", re.I), "KMS action"),
-    (re.compile(r":(Delete|Terminate|Purge|Remove|Revoke|Disable|Stop|Deregister)", re.I), "destructive or disruptive action"),
+    (re.compile(r":(Delete|Terminate|Purge|Remove|Revoke|Disable|Stop|Deregister|Disassociate|Detach|Release|"
+                r"Unsubscribe)", re.I), "destructive or disruptive action"),
     (re.compile(r":(Put|Delete)Bucket(Policy|Acl|PublicAccessBlock)|:Authorize|^ec2:Modify", re.I), "exposure or configuration change"),
     (re.compile(r"^(ssm:(SendCommand|StartSession)|ecs:ExecuteCommand|codebuild:StartBuild|lambda:(Update|Create)Function.*|lambda:Invoke)", re.I), "code execution"),
 ]

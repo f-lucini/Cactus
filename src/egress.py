@@ -366,6 +366,20 @@ def allow_hosts(setup: EgressSetup, hosts: Sequence[str]) -> list[str]:
     return added
 
 
+def replace_policy(setup: EgressSetup, policy: dict[str, Any]) -> None:
+    """
+    A running session's allowlist replaced as a whole (the user changed egress.allow, deny, undeny or
+    packages while it runs): the proxy reads its file again at its next connection. The upstream stays the
+    one the proxy started with: its sign-in is in the proxy's environment.
+    """
+    if setup.config_file is None:
+        return
+    policy = {**policy, "upstream": setup.policy.get("upstream")}
+    atomic_write(setup.config_file, json.dumps(policy, indent=2), 0o600)
+    setup.policy = policy
+    setup.allow = list(policy["allow"])
+
+
 def saved_hosts(path: Path) -> list[str]:
     """The hosts approved with `a` for a workspace (layout.workspace_egress_file); none when unreadable."""
     from .config import EGRESS_HOST_PATTERN

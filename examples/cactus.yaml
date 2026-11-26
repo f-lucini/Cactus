@@ -146,6 +146,11 @@ attach: ssh
 #   bedrock  Amazon Bedrock through a host profile you prepared for the agent
 auth: login
 # auth:
+#   mode: login
+#   host_login: share     # share (default): the login made on this computer starts the containers, and
+#                         # Claude Code's is kept alive here (a newer one written back, its account checked);
+#                         # separate: the containers sign in on their own, this computer's is never touched
+# auth:
 #   mode: bedrock
 #   agent_profile: agent-bedrock    # copied into the container (temporary credentials only)
 #   region: us-east-1               # default: the agent profile's region

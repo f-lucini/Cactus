@@ -30,11 +30,21 @@ number, or lies further ahead than any token Claude Code issues, ranks as an
 expired token: a made-up expiry cannot win the shared login for good.
 
 Where a login is looked for (`refresh_shared_login`): the shared copy, every
-workspace's copy, and the host's own login of the agent (`$CLAUDE_CONFIG_DIR`
-or `~/.claude`; `$CODEX_HOME` or `~/.codex`). The best token is copied over the shared one before a
-session or an analysis starts, so a login made on the host (or in a workspace
-whose session crashed before its copy was synced) is picked up. The host's
-file is only ever read: nothing the tool does writes into `~/.claude`.
+workspace's copy, and, with `auth.host_login: share` (the default), the host's
+own login of the agent (`$CLAUDE_CONFIG_DIR` or `~/.claude`; `$CODEX_HOME` or
+`~/.codex`). The best token is copied over the shared one before a session or
+an analysis starts, so a login made on the host (or in a workspace whose
+session crashed before its copy was synced) is picked up. Of the host's Claude
+Code file only `claudeAiOauth` is taken (`_shareable`): the rest of it, its MCP
+servers' OAuth tokens among them, never reaches a container.
+
+Sharing one refresh token between the host and the containers would sign the
+host out: the first refresh in a container kills the host's copy. So with
+`share` a newer shared Claude Code login is written back into the host's file
+(HostLoginWriter), and only when Anthropic says its token belongs to the
+account the host is signed in to. `auth.host_login: separate` never reads nor
+writes the host's login: the containers sign in once on their own. Codex's and
+Kiro's logins are adopted from the host, never written back.
 
 Kiro's own AI is shared the same way (KIRO_LOGIN). Its extension runs in the
 container when Kiro attaches over SSH, and reads its token from
@@ -47,16 +57,18 @@ cache is only ever read, and only for those two files.
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
 import stat
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Optional, Union
+from typing import Any, Iterable, Optional, Union
 
 from .agents import CLAUDE_CODE, CODEX, Agent
 from .credentials import same_file
@@ -183,24 +195,28 @@ def adopt_newest_login(shared: Path, candidates: Iterable[Path], agent: LoginOwn
     source = _best([_read(path, agent) for path in paths])
     if source is None or source.path == shared:
         return None
-    return source.path if _copy(source, shared, agent) else None
+    return source.path if _copy(_shareable(source, agent), shared, agent) else None
 
 
-def refresh_shared_login(shared: Path, workspaces_dir: Path, agent: LoginOwner = CLAUDE_CODE) -> Optional[Path]:
+def refresh_shared_login(shared: Path, workspaces_dir: Path, agent: LoginOwner = CLAUDE_CODE,
+                         host: bool = True) -> Optional[Path]:
     """
     Bring the shared login up to date from every place a login may be: the
     workspaces' copies (`<workspaces_dir>/*/claude-data/.credentials.json`,
-    or codex-data/auth.json) and the host's own login of the agent. Returns
-    the path adopted, or None.
+    or codex-data/auth.json) and, with `host` (`auth.host_login: share`), the
+    host's own login of the agent. Returns the path adopted, or None.
 
     Raises:
         OSError: the copy failed.
     """
-    return adopt_newest_login(shared, [shared, *login_candidates(workspaces_dir, agent)], agent)
+    return adopt_newest_login(shared, [shared, *login_candidates(workspaces_dir, agent, host)], agent)
 
 
-def login_candidates(workspaces_dir: Path, agent: LoginOwner = CLAUDE_CODE) -> list[Path]:
-    """Where a login of the agent may be besides the shared one: the workspaces' copies, then the host's own."""
+def login_candidates(workspaces_dir: Path, agent: LoginOwner = CLAUDE_CODE, host: bool = True) -> list[Path]:
+    """
+    Where a login of the agent may be besides the shared one: the workspaces'
+    copies, then (`host`) the host's own.
+    """
     candidates: list[Path] = []
     try:
         for entry in sorted(workspaces_dir.iterdir()):
@@ -208,7 +224,7 @@ def login_candidates(workspaces_dir: Path, agent: LoginOwner = CLAUDE_CODE) -> l
                 candidates.append(entry / agent.data_dir / agent.login_file)
     except OSError:
         pass
-    return candidates + host_login_paths(agent)
+    return candidates + (host_login_paths(agent) if host else [])
 
 
 def other_logins(shared: Path, candidates: Iterable[Path], limit: int, margin_ms: int) -> list[Path]:
@@ -253,7 +269,7 @@ def adopt_login(shared: Path, source: Path, agent: LoginOwner = CLAUDE_CODE) -> 
         OSError: the copy failed.
     """
     login = _read(source, agent)
-    return login is not None and login.has_tokens and _copy(login, shared, agent)
+    return login is not None and login.has_tokens and _copy(_shareable(login, agent), shared, agent)
 
 
 def sync_login(shared: Path, local: Path, agent: LoginOwner = CLAUDE_CODE) -> Optional[str]:
@@ -389,6 +405,217 @@ def _is_registration(content: bytes) -> bool:
     except (ValueError, RecursionError):
         return False
     return isinstance(data, dict) and all(isinstance(data.get(k), str) for k in ("clientId", "clientSecret"))
+
+
+def _shareable(login: _Login, agent: LoginOwner) -> _Login:
+    """
+    What of a login goes to the shared copy: all of it, except the host's own
+    Claude Code file, which also keeps the host's MCP servers' OAuth tokens
+    (`mcpOAuth`) and whatever else Claude Code adds there. Of that file only
+    `claudeAiOauth` is the login: the rest never reaches a container.
+    """
+    if agent is not CLAUDE_CODE or login.path not in host_login_paths(agent):
+        return login
+    try:
+        oauth = json.loads(login.content).get("claudeAiOauth")
+    except (ValueError, RecursionError, AttributeError):
+        return login  # not a login at all: _expires_at said so, and it was not chosen
+    content = json.dumps({"claudeAiOauth": oauth}).encode()
+    return _Login(path=login.path, stat=login.stat, content=content, expires_at=login.expires_at)
+
+
+# --- Claude Code's login written back to the host (auth.host_login: share) ----------------------
+
+# Claude Code's own call for the account a token belongs to (`/api/oauth/profile`, read in its CLI,
+# version 2.1): {"account": {"uuid", "email", ...}, "organization": {...}}.
+PROFILE_URL = "https://api.anthropic.com/api/oauth/profile"
+PROFILE_TIMEOUT = 10
+# A failed check (network, a refusal) is not tried again for the same token before this.
+VERIFY_RETRY_SECONDS = 600
+# The fields of `claudeAiOauth` written back, with their types: nothing else of the container's file.
+OAUTH_FIELDS: dict[str, tuple[type, ...]] = {
+    "accessToken": (str,), "refreshToken": (str,), "expiresAt": (int, float), "scopes": (list,),
+    "subscriptionType": (str, type(None)), "rateLimitTier": (str, type(None)),
+}
+MAX_TOKEN_CHARS = 4096
+
+
+def host_account(login_path: Path) -> Optional[str]:
+    """
+    The account the host's Claude Code is signed in to, from its own config
+    (`oauthAccount.accountUuid` in `.claude.json`: `~/.claude.json` beside
+    `~/.claude`, or inside `$CLAUDE_CONFIG_DIR`). A host file, only read.
+    """
+    folder = login_path.parent
+    config = folder.parent / ".claude.json" if folder.name == ".claude" else folder / ".claude.json"
+    try:
+        if config.is_symlink() or config.stat().st_size > 16 * 1024 * 1024:
+            return None
+        data = json.loads(config.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    account = data.get("oauthAccount") if isinstance(data, dict) else None
+    uuid = account.get("accountUuid") if isinstance(account, dict) else None
+    return uuid if isinstance(uuid, str) and uuid else None
+
+
+def token_account(access_token: str, timeout: int = PROFILE_TIMEOUT) -> Optional[str]:
+    """
+    The account a Claude access token belongs to, as Anthropic answers for it
+    (what Claude Code asks too); None when it cannot be told. The token goes
+    to Anthropic only, where it is used anyway.
+    """
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(PROFILE_URL, headers={"Authorization": f"Bearer {access_token}",
+                                                           "Content-Type": "application/json",
+                                                           "User-Agent": "cactus"})
+    try:
+        # nosemgrep: dynamic-urllib-use-detected (PROFILE_URL, a fixed https URL)
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310 (a fixed https URL)
+            data = json.loads(response.read(1024 * 1024))
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+    account = data.get("account") if isinstance(data, dict) else None
+    uuid = account.get("uuid") if isinstance(account, dict) else None
+    return uuid if isinstance(uuid, str) and uuid else None
+
+
+def _clean_oauth(content: bytes) -> Optional[dict[str, Any]]:
+    """A login's `claudeAiOauth`, its known fields only and each of the right type and size; None otherwise."""
+    try:
+        oauth = json.loads(content).get("claudeAiOauth")
+    except (ValueError, RecursionError, AttributeError):
+        return None
+    if not isinstance(oauth, dict):
+        return None
+    clean: dict[str, Any] = {}
+    for key, types in OAUTH_FIELDS.items():
+        if key not in oauth:
+            continue
+        value = oauth[key]
+        if not isinstance(value, types) or isinstance(value, bool):
+            return None
+        if isinstance(value, str) and (len(value) > MAX_TOKEN_CHARS or not value.isprintable()):
+            return None
+        if key == "scopes" and not all(isinstance(s, str) and len(s) < 200 for s in value[:50]):
+            return None
+        clean[key] = value[:50] if key == "scopes" else value
+    if not (clean.get("accessToken") and clean.get("refreshToken") and clean.get("expiresAt")):
+        return None
+    return clean
+
+
+class HostLoginWriter:
+    """
+    Keeps the host's own Claude Code login alive while sessions share it
+    (`auth.host_login: share`).
+
+    The shared login started as the host's (adopted from it) or as one made in
+    a container. Refresh tokens are single-use: once a container refreshes, the
+    host's copy holds a dead refresh token and the host's Claude Code asks to
+    sign in again when its access token expires. So when the shared login is
+    newer than the host's, its `claudeAiOauth` is written back into the host's
+    file, the rest of that file (the host's MCP logins...) left as it was.
+
+    What a container wrote is hostile input, and the host's Claude Code is not
+    sandboxed: a container must not be able to sign the host in to another
+    account (whose owner would then read the host's conversations). So the
+    token is written back only when Anthropic says it belongs to the account
+    the host's Claude Code is signed in to (`.claude.json`, a host file), with
+    no fewer scopes than the host's own, only into a host login file that
+    exists, and only its typed, bounded fields. A check that cannot be made
+    writes nothing.
+    """
+
+    def __init__(self, verify=None, paths=None):
+        # Looked up at each call (not bound here), so a test's stand-in for token_account applies.
+        self._verify = verify or (lambda token: token_account(token))
+        self._paths = paths
+        self._checked: dict[str, tuple[bool, float]] = {}  # sha256 of the access token -> (same account, when)
+        self._lock = threading.Lock()
+        self._thread: Optional[threading.Thread] = None
+        self.notes: list[str] = []
+
+    def write_back_soon(self, shared: Path) -> None:
+        """write_back on a thread of its own: it may wait on Anthropic, and the session's loop must not."""
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._thread = threading.Thread(target=self.write_back, args=(shared,), name="cactus-host-login",
+                                            daemon=True)
+            self._thread.start()
+
+    def write_back(self, shared: Path) -> list[Path]:
+        """Write the shared login into every host login it is newer than; the paths written."""
+        source = _read(shared)
+        oauth = _clean_oauth(source.content) if source is not None and source.has_tokens else None
+        if oauth is None:
+            return []
+        written = []
+        now_ms = int(time.time() * 1000)
+        for path in self._paths if self._paths is not None else host_login_paths(CLAUDE_CODE):
+            host = _read(path)
+            if host is None or not host.has_tokens or source.score(now_ms) <= host.score(now_ms):
+                # No login there to keep alive (none is created, and a sign-out is respected), or it is as new.
+                continue
+            host_oauth = _clean_oauth(host.content) or {}
+            if host_oauth.get("accessToken") == oauth["accessToken"]:
+                continue
+            if not set(host_oauth.get("scopes") or []) <= set(oauth.get("scopes") or []):
+                self._note(f"{path}: the shared login has fewer scopes than the host's; not written back")
+                continue
+            account = host_account(path)
+            if account is None:
+                self._note(f"{path}: the host's account is not known (no oauthAccount in .claude.json); "
+                           f"not written back")
+                continue
+            if not self._same_account(oauth["accessToken"], account):
+                continue
+            if self._merge(path, host, oauth):
+                written.append(path)
+        return written
+
+    def _same_account(self, token: str, account: str) -> bool:
+        key = hashlib.sha256(f"{account}\0{token}".encode()).hexdigest()
+        done = self._checked.get(key)
+        if done is not None and (done[0] or time.time() - done[1] < VERIFY_RETRY_SECONDS):
+            return done[0]
+        same = self._verify(token) == account
+        self._checked[key] = (same, time.time())
+        if not same:
+            self._note("the shared Claude login could not be confirmed as the host's account; not written back")
+        return same
+
+    @staticmethod
+    def _merge(path: Path, host: _Login, oauth: dict[str, Any]) -> bool:
+        """The host's file with its `claudeAiOauth` replaced, written atomically if unchanged since it was read."""
+        try:
+            data = json.loads(host.content)
+        except (ValueError, RecursionError):
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        data["claudeAiOauth"] = oauth
+        current = _read(path)
+        if current is None or current.content != host.content:
+            return False  # the host's Claude Code wrote it meanwhile: its own is the newer
+        fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-", suffix=".tmp")
+        try:
+            os.write(fd, json.dumps(data).encode())
+            os.close(fd)
+            os.chmod(temp, 0o600)
+            os.replace(temp, path)
+        except OSError:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+            return False
+        return True
+
+    def _note(self, text: str) -> None:
+        if text not in self.notes:
+            self.notes.append(text)
 
 
 def _read(path: Path, agent: LoginOwner = CLAUDE_CODE) -> Optional[_Login]:
