@@ -288,6 +288,70 @@ class TestTheChatKeepsGoing:
         assert "this chat stopped" in c.messenger.sent[-1][0] and "on the computer" in c.messenger.sent[-1][0]
 
 
+class TestTheBotsLease:
+    """_open and _close, and the chat's own thread: the bot leased at start, released at stop with its token kept."""
+
+    def provider(self, monkeypatch, c, messenger):
+        import cactus.localchat as localchat
+
+        calls = []
+        bot = SimpleNamespace(id="bot-7", username="cactus_s7_bot")
+
+        def lease(store, session_id, workspace, busy, say, local):
+            calls.append(("lease", session_id, workspace, local, busy("someone-else")))
+            return SimpleNamespace(bot=bot, files={"token": b"123:abc\n", "pairing.json": b"{}"})
+
+        def release(store, bot_id, session_id, keep):
+            calls.append(("release", bot_id, session_id, keep))
+        service = SimpleNamespace(title="Telegram", lease=lease, release=release, secret_file="token",
+                                  open_lease=lambda files, opener: calls.append(("open", sorted(files))) or messenger)
+        monkeypatch.setattr(localchat, "provider", lambda kind: service)
+        monkeypatch.setattr("cactus.remote.bot_holders", lambda layout: ["someone-else"])
+        monkeypatch.setattr(c.store, "paired", lambda service: True)
+        return calls
+
+    def test_leased_opened_and_released_with_its_token_kept(self, chat, monkeypatch):
+        c = chat()
+        messenger = c.messenger
+        c.messenger = None
+        calls = self.provider(monkeypatch, c, messenger)
+        c._open()
+        assert c.messenger is messenger
+        assert calls[:2] == [("lease", c.session.session_id, "proj", True, True), ("open", ["pairing.json", "token"])]
+        c._close()
+        assert calls[-1] == ("release", "bot-7", c.session.session_id, "123:abc") and c._lease is None
+        c._close()  # once only
+        assert len(calls) == 3
+
+    def test_without_a_paired_channel_the_session_goes_on_and_says_so(self, chat, monkeypatch):
+        c = chat()
+        said = []
+        c.say = said.append
+        monkeypatch.setattr(c.store, "paired", lambda service: False)
+        c._run()
+        assert said and "not set up" in said[0] and "on the computer only" in said[0] and c._lease is None
+
+    def test_start_and_stop_run_the_chat_s_own_thread(self, chat, monkeypatch):
+        import cactus.localchat as localchat
+
+        c = chat()
+        messenger = c.messenger
+        c.messenger = None
+        monkeypatch.setattr(messenger, "receive", lambda timeout: (c._stop.wait(0.05), [])[1])
+        calls = self.provider(monkeypatch, c, messenger)
+        monkeypatch.setattr(localchat, "STOP_SECONDS", 1)
+        said = []
+        c.say = said.append
+        c.start()
+        deadline = datetime.now().timestamp() + 5
+        while not said and datetime.now().timestamp() < deadline:
+            c._stop.wait(0.02)
+        c.stop()
+        assert not c._thread.is_alive()
+        assert "@cactus_s7_bot" in said[0] and "the session ended" in messenger.sent[-1][0]
+        assert calls[-1][0] == "release"
+
+
 class TestAlertsAndCommands:
     def test_alerts_with_their_actions_and_no_info(self, chat):
         c = chat()
