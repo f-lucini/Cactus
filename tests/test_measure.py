@@ -76,10 +76,12 @@ def test_the_guards_own_layers_take_their_denies_on_scoped_credentials(aws, tmp_
     [off] = _measure(_at("off", ["unrestricted"]), tmp_path, guard_chosen=True)
     [high] = _measure(_at("high", ["unrestricted"]), tmp_path, guard_chosen=True)
     assert off["used"] == high["used"] and high["guard_used"] > off["guard_used"]
-    # What readonly cannot allow is not denied at all (policies.fit_denies): nothing changes.
+    # What readonly cannot allow is not denied at all (policies.fit_denies): only the rest takes guard room.
     [readonly_off] = _measure(_at("off", ["readonly"]), tmp_path, guard_chosen=True)
     [readonly_high] = _measure(_at("high", ["readonly"]), tmp_path, guard_chosen=True)
-    assert readonly_off["used"] == readonly_high["used"] and readonly_off["guard_used"] == readonly_high["guard_used"]
+    [unrestricted_high] = [high]
+    assert readonly_off["used"] == readonly_high["used"]
+    assert readonly_high["guard_used"] < unrestricted_high["guard_used"]
     [role_off] = _measure(_at("off", ["readonly"], role_name="CactusAgentRole"), tmp_path, guard_chosen=True)
     [role_high] = _measure(_at("high", ["readonly"], role_name="CactusAgentRole"), tmp_path, guard_chosen=True)
     assert role_high["used"] > role_off["used"]
