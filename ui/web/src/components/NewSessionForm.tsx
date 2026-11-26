@@ -45,7 +45,7 @@ import { ChipRow, type Chip } from './ChipRow';
 import { WhenField } from './WhenPicker';
 import { ATTACH_LABELS, CLOUDTRAIL_SOURCES, chipSettings, regionOptions, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
-import { CUSTOM, CeilingSelect, DEFAULT_ROLE_NAME, ProfilePicker, UNRESTRICTED, configCeilingFor, entryProblem, onRole, parsePermission,
+import { CUSTOM, CeilingSelect, DEFAULT_ROLE_NAME, ProfilePicker, SizeMeter, UNRESTRICTED, configCeilingFor, configPolicyFor, entryProblem, onRole, parsePermission,
   permissionArg, type ProfileEntry, type RoleMode, type SharedChoices } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
@@ -666,6 +666,27 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     }
   };
 
+  // No profile picked: the session takes the config's profiles and their policies, which the form shows only
+  // by name. They are measured (escalation read from the policies' statements) and confirmed before the start.
+  const [confirmProfiles, setConfirmProfiles] = useState<{ create: boolean; found: PolicyMeasure[] | null; problem: string | null } | null>(null);
+  const [checkingProfiles, setCheckingProfiles] = useState(false);
+  const launch = async (createWorkspace: boolean) => {
+    if (noAws || entries.length > 0 || confirmProfiles) {
+      setConfirmProfiles(null);
+      await start(createWorkspace);
+      return;
+    }
+    setCheckingProfiles(true);
+    try {
+      setConfirmProfiles({ create: createWorkspace, found: await api.measureStart(options), problem: null });
+    } catch (err) {
+      setConfirmProfiles({ create: createWorkspace, found: null, problem: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setCheckingProfiles(false);
+      setConfirmCreate(null);
+    }
+  };
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!options.workspace) return;
@@ -700,7 +721,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       return;
     }
     if (options.new_folder) {  // nothing to look at here: the folder is made when the work comes back
-      await start(false);
+      await launch(false);
       return;
     }
     let stat;
@@ -718,7 +739,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       setConfirmCreate({ path: stat.path, then: 'start' }); // a missing directory is always confirmed first
       return;
     }
-    await start(false);
+    await launch(false);
   };
 
   const checkPlan = async (asNewFolder: boolean) => {
@@ -1641,10 +1662,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         </details>
         <div style={{ ...s.row, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {onCancel && <Button onClick={onCancel} disabled={submitting}>Cancel</Button>}
-          <Button kind="primary" type="submit" disabled={submitting || planning || !options.workspace || (scheduled && !when)}
+          <Button kind="primary" type="submit" disabled={submitting || planning || checkingProfiles || !options.workspace || (scheduled && !when)}
             title={!options.workspace ? 'Choose the workspace first' : remote && !plan ? 'Shows what is sent; nothing leaves yet' : undefined}
             style={{ minHeight: 40, padding: '6px 22px' }}>
-            {submitting ? (live ? 'Applying…' : scheduled ? 'Scheduling…' : 'Starting…') : planning ? 'Checking…' : remote && !plan ? 'Check what is sent' : startLabel}
+            {submitting ? (live ? 'Applying…' : scheduled ? 'Scheduling…' : 'Starting…') : planning || checkingProfiles ? 'Checking…' : remote && !plan ? 'Check what is sent' : startLabel}
           </Button>
         </div>
       </div>
@@ -1665,13 +1686,58 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             {confirmCreate.then === 'plan' ? (
               <Button kind="primary" onClick={() => checkPlan(true)} disabled={planning}>{planning ? 'Checking…' : 'New folder, check'}</Button>
             ) : (
-              <Button kind="primary" onClick={() => start(true)} disabled={submitting}>
+              <Button kind="primary" onClick={() => launch(true)} disabled={submitting || checkingProfiles}>
                 {submitting ? (scheduled ? 'Scheduling…' : 'Starting…') : scheduled ? 'Create and schedule' : 'Create and start'}
               </Button>
             )}
           </div>
         </Modal>
       )}
+      {confirmProfiles && (() => {
+        const found = confirmProfiles.found || [];
+        const escalates = found.filter((m) => m.escalates.length > 0);
+        const max = config?.defaults.inline_policy_max_chars || 2048;
+        return (
+          <Modal title="Start with the config's profiles?" onClose={() => setConfirmProfiles(null)} width={600}>
+            <p style={{ fontSize: 14, marginBottom: 10 }}>
+              No profile is picked: the session gets the configuration&apos;s, with their policies.
+            </p>
+            {found.map((m) => (
+              <div key={m.profile} style={{ marginBottom: 10 }}>
+                <div style={{ fontSize: 13.5 }}>
+                  <b>{m.profile}</b>: {configPolicyFor(m.profile, config)}{m.role ? ' (on a role)' : ''}
+                </div>
+                <SizeMeter found={[m]} max={max} />
+              </div>
+            ))}
+            {confirmProfiles.problem && (
+              <div style={{ ...s.hint, color: colors.danger, marginBottom: 10 }}>
+                The profiles could not be measured: {confirmProfiles.problem}. The start checks them again.
+              </div>
+            )}
+            {escalates.length > 0 && (
+              <div role="note" style={styles.warning}>
+                <span aria-hidden>⚠️</span>
+                <span>
+                  {escalates.map((m) => `${m.profile} (${m.escalates.join(', ')})`).join('; ')}: {escalates.length > 1 ? 'their policies' : 'its policy'} can
+                  rewrite IAM.{' '}
+                  {escalation
+                    ? <>The escalation guard stays at <b>{escalation}</b>, as you chose.</>
+                    : <>The escalation guard is raised to <b>medium</b> on {escalates.length > 1 ? 'them' : 'it'} at start.</>}
+                </span>
+              </div>
+            )}
+            <div style={{ ...s.row, justifyContent: 'flex-end', marginTop: 12 }}>
+              <Button onClick={() => setConfirmProfiles(null)} disabled={submitting}>Cancel</Button>
+              <Button kind="primary" onClick={() => launch(confirmProfiles.create)}
+                disabled={submitting || found.some((m) => m.error !== null)}
+                title={found.some((m) => m.error !== null) ? 'A profile would not start as it is: see above' : undefined}>
+                {submitting ? (scheduled ? 'Scheduling…' : 'Starting…') : scheduled ? 'Schedule' : 'Start'}
+              </Button>
+            </div>
+          </Modal>
+        );
+      })()}
     </form>
   );
 }
