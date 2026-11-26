@@ -60,7 +60,7 @@ Coding agents write the code; architecture and design reviews are not left to th
 
 ## Support status
 
-A personal project for now: no support guarantees, updates on a best-effort basis. The current version's support level is the classic *it works on my machine*, and my machine is WSL with Ubuntu and VS Code: the one setup really tested by hand; the rest runs on automated tests. Which agents, editors and platforms are supported and which are experimental: [Support status](docs/agents-and-editors.md#support-status) and [Platforms](docs/platforms.md).
+A personal project for now: no support guarantees, updates on a best-effort basis. The current version's support level is the classic *it works on my machine*, and my machine is WSL with Ubuntu and VS Code: the one setup really tested by hand; the rest runs on automated tests, and features marked *Experimental* are just that. Which agents, editors and platforms are supported and which are experimental: [Support status](docs/agents-and-editors.md#support-status) and [Platforms](docs/platforms.md).
 
 ## License
 
