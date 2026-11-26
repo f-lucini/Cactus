@@ -412,7 +412,7 @@ def editor_version(editor: Editor) -> tuple[Optional[str], Optional[str]]:
     # The answer is "<version>\n<commit>\n<arch>", but on WSL, right after the editor updated, its `code`
     # script first installs the matching WSL server and prints that ("Updating VS Code Server to
     # version ...") before it: the commit is the first line that is one, the version the line above it.
-    for previous, line in zip(lines, lines[1:]):
+    for previous, line in zip(lines, lines[1:], strict=False):  # one shorter on purpose: each line and the next
         if len(line) == 40 and all(c in "0123456789abcdef" for c in line):
             _VERSION_CACHE[command] = (time.monotonic(), (previous, line))
             return previous, line
