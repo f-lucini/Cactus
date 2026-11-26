@@ -425,6 +425,16 @@ export interface PolicyMeasure {
   grants: number;
   /** The IAM escalation actions its policies allow, read from their statements (custom ones too). */
   escalates: string[];
+  /**
+   * Scoped credentials: the guards' own layers before the session layer (at most 2). On a role: the scoped
+   * layers its guards' denies moved to, not fitting its inline policy (services that refuse scoped credentials).
+   */
+  guard_layers: number;
+  /** Their characters: a guard's level changes them, the session layer only once they are full. */
+  guard_used: number;
+  /** The named policies; on a role passed by ARN, at most `max_named`. */
+  named: number;
+  max_named: number;
   /** Why it would not start as chosen, or could not be read. */
   error: string | null;
 }

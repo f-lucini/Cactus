@@ -548,16 +548,21 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   useEffect(() => { api.listPolicyFiles().then(setSavedPolicies).catch(() => setSavedPolicies([])); }, []);
   const measureKey = JSON.stringify([options.permissions, options.policy_files, options.settings, options.escalation_guard,
     options.exfiltration_guard, options.region, options.no_role, options.org, options.config_path, options.workspace]);
+  // The bar dims at once when an option changes, and the measure follows a moment later (one per burst of
+  // typing): the server answers in about a tenth of a second, its reads kept.
+  const [measuring, setMeasuring] = useState(false);
   useEffect(() => {
-    if (noAws || !config) { setMeasures(null); return; }
+    if (noAws || !config) { setMeasures(null); setMeasuring(false); return; }
     let gone = false;
+    setMeasuring(true);
     const timer = window.setTimeout(() => {
       // Only the saved grants need the workspace: until it is typed in full, none.
       const path = options.workspace;
       api.measureStart({ ...options, workspace: path.startsWith('/') || path.startsWith('~') ? path : '~' })
         .then((found) => { if (!gone) setMeasures(found); })
-        .catch(() => { if (!gone) setMeasures(null); });
-    }, 600);
+        .catch(() => { if (!gone) setMeasures(null); })
+        .finally(() => { if (!gone) setMeasuring(false); });
+    }, 200);
     return () => { gone = true; window.clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- measured again when an AWS option changes, not at every keystroke elsewhere
   }, [measureKey, noAws, config]);
@@ -1175,11 +1180,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           </div>
           {!noAws && (
             <ProfilePicker hostProfiles={hostProfiles} entries={entries} onChange={setEntries} config={config} showAdvanced={profileDetails}
-              shared={shared} measures={measures} />
+              shared={shared} measures={measures} measuring={measuring} />
           )}
           {/* The config's profiles, none picked: their session layer all the same. */}
           {!noAws && entries.length === 0 && measures && (
-            <SizeMeter found={measures} max={config?.defaults.inline_policy_max_chars || 2048} />
+            <SizeMeter found={measures} max={config?.defaults.inline_policy_max_chars || 2048} stale={measuring} />
           )}
           {!noAws && savedHere.length > 0 && (
             <div role="note" style={{ ...styles.warning, marginTop: 8, marginBottom: 0 }}>

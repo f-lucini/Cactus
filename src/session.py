@@ -3762,8 +3762,37 @@ class _CachedReads:
 
 
 MEASURE_CACHE_SECONDS = 300
-# Per profile: the reads of the start form's measures (_CachedReads).
+# Per profile: the reads of the start form's measures (_CachedReads), and its clients (_measure_clients).
 _MEASURE_CACHE: dict[str, dict[Any, tuple[float, Any]]] = {}
+
+
+@dataclass
+class _MeasureClients:
+    sts: Any
+    make_iam: Callable[[], Any]
+    _iam: Any = None
+
+    def iam(self) -> Any:
+        if self._iam is None:
+            self._iam = self.make_iam()
+        return self._iam
+
+
+def _measure_clients(profile: str, region: Optional[str], cache: dict[Any, tuple[float, Any]]) -> _MeasureClients:
+    """
+    The profile's STS and IAM clients for the measures, made once in a while: making a boto3 session and its
+    clients takes longer than the cached reads themselves, and the form measures at every change.
+    """
+    key = ("clients", region)
+    hit = cache.get(key)
+    if hit and time.monotonic() - hit[0] < MEASURE_CACHE_SECONDS:
+        return hit[1]
+    boto_session = profile_session(profile, region)
+    where = boto_session.region_name or _sso_region_of(boto_session, profile) or "us-east-1"
+    clients = _MeasureClients(sts=_CachedReads(sts_client(boto_session, where), cache),
+                              make_iam=lambda: _CachedReads(boto_session.client("iam"), cache))
+    cache[key] = (time.monotonic(), clients)
+    return clients
 # A glob can expand to many profiles: each one is an STS call. The form shows the tightest anyway.
 MEASURE_MAX_PROFILES = 20
 
@@ -3778,12 +3807,18 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
 
     AWS calls, all reads: sts:GetCallerIdentity per profile (its account: the exfiltration guard's denies
     name it) and iam:GetPolicy/GetPolicyVersion for the named policies Cactus does not know, kept a few
-    minutes. A profile on a role passes its named policies by ARN: there is nothing of theirs to measure.
+    minutes.
+
+    On a role the named policies go by ARN (`named` of MAX_MANAGED_POLICIES): what is measured is AssumeRole's
+    inline policy (the guards' denies, the inline file, the grants), and `room` is what is left before the
+    denies move to scoped layers on the role's session (`guard_layers`), which some services refuse. On scoped
+    credentials `guard_layers` are the guards' own layers before the session layer (at most MAX_GUARD_LAYERS),
+    `guard_used` their characters: a guard's level changes them, and the session layer only once they are full.
 
     `guard_chosen`: the escalation guard was chosen for this start, so a policy that escalates does not raise it.
     Each entry: profile, role, used, room, grants (saved statements), escalates (the IAM escalation actions its
-    policies allow, read from their statements whatever their names: what raises the guard at a start; on a
-    role too), error (why it cannot start, or be read).
+    policies allow, read from their statements whatever their names: what raises the guard at a start),
+    guard_layers, named, error (why it cannot start, or be read).
 
     Raises:
         PolicyError: the profiles cannot be expanded (a glob that matches nothing).
@@ -3797,34 +3832,39 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
     for profile in profiles:
         role = bool(config.role_for(profile))
         entry: dict[str, Any] = {"profile": profile, "role": role, "used": None, "room": None, "grants": 0,
-                                 "escalates": [], "error": None}
+                                 "escalates": [], "guard_layers": 0, "guard_used": 0, "named": 0, "error": None}
         results.append(entry)
         cache = _MEASURE_CACHE.setdefault(profile, {})
         try:
             spec = select_spec(profile, config.policies)
             grants = load_grants(layout.workspace_policy_file(ws_hash, profile)) if ws_hash else []
             entry["grants"] = len(grants)
-            boto_session = profile_session(profile, config.region)
-            region = boto_session.region_name or _sso_region_of(boto_session, profile) or "us-east-1"
-            account_id = _CachedReads(sts_client(boto_session, region), cache).get_caller_identity()["Account"]
+            clients = _measure_clients(profile, config.region, cache)
+            account_id = clients.sts.get_caller_identity()["Account"]
             ceiling_ref = None if role else config.ceiling_for(profile)
             named_ceiling = bool(ceiling_ref) and not ceiling_ref.endswith(".json") and not is_readonly(ceiling_ref)
-            iam = (_CachedReads(boto_session.client("iam"), cache)
-                   if named_ceiling or any(not is_readonly(r) for r in spec.managed) else None)
+            iam = clients.iam() if named_ceiling or any(not is_readonly(r) for r in spec.managed) else None
             ceiling = resolve_ceiling(ceiling_ref, account_id, iam) if ceiling_ref else None
             deny = account_deny(account_id, config, extra, ws_hash, role)
             policy = resolve_policy(spec, account_id, iam, grants,
                                     inline_deny_statements(config.escalation_guard.level, config.escalation_guard.inline)
                                     + deny, role=role, ceiling=ceiling)
             entry["escalates"] = escalation_actions(policy)
-            if role:
-                continue  # the named policies go by ARN: nothing of theirs to count
             level = config.escalation_guard.session_level
             if (not guard_chosen and entry["escalates"]
                     and ESCALATION_LEVELS_ORDER.index(level) < ESCALATION_LEVELS_ORDER.index("medium")):
                 policy = policy.with_denies([*inline_deny_statements("medium", enabled=True), *deny])
-            used = len(policy.layers()[-1])
-            entry.update(used=used, room=INLINE_POLICY_MAX_CHARS - used)
+            if role:
+                # AssumeRole's inline policy: the guards' denies, the inline file and the grants (the named
+                # policies go by ARN). Past it the denies move to scoped layers on the role's session.
+                used = len(policy.inline_document)
+                entry.update(used=used, room=INLINE_POLICY_MAX_CHARS - used, guard_layers=len(policy.role_layers),
+                             guard_used=sum(len(layer) for layer in policy.role_layers), named=len(policy.managed_arns))
+            else:
+                layers = policy.layers()
+                used = len(layers[-1])
+                entry.update(used=used, room=INLINE_POLICY_MAX_CHARS - used, guard_layers=len(layers) - 1,
+                             guard_used=sum(len(layer) for layer in layers[:-1]), named=len(policy.managed_arns))
         except PolicyError as e:
             entry["error"] = str(e)
         except (ClientError, BotoCoreError) as e:

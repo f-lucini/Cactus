@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from cactus import session as session_module
-from cactus.config import Config, Layout, PoliciesConfig, PolicySpec
+from cactus.config import Config, EscalationConfig, Layout, PoliciesConfig, PolicySpec
 from cactus.devcontainer import workspace_hash
 from cactus.policies import INLINE_POLICY_MAX_CHARS, save_grant
 from cactus.session import measure_layers
@@ -59,9 +59,30 @@ def test_a_glob_is_measured_per_profile(aws, tmp_path):
     assert [m["profile"] for m in found] == ["dev-a", "dev-b"]
 
 
-def test_a_role_has_nothing_to_count(aws, tmp_path):
+def test_a_role_counts_its_inline_policy_and_its_arns(aws, tmp_path):
     [found] = _measure(Config(profiles=["dev-a"], role_name="CactusAgentRole"), tmp_path)
-    assert found["role"] and found["used"] is None and found["error"] is None and found["escalates"] == []
+    assert found["role"] and found["error"] is None and found["escalates"] == []
+    assert found["used"] + found["room"] == INLINE_POLICY_MAX_CHARS and found["named"] == 1
+    assert found["guard_layers"] == 0  # the denies fit its inline policy
+
+
+def _at(level, managed, **kwargs):
+    return Config(profiles=["dev-a"], escalation_guard=EscalationConfig.for_session(level),
+                  policies=PoliciesConfig(default=PolicySpec(managed=managed)), **kwargs)
+
+
+def test_the_guards_own_layers_take_their_denies_on_scoped_credentials(aws, tmp_path):
+    """A guard's level leaves the session layer alone while its own layers have room; a role's inline policy not."""
+    [off] = _measure(_at("off", ["unrestricted"]), tmp_path, guard_chosen=True)
+    [high] = _measure(_at("high", ["unrestricted"]), tmp_path, guard_chosen=True)
+    assert off["used"] == high["used"] and high["guard_used"] > off["guard_used"]
+    # What readonly cannot allow is not denied at all (policies.fit_denies): nothing changes.
+    [readonly_off] = _measure(_at("off", ["readonly"]), tmp_path, guard_chosen=True)
+    [readonly_high] = _measure(_at("high", ["readonly"]), tmp_path, guard_chosen=True)
+    assert readonly_off["used"] == readonly_high["used"] and readonly_off["guard_used"] == readonly_high["guard_used"]
+    [role_off] = _measure(_at("off", ["readonly"], role_name="CactusAgentRole"), tmp_path, guard_chosen=True)
+    [role_high] = _measure(_at("high", ["readonly"], role_name="CactusAgentRole"), tmp_path, guard_chosen=True)
+    assert role_high["used"] > role_off["used"]
 
 
 def _custom(tmp_path, actions):

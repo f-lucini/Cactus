@@ -8,6 +8,8 @@ from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator
 
+from cactus.config import MAX_MANAGED_POLICIES
+
 
 # Session ID format: alphanumeric with hyphens, max 64 chars
 SESSION_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
@@ -463,6 +465,14 @@ class PolicyMeasure(BaseModel):
     grants: int = 0
     # The IAM escalation actions its policies allow, read from their statements: the guard is raised at start.
     escalates: list[str] = []
+    # Scoped credentials: the guards' own layers before the session layer. On a role: the scoped layers the
+    # guards' denies moved to, not fitting its inline policy (services that refuse scoped credentials refuse it).
+    guard_layers: int = 0
+    # Their characters, the opening Allow included (a guard's level changes them).
+    guard_used: int = 0
+    # The named policies (on a role, passed by ARN: at most max_named).
+    named: int = 0
+    max_named: int = MAX_MANAGED_POLICIES
     # Why the profile would not start as chosen (does not fit), or could not be read (signed out).
     error: Optional[str] = None
 

@@ -225,35 +225,41 @@ export function CeilingSelect({ id, value, onChange, policies, saved, configValu
  * How much of the session layer's characters a profile (or a glob's profiles: the tightest) would use, and
  * what is left for the requests; why it would not start, when it would not.
  */
-export function SizeMeter({ found, max }: { found: PolicyMeasure[]; max: number }) {
+export function SizeMeter({ found, max, stale }: { found: PolicyMeasure[]; max: number; stale?: boolean }) {
   if (found.length === 0) return null;
   const failed = found.find((m) => m.error);
   const who = (m: PolicyMeasure) => (found.length > 1 ? `${m.profile}: ` : '');
   if (failed) {
-    return <div role="status" style={{ ...s.hint, color: colors.danger, marginTop: 6 }}>{who(failed)}{failed.error}</div>;
+    return <div role="status" style={{ ...s.hint, color: colors.danger, marginTop: 6, opacity: stale ? 0.55 : 1 }}>{who(failed)}{failed.error}</div>;
   }
-  const scoped = found.filter((m) => !m.role && m.used !== null);
-  if (scoped.length === 0) {
-    return (
-      <div style={{ ...s.hint, marginTop: 6 }}>
-        On a role: the named policies go by ARN, outside the {max.toLocaleString()} characters of an inline policy.
-      </div>
-    );
-  }
-  const tight = scoped.reduce((a, b) => ((b.used ?? 0) > (a.used ?? 0) ? b : a));
+  const measured = found.filter((m) => m.used !== null);
+  if (measured.length === 0) return null;
+  const tight = measured.reduce((a, b) => ((b.room ?? max) < (a.room ?? max) ? b : a));
   const used = tight.used ?? 0;
   const room = tight.room ?? max - used;
   const color = room < 300 ? colors.warning : colors.primary;
+  const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+  const grants = tight.grants > 0 ? `, with ${plural(tight.grants, 'saved grant')}` : '';
   return (
-    <div role="status" style={styles.meter}
-      title="The session layer of the scoped credentials: the named policies (what one already allows is left out of the others), the inline policy, the grants saved for this workspace and the guards' denies their own layers have no room for. What is left takes the requests approved in the session.">
+    <div role="status" style={{ ...styles.meter, opacity: stale ? 0.55 : 1 }}
+      title={tight.role
+        ? "On a role the named policies go by ARN, outside these characters. AssumeRole's inline policy holds the guards' denies, the inline policy and the grants: once the grants leave no room, the denies move to scoped layers on the role's session, which MemoryDB, Quick and CloudSearch refuse."
+        : "The session layer of the scoped credentials: the named policies (what one already allows is left out of the others), the inline policy, the grants saved for this workspace and the guards' denies their own layers (up to 2) have no room for. What is left takes the requests approved in the session. A guard's level changes this only once its own layers are full."}>
       <div style={styles.meterTrack} aria-hidden>
         <div style={{ ...styles.meterFill, width: `${Math.min(100, (used / max) * 100)}%`, backgroundColor: color }} />
       </div>
       <span>
-        {scoped.length > 1 ? `${tight.profile}, the tightest: ` : ''}{used.toLocaleString()} of {max.toLocaleString()} characters,{' '}
-        <b style={{ color: room < 300 ? colors.warning : undefined }}>{room.toLocaleString()} left for requests</b>
-        {tight.grants > 0 ? ` (with ${tight.grants} saved grant${tight.grants > 1 ? 's' : ''})` : ''}
+        {measured.length > 1 ? `${tight.profile}, the tightest: ` : ''}
+        {tight.role ? 'inline policy ' : ''}{used.toLocaleString()} of {max.toLocaleString()} characters{grants},{' '}
+        <b style={{ color: room < 300 ? colors.warning : undefined }}>
+          {room.toLocaleString()} left {tight.role ? 'for requests before the guards move out' : 'for requests'}
+        </b>
+        {tight.role
+          ? ` · ${tight.named} of ${tight.max_named} policies by ARN`
+          : tight.guard_layers > 0 ? ` · the guards: ${tight.guard_used.toLocaleString()} of ${(2 * max).toLocaleString()} in their own layers` : ''}
+        {tight.role && tight.guard_layers > 0 && (
+          <span style={{ color: colors.warning }}> · the guards are in scoped layers: MemoryDB, Quick and CloudSearch refuse them</span>
+        )}
       </span>
     </div>
   );
@@ -272,6 +278,7 @@ export function ProfilePicker({
   showAdvanced,
   shared,
   measures,
+  measuring,
 }: {
   hostProfiles: AwsProfile[];
   entries: ProfileEntry[];
@@ -282,6 +289,8 @@ export function ProfilePicker({
   shared?: SharedChoices;
   /** How much of the session layer each profile would use (null while unknown). */
   measures?: PolicyMeasure[] | null;
+  /** The options changed since `measures`: shown dimmed until the new measure comes back. */
+  measuring?: boolean;
 }) {
   // The label of each profile's inline policy points at an id made from it.
   const baseId = useId();
@@ -499,7 +508,7 @@ export function ProfilePicker({
                       ))}
                     </select>
                   )}
-                  <SizeMeter found={measuresOf(e.name, measures)} max={config?.defaults.inline_policy_max_chars || 2048} />
+                  <SizeMeter found={measuresOf(e.name, measures)} max={config?.defaults.inline_policy_max_chars || 2048} stale={measuring} />
                 </div>
                 <button type="button" aria-label={`Remove ${e.name}`} title="Remove from the session" onClick={() => onChange(entries.filter((x) => x.name !== e.name))} style={styles.remove}>
                   ✕

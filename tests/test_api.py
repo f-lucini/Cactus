@@ -640,7 +640,7 @@ class TestOriginAndHost:
             "settings": ["ceiling=netadmin"], "escalation_guard": "high"})
         assert r.status_code == 200, r.text
         assert r.json() == [{"profile": "dev", "role": False, "used": 1500, "room": 548, "grants": 0, "escalates": [],
-                             "error": None}]
+                             "guard_layers": 0, "guard_used": 0, "named": 0, "max_named": 10, "error": None}]
         assert not ws.exists() and seen["workspace"] is None and seen["guard_chosen"] is True
         assert seen["config"].policies.rules[0].spec.managed == ["readonly", "AWSLambda_FullAccess"]
         assert seen["config"].ceiling == "netadmin"
