@@ -157,17 +157,22 @@ export function App() {
   }, [serverStatus, alertsVersion, page]);
 
   // Live events: the badge counts the requests waiting for an answer and each
-  // new one raises a desktop notification.
+  // new one raises a desktop notification. Clicking one opens the page where it
+  // is answered or read, not just this tab.
   const handleEvent = useCallback((event: WSEvent) => {
+    const open = (hash: string) => () => {
+      window.focus();
+      window.location.hash = hash;
+    };
     if (event.type === 'permission_request') {
       setPendingCount((c) => c + 1);
       const request = event.data as unknown as PermissionRequestInfo;
-      showNotification('Permission Request', request.reason.slice(0, 100), () => window.focus());
+      showNotification('Permission Request', request.reason.slice(0, 100), open('#/permissions'));
     } else if (event.type === 'permission_responded') {
       setPendingCount((c) => Math.max(0, c - 1));
     } else if (event.type === 'monitor_alert') {
       const alert = event.data as unknown as NotificationRecord;
-      showNotification(alert.title, (alert.reasons[0] || '').slice(0, 120), () => window.focus());
+      showNotification(alert.title, (alert.reasons[0] || '').slice(0, 120), open('#/reports/monitoring'));
       setAlertsVersion((v) => v + 1);
     }
   }, [showNotification]);
