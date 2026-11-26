@@ -61,6 +61,11 @@ MAX_GIT_CONFIG_BYTES = 1024 * 1024
 SSH_URL = re.compile(r"^ssh://(?:[^@/]+@)?(\[[^\]]+\]|[^:/]+)(?::(\d+))?/")
 SCP_URL = re.compile(r"^(?:[^@/:]+@)?([A-Za-z0-9.-]+):(?!//)")
 HOST_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
+# Public git services whose host keys may be pinned whatever remote names them (pinnable_hosts): that the
+# user knows them says nothing about the user.
+PUBLIC_SSH_HOSTS = ("github.com", "ssh.github.com", "gitlab.com", "altssh.gitlab.com", "bitbucket.org",
+                    "altssh.bitbucket.org", "ssh.dev.azure.com", "vs-ssh.visualstudio.com", "codeberg.org",
+                    "git.sr.ht", "gitea.com")
 HELPER = "cactus-git-credential"
 HELPER_SOURCE = Path(__file__).resolve().parent / "container-bin" / HELPER
 TOKEN_MAX_BYTES = 4096
@@ -358,6 +363,21 @@ def ssh_remote_hosts(repository: Path) -> list[str]:
     return list(dict.fromkeys(hosts))
 
 
+def pinnable_hosts(hosts: list[str], named: list[str]) -> list[str]:
+    """
+    Of the workspace's SSH remotes (ssh_remote_hosts), those whose keys this
+    computer may hand the container: the public git services (PUBLIC_SSH_HOSTS)
+    and the hosts the user named in git.credentials (`named`, host[:port]).
+    The remotes come from a file the container writes, and `known_hosts`
+    answers whether the user ever connected to a host: asked for any name,
+    it would tell the agent which internal servers the user reaches (what
+    HashKnownHosts hides). Other remotes are trusted on first use, as a host
+    never seen is.
+    """
+    allowed = {h.lower() for h in PUBLIC_SSH_HOSTS} | {h.split(":", 1)[0].lower() for h in named}
+    return [h for h in hosts if h.lstrip("[").split("]", 1)[0].lower() in allowed]
+
+
 def known_host_lines(hosts: list[str], run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
                      known_hosts: Optional[Path] = None) -> list[str]:
     """
@@ -389,7 +409,7 @@ def prepare(git: GitConfig, git_dir: Path,
     token file and the helper. Tokens are read now, so a broken token file
     stops the session before anything else happens. With a key, `ssh_hosts`
     (the workspace's SSH remotes, ssh_remote_hosts) get this computer's known
-    host keys.
+    host keys, those of pinnable_hosts only.
 
     Raises:
         GitAccessError: a token file cannot be used.
@@ -418,7 +438,7 @@ def prepare(git: GitConfig, git_dir: Path,
     if key:
         atomic_write(git_dir / SSH_KEY_FILE, key, 0o600)
         setup.ssh_key = True
-        pinned = known_host_lines(ssh_hosts or [], run)
+        pinned = known_host_lines(pinnable_hosts(ssh_hosts or [], git.hosts), run)
         atomic_write(git_dir / KNOWN_HOSTS_FILE, "".join(f"{line}\n" for line in pinned), 0o600)
     if entries:
         atomic_write(git_dir / CREDENTIALS_FILE, "\n".join(entries) + "\n", 0o600)

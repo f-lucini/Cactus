@@ -231,6 +231,27 @@ class TestGitDirectory:
                            f'-o "UserKnownHostsFile=~/.ssh/known_hosts {gitaccess.GIT_MOUNT}/known_hosts"')
         assert gitaccess.remove_tokens(tmp_path / "git") and not (tmp_path / "git" / gitaccess.KNOWN_HOSTS_FILE).exists()
 
+    def test_only_public_services_and_named_hosts_are_looked_up(self, tmp_path):
+        """
+        The remotes are the container's to write: asking known_hosts about any of them would tell the agent
+        which servers the user reaches. Public git services and the hosts of git.credentials only.
+        """
+        hosts = ["bitbucket.org", "[gitlab.example.com]:2222", "GitHub.com", "intranet-git.corp", "[ssh.github.com]:443"]
+        assert gitaccess.pinnable_hosts(hosts, []) == ["bitbucket.org", "GitHub.com", "[ssh.github.com]:443"]
+        assert gitaccess.pinnable_hosts(hosts, ["gitlab.example.com:8443"]) == [
+            "bitbucket.org", "[gitlab.example.com]:2222", "GitHub.com", "[ssh.github.com]:443"]
+
+        key = tmp_path / "id_deploy"
+        key.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----")  # a placeholder key  # pragma: allowlist secret  gitleaks:allow
+        asked: list[list[str]] = []
+        original = gitaccess.known_host_lines
+        gitaccess.known_host_lines = lambda hs, run: asked.append(list(hs)) or []
+        try:
+            gitaccess.prepare(GitConfig(identity="none", ssh_key=key), tmp_path / "git", ssh_hosts=hosts)
+        finally:
+            gitaccess.known_host_lines = original
+        assert asked == [["bitbucket.org", "GitHub.com", "[ssh.github.com]:443"]]
+
     def test_a_remote_that_is_a_link_or_too_large_is_not_read(self, tmp_path):
         repo = tmp_path / "repo"
         (repo / ".git").mkdir(parents=True)

@@ -81,7 +81,7 @@ For one session: `--git ssh_key=~/.ssh/deploy_key` (`--git ssh_key=false` leaves
 
 It is delivered read-only, used as git's only identity, and deleted with the tokens. **Anything in the container can read it** and use it wherever it is accepted: use a deploy or access key for the repositories the task needs, never your personal key.
 
-**Host keys**: the keys your computer already trusts for the workspace's SSH remotes (`~/.ssh/known_hosts`) are pinned in the session, so a changed key is refused; a host your computer never connected to is trusted on first use.
+**Host keys**: for the workspace's SSH remotes on a public git service (GitHub, GitLab.com, Bitbucket, Azure DevOps, Codeberg, sourcehut, Gitea.com) or on a host you named in `git.credentials`, the keys your computer already trusts (`~/.ssh/known_hosts`) are pinned in the session, so a changed key is refused. Any other host is trusted on first use, as one your computer never connected to: the agent can write the remotes, and must not learn from your `known_hosts` which servers you reach.
 
 **With the [allowlist](egress.md)**, only HTTPS on port 443 leaves the container: SSH does not. Use a token there (SSH remotes on a token's host become HTTPS), or an open network for that session.
 
