@@ -33,6 +33,7 @@ def no_host_login(monkeypatch, tmp_path):
     monkeypatch.setattr(login, "host_login_paths",
                         lambda agent=login.CLAUDE_CODE: [tmp_path / f"host-{agent.host_home.lstrip('.')}" / agent.login_file])
     monkeypatch.setattr(login, "token_account", lambda token, timeout=0: None)
+    monkeypatch.setattr(login, "codex_identity", lambda token, timeout=0: None)
 
 
 @pytest.fixture(autouse=True)

@@ -8,6 +8,9 @@ from cactus.login import (CREDENTIALS_FILE, adopt_login, adopt_newest_login, hos
                           refresh_shared_login, sync_login)
 
 
+# Taken before conftest's fixture stands in for it (no test asks OpenAI): its own logic is tested with the call stubbed.
+REAL_CODEX_IDENTITY = login_module.codex_identity
+
 LOGIN = '{"claudeAiOauth": {"accessToken": "a", "refreshToken": "r", "expiresAt": 1}}'
 LOGGED_OUT = '{"claudeAiOauth": {"expiresAt": 0}, "organizationUuid": "o"}'
 
@@ -288,6 +291,57 @@ class TestHostLoginWriter:
         writer, shared, host, asked = self.make(tmp_path)
         write(shared, json.dumps({"claudeAiOauth": {"accessToken": ["x"], "refreshToken": "r", "expiresAt": 9}}), 3_000)
         assert writer.write_back(shared) == [] and asked == []
+
+    @staticmethod
+    def jwt(**claims):
+        import base64
+        body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        return f"eyJhbGciOiJSUzI1NiJ9.{body}.sig"
+
+    def codex(self, tmp_path, verified=("user-1", "acct-1"), shared_account="acct-1", host_tokens=True):
+        from cactus.agents import CODEX
+        from cactus.login import HostLoginWriter
+        now = time_ms() // 1000
+        auth = {"chatgpt_account_id": shared_account}
+        shared = tmp_path / "auth" / "auth.json"
+        host = tmp_path / "home" / ".codex" / "auth.json"
+        write(shared, json.dumps({"OPENAI_API_KEY": None, "last_refresh": "2026-11-26T10:00:00Z", "tokens": {
+            "access_token": self.jwt(sub="user-1", exp=now + 3600, **{"https://api.openai.com/auth": auth}),
+            "refresh_token": "rt-new", "id_token": self.jwt(sub="user-1"), "account_id": shared_account}}), 2_000)
+        host_data = {"OPENAI_API_KEY": "sk-host-key", "auth_mode": "chatgpt", "last_refresh": "old"}  # placeholder  # pragma: allowlist secret
+        if host_tokens:
+            host_data["tokens"] = {"access_token": self.jwt(sub="user-1", exp=now - 60), "refresh_token": "rt-old",
+                                   "id_token": self.jwt(sub="user-1"), "account_id": "acct-1"}
+        write(host, json.dumps(host_data), 1_000)
+        return HostLoginWriter(verify=lambda token: verified, paths=[host], agent=CODEX), shared, host
+
+    def test_codex_s_login_is_written_back_for_the_same_user_and_account(self, tmp_path):
+        writer, shared, host = self.codex(tmp_path)
+        assert writer.write_back(shared) == [host]
+        data = json.loads(host.read_text())
+        assert data["tokens"]["refresh_token"] == "rt-new" and data["last_refresh"] == "2026-11-26T10:00:00Z"
+        assert data["OPENAI_API_KEY"] == "sk-host-key" and data["auth_mode"] == "chatgpt"  # the rest kept
+
+    def test_codex_s_login_of_another_user_or_account_is_never_written(self, tmp_path):
+        for verified in (("user-2", "acct-1"), ("user-1", "acct-2"), None):
+            writer, shared, host = self.codex(tmp_path, verified=verified)
+            before = host.read_text()
+            assert writer.write_back(shared) == [] and host.read_text() == before
+
+    def test_codex_on_an_api_key_is_left_alone(self, tmp_path):
+        writer, shared, host = self.codex(tmp_path, host_tokens=False)
+        before = host.read_text()
+        assert writer.write_back(shared) == [] and host.read_text() == before and not writer.notes
+
+    def test_codex_identity_trusts_the_claims_only_of_a_token_the_issuer_accepted(self, monkeypatch):
+        token = self.jwt(sub="user-1", **{"https://api.openai.com/auth": {"chatgpt_account_id": "acct-1"}})
+        real = REAL_CODEX_IDENTITY  # conftest replaces it for every test: the one the module defines
+        monkeypatch.setattr(login_module, "_ask_issuer", lambda url, t, timeout: {"sub": "user-1"})
+        assert real(token) == ("user-1", "acct-1")
+        monkeypatch.setattr(login_module, "_ask_issuer", lambda url, t, timeout: None)  # refused: a made-up token
+        assert real(token) is None
+        monkeypatch.setattr(login_module, "_ask_issuer", lambda url, t, timeout: {"sub": "someone-else"})
+        assert real(token) is None
 
     def test_config(self, tmp_path):
         from cactus.config import Config

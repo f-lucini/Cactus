@@ -40,11 +40,12 @@ servers' OAuth tokens among them, never reaches a container.
 
 Sharing one refresh token between the host and the containers would sign the
 host out: the first refresh in a container kills the host's copy. So with
-`share` a newer shared Claude Code login is written back into the host's file
-(HostLoginWriter), and only when Anthropic says its token belongs to the
-account the host is signed in to. `auth.host_login: separate` never reads nor
-writes the host's login: the containers sign in once on their own. Codex's and
-Kiro's logins are adopted from the host, never written back.
+`share` a newer shared Claude Code or Codex login is written back into the
+host's file (HostLoginWriter), and only when its issuer says the token belongs
+to the account the host is signed in to. Kiro's IAM Identity Center refresh
+token is not single-use (the same one goes on refreshing), so Kiro's needs no
+writing back. `auth.host_login: separate` never reads nor writes the host's
+login: the containers sign in once on their own.
 
 Kiro's own AI is shared the same way (KIRO_LOGIN). Its extension runs in the
 container when Kiro attaches over SSH, and reads its token from
@@ -424,11 +425,15 @@ def _shareable(login: _Login, agent: LoginOwner) -> _Login:
     return _Login(path=login.path, stat=login.stat, content=content, expires_at=login.expires_at)
 
 
-# --- Claude Code's login written back to the host (auth.host_login: share) ----------------------
+# --- The agent's login written back to the host (auth.host_login: share) -------------------------
 
 # Claude Code's own call for the account a token belongs to (`/api/oauth/profile`, read in its CLI,
 # version 2.1): {"account": {"uuid", "email", ...}, "organization": {...}}.
 PROFILE_URL = "https://api.anthropic.com/api/oauth/profile"
+# Codex's ChatGPT sign-in: the issuer's OIDC userinfo endpoint (its discovery document's
+# `userinfo_endpoint`, read in November 2026), which answers only for a token it issued: {"sub", ...}.
+CODEX_USERINFO_URL = "https://auth.openai.com/api/accounts/oauth/userinfo"
+CODEX_AUTH_CLAIM = "https://api.openai.com/auth"
 PROFILE_TIMEOUT = 10
 # A failed check (network, a refusal) is not tried again for the same token before this.
 VERIFY_RETRY_SECONDS = 600
@@ -459,26 +464,73 @@ def host_account(login_path: Path) -> Optional[str]:
     return uuid if isinstance(uuid, str) and uuid else None
 
 
+def _ask_issuer(url: str, access_token: str, timeout: int) -> Optional[dict[str, Any]]:
+    """GET `url` (a fixed https URL of the token's issuer) with the token; its JSON object, or None."""
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {access_token}",
+                                                   "Content-Type": "application/json", "User-Agent": "cactus"})
+    try:
+        # nosemgrep: dynamic-urllib-use-detected (PROFILE_URL or CODEX_USERINFO_URL, fixed https URLs)
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310 (fixed https URLs)
+            data = json.loads(response.read(1024 * 1024))
+    except (OSError, ValueError, RecursionError, urllib.error.URLError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def token_account(access_token: str, timeout: int = PROFILE_TIMEOUT) -> Optional[str]:
     """
     The account a Claude access token belongs to, as Anthropic answers for it
     (what Claude Code asks too); None when it cannot be told. The token goes
     to Anthropic only, where it is used anyway.
     """
-    import urllib.error
-    import urllib.request
-    request = urllib.request.Request(PROFILE_URL, headers={"Authorization": f"Bearer {access_token}",
-                                                           "Content-Type": "application/json",
-                                                           "User-Agent": "cactus"})
-    try:
-        # nosemgrep: dynamic-urllib-use-detected (PROFILE_URL, a fixed https URL)
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310 (a fixed https URL)
-            data = json.loads(response.read(1024 * 1024))
-    except (OSError, ValueError, urllib.error.URLError):
-        return None
-    account = data.get("account") if isinstance(data, dict) else None
+    data = _ask_issuer(PROFILE_URL, access_token, timeout) or {}
+    account = data.get("account")
     uuid = account.get("uuid") if isinstance(account, dict) else None
     return uuid if isinstance(uuid, str) and uuid else None
+
+
+def _jwt_claims(token: Any) -> dict[str, Any]:
+    """A JWT's claims, read without checking its signature: {} when it is not one."""
+    if not isinstance(token, str) or token.count(".") != 2:
+        return {}
+    try:
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (ValueError, RecursionError, UnicodeDecodeError):
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def codex_identity(access_token: str, timeout: int = PROFILE_TIMEOUT) -> Optional[tuple[str, str]]:
+    """
+    (user, ChatGPT account) a Codex access token belongs to, or None. OpenAI's
+    userinfo endpoint answers only for a token its issuer signed (a made-up one
+    is refused), and says whose it is; once the token is known to be OpenAI's,
+    the account it names in its own claims is OpenAI's word too.
+    """
+    data = _ask_issuer(CODEX_USERINFO_URL, access_token, timeout) or {}
+    claims = _jwt_claims(access_token)
+    account = (claims.get(CODEX_AUTH_CLAIM) or {}).get("chatgpt_account_id") \
+        if isinstance(claims.get(CODEX_AUTH_CLAIM), dict) else None
+    sub = data.get("sub")
+    if not (isinstance(sub, str) and sub and sub == claims.get("sub") and isinstance(account, str) and account):
+        return None
+    return sub, account
+
+
+def host_codex_identity(content: bytes) -> Optional[tuple[str, str]]:
+    """(user, ChatGPT account) the host's own Codex login names: a host file, trusted as it is."""
+    try:
+        tokens = json.loads(content).get("tokens")
+    except (ValueError, RecursionError, AttributeError):
+        return None
+    if not isinstance(tokens, dict):
+        return None
+    claims = _jwt_claims(tokens.get("id_token")) or _jwt_claims(tokens.get("access_token"))
+    sub, account = claims.get("sub"), tokens.get("account_id")
+    return (sub, account) if isinstance(sub, str) and sub and isinstance(account, str) and account else None
 
 
 def _clean_oauth(content: bytes) -> Optional[dict[str, Any]]:
@@ -506,31 +558,63 @@ def _clean_oauth(content: bytes) -> Optional[dict[str, Any]]:
     return clean
 
 
+CODEX_TOKEN_FIELDS = ("access_token", "refresh_token", "id_token", "account_id")
+
+
+def _clean_codex(content: bytes) -> Optional[dict[str, Any]]:
+    """
+    A Codex login's `tokens` (and `last_refresh`), its known fields only, strings of a sensible size; None
+    otherwise, and for an API key alone (nothing that refreshes).
+    """
+    try:
+        data = json.loads(content)
+    except (ValueError, RecursionError):
+        return None
+    tokens = data.get("tokens") if isinstance(data, dict) else None
+    if not isinstance(tokens, dict):
+        return None
+    clean: dict[str, Any] = {}
+    for key in CODEX_TOKEN_FIELDS:
+        value = tokens.get(key)
+        if not isinstance(value, str) or not value or len(value) > 3 * MAX_TOKEN_CHARS or not value.isprintable():
+            return None
+        clean[key] = value
+    refreshed = data.get("last_refresh")
+    if isinstance(refreshed, str) and len(refreshed) < 64 and refreshed.isprintable():
+        clean["last_refresh"] = refreshed
+    return clean
+
+
 class HostLoginWriter:
     """
-    Keeps the host's own Claude Code login alive while sessions share it
-    (`auth.host_login: share`).
+    Keeps the host's own login of an agent alive while sessions share it
+    (`auth.host_login: share`): Claude Code's (`agent` CLAUDE_CODE) or Codex's
+    ChatGPT sign-in (CODEX). Kiro's IAM Identity Center tokens need none: its
+    refresh token is not single-use (the same one goes on refreshing).
 
     The shared login started as the host's (adopted from it) or as one made in
     a container. Refresh tokens are single-use: once a container refreshes, the
-    host's copy holds a dead refresh token and the host's Claude Code asks to
-    sign in again when its access token expires. So when the shared login is
-    newer than the host's, its `claudeAiOauth` is written back into the host's
-    file, the rest of that file (the host's MCP logins...) left as it was.
+    host's copy holds a dead refresh token and the host's agent asks to sign in
+    again. So when the shared login is newer than the host's, its tokens are
+    written back into the host's file, the rest of that file (Claude Code's MCP
+    logins, Codex's API key...) left as it was.
 
-    What a container wrote is hostile input, and the host's Claude Code is not
+    What a container wrote is hostile input, and the host's agent is not
     sandboxed: a container must not be able to sign the host in to another
     account (whose owner would then read the host's conversations). So the
-    token is written back only when Anthropic says it belongs to the account
-    the host's Claude Code is signed in to (`.claude.json`, a host file), with
-    no fewer scopes than the host's own, only into a host login file that
-    exists, and only its typed, bounded fields. A check that cannot be made
-    writes nothing.
+    token is written back only when its issuer says whose it is and that is
+    the host's own: Anthropic's profile call against the account in the host's
+    `.claude.json`, with no fewer scopes than the host's; OpenAI's userinfo
+    against the user and ChatGPT account of the host's own Codex login. Only
+    into a host login file that exists and still has tokens, and only typed,
+    bounded fields. A check that cannot be made writes nothing.
     """
 
-    def __init__(self, verify=None, paths=None):
+    def __init__(self, verify=None, paths=None, agent: Agent = CLAUDE_CODE):
+        self.agent = agent
         # Looked up at each call (not bound here), so a test's stand-in for token_account applies.
-        self._verify = verify or (lambda token: token_account(token))
+        default = (lambda token: token_account(token)) if agent is CLAUDE_CODE else (lambda token: codex_identity(token))
+        self._verify = verify or default
         self._paths = paths
         self._checked: dict[str, tuple[bool, float]] = {}  # sha256 of the access token -> (same account, when)
         self._lock = threading.Lock()
@@ -546,37 +630,49 @@ class HostLoginWriter:
                                             daemon=True)
             self._thread.start()
 
+    def _clean(self, content: bytes) -> Optional[dict[str, Any]]:
+        return _clean_oauth(content) if self.agent is CLAUDE_CODE else _clean_codex(content)
+
+    def _access(self, fields: dict[str, Any]) -> str:
+        return fields["accessToken"] if self.agent is CLAUDE_CODE else fields["access_token"]
+
     def write_back(self, shared: Path) -> list[Path]:
         """Write the shared login into every host login it is newer than; the paths written."""
-        source = _read(shared)
-        oauth = _clean_oauth(source.content) if source is not None and source.has_tokens else None
-        if oauth is None:
+        source = _read(shared, self.agent)
+        fields = self._clean(source.content) if source is not None and source.has_tokens else None
+        if fields is None:
             return []
         written = []
         now_ms = int(time.time() * 1000)
-        for path in self._paths if self._paths is not None else host_login_paths(CLAUDE_CODE):
-            host = _read(path)
+        for path in self._paths if self._paths is not None else host_login_paths(self.agent):
+            host = _read(path, self.agent)
             if host is None or not host.has_tokens or source.score(now_ms) <= host.score(now_ms):
                 # No login there to keep alive (none is created, and a sign-out is respected), or it is as new.
                 continue
-            host_oauth = _clean_oauth(host.content) or {}
-            if host_oauth.get("accessToken") == oauth["accessToken"]:
+            host_fields = self._clean(host.content) or {}
+            if self.agent is not CLAUDE_CODE and not host_fields:
+                continue  # Codex on an API key: nothing there refreshes
+            if host_fields and self._access(host_fields) == self._access(fields):
                 continue
-            if not set(host_oauth.get("scopes") or []) <= set(oauth.get("scopes") or []):
-                self._note(f"{path}: the shared login has fewer scopes than the host's; not written back")
-                continue
-            account = host_account(path)
+            if self.agent is CLAUDE_CODE:
+                if not set(host_fields.get("scopes") or []) <= set(fields.get("scopes") or []):
+                    self._note(f"{path}: the shared login has fewer scopes than the host's; not written back")
+                    continue
+                account: Any = host_account(path)
+                where = "no oauthAccount in .claude.json"
+            else:
+                account = host_codex_identity(host.content)
+                where = "no ChatGPT user and account in its auth.json"
             if account is None:
-                self._note(f"{path}: the host's account is not known (no oauthAccount in .claude.json); "
-                           f"not written back")
+                self._note(f"{path}: the host's account is not known ({where}); not written back")
                 continue
-            if not self._same_account(oauth["accessToken"], account):
+            if not self._same_account(self._access(fields), account):
                 continue
-            if self._merge(path, host, oauth):
+            if self._merge(path, host, fields):
                 written.append(path)
         return written
 
-    def _same_account(self, token: str, account: str) -> bool:
+    def _same_account(self, token: str, account: Any) -> bool:
         key = hashlib.sha256(f"{account}\0{token}".encode()).hexdigest()
         done = self._checked.get(key)
         if done is not None and (done[0] or time.time() - done[1] < VERIFY_RETRY_SECONDS):
@@ -584,21 +680,27 @@ class HostLoginWriter:
         same = self._verify(token) == account
         self._checked[key] = (same, time.time())
         if not same:
-            self._note("the shared Claude login could not be confirmed as the host's account; not written back")
+            self._note(f"the shared {self.agent.title} login could not be confirmed as the host's account; "
+                       f"not written back")
         return same
 
-    @staticmethod
-    def _merge(path: Path, host: _Login, oauth: dict[str, Any]) -> bool:
-        """The host's file with its `claudeAiOauth` replaced, written atomically if unchanged since it was read."""
+    def _merge(self, path: Path, host: _Login, fields: dict[str, Any]) -> bool:
+        """The host's file with its tokens replaced, written atomically if unchanged since it was read."""
         try:
             data = json.loads(host.content)
         except (ValueError, RecursionError):
             data = {}
         data = data if isinstance(data, dict) else {}
-        data["claudeAiOauth"] = oauth
-        current = _read(path)
+        if self.agent is CLAUDE_CODE:
+            data["claudeAiOauth"] = fields
+        else:
+            tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+            data["tokens"] = {**tokens, **{k: fields[k] for k in CODEX_TOKEN_FIELDS}}
+            if "last_refresh" in fields:
+                data["last_refresh"] = fields["last_refresh"]
+        current = _read(path, self.agent)
         if current is None or current.content != host.content:
-            return False  # the host's Claude Code wrote it meanwhile: its own is the newer
+            return False  # the host's agent wrote it meanwhile: its own is the newer
         fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-", suffix=".tmp")
         try:
             os.write(fd, json.dumps(data).encode())

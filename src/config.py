@@ -727,7 +727,7 @@ class AuthConfig:
 
     `host_login` (with `login`): `share` (default) starts the containers with
     the agent's login made on the host, and keeps the host's Claude Code
-    login alive by writing a newer one back to it (login.py); `separate`
+    and Codex logins alive by writing a newer one back (login.py); `separate`
     never reads nor writes the host's: the containers sign in on their own.
     """
 

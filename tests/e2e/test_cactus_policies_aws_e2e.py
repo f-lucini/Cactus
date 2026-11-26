@@ -23,7 +23,7 @@ import urllib.request
 
 import pytest
 
-from cactus.policies import readonly_statements, viewonly_statements
+from cactus.policies import org_readonly_statements, readonly_statements, viewonly_statements
 
 from .conftest import PROFILE
 
@@ -31,7 +31,8 @@ pytestmark = [pytest.mark.e2e, pytest.mark.aws, pytest.mark.network]
 
 SERVICE_REFERENCE = "https://servicereference.us-east-1.amazonaws.com/"
 MANAGED = {"readonly": "arn:aws:iam::aws:policy/ReadOnlyAccess",
-           "viewonly": "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess"}
+           "viewonly": "arn:aws:iam::aws:policy/job-function/ViewOnlyAccess",
+           "orgreadonly": "arn:aws:iam::aws:policy/AWSOrganizationsReadOnlyAccess"}
 
 
 def _get_json(url: str):
@@ -82,7 +83,8 @@ def _granted_everywhere(iam, arn: str) -> list[str]:
     return [p.lower() for p in patterns]
 
 
-@pytest.mark.parametrize("name,statements", [("readonly", readonly_statements), ("viewonly", viewonly_statements)])
+@pytest.mark.parametrize("name,statements", [("readonly", readonly_statements), ("viewonly", viewonly_statements),
+                                             ("orgreadonly", org_readonly_statements)])
 def test_never_wider_than_the_managed_policy(iam, service_actions, name, statements):
     managed = _granted_everywhere(iam, MANAGED[name])
     wider: dict[str, list[str]] = {}

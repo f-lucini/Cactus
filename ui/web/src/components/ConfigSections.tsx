@@ -352,7 +352,7 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
       <Section id="agents">
         {!bedrockMode && (
           <div style={GRID}>
-            <KeyField label="auth.host_login" hint="Share: the login you made on this computer starts the containers, and Claude Code's is kept alive here. Separate: the containers sign in on their own.">
+            <KeyField label="auth.host_login" hint="Share: the login you made on this computer starts the containers, and Claude Code's and Codex's are kept alive here. Separate: the containers sign in on their own.">
               {(id) => (
                 <DefaultSelect id={id} value={String(getPath(data, ['auth', 'host_login']) ?? '')}
                   configValue={config.auth.host_login ?? 'share'} defaultTag="default"

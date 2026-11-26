@@ -105,6 +105,7 @@ POLICIES_DIR = Path.home() / BASE_DIR_NAME / "policies"
 COMMON_POLICIES: list[dict[str, Any]] = [
     {"value": "readonly", "label": "readonly (Cactus's compact read-only)", "group": "Read-only"},
     {"value": "viewonly", "label": "viewonly (Cactus's compact view-only)", "group": "Read-only"},
+    {"value": "orgreadonly", "label": "orgreadonly (Cactus's: AWS Organizations' reads)", "group": "Read-only"},
     {"value": "AmazonS3ReadOnlyAccess", "label": "AmazonS3ReadOnlyAccess", "group": "Read-only"},
     {"value": "AmazonEC2ReadOnlyAccess", "label": "AmazonEC2ReadOnlyAccess", "group": "Read-only"},
     {"value": "AmazonVPCReadOnlyAccess", "label": "AmazonVPCReadOnlyAccess", "group": "Read-only"},

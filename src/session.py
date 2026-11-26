@@ -83,7 +83,7 @@ from .devcontainer import (
     workspace_hash,
     write_devcontainer_json,
 )
-from .agents import (AGENTS, CLAUDE_CODE, Agent, BedrockAccess, McpServer, agents_title, aws_mcp_server,
+from .agents import (AGENTS, CLAUDE_CODE, CODEX, Agent, BedrockAccess, McpServer, agents_title, aws_mcp_server,
                      editor_ai_files, managed_files)
 from .egress import (
     CREDENTIALS_KEY as EGRESS_CREDENTIALS_KEY,
@@ -743,7 +743,8 @@ class Session:
         self._ssh_hosts: list[str] = []  # the workspace's SSH remotes (gitaccess.ssh_remote_hosts)
         self.changed_other = False  # the last reconfigure changed git or the allowlist
         # auth.host_login: share: the host's own Claude Code login kept alive (login.py).
-        self._host_login = HostLoginWriter()
+        # Claude Code's and Codex's; Kiro's IAM Identity Center refresh token is not single-use.
+        self._host_login = {agent.name: HostLoginWriter(agent=agent) for agent in (CLAUDE_CODE, CODEX)}
         self._host_login_checked = 0.0
         self._host_login_said: list[str] = []
         self._expired_warned: set[str] = set()  # the profiles whose expired SSO login was notified, once
@@ -1885,8 +1886,8 @@ class Session:
             return
         if adopted and not quiet:
             print(f"{agent.title} login: using the newer one found at {adopted}")
-        if share and agent is CLAUDE_CODE and write_back:
-            self._host_login.write_back_soon(self._shared_login(agent))
+        if share and write_back and agent.name in self._host_login:
+            self._host_login[agent.name].write_back_soon(self._shared_login(agent))
 
     def _sync_login(self, final: bool = False) -> None:
         """
@@ -1895,16 +1896,17 @@ class Session:
         their own, so none of theirs is copied into the workspace.
 
         With `auth.host_login: share`, every HOST_LOGIN_SECONDS the host's own
-        Claude Code login is compared too, both ways: one refreshed on the host
-        comes in, one refreshed in the container is written back (login.py,
-        HostLoginWriter), so neither side's refresh signs the other out.
-        `final` (the stop): the write-back is waited for.
+        Claude Code and Codex logins are compared too, both ways: one refreshed
+        on the host comes in, one refreshed in the container is written back
+        (login.py, HostLoginWriter), so neither side's refresh signs the other
+        out. `final` (the stop): the write-back is waited for.
         """
-        host_turn = self.config.auth.share_host_login and CLAUDE_CODE in self._logins() and (
-            final or time.monotonic() - self._host_login_checked >= HOST_LOGIN_SECONDS)
+        kept = [a for a in self._logins() if a.name in self._host_login] if self.config.auth.share_host_login else []
+        host_turn = bool(kept) and (final or time.monotonic() - self._host_login_checked >= HOST_LOGIN_SECONDS)
         if host_turn:
             self._host_login_checked = time.monotonic()
-            self._adopt_login(CLAUDE_CODE, quiet=True, write_back=not final)  # at stop: written back below, waited for
+            for agent in kept:  # at stop: written back below, waited for
+                self._adopt_login(agent, quiet=True, write_back=not final)
         for agent in self._logins():
             try:
                 sync_login(self._shared_login(agent),
@@ -1913,14 +1915,16 @@ class Session:
                 if agent.name not in self._login_warned:
                     self._login_warned.add(agent.name)
                     print(f"\nWarning: cannot sync the {agent.title} login with {self._shared_login(agent).parent}: {e}")
-        if final and host_turn:
+        for agent in kept if final and host_turn else []:
             try:
-                self._host_login.write_back(self._shared_login(CLAUDE_CODE))
+                self._host_login[agent.name].write_back(self._shared_login(agent))
             except OSError:
                 pass
-        for note in self._host_login.notes[len(self._host_login_said):]:
-            self._host_login_said.append(note)
-            print(f"\nClaude Code login on this computer: {note}")
+        for writer in self._host_login.values():
+            for note in writer.notes:
+                if note not in self._host_login_said:
+                    self._host_login_said.append(note)
+                    print(f"\n{writer.agent.title} login on this computer: {note}")
 
     # --- the agent's managed directory, cactus-perm, the journal -----------
 

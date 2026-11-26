@@ -148,7 +148,8 @@ auth: login
 # auth:
 #   mode: login
 #   host_login: share     # share (default): the login made on this computer starts the containers, and
-#                         # Claude Code's is kept alive here (a newer one written back, its account checked);
+#                         # Claude Code's and Codex's are kept alive here (a newer one written back, its
+#                         # account checked with its issuer);
 #                         # separate: the containers sign in on their own, this computer's is never touched
 # auth:
 #   mode: bedrock

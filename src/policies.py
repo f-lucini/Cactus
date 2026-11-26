@@ -221,12 +221,26 @@ def unrestricted_statements() -> list[dict[str, Any]]:
     return [{"Effect": "Allow", "Action": "*", "Resource": "*"}]
 
 
+# `orgreadonly`: AWS Organizations' reads, which `readonly` leaves out (from a workload account most are
+# refused; from the management account or a delegated administrator they list the accounts, OUs and
+# policies). Named beside `readonly` when a session needs them (`-p mgmt=readonly -p mgmt=orgreadonly`):
+# about 60 characters, where AWS's AWSOrganizationsReadOnlyAccess copied in takes about 390 (it also has
+# the account service's contact and region reads). Never wider than it (the same end-to-end check).
+ORG_READONLY = "orgreadonly"
+
+
+def org_readonly_statements() -> list[dict[str, Any]]:
+    """The `orgreadonly` policy: Organizations' Describe* and List*."""
+    return [{"Effect": "Allow", "Action": ["organizations:Describe*", "organizations:List*"], "Resource": "*"}]
+
+
 # Cactus's own policies, known without IAM: name -> (their statements, the AWS managed policy a cactus
 # role gets in their place, by ARN, where size costs nothing).
 CACTUS_POLICIES: dict[str, tuple[Any, str]] = {
     READONLY: (readonly_statements, f"{AWS_MANAGED_PREFIX}ReadOnlyAccess"),
     VIEWONLY: (viewonly_statements, f"{AWS_MANAGED_PREFIX}job-function/ViewOnlyAccess"),
     UNRESTRICTED: (unrestricted_statements, f"{AWS_MANAGED_PREFIX}AdministratorAccess"),
+    ORG_READONLY: (org_readonly_statements, f"{AWS_MANAGED_PREFIX}AWSOrganizationsReadOnlyAccess"),
 }
 ROLE_CACTUS_ARNS = {arn: name for name, (_, arn) in CACTUS_POLICIES.items()}
 
