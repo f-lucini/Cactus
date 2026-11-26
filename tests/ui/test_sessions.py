@@ -19,6 +19,12 @@ pytestmark = pytest.mark.ui
 POLICY_TITLE = "Session policy for ui-dev (-p ui-dev=POLICY)"  # the picker's select, per profile
 
 
+def policy_label(value: str) -> str:
+    """A common policy's label in the pickers, as the server names it (the wording changes; the value does not)."""
+    from api.routes.config import COMMON_POLICIES
+    return next(p["label"] for p in COMMON_POLICIES if p["value"] == value)
+
+
 def setting_values(items: list[str]) -> list[tuple]:
     """`--set` items as the config reads them (KEY, op, YAML value): the same whatever the JSON's spacing."""
     import yaml
@@ -158,10 +164,10 @@ def test_profile_picker_and_session_policies(session_form, expect):
     policy = page.get_by_title(POLICY_TITLE)
     # + New custom policy…, Names or ARNs… (and the policies saved: none yet)
     expect(policy.locator("option")).to_have_count(len(COMMON_POLICIES) + 2)
-    expect(policy.locator("option:checked")).to_have_text("readonly (Cactus's compact read-only) (config default)")
-    expect(policy.locator("option", has_text="viewonly (Cactus's compact view-only")).to_have_count(1)
+    expect(policy.locator("option:checked")).to_have_text(f"{policy_label('readonly')} (config default)")
+    expect(policy.locator("option", has_text=policy_label("viewonly"))).to_have_count(1)
     labels = option_labels(policy)
-    assert "readonly (Cactus's compact read-only)" not in labels and not any("From config" in label for label in labels), labels
+    assert policy_label("readonly") not in labels and not any("From config" in label for label in labels), labels
 
     command = open_advanced(page)
     expect(command).to_have_text(re.compile(r"-p ui-dev (?!=)"))
@@ -176,7 +182,7 @@ def test_profile_picker_and_session_policies(session_form, expect):
     expect(page.get_by_role("group", name="Escalation guard (-g)", exact=True)).to_be_in_viewport()
     expect(command).to_contain_text("-p ui-dev=AdministratorAccess")
     expect(command).to_contain_text("-g medium")
-    policy.select_option(label="readonly (Cactus's compact read-only) (config default)")
+    policy.select_option(label=f"{policy_label('readonly')} (config default)")
     expect(command).to_have_text(re.compile(r"-p ui-dev (?!=)"))
 
     # A glob typed in the bar is added as a pattern, expanded at start.
@@ -241,7 +247,7 @@ def test_defaults_come_from_the_config(page, server, sign_in, expect, keep_files
     expect(policy.locator("option")).to_have_count(len(COMMON_POLICIES) + 2)
     expect(policy.locator("option:checked")).to_have_text("AmazonS3ReadOnlyAccess (config default)")
     labels = option_labels(policy)
-    assert "readonly (Cactus's compact read-only)" in labels and "AmazonS3ReadOnlyAccess" not in labels, labels
+    assert policy_label("readonly") in labels and "AmazonS3ReadOnlyAccess" not in labels, labels
 
 
 def test_escalation_slider_in_the_form(session_form, expect):
@@ -334,7 +340,9 @@ def test_role_ceiling_and_inline_policy_per_profile_and_for_all(session_form, ex
     # A role with no name (and no role_name in the config) is the template's CactusAgentRole, said in the command.
     expect(command).to_contain_text("-p ui-dev:CactusAgentRole")
     # On a role, the role's policy is the ceiling: the field is there, greyed.
-    expect(page.locator("input[id$='ui-dev-ceiling']")).to_be_disabled()
+    dev_ceiling = page.locator("select[id$='ui-dev-ceiling']")
+    expect(dev_ceiling).to_be_disabled()
+    expect(dev_ceiling).to_have_text("The role's own policy")
     page.get_by_label("Role name for ui-dev").fill("AgentRole")
     expect(command).to_contain_text("-p ui-dev:AgentRole")
     page.get_by_text("Profile role").click()
@@ -343,15 +351,16 @@ def test_role_ceiling_and_inline_policy_per_profile_and_for_all(session_form, ex
     expect(command).to_contain_text("-p ui-dev:AgentRole/n@ui-prod")
     credentials.select_option(label="Scoped (your credentials) (config default)")
     expect(command).not_to_contain_text("ui-dev:")
-    page.locator("input[id$='ui-dev-ceiling']").fill("readonly")
+    dev_ceiling.select_option(value="readonly")
     expect(command).to_contain_text('ceiling={"ui-dev":"readonly"}')
     page.get_by_text("Unrestricted", exact=True).click()
     expect(command).to_contain_text("-p ui-dev=unrestricted")
     # "For all profiles": every profile's default, the row's own choice first (the mapping's "*" after it).
     select_profiles(page, "ui-prod")
-    field(page, "Ceiling (-s ceiling=)").locator("input").fill("viewonly")
+    page.get_by_label("Ceiling (-s ceiling=)", exact=True).select_option(value="viewonly")
     expect(command).to_contain_text('ceiling={"ui-dev":"readonly","*":"viewonly"}')
-    expect(page.locator("input[id$='ui-prod-ceiling']")).to_have_attribute("placeholder", "viewonly (all profiles)")
+    # A row with no ceiling of its own shows the one for all profiles as its default.
+    expect(page.locator("select[id$='ui-prod-ceiling'] option:checked")).to_have_text(f"{policy_label('viewonly')} (all profiles)")
     field(page, "Session policy (-p PROFILE=)").locator("select").select_option(value="readonly")
     expect(command).to_contain_text("-p ui-dev=unrestricted")
     expect(command).to_contain_text("-p ui-prod=readonly")
@@ -363,10 +372,10 @@ def test_deleting_resources_and_its_tag(session_form, expect):
     launch_tab(page, "AWS")
     choice = page.get_by_label("Deletion guard (-s destructive_guard=)", exact=True)
     expect(choice.locator("option:checked")).to_have_text("Allowed (config default)")
-    expect(page.get_by_label("Tag at creation (EC2, ELB, EFS) (-s destructive_tag=)", exact=True)).to_have_count(0)
+    tag = page.get_by_label(re.compile(r"^Tag at creation \(.*\) \(-s destructive_tag=\)$"))
+    expect(tag).to_have_count(0)
     choice.select_option(label="Only what the agent creates")
     expect(command).to_contain_text("destructive_guard=own")
-    tag = page.get_by_label("Tag at creation (EC2, ELB, EFS) (-s destructive_tag=)", exact=True)
     tag.fill("owner=agent")
     expect(command).to_contain_text("destructive_tag=owner=agent")
     tag.fill("aws:bad=1")  # refused, so left out of the command

@@ -67,10 +67,11 @@ class TestCredentialsInsideContainer:
         meta = load_metadata(session["layout"].session_dir(session["session_id"]))
         policy = meta.session_policies[PROFILE]
         assert policy["managed"] == ["readonly"]
-        # The guard layer: Allow * and the always-on deny; an account that runs remote instances adds the
-        # denies that keep the agent off them.
+        # No deny on sts:AssumeRo*: `readonly` can never allow it, and a deny of what the session layer
+        # cannot allow only takes room (policies.fit_denies). An account that runs remote instances keeps
+        # the denies that keep the agent off them, in a guard layer (Allow *, then the denies).
         sids = {s.get("Sid") for layer in policy["guard"] for s in layer["Statement"]}
-        assert {None, "DenyAssumeRole"} <= sids <= {None, "DenyAssumeRole", "DenyRemoteHost"}, sids
+        assert sids in (set(), {None, "DenyRemoteHost"}), sids
         assert "s3:Get*" in policy["inline"]["Statement"][0]["Action"]
         assert meta.access_keys[PROFILE][0] == meta.access_key_ids[0]
 
