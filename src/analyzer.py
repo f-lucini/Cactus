@@ -459,10 +459,14 @@ def docker_run_command(
     if bedrock is not None:
         env = {**(env or {}), **bedrock_env(bedrock.profile, bedrock.region, bedrock.model)}  # names, not secrets
     command = _locked_down_run(name, network, env)
+    if auth.login_dir is not None:
+        command += bind_mount(auth.login_dir, LOGIN_MOUNT)
+    else:
+        # No login copy to mount (a token, Bedrock): the CLI still writes its config there, and the
+        # debug mount below would otherwise leave the directory to Docker, owned by root.
+        command += ["--mount", f"type=tmpfs,destination={LOGIN_MOUNT},tmpfs-size=67108864,tmpfs-mode=1777"]
     if auth.env_var:
         command += ["-e", auth.env_var]
-    elif auth.login_dir is not None:
-        command += bind_mount(auth.login_dir, LOGIN_MOUNT)
     if aws_dir is not None:
         command += bind_mount(aws_dir, AWS_MOUNT, readonly=True)
     if debug_dir is not None:

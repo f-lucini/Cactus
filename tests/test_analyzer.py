@@ -217,7 +217,7 @@ class TestDockerCommand:
         assert cmd[cmd.index("-e") + 1] == "ANTHROPIC_API_KEY"  # name only: the value stays in the environment
         assert "k" not in cmd
         assert bind(tmp_path / "p.txt", PROMPT_MOUNT, ro=True) in cmd
-        assert LOGIN_MOUNT not in text
+        assert not any(a.startswith("type=bind") and f"target={LOGIN_MOUNT}" in a for a in cmd)  # no login copy
         assert not any("docker.sock" in a or ".aws" in a for a in cmd)
         claude_args = cmd[cmd.index("sh", cmd.index("-c")) + 1:]
         assert claude_args[:3] == ["-p", "--output-format", "json"]
@@ -234,6 +234,13 @@ class TestDockerCommand:
                                  debug_dir=tmp_path / "dbg")
         assert bind(tmp_path / "dbg", f"{LOGIN_MOUNT}/debug") in cmd
         assert cmd[-1] == "--debug"
+
+    @pytest.mark.parametrize("auth", [Auth(env_var="ANTHROPIC_API_KEY", token="k"), Auth()])  # a token, Bedrock
+    def test_without_a_login_copy_the_config_dir_is_a_writable_tmpfs(self, tmp_path, auth):
+        """Else the debug mount leaves it to Docker, owned by root, and the CLI exits with no output."""
+        cmd = docker_run_command("img", tmp_path / "p.txt", auth, "SYS", "{}", debug_dir=tmp_path / "dbg")
+        tmpfs = f"type=tmpfs,destination={LOGIN_MOUNT},tmpfs-size=67108864,tmpfs-mode=1777"
+        assert tmpfs in cmd and cmd.index(tmpfs) < cmd.index(bind(tmp_path / "dbg", f"{LOGIN_MOUNT}/debug"))
 
     def test_shared_login_is_mounted_as_the_config_dir(self, tmp_path):
         """Read-write (a refreshed token must come back) and as the host user, who owns the copy."""
@@ -673,7 +680,8 @@ class TestOnBedrock:
 
         bedrock = SandboxBedrock("agent", "eu-west-1", "m")
         cmd = docker_run_command("img", tmp_path / "p.txt", Auth(), "SYS", "{}", bedrock=bedrock, aws_dir=tmp_path / "aws")
-        assert bind(tmp_path / "aws", AWS_MOUNT, ro=True) in cmd and LOGIN_MOUNT not in " ".join(cmd)
+        assert bind(tmp_path / "aws", AWS_MOUNT, ro=True) in cmd
+        assert not any(a.startswith("type=bind") and f"target={LOGIN_MOUNT}" in a for a in cmd)  # no login copy
         for value in ("CLAUDE_CODE_USE_BEDROCK=1", "AWS_PROFILE=agent", "AWS_REGION=eu-west-1", "ANTHROPIC_MODEL=m"):
             assert value in cmd
 
