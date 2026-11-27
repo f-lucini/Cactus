@@ -186,7 +186,7 @@ How they travel:
 
 - packed on your machine and uploaded to the run's bucket. Each install job downloads them with a presigned URL valid 15 minutes. The object is deleted at the end of the run, even with `--keep`;
 - never in a command's text, so SSM's command history does not keep them;
-- on each machine, readable by the test user only.
+- on each machine, readable by the test user only, with `auth.host_login: share` in Cactus's configuration there: with the default, `separate`, Cactus never reads a computer's own logins.
 
 On the WSL machine, Claude Code's and Kiro's logins go into the **Windows** home only, and Codex's into the WSL home. Cactus in WSL must find the first two on the Windows side, as it does for a user whose agents run on Windows.
 

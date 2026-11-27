@@ -39,6 +39,32 @@ ssh-add.exe "$HOME\.ssh\desktop-check" 2>&1 | Out-Null
 $agentProbe = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
   'n=$(ls /tmp 2>/dev/null | grep -c ssh-auth); for e in /proc/[0-9]*/environ; do tr "\0" "\n" < "$e" 2>/dev/null; done | grep -q "^SSH_AUTH_SOCK=." && n=$((n + 1)); echo $n'))
 function Titles($proc) { Get-Process $proc -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | ForEach-Object MainWindowTitle }
+# What Kiro asks before it connects, answered as a user would: to trust the session's SSH host, then (Open
+# Remote - SSH 0.6 or later, which reads known_hosts files and not StrictHostKeyChecking) to accept the
+# container's host key. Both are Kiro's modal dialogs (class #32770, top-level or under Kiro's window);
+# their affirmative button is found by its name with UI Automation, not by coordinates, and invoked.
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Answer-Kiro {
+  $ae = [Windows.Automation.AutomationElement]
+  $ids = @(Get-Process Kiro -ErrorAction SilentlyContinue).Id
+  if (-not $ids) { return }
+  $dialog = New-Object Windows.Automation.PropertyCondition($ae::ClassNameProperty, '#32770')
+  $button = New-Object Windows.Automation.PropertyCondition($ae::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+  try {
+    $tops = @($ae::RootElement.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)) |
+      Where-Object { $ids -contains $_.Current.ProcessId }
+    $dialogs = @($tops | Where-Object { $_.Current.ClassName -eq '#32770' }) +
+      @($tops | ForEach-Object { $_.FindAll([Windows.Automation.TreeScope]::Children, $dialog) })
+    foreach ($d in $dialogs) {
+      foreach ($b in $d.FindAll([Windows.Automation.TreeScope]::Descendants, $button)) {
+        if ($b.Current.Name -match '^(Trust and Connect|Connect)\b') {
+          $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+          "answered Kiro's prompt: $(($b.Current.Name -split "`n")[0])"; return
+        }
+      }
+    }
+  } catch { "Kiro's prompts: $($_.Exception.Message)" }
+}
 $global:failed = 0
 # Check <agent> <ide>[/<attach>] <process> <window marker> <server dir> <expected...>: each expected item is a
 # file in the container (an absolute path) or the prefix of an extension that must be there. With
@@ -62,7 +88,10 @@ function Check($agent, $ide, $proc, $marker, $server) {
   $startArgs = '-d', 'Ubuntu-24.04', '--', $cactus, 'start', '-p', 'none', '--yes', '--agent', $agent, '--ide', "$ide,attach=$attach", $ws
   Start-Process wsl.exe -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList $startArgs | Out-Null
   $window = $null
-  for ($i = 0; $i -lt 120 -and -not $window; $i++) { $window = Titles $proc | Select-String -SimpleMatch $marker | Select-Object -First 1; if (-not $window) { Start-Sleep 5 } }
+  for ($i = 0; $i -lt 120 -and -not $window; $i++) {
+    if ($ide -eq 'kiro') { Answer-Kiro }
+    $window = Titles $proc | Select-String -SimpleMatch $marker | Select-Object -First 1; if (-not $window) { Start-Sleep 5 }
+  }
   "window: $window"
   # The container, which may come up after a window (one the editor restored, or still attaching).
   $c = $null

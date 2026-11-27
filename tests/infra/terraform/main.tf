@@ -203,8 +203,10 @@ resource "aws_instance" "windows" {
     http_tokens                 = local.metadata.http_tokens
     http_put_response_hop_limit = local.metadata.http_put_response_hop_limit
   }
+  # WSL's virtual disk grows and never shrinks, and holds Docker's images for every editor and the
+  # suites' builds: 100 GiB filled up during the desktop checks (November 2026), SSM included.
   root_block_device {
-    volume_size = 100
+    volume_size = 200
     volume_type = "gp3"
     encrypted   = true
   }

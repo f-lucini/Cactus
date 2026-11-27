@@ -107,19 +107,23 @@ check() {
   fi
 }
 # What the editors ask the user, answered as a user would (xdotool on this desktop): Kiro asks to trust
-# the session's SSH host before it connects; Cursor 3 confirms closing its window at stop.
-trust_kiro() {  # trust_kiro <seconds>: click "Trust and Connect" in Kiro's dialog (a small window titled "Kiro")
+# the session's SSH host before it connects, then (Open Remote - SSH 0.6 or later, which reads known_hosts
+# files and not StrictHostKeyChecking) to accept the container's host key; Cursor 3 confirms closing its
+# window at stop.
+trust_kiro() {  # trust_kiro <seconds>: the affirmative button of each small dialog titled "Kiro" until Kiro is attached
+  local answered=0
   for i in $(seq 1 "$1"); do
+    wmctrl -l | grep -q 'SSH:.*Kiro' && return
     for w in $(xdotool search --name '^Kiro$' 2>/dev/null); do
       eval "$(xdotool getwindowgeometry --shell "$w")"
-      if [ "$HEIGHT" -lt 400 ]; then
-        xdotool mousemove --sync $((X + WIDTH * 3 / 4)) $((Y + HEIGHT - 17)) click 1; echo "answered Kiro's trust prompt"
-        # A dialog laid out otherwise (a newer Kiro) is still there: its default button, with the keyboard.
-        sleep 5
-        xdotool search --name '^Kiro$' >/dev/null 2>&1 && xdotool windowactivate --sync "$w" key Return 2>/dev/null \
-          && echo "answered Kiro's trust prompt with Return"
-        return
-      fi
+      [ "$HEIGHT" -gt 100 ] && [ "$HEIGHT" -lt 400 ] || continue   # not the main window, nor Electron's 10x10 one
+      # "Trust and Connect", "Connect": the right one of the two buttons at the bottom. Placed relative to the
+      # window: under openbox, getwindowgeometry's position counts the title bar twice, and a click from it
+      # lands below the dialog.
+      xdotool windowactivate --sync "$w" 2>/dev/null
+      xdotool mousemove --window "$w" --sync $((WIDTH * 3 / 4)) $((HEIGHT - 17)) click 1
+      answered=$((answered + 1)); echo "answered Kiro's prompt ($answered)"
+      sleep 3
     done
     sleep 2
   done
