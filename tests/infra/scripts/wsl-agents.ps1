@@ -41,29 +41,42 @@ $agentProbe = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
 function Titles($proc) { Get-Process $proc -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | ForEach-Object MainWindowTitle }
 # What Kiro asks before it connects, answered as a user would: to trust the session's SSH host, then (Open
 # Remote - SSH 0.6 or later, which reads known_hosts files and not StrictHostKeyChecking) to accept the
-# container's host key. Both are Kiro's modal dialogs (class #32770, top-level or under Kiro's window);
-# their affirmative button is found by its name with UI Automation, not by coordinates, and invoked.
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+# container's host key. Both are task dialogs (#32770) owned by Kiro's window, whose buttons are child
+# windows of their own: the affirmative one is found by its text and clicked with BM_CLICK, with no
+# coordinates. (UI Automation sees none of them: it lists owned dialogs under the owner, where Chromium's
+# tree can hang a search, and shows a task dialog as one pane.)
+Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class KiroPrompts {
+  delegate bool EnumProc(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr w, EnumProc f, IntPtr p);
+  [DllImport("user32.dll")] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  static string Class(IntPtr h) { var c = new StringBuilder(64); GetClassName(h, c, 64); return c.ToString(); }
+  static string Text(IntPtr h) { var t = new StringBuilder(256); GetWindowText(h, t, 256); return t.ToString(); }
+  // Clicks the first button named in `names` of a visible dialog of the processes `pids`: its name, or null.
+  public static string Answer(HashSet<uint> pids, string[] names) {
+    string done = null;
+    EnumWindows((w, p) => {
+      uint pid; GetWindowThreadProcessId(w, out pid);
+      if (done != null || !pids.Contains(pid) || !IsWindowVisible(w) || Class(w) != "#32770") return true;
+      EnumChildWindows(w, (b, q) => {
+        if (done == null && Class(b) == "Button" && Array.IndexOf(names, Text(b)) >= 0) { SendMessage(b, 0x00F5, IntPtr.Zero, IntPtr.Zero); done = Text(b); }
+        return done == null; }, IntPtr.Zero);
+      return done == null; }, IntPtr.Zero);
+    return done;
+  }
+}
+'@
 function Answer-Kiro {
-  $ae = [Windows.Automation.AutomationElement]
-  $ids = @(Get-Process Kiro -ErrorAction SilentlyContinue).Id
-  if (-not $ids) { return }
-  $dialog = New-Object Windows.Automation.PropertyCondition($ae::ClassNameProperty, '#32770')
-  $button = New-Object Windows.Automation.PropertyCondition($ae::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
-  try {
-    $tops = @($ae::RootElement.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)) |
-      Where-Object { $ids -contains $_.Current.ProcessId }
-    $dialogs = @($tops | Where-Object { $_.Current.ClassName -eq '#32770' }) +
-      @($tops | ForEach-Object { $_.FindAll([Windows.Automation.TreeScope]::Children, $dialog) })
-    foreach ($d in $dialogs) {
-      foreach ($b in $d.FindAll([Windows.Automation.TreeScope]::Descendants, $button)) {
-        if ($b.Current.Name -match '^(Trust and Connect|Connect)\b') {
-          $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-          "answered Kiro's prompt: $(($b.Current.Name -split "`n")[0])"; return
-        }
-      }
-    }
-  } catch { "Kiro's prompts: $($_.Exception.Message)" }
+  $pids = New-Object 'System.Collections.Generic.HashSet[uint32]'
+  Get-Process Kiro -ErrorAction SilentlyContinue | ForEach-Object { [void]$pids.Add([uint32]$_.Id) }
+  $done = [KiroPrompts]::Answer($pids, [string[]]@('Trust and Connect', 'Connect'))
+  if ($done) { "answered Kiro's prompt: $done" }
 }
 $global:failed = 0
 # Check <agent> <ide>[/<attach>] <process> <window marker> <server dir> <expected...>: each expected item is a
