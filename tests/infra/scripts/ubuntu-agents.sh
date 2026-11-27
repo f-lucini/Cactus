@@ -48,7 +48,7 @@ check() {
   # What the last check left (already counted there) must not be taken for this one's.
   docker ps -aq --filter label=cactus.workspace | xargs -r docker rm -f >/dev/null
   PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide,attach=$attach" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
-  [ "$ide" = kiro ] && { trust_kiro 150 & }
+  trusting=""; [ "$ide" = kiro ] && { trust_kiro 150 & trusting=$!; }
   for i in $(seq 1 120); do wmctrl -l | grep -q "$marker" && break; sleep 5; done
   window=$(wmctrl -l | grep "$marker" | cut -d' ' -f5- | head -1)
   echo "window: $window"
@@ -88,6 +88,7 @@ check() {
     [ "${ran:-0}" -gt 0 ] && break; sleep 5
   done
   echo "session window extension ran: $ran"
+  [ -n "$trusting" ] && kill "$trusting" 2>/dev/null
   cactus stop ~/ws/demo | tail -1
   for i in $(seq 1 30); do
     wmctrl -l | grep -q "$marker" || break
@@ -110,10 +111,12 @@ check() {
 # the session's SSH host before it connects, then (Open Remote - SSH 0.6 or later, which reads known_hosts
 # files and not StrictHostKeyChecking) to accept the container's host key; Cursor 3 confirms closing its
 # window at stop.
-trust_kiro() {  # trust_kiro <seconds>: the affirmative button of each small dialog titled "Kiro" until Kiro is attached
+# Not ended by the window's title: a window Kiro restores names the SSH host before it has connected. The
+# check stops it before the session's stop.
+trust_kiro() {  # trust_kiro <rounds>: the affirmative button of each small dialog titled "Kiro", both prompts at most
   local answered=0
   for i in $(seq 1 "$1"); do
-    wmctrl -l | grep -q 'SSH:.*Kiro' && return
+    [ "$answered" -ge 2 ] && return
     for w in $(xdotool search --name '^Kiro$' 2>/dev/null); do
       eval "$(xdotool getwindowgeometry --shell "$w")"
       [ "$HEIGHT" -gt 100 ] && [ "$HEIGHT" -lt 400 ] || continue   # not the main window, nor Electron's 10x10 one

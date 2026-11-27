@@ -93,6 +93,8 @@ function Check($agent, $ide, $proc, $marker, $server) {
     $window = Titles $proc | Select-String -SimpleMatch $marker | Select-Object -First 1; if (-not $window) { Start-Sleep 5 }
   }
   "window: $window"
+  # A window Kiro restores names the SSH host before it has connected: its prompts may still be up.
+  if ($ide -eq 'kiro') { for ($i = 0; $i -lt 24; $i++) { Answer-Kiro; Start-Sleep 5 } }
   # The container, which may come up after a window (one the editor restored, or still attaching).
   $c = $null
   for ($i = 0; $i -lt 60 -and -not $c; $i++) {
