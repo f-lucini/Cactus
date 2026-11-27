@@ -30,7 +30,7 @@ number, or lies further ahead than any token Claude Code issues, ranks as an
 expired token: a made-up expiry cannot win the shared login for good.
 
 Where a login is looked for (`refresh_shared_login`): the shared copy, every
-workspace's copy, and, with `auth.host_login: share` (the default), the host's
+workspace's copy, and, with `auth.host_login: share` (not the default), the host's
 own login of the agent (`$CLAUDE_CONFIG_DIR` or `~/.claude`; `$CODEX_HOME` or
 `~/.codex`). The best token is copied over the shared one before a session or
 an analysis starts, so a login made on the host (or in a workspace whose
