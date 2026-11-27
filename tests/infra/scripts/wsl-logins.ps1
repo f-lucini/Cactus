@@ -23,7 +23,8 @@ foreach ($dir in Get-ChildItem -Force "$tmp\home" -Directory) {
 }
 Remove-Item -Recurse -Force $tmp
 # They are installed for the sessions to start with: auth.host_login is `separate` by default. No double
-# quotes in the command: Windows PowerShell 5.1 does not escape them for a native program.
-wsl.exe -d Ubuntu-24.04 -- bash -c 'mkdir -p ~/.cactus && f=~/.cactus/cactus.yaml && { grep -qs ^auth: $f || printf ''\nauth:\n  host_login: share\n'' >> $f; } && echo $f: auth.host_login: share'
+# quotes in the command (Windows PowerShell 5.1 does not escape them for a native program), and no `$`:
+# `wsl.exe --` hands the line to the distribution's shell first, which would expand it.
+wsl.exe -d Ubuntu-24.04 -- bash -c 'mkdir -p ~/.cactus && { grep -qs ^auth: ~/.cactus/cactus.yaml || printf ''\nauth:\n  host_login: share\n'' >> ~/.cactus/cactus.yaml; } && echo ~/.cactus/cactus.yaml: auth.host_login: share'
 if ($LASTEXITCODE -ne 0) { $bad = 1 }
 $global:LASTEXITCODE = $bad
