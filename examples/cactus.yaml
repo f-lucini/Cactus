@@ -155,7 +155,8 @@ auth: login
 #                         # login of another account on this computer (docs/sign-in.md)
 # auth:
 #   mode: bedrock
-#   agent_profile: agent-bedrock    # copied into the container (temporary credentials only)
+#   agent_profile: agent-bedrock    # reaches the container scoped down to calling models (needs
+#                                   # sts:GetScopedCredentials; without it, copied with all its permissions)
 #   region: us-east-1               # default: the agent profile's region
 #   model: us.anthropic.claude-sonnet-4-6   # optional: pins the model
 

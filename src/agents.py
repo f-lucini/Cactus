@@ -56,8 +56,9 @@ How the agent reaches its model (`auth:` in the config, one mode per user):
   use-case form) already done. The tool enables, subscribes and deploys
   nothing for it. The profile is copied into the container's AWS config under
   its own name, as the session's profiles are: the host resolves it to its
-  temporary credentials, writes them to a file of the session's read-only
-  ~/.aws and renews them; the profile's own configuration, SSO cache and keys
+  temporary credentials, scopes them down to calling models
+  (credentials.MODEL_ACCESS_POLICY), writes them to a file of the session's
+  read-only ~/.aws and renews them; the profile's own configuration, SSO cache and keys
   stay on the host. Claude Code selects it with AWS_PROFILE in its managed
   settings; Codex uses its built-in `amazon-bedrock` provider (the Bedrock
   Mantle endpoint, SigV4 with that profile), pinned in requirements.toml. The

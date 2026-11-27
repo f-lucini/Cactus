@@ -625,17 +625,32 @@ class TestOnBedrock:
     AUTH = {"mode": "bedrock", "agent_profile": "agent", "region": "eu-west-1", "model": "eu.anthropic.claude-sonnet-4-6"}
 
     @staticmethod
-    def credentials(monkeypatch):
-        """The agent profile resolves to temporary credentials (no AWS call)."""
+    def credentials(monkeypatch, refuse: bool = False):
+        """
+        The agent profile resolves to temporary credentials, scoped down to
+        calling models (no AWS call); `refuse`: STS refuses to scope them.
+        """
         import boto3
         from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+
+        from botocore.exceptions import ClientError
 
         from cactus import analyzer
         from cactus.credentials import SessionCredentials
 
-        monkeypatch.setattr(boto3, "Session", lambda profile_name=None, **_: profile_name)
+        expiry = datetime.now(timezone.utc) + timedelta(hours=1)
+        monkeypatch.setattr(boto3, "Session", lambda profile_name=None, **_: SimpleNamespace(
+            profile=profile_name, client=lambda service, region_name=None: (service, region_name)))
         monkeypatch.setattr(analyzer, "profile_credentials", lambda session: SessionCredentials(
-            "ASIAAGENT00000000001", "agent-secret-0042", "agent-token-0042", datetime.now(timezone.utc) + timedelta(hours=1)))  # fake credentials  # pragma: allowlist secret
+            "ASIAAGENT0000001", "agent-secret-0042", "agent-token-0042", expiry))  # fake credentials  # pragma: allowlist secret
+
+        def scoped(sts, parent, description):
+            assert sts == ("sts", "eu-west-1") and parent.access_key_id == "ASIAAGENT0000001"
+            if refuse:
+                raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "GetScopedCredentials")
+            return SessionCredentials("ASIASCOPED000001", "scoped-secret", "scoped-token", expiry)  # pragma: allowlist secret
+        monkeypatch.setattr(analyzer, "model_credentials", scoped)
 
     def test_the_sign_in_mode_does_not_choose_the_engine(self, tmp_path):
         from cactus.analyzer import SandboxBedrock, analysis_sandbox
@@ -673,10 +688,12 @@ class TestOnBedrock:
         assert 'model_providers.amazon-bedrock.aws.region="eu-west-1"' in cmd
         assert not any(a.startswith("model=") for a in cmd)  # no model pinned: Codex's default
 
-    def test_run_writes_the_credentials_for_the_run_only(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("refuse,key", [(False, "ASIASCOPED000001"), (True, "ASIAAGENT0000001")])
+    def test_run_writes_the_credentials_for_the_run_only(self, tmp_path, monkeypatch, refuse, key):
+        """Scoped down to calling models; as they are when STS refuses to scope them."""
         from cactus.analyzer import SandboxBedrock
 
-        self.credentials(monkeypatch)
+        self.credentials(monkeypatch, refuse)
         work = tmp_path / "session"
         work.mkdir()
         envelope = {"type": "result", "is_error": False, "result": json.dumps(GOOD)}
@@ -697,8 +714,9 @@ class TestOnBedrock:
         assert result == GOOD
         assert "[profile agent]" in seen["config"] and "region = eu-west-1" in seen["config"]
         assert "credential_process = cat /home/analyzer/.aws/credentials.json" in seen["config"]
-        assert seen["credentials"]["AccessKeyId"] == "ASIAAGENT00000000001"  # a test fixture, not a credential  # pragma: allowlist secret
-        assert "agent-secret-0042" not in " ".join(seen["command"]) and seen["env"] is None
+        assert seen["credentials"]["AccessKeyId"] == key  # a test fixture, not a credential  # pragma: allowlist secret
+        assert not any(s in " ".join(seen["command"]) for s in ("agent-secret-0042", "scoped-secret"))
+        assert seen["env"] is None
         assert not (work / "analysis-aws").exists() and not (work / "analysis-login").exists()
 
     def test_a_denied_model_says_which_profile(self, tmp_path, monkeypatch):

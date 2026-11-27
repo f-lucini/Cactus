@@ -370,7 +370,7 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
         )}
         {bedrockMode && (
           <div style={GRID}>
-            <KeyField label="auth.agent_profile" hint="Its temporary credentials reach the container.">
+            <KeyField label="auth.agent_profile" hint="Its temporary credentials reach the container, scoped down to calling models.">
               {text(['auth', 'agent_profile'], config.auth.agent_profile || 'required', { mono: true })}
             </KeyField>
             <KeyField label="auth.region" hint="Empty: the profile's.">

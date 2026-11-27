@@ -154,7 +154,7 @@ Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
 - **Without AWS** (`-p none`) it does nothing.
 - **The tools image** gets the proxy in a variant of its own (`cactus-devcontainer…-aws-mcp`), built the first time, a few minutes.
 - **A granted permission** reaches the server within 15 minutes, or at once when you restart the MCP server.
-- **Limits**: the Bedrock profile of `auth: bedrock` is not a session profile and gets no deny. Claude Code then runs only the config's MCP servers and `aws-mcp`. With `allowed_tools`, `mcp__aws-mcp__*` is always allowed.
+- **Limits**: the Bedrock profile of `auth: bedrock` is not a session profile and gets no deny (it is scoped down to calling models instead). Claude Code then runs only the config's MCP servers and `aws-mcp`. With `allowed_tools`, `mcp__aws-mcp__*` is always allowed.
 
 ## Deletion guard
 

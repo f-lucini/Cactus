@@ -722,7 +722,8 @@ class AuthConfig:
     OpenAI API key for Codex). `bedrock`: the agent on Amazon Bedrock
     through `agent_profile`, a host
     profile prepared for it beforehand and copied into the container's AWS
-    config (temporary credentials only, renewed by the host); the analyses
+    config (temporary credentials scoped down to calling models, renewed by
+    the host); the analyses
     then run on Amazon Nova with `analysis.profile`, never copied. `region`
     defaults to the agent profile's, `model` (optional) pins the model.
 
@@ -1832,8 +1833,9 @@ def _resolve_analysis_engine(config: "Config", explicit: bool) -> None:
     if not analysis.profile:
         raise ValueError("analysis.engine bedrock needs analysis.profile: the host profile the analyses "
                          "run on (Amazon Nova)")
-    # The agent's profile reaches the container with its full permissions; the
-    # analysis profile is the host's own and must not.
+    # The agent's profile reaches the container (scoped down to calling models,
+    # or whole when STS refuses to scope it); the analysis profile is the
+    # host's own and must not.
     if config.auth.bedrock and analysis.profile == config.auth.agent_profile:
         raise ValueError("auth.agent_profile must be a profile dedicated to the agent, not analysis.profile: "
                          "it is copied into the container")

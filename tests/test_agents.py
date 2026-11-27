@@ -3,20 +3,26 @@
 import json
 from datetime import datetime, timedelta, timezone
 
+from unittest.mock import ANY
+
+import boto3
 import pytest
 from botocore.credentials import Credentials, RefreshableCredentials
 
+from cactus import session as session_module
 from cactus.agents import CLAUDE_CODE, managed_settings
-from cactus.credentials import AWS_MOUNT
+from cactus.credentials import AWS_MOUNT, MODEL_ACCESS_POLICY, SessionCredentials
 from cactus.config import Config
 from cactus.devcontainer import generate_devcontainer_json
 from cactus.session import load_metadata
 
-from .conftest import stubbed_sts
+from .conftest import scoped_response, stubbed_sts
 from .test_session import make_session, use_aws
 
 
 BEDROCK = {"mode": "bedrock", "agent_profile": "claude"}
+# What the agent's Bedrock profile is scoped down to (credentials.model_credentials).
+SCOPED_KEY = "ASIACLAUDESCOPED1"
 # The analyses on Nova, on a profile of their own (naming it chooses Nova).
 NOVA = {"profile": "ai"}
 
@@ -234,11 +240,59 @@ class TestNovaAnalyses:
         assert "temperature" not in call["inferenceConfig"]
 
 
+class TestModelCredentials:
+    """credentials.model_credentials: the agent's Bedrock profile scoped down to calling models."""
+
+    def test_one_layer_that_allows_calling_models_only(self):
+        from botocore.stub import Stubber
+
+        from cactus.credentials import MODEL_ACCESS_POLICY, SessionCredentials, model_credentials
+
+        sts = boto3.client("sts", region_name="eu-west-1")
+        stubber = Stubber(sts)
+        stubber.add_response("get_scoped_credentials", scoped_response("ASIAMODEL00000001"),
+                             {"Policy": MODEL_ACCESS_POLICY, "DurationSeconds": 1800, "ScopedSessionDescription": "abc-model"})
+        stubber.activate()
+        parent = SessionCredentials("ASIAPARENT", "s", "t", datetime.now(timezone.utc) + timedelta(hours=2))
+        assert model_credentials(sts, parent, "abc-model").access_key_id == "ASIAMODEL00000001"
+        stubber.assert_no_pending_responses()
+
+        policy = json.loads(MODEL_ACCESS_POLICY)
+        actions = [a for s in policy["Statement"] for a in s["Action"]]
+        assert all(s["Effect"] == "Allow" for s in policy["Statement"])
+        assert all(a.split(":")[0] in ("bedrock", "bedrock-mantle", "aws-marketplace") for a in actions)
+        assert not any("*" in a or a.startswith("sts:") for a in actions)  # no wildcard, no STS: no unrecorded key
+        marketplace = next(s for s in policy["Statement"] if s["Action"][0].startswith("aws-marketplace:"))
+        assert marketplace["Condition"] == {"StringEquals": {"aws:CalledViaLast": "bedrock.amazonaws.com"}}
+        assert len(MODEL_ACCESS_POLICY) <= 2048
+
+    def test_a_parent_about_to_expire_is_not_scoped(self):
+        from cactus.credentials import ScopeError, SessionCredentials, model_credentials
+
+        parent = SessionCredentials("ASIAPARENT", "s", "t", datetime.now(timezone.utc) + timedelta(minutes=3))
+        with pytest.raises(ScopeError):
+            model_credentials(None, parent, "abc-model")  # refused before any STS call
+
+    @pytest.mark.parametrize("code,refused", [("AccessDenied", True), ("AccessDeniedException", True),
+                                              ("RegionDisabledException", False), ("Throttling", False)])
+    def test_only_a_refusal_lets_the_profile_through_as_it_is(self, code, refused):
+        from botocore.exceptions import ClientError
+
+        from cactus.credentials import is_scope_refused
+
+        error = ClientError({"Error": {"Code": code, "Message": "m"}}, "GetScopedCredentials")
+        assert is_scope_refused(error) is refused
+        assert not is_scope_refused(ValueError("x"))
+
+
 class TestSession:
     def test_bedrock_session(self, monkeypatch, quiet_host, layout, workspace):
-        """The Claude profile is copied into the container's config, apart from the session's AWS access; no claude.ai login."""
+        """The Claude profile is scoped down to calling models in the container's config, apart from the session's AWS access; no claude.ai login."""
         aws, _ = stubbed_sts()
-        claude_sts, _ = stubbed_sts(account="999999999999", issues=0)
+        claude_sts, claude_stubber = stubbed_sts(account="999999999999", issues=0)
+        claude_stubber.add_response("get_scoped_credentials", scoped_response(SCOPED_KEY),
+                                    {"Policy": MODEL_ACCESS_POLICY, "DurationSeconds": ANY,
+                                     "ScopedSessionDescription": ANY})
         use_aws(monkeypatch, lambda profile: {"sts": claude_sts, "credentials": refreshable()} if profile == "claude"
                 else {"sts": aws})
         (layout.claude_auth).mkdir(parents=True, exist_ok=True)
@@ -247,8 +301,9 @@ class TestSession:
         session = make_session(Config._from_dict({"auth": {**BEDROCK, "region": "us-west-2"}, "analysis": NOVA}), workspace, layout)
         session.start()
         try:
+            claude_stubber.assert_no_pending_responses()
             auth_file = session.aws_dir / "claude.json"
-            assert json.loads(auth_file.read_text())["AccessKeyId"] == "ASIACLAUDE0000001"
+            assert json.loads(auth_file.read_text())["AccessKeyId"] == SCOPED_KEY  # never the profile's own
             aws_config = (session.aws_dir / "config").read_text()
             assert f"[profile claude]\ncredential_process = cat {AWS_MOUNT}/claude.json\nregion = us-west-2" in aws_config
             assert "[profile default]" in aws_config  # the session's own profile, unchanged
@@ -257,7 +312,7 @@ class TestSession:
             assert "`claude`, also in `~/.aws/config`" in (layout.context_dir(session.session_id) / "CLAUDE.md").read_text()
             meta = load_metadata(session.session_dir)
             assert meta.agent_auth["mode"] == "bedrock" and meta.agent_auth["account_id"] == "999999999999"
-            assert meta.agent_auth["access_keys"] == ["ASIACLAUDE0000001"]
+            assert meta.agent_auth["access_keys"] == [SCOPED_KEY] and meta.agent_auth["scoped"] is True
             assert list(meta.access_keys) == ["default"] and len(meta.access_key_ids) == 1  # the session's own only
             assert not (layout.claude_data_dir(session.ws_hash) / ".credentials.json").exists()
 
@@ -269,7 +324,8 @@ class TestSession:
 
     def test_no_aws_access_keeps_the_agent_profile(self, monkeypatch, quiet_host, layout, workspace):
         """`-p none` (the UI's "No AWS access"): no session profile, but the agent still reaches its model on Bedrock."""
-        claude_sts, _ = stubbed_sts(account="999999999999", issues=0)
+        claude_sts, claude_stubber = stubbed_sts(account="999999999999", issues=0)
+        claude_stubber.add_response("get_scoped_credentials", scoped_response(SCOPED_KEY))
         use_aws(monkeypatch, lambda profile: {"sts": claude_sts, "credentials": refreshable()} if profile == "claude"
                 else pytest.fail(f"profile {profile} was used"))
         session = make_session(Config._from_dict({"auth": BEDROCK, "analysis": NOVA, "profiles": "none"}), workspace, layout)
@@ -278,7 +334,7 @@ class TestSession:
             assert session.config.no_aws and session._states == []
             aws_config = (session.aws_dir / "config").read_text()
             assert "[profile claude]" in aws_config and "[profile default]" not in aws_config
-            assert json.loads((session.aws_dir / "claude.json").read_text())["AccessKeyId"] == "ASIACLAUDE0000001"
+            assert json.loads((session.aws_dir / "claude.json").read_text())["AccessKeyId"] == SCOPED_KEY
             devcontainer = json.loads(session._devcontainer_file().read_text())
             assert any(m.endswith(f"target={AWS_MOUNT},type=bind,readonly") for m in devcontainer["mounts"])
             assert not any("/run/cactus/requests" in m for m in devcontainer["mounts"])  # nothing to ask for
@@ -286,11 +342,41 @@ class TestSession:
         finally:
             session.stop()
         assert not (session.aws_dir / "claude.json").exists()
-        assert load_metadata(session.session_dir).agent_auth["access_keys"] == ["ASIACLAUDE0000001"]
+        assert load_metadata(session.session_dir).agent_auth["access_keys"] == [SCOPED_KEY]
 
-    def test_renewal_follows_botocore_refresh(self, monkeypatch, quiet_host, layout, workspace):
+    def test_scoped_renewal(self, monkeypatch, quiet_host, layout, workspace):
+        """Scoped again every renewal, from the profile's own credentials, unless those end first."""
+        claude_sts, claude_stubber = stubbed_sts(account="999999999999", issues=0)
+        for key in (SCOPED_KEY, "ASIACLAUDESCOPED2"):
+            claude_stubber.add_response("get_scoped_credentials", scoped_response(key))
+        parent = refreshable(minutes=120)
+        use_aws(monkeypatch, lambda profile: {"sts": claude_sts, "credentials": parent} if profile == "claude"
+                else pytest.fail(f"profile {profile} was used"))
+        session = make_session(Config._from_dict({"auth": BEDROCK, "analysis": NOVA, "profiles": []}), workspace, layout)
+        session.start()
+        try:
+            assert session._renew_credentials() is None  # not due yet
+            session._agent_profile.credentials.expiration = datetime.now(timezone.utc) + timedelta(minutes=10)
+            assert session._renew_credentials() is not None
+            assert json.loads((session.aws_dir / "claude.json").read_text())["AccessKeyId"] == "ASIACLAUDESCOPED2"
+            assert load_metadata(session.session_dir).agent_auth["access_keys"] == [SCOPED_KEY, "ASIACLAUDESCOPED2"]
+            # The profile's own credentials end about when the current ones do (their refresh needs the
+            # sign-in): no new scoping, which would only give shorter ones (no stub left).
+            ending = datetime.now(timezone.utc) + timedelta(minutes=10)
+            session._agent_profile.credentials.expiration = ending
+            monkeypatch.setattr(session_module, "profile_credentials", lambda boto_session: SessionCredentials(
+                "ASIACLAUDE0000001", "s", "t", ending + timedelta(seconds=30)))
+            assert session._agent_profile.scoped and not session._renew_agent_profile()
+            claude_stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_a_refused_scope_copies_the_profile_and_follows_botocore_refresh(self, monkeypatch, quiet_host, layout,
+                                                                             workspace, capsys):
+        """STS refuses to scope the profile (its permissions, an SCP): copied as before, with a warning."""
         aws, _ = stubbed_sts()
-        claude_sts, _ = stubbed_sts(account="999999999999", issues=0)
+        claude_sts, claude_stubber = stubbed_sts(account="999999999999", issues=0)
+        claude_stubber.add_client_error("get_scoped_credentials", "AccessDenied", "not authorized", 403)
         later = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         refreshed = lambda: {"access_key": "ASIACLAUDE0000002", "secret_key": "s" * 40, "token": "t" * 40,  # noqa: E731
                              "expiry_time": later}
@@ -300,6 +386,9 @@ class TestSession:
         session = make_session(Config._from_dict({"auth": BEDROCK, "analysis": NOVA, "profiles": []}), workspace, layout)
         session.start()
         try:
+            assert "sts:GetScopedCredentials was refused for profile claude" in capsys.readouterr().out
+            assert not session._agent_profile.scoped and load_metadata(session.session_dir).agent_auth["scoped"] is False
+            assert json.loads((session.aws_dir / "claude.json").read_text())["AccessKeyId"] == "ASIACLAUDE0000001"
             assert session._renew_credentials() is None  # not due yet
             # Fifteen minutes later: inside both the rotator's and botocore's refresh windows.
             soon = datetime.now(timezone.utc) + timedelta(minutes=5)
@@ -307,8 +396,21 @@ class TestSession:
             assert session._renew_credentials() is not None
             assert json.loads((session.aws_dir / "claude.json").read_text())["AccessKeyId"] == "ASIACLAUDE0000002"
             assert load_metadata(session.session_dir).agent_auth["access_keys"][-1] == "ASIACLAUDE0000002"
+            claude_stubber.assert_no_pending_responses()  # never asked to scope again
         finally:
             session.stop()
+
+    def test_a_failed_scope_stops_the_start(self, monkeypatch, quiet_host, layout, workspace):
+        """Only a refusal lets the profile through as it is: any other failure gives the container nothing."""
+        from cactus.session import SessionError
+        claude_sts, claude_stubber = stubbed_sts(account="999999999999", issues=0)
+        claude_stubber.add_client_error("get_scoped_credentials", "RegionDisabledException", "STS is not activated", 403)
+        use_aws(monkeypatch, lambda profile: {"sts": claude_sts, "credentials": refreshable()})
+        session = make_session(Config._from_dict({"auth": BEDROCK, "analysis": NOVA, "profiles": []}), workspace, layout)
+        with pytest.raises(SessionError, match="auth.agent_profile 'claude'.*not activated"):
+            session.start()
+        session.stop()
+        assert not (session.aws_dir / "claude.json").exists()
 
     @pytest.mark.parametrize("credentials", [None, Credentials("AKIAEXAMPLE", "s" * 40)])
     def test_long_term_or_missing_credentials_are_refused(self, monkeypatch, quiet_host, layout, workspace,

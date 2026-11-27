@@ -5,7 +5,7 @@ The agent needs a model. Choose how it reaches one with `auth:` (in the Web UI, 
 | Mode | You do | The container gets |
 |---|---|---|
 | `login` (default) | Sign in once in a session. Claude Code: a claude.ai plan (Pro, Max, Team, Enterprise) or a Claude Console account. Codex: a ChatGPT plan or an OpenAI API key | The login, kept on your machine and shared by every session |
-| `bedrock` | Prepare an AWS profile for Amazon Bedrock and name it | That profile, as short-lived credentials renewed with the session and deleted at stop |
+| `bedrock` | Prepare an AWS profile for Amazon Bedrock and name it | That profile's credentials, scoped down to calling models, renewed with the session and deleted at stop |
 
 Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in the container, LLM gateways.
 
@@ -30,14 +30,14 @@ Not supported yet: Google Vertex AI, Microsoft Foundry, an Anthropic API key in 
 ```yaml
 auth:
   mode: bedrock
-  agent_profile: agent-bedrock            # host profile for the agent, copied into the container
+  agent_profile: agent-bedrock            # host profile for the agent, scoped down to calling models in the container
   region: us-east-1                       # optional: default is the profile's region
   model: us.anthropic.claude-sonnet-4-6   # optional: pins the model
 ```
 
 Cactus enables nothing in Bedrock. Before the first session:
 
-1. **Prepare the profile** in `~/.aws/config`: SSO, a role (`role_arn`) or a `credential_process` whose credentials expire; long-term keys are refused. Allow it to invoke models, nothing more.
+1. **Prepare the profile** in `~/.aws/config`: SSO, a role (`role_arn`) or a `credential_process` whose credentials expire; long-term keys are refused. Allow it to invoke models and `sts:GetScopedCredentials`, which Cactus uses to narrow what reaches the container to calling models.
 2. **Make the models answer** in that account: model access and, for Anthropic's models, the Marketplace subscription and use-case form. Test:
 
    ```bash
@@ -58,6 +58,7 @@ The [analyses](reports.md#which-model-runs-the-analyses) on an agent sign in as 
 
 - **A shared login is readable in every container**: the agent could use that account (Claude, Codex or Kiro). Use one you accept everywhere.
 - **Model logins, not AWS access**: a Kiro Identity Center token is scoped to Kiro (Amazon Q and CodeWhisperer). Nothing else from your `~/.aws` reaches the container, and no AWS CLI SSO token. Kiro's replies are not journaled ([why](agents-and-editors.md#the-editors-own-ai)).
-- **The Bedrock profile reaches the container with all its permissions**, not narrowed by a session policy, and keeps working after you revoke the session.
+- **The Bedrock profile reaches the container scoped down to calling models**: Bedrock's and Mantle's inference, the inference profiles and model list, and a model's Marketplace subscription made through Bedrock; nothing else, whatever the profile itself may do. Half an hour at a time, renewed with the session; it is not the session's AWS access, so it keeps working after you revoke the session, until you stop it. The analysis sandbox gets it the same way.
+- **If the profile may not call `sts:GetScopedCredentials`** (its permissions or an SCP), it reaches the container with all its permissions, as the start warns: allow it, or keep the profile to invoking models.
 
 *How it works and why:* [Signing in once](design/container.md#signing-in-once).

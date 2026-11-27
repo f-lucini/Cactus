@@ -39,7 +39,8 @@ from typing import Any, Callable, Optional
 
 from .agents import CLAUDE_CODE, CODEX, Agent, bedrock_env, toml_string
 from .config import ANALYSIS_ENGINE_CODEX, ANALYZER_CODEX_IMAGE, ANALYZER_IMAGE, ANALYZER_TOKEN_FILE, Config, Layout, restrict
-from .credentials import atomic_write, profile_credentials, write_credential_file
+from .credentials import (ScopeError, atomic_write, is_scope_refused, model_credentials, profile_credentials,
+                          write_credential_file)
 from .devcontainer import NO_DNS, bind_mount, ca_build_args, extra_ca, with_ca
 from .host import limits_refused, resource_limits
 from .login import (CREDENTIALS_FILE, adopt_login, has_login, login_candidates, other_logins, refresh_shared_login,
@@ -319,8 +320,10 @@ def bedrock_credentials(bedrock: SandboxBedrock, work_dir: Path) -> Path:
     """
     auth `bedrock`: `work_dir/analysis-aws/`, mounted read-only at AWS_MOUNT,
     with an AWS config whose one profile reads the agent profile's temporary
-    credentials from the file next to it, as the session container's does.
-    The caller deletes it after the run.
+    credentials from the file next to it, as the session container's does:
+    scoped down to calling models (MODEL_ACCESS_POLICY), or as they are when
+    STS refuses to scope them. The caller deletes it after the run, which
+    RUN_TIMEOUT keeps shorter than their half hour.
 
     Raises:
         AnalysisError: the profile resolves to no temporary credentials (an
@@ -330,8 +333,15 @@ def bedrock_credentials(bedrock: SandboxBedrock, work_dir: Path) -> Path:
     from botocore.exceptions import BotoCoreError, ClientError
 
     try:
-        credentials = profile_credentials(boto3.Session(profile_name=bedrock.profile))
-    except ValueError as e:
+        session = boto3.Session(profile_name=bedrock.profile)
+        credentials = profile_credentials(session)
+        try:
+            credentials = model_credentials(session.client("sts", region_name=bedrock.region), credentials,
+                                            "analysis")
+        except ClientError as e:
+            if not is_scope_refused(e):
+                raise
+    except (ValueError, ScopeError) as e:
         raise AnalysisError(f"auth.agent_profile {bedrock.profile!r}: {e}") from e
     except (BotoCoreError, ClientError) as e:
         raise AnalysisError(f"auth.agent_profile {bedrock.profile!r}: {e} (an SSO profile: run "

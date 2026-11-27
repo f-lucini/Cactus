@@ -42,7 +42,9 @@ from .credentials import (
     atomic_write,
     delete_credential_files,
     has_long_term_keys,
+    is_scope_refused,
     is_source_identity_denied,
+    model_credentials,
     profile_credentials,
     role_session_name,
     scoped_credentials,
@@ -435,6 +437,15 @@ def scope_description(session_id: str) -> str:
     return session_id.removeprefix("cactus-")
 
 
+def model_scope_description(session_id: str) -> str:
+    """
+    The description of the agent's model credentials (auth `bedrock`): the
+    session's, told apart, so the report never takes their issue (a refused
+    one, which it matches by description) for the session's AWS access.
+    """
+    return f"{scope_description(session_id)}-model"
+
+
 def sts_client(boto_session: Any, region: str) -> Any:
     """
     STS on `region`'s own endpoint (botocore's default since the SDKs moved to
@@ -497,12 +508,15 @@ def _one_change_at_a_time(method: Callable) -> Callable:
 
 @dataclass
 class AgentProfile:
-    """auth `bedrock`: the host profile the agent signs in to Bedrock with, copied into the container."""
+    """auth `bedrock`: the host profile the agent signs in to Bedrock with, scoped down to calling models in the container."""
 
     name: str
     boto_session: Any
     region: str
     credentials: SessionCredentials
+    # Narrowed to calling models (credentials.MODEL_ACCESS_POLICY); False: STS refused to scope
+    # the profile, which is then copied with all its permissions, as the start said.
+    scoped: bool = True
 
 
 @dataclass
@@ -1790,17 +1804,28 @@ class Session:
         done beforehand: nothing is assumed, enabled or subscribed here. The
         profile is resolved on the host to its temporary credentials, which
         alone reach the container; its configuration, SSO cache and keys do
-        not. Renewed with the session's profiles; deleted at stop.
+        not. They are scoped down to calling models (MODEL_ACCESS_POLICY) for
+        half an hour, as the session's profiles are; a profile STS refuses to
+        scope is copied as it is, with a warning. Renewed
+        with the session's profiles; deleted at stop.
         """
         if not self.config.auth.bedrock or not self.agents:  # the editor's own AI has its own sign-in
             return
         auth = self.config.auth
         boto_session = profile_session(auth.agent_profile, auth.region)
         region = auth.region or boto_session.region_name or self.config.region or "us-east-1"
+        scoped = True
         try:
-            credentials = profile_credentials(boto_session)
-            identity = boto_session.client("sts", region_name=region).get_caller_identity()
-        except ValueError as e:
+            parent = profile_credentials(boto_session)
+            sts = sts_client(boto_session, region)
+            identity = sts.get_caller_identity()
+            try:
+                credentials = model_credentials(sts, parent, model_scope_description(self.session_id))
+            except ClientError as e:
+                if not is_scope_refused(e):
+                    raise
+                credentials, scoped = parent, False
+        except (ValueError, ScopeError) as e:
             raise SessionError(f"auth.agent_profile {auth.agent_profile!r}: {e}") from e
         except (ClientError, BotoCoreError) as e:
             if _sso_expired(e):
@@ -1808,20 +1833,38 @@ class Session:
                                    f"Run: aws sso login --profile {auth.agent_profile}") from e
             raise SessionError(f"auth.agent_profile {auth.agent_profile!r}: {e}") from e
         self._agent_profile = AgentProfile(name=auth.agent_profile, boto_session=boto_session, region=region,
-                                           credentials=credentials)
+                                           credentials=credentials, scoped=scoped)
         self.metadata.agent_auth.update({"profile": auth.agent_profile, "caller_arn": identity["Arn"],
                                          "account_id": identity["Account"], "region": region, "model": auth.model,
-                                         "access_keys": [credentials.access_key_id]})
+                                         "scoped": scoped, "access_keys": [credentials.access_key_id]})
         self.layout.ensure_dirs(self.aws_dir)
         print(f"{agents_title(self.agents)} on Amazon Bedrock: profile {auth.agent_profile} ({identity['Arn']}) in {region}, "
-              f"copied into the container with its temporary credentials, renewed with the session.")
+              + ("scoped down to calling models, renewed with the session." if scoped else
+                 "copied into the container with all its permissions, renewed with the session."))
+        if not scoped:
+            print(f"  Warning: sts:GetScopedCredentials was refused for profile {auth.agent_profile}, so its "
+                  f"credentials cannot be narrowed to calling models; allow it, or keep the profile's own "
+                  f"permissions to invoking models.")
 
     def _renew_agent_profile(self) -> bool:
-        """Fresh credentials of the agent's profile, if botocore refreshed them; False when they are unchanged."""
-        credentials = profile_credentials(self._agent_profile.boto_session)
-        if credentials.access_key_id == self._agent_profile.credentials.access_key_id:
+        """
+        New credentials for the agent's profile. Scoped: issued again from the
+        profile's own, unless those end before the current ones would (their
+        refresh needs the sign-in: scoping now would only make shorter ones).
+        Copied: only once botocore refreshed them. False when nothing changed.
+        """
+        profile = self._agent_profile
+        parent = profile_credentials(profile.boto_session)
+        if profile.scoped:
+            if parent.expiration.timestamp() - LIFETIME_MARGIN <= profile.credentials.expiration.timestamp() + 60:
+                return False
+            credentials = model_credentials(sts_client(profile.boto_session, profile.region), parent,
+                                            model_scope_description(self.session_id))
+        elif parent.access_key_id == profile.credentials.access_key_id:
             return False
-        self._agent_profile.credentials = credentials
+        else:
+            credentials = parent
+        profile.credentials = credentials
         self.metadata.agent_auth.setdefault("access_keys", []).append(credentials.access_key_id)
         return True
 

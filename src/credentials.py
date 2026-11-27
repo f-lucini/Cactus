@@ -149,6 +149,51 @@ def scoped_credentials(sts_client: Any, layers: list[str], duration: Optional[in
     return credentials
 
 
+# --- the agent's model profile (auth `bedrock`) --------------------------------
+
+# What the agent's own Bedrock profile is narrowed to before it reaches a
+# container (the session's, the analysis sandbox's): calling models, nothing
+# else, whatever the profile itself may do. Claude Code's calls (bedrock, and
+# Mantle with CLAUDE_CODE_USE_MANTLE), as its guide lists them; Codex's
+# OpenAI-compatible API on Mantle (bedrock-mantle:CreateInference, the model
+# list). Marketplace only through Bedrock (aws:CalledViaLast): the first call to
+# a model subscribes to it. No STS action: the holder can neither scope its own
+# unrecorded keys nor assume a role.
+MODEL_ACCESS_POLICY = json.dumps({"Version": "2012-10-17", "Statement": [
+    {"Effect": "Allow", "Action": [
+        "bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:CountTokens",
+        "bedrock:ListInferenceProfiles", "bedrock:GetInferenceProfile",
+        "bedrock-mantle:CreateInference", "bedrock-mantle:CountTokens",
+        "bedrock-mantle:ListModels", "bedrock-mantle:GetModel"], "Resource": "*"},
+    {"Effect": "Allow", "Action": ["aws-marketplace:ViewSubscriptions", "aws-marketplace:Subscribe"],
+     "Resource": "*", "Condition": {"StringEquals": {"aws:CalledViaLast": "bedrock.amazonaws.com"}}},
+]}, separators=(",", ":"))
+
+
+def model_credentials(sts_client: Any, parent: SessionCredentials, description: str) -> SessionCredentials:
+    """
+    The agent profile's temporary credentials (`parent`, which `sts_client`
+    signs with, on a regional endpoint) scoped down to MODEL_ACCESS_POLICY for
+    at most SCOPED_DURATION, as a session's profiles are.
+
+    Raises:
+        ScopeError: `parent` expires too soon.
+        botocore.exceptions.ClientError: STS refused (is_scope_refused) or failed.
+    """
+    return scoped_credentials(sts_client, [MODEL_ACCESS_POLICY], scoped_duration(parent), description,
+                              lambda credentials: None)  # one layer: no next client
+
+
+def is_scope_refused(error: Exception) -> bool:
+    """
+    Whether STS refused GetScopedCredentials itself (the profile's permissions
+    or an SCP do not allow it), as opposed to failing: a model profile then
+    reaches the container as it is, with a warning.
+    """
+    response = getattr(error, "response", None) or {}
+    return response.get("Error", {}).get("Code") in ("AccessDenied", "AccessDeniedException")
+
+
 # --- the optional cactus role -------------------------------------------------
 
 # The role session's name: `session-<id>`, what the role template's trust

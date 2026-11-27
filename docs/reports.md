@@ -83,7 +83,7 @@ Reports, [request reviews](permission-requests.md#checks-before-you-answer), liv
 | `bedrock` | Amazon Nova, one call from your machine | `analysis.profile`, a host profile of its own |
 
 - **Not set**: the session's own agent (Claude Code if both), or Nova if `analysis.profile` is set; with only the editor's AI, the configuration's `agent:`, else Claude Code. Setting `claude` or `codex` chooses only when a session has both agents or none. One report: `--engine claude|codex|bedrock`; the analysis names its engine.
-- **With `auth: bedrock`**, the sandbox gets the agent profile's temporary credentials and reaches only Bedrock in that region ([The analysis sandbox](egress.md#the-analysis-sandbox)); its quick checks use Claude Haiku, so the profile needs access to it.
+- **With `auth: bedrock`**, the sandbox gets the agent profile's temporary credentials, scoped down to calling models, and reaches only Bedrock in that region ([The analysis sandbox](egress.md#the-analysis-sandbox)); its quick checks use Claude Haiku, so the profile needs access to it.
 
 **Amazon Nova** spends none of your Claude or OpenAI tokens: about half a US cent a report. The profile needs only `bedrock:InvokeModel` on Nova 2 Lite (writes reports) and Nova Micro (reviews requests and windows), through the `us.`, `eu.` or `apac.` inference profiles (in `ap-*`, the `global.` one, which may run outside Asia-Pacific). No Marketplace subscription, model access request or Athena. Smaller than Claude; the deterministic findings do not depend on it.
 
@@ -139,6 +139,6 @@ A shrunk, rewritten or deleted transcript is recorded with the lines removed. Ag
 | The name | Who issued the session's keys, from the `GetScopedCredentials` event, which the container cannot change | Tell the agent's calls from yours without the recorded keys: both carry your identity |
 | The journal | Every call, recorded before it runs | Stop forged additions, or see Codex's web search |
 
-> **Warning** With `auth: bedrock` and the `claude` or `codex` engine, the sandbox holds the agent profile's credentials, limited by how you prepared the profile, not by a session policy. It reaches only Bedrock and its model has no tools, so an injection cannot use them. Keep the profile to invoking models ([Using Amazon Bedrock](sign-in.md#using-amazon-bedrock)), or use Nova, which copies nothing.
+> **Warning** With `auth: bedrock` and the `claude` or `codex` engine, the sandbox holds the agent profile's credentials, scoped down to calling models as a session's are; if STS refuses to scope them, they are limited only by how you prepared the profile. It reaches only Bedrock and its model has no tools, so an injection cannot use them. Allow the profile `sts:GetScopedCredentials` ([Using Amazon Bedrock](sign-in.md#using-amazon-bedrock)), or use Nova, which copies nothing.
 
 *How it works and why:* [The analyses](design/overview.md#the-analyses) and [The journal](design/overview.md#the-journal).
