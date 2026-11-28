@@ -54,8 +54,8 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
   requests: { title: 'Permission requests', doc: 'permission-requests', page: '#/permissions/configure',
     paths: [['ask_access'], ['editor'], ['policy_validation']] },
   agents: { title: 'Agent, editor and container', doc: 'agents-and-editors', page: '#/sessions/configure',
-    paths: [['agent'], ['ide'], ['attach'], ['auth'], ['extensions'], ['tools'], ['agent_cli'], ['lock_installs'], ['models'],
-      ['read_only_folders']] },
+    paths: [['agent'], ['ide'], ['attach'], ['auth'], ['extensions'], ['tools'], ['dockerfile'], ['agent_cli'], ['lock_installs'],
+      ['models'], ['read_only_folders']] },
   network: { title: 'Network', doc: 'egress', page: '#/guardrails/network', paths: [['egress']] },
   git: { title: 'Git', doc: 'git', page: '#/guardrails/git', paths: [['git']] },
   tools: { title: "Agent's tools", doc: 'container#limiting-the-agents-tools', page: '#/guardrails/tools', paths: [['allowed_tools']] },
@@ -72,7 +72,8 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
   'resume-remote': { title: 'Usage limits', doc: 'usage-limits', page: '#/remote/configure',
     paths: [['resume', 'remote']] },
   advanced: { title: 'Advanced', doc: 'configuration#9-advanced', page: '#/settings/advanced',
-    paths: [['orgs_dir'], ['assistant'], ['assistant_model'], ['assistant_code'], ['update_check'], ['debug_renewal_seconds']] },
+    paths: [['orgs_dir'], ['assistant'], ['assistant_model'], ['assistant_code'], ['update_check'], ['cleanup'],
+      ['debug_renewal_seconds']] },
 };
 
 // What each key is, in plain English, before the key itself (which stays the field's label).
@@ -87,6 +88,8 @@ export const KEY_TITLES: Record<string, string> = {
   agent: 'Coding agents', ide: 'Editor', attach: 'Attach with', 'auth.mode': 'Sign-in', 'auth.agent_profile': 'Bedrock profile',
   'auth.region': 'Bedrock region', 'auth.model': 'Model', 'auth.host_login': "This computer's sign-in", extensions: 'Extensions', tools: 'Tools in the image',
   agent_cli: 'Agent CLI in the terminal', lock_installs: 'Lock installs', read_only_folders: 'Read-only folders',
+  dockerfile: 'Your own Dockerfile', 'cleanup.auto': 'Clean up images after a session',
+  'cleanup.images_days': 'Remove images unused for (days)',
   'egress.mode': 'Network', 'egress.packages': 'Package registries', 'egress.analysis': 'Confine the analysis sandbox',
   'egress.exfiltration_guard': 'Exfiltration guard',
   'egress.allow': 'Allowed hosts', 'egress.deny': 'Denied hosts', 'egress.upstream': 'Upstream proxy', 'egress.upstream_credentials': 'Upstream proxy sign-in',
@@ -433,6 +436,9 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
                 list={asList(data.tools)} onChange={(v) => set(['tools'], v)}
                 placeholder="e.g. jq" pattern={PACKAGE_NAME} hint="an Ubuntu package name" />}
             </KeyField>
+            <KeyField label="dockerfile" hint="~/.cactus/dockerfiles/<name>.Dockerfile, without FROM: built on the tools image.">
+              {text(['dockerfile'], config.dockerfile || 'none', { mono: true })}
+            </KeyField>
           </div>
           <div style={GRID}>
             <KeyField label="read_only_folders"
@@ -772,6 +778,12 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
           </KeyField>
           <KeyField label="update_check" hint="Once a day, from GitHub.">
             {bool(['update_check'], config.update_check)}
+          </KeyField>
+          <KeyField label="cleanup.auto" hint="When a session ends and no other runs; records and folders stay.">
+            {bool(['cleanup', 'auto'], config.cleanup?.auto ?? true)}
+          </KeyField>
+          <KeyField label="cleanup.images_days" hint="Work images no session built or used; 0 keeps them.">
+            {text(['cleanup', 'images_days'], config.cleanup?.images_days ?? 30, { type: 'number' })}
           </KeyField>
           <KeyField label="debug_renewal_seconds" hint="Testing only.">
             {text(['debug_renewal_seconds'], config.debug_renewal_seconds ?? 'default (1200)', { type: 'number' })}

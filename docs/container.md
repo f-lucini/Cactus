@@ -79,7 +79,32 @@ tools: [jq, ripgrep, postgresql-client]
 - **Ids** as `code --list-extensions` lists them (Cursor: its marketplace; Kiro: Open VSX). Each package set gets its own image, built once (a few minutes).
 - **Where**: *Local › Configure*, the start panel's **Container**, or a per-project `--config`.
 - **Leave out a built-in one** with `-`: `-ms-vscode.live-server`, `-aws-cli`, `-terraform` (Web UI: ✕ on its chip, ↺ to restore). The agents' extensions go with the [agents](agents-and-editors.md). git and Python always stay: git access and IAM Policy Autopilot need them.
-- **Other tools**: add them as root into `/usr/local/bin`, pinned and verifiable, to [src/devcontainer-image/Dockerfile](../src/devcontainer-image/Dockerfile); the next session rebuilds the image.
+- **Other tools**: put them in [your own Dockerfile](#your-own-dockerfile).
+
+## Your own Dockerfile
+
+For tools that are not Ubuntu packages (uv, the AWS CDK, a pinned release), write the instructions that install them in `~/.cactus/dockerfiles/<name>.Dockerfile` and name it:
+
+```dockerfile
+# ~/.cactus/dockerfiles/python.Dockerfile: uv, pinned and checked against the release's SHA-256
+ARG UV=0.9.5
+ARG UV_SHA256=<the sha256 the release lists for uv-x86_64-unknown-linux-gnu.tar.gz>
+RUN curl -fsSL -o /tmp/uv.tgz https://github.com/astral-sh/uv/releases/download/${UV}/uv-x86_64-unknown-linux-gnu.tar.gz \
+ && echo "${UV_SHA256}  /tmp/uv.tgz" | sha256sum -c - \
+ && tar -xzf /tmp/uv.tgz --strip-components=1 -C /usr/local/bin && rm /tmp/uv.tgz
+```
+
+```yaml
+dockerfile: python
+```
+
+- **No `FROM`**: Cactus builds it on the tools image (the one the session would use: the agent's CLI, `tools`, the editor's image on top) and gives the image its user back at the end. Instructions run as root; the session still runs as `vscode`, without `sudo`.
+- **Nothing of your machine goes in**: the build sees the Dockerfile alone, so `COPY` and `ADD` of local files have nothing to copy; download in `RUN`, or with `ADD <url>`.
+- **The file** is a name, not a path: it must be in `~/.cactus/dockerfiles`, yours, writable by you alone (`chmod 600`), not a symbolic link, at most 64 KiB. Several files, one per kind of project: choose per session with `-s dockerfile=<name>`, or per project with `--config`.
+- **When it builds**: the first time, then when the file or the tools image under it changes. Pin versions for the same image every time; the session's record keeps the images it ran on (`images` in `meta.json`: their ids and your file's digest).
+- **A failed build stops the start**, with Docker's message.
+- **Network at run time**: what your tools download while the session runs goes through the [allowlist](egress.md) like the rest (the proxy variables are set for every program); add their hosts to `egress.allow`.
+- **Remote sessions** do not build it: the instance uses the tools image alone (the start says so).
 
 ## Read-only folders
 
@@ -98,12 +123,29 @@ read_only_folders: [~/work/shared-lib, ~/work/specs]
 
 ## Rebuilding the image
 
-It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway: `docker rmi` the `cactus-devcontainer*` images and start a session (with Dev Containers, also **Rebuild Container**). The editor's image (`…-vscode`, `…-cursor`, `…-kiro`) rebuilds by itself after an editor update or a new tools image, and weekly for its extensions.
+It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway: `cactus clean --all`, then start a session (with Dev Containers, also **Rebuild Container**). The editor's image (`…-vscode`, `…-cursor`, `…-kiro`) rebuilds by itself after an editor update or a new tools image, and weekly for its extensions; [your own](#your-own-dockerfile) when its file or the tools image changes.
+
+## Disk space
+
+Each session runs on a work image of a few GB: the tools image, your layer, the editor's, and one Dev Containers derives for each workspace. Cactus removes the ones that are no longer needed, when a session ends and no other runs:
+
+```yaml
+cleanup:
+  auto: true          # default; false: only `cactus clean`
+  images_days: 30     # default; 0: only images no session can use any more
+```
+
+- **What goes**: images built from an older Cactus Dockerfile that a newer build has replaced (no session can use them again), and those neither built nor used by a session in `images_days` days. An older one still in use by name stays until then: a start whose rebuild fails (offline, a proxy) runs on it.
+- **What stays**: an image a container uses, one a kept image is built on, the analysis sandbox's and the egress proxy's, every image that is not Cactus's, Docker's build cache (shared with your other builds: `docker builder prune` is yours to run), and on your disk the sessions' records (journal, reports, the analyses' evidence), the agents' history and your folders. Sessions create no volume; their containers and networks go when they stop.
+- **A Docker engine shared with other users**: their Cactus images look like yours here (theirs in use still stay); set `cleanup.auto: false` there.
+- **On demand**: `cactus clean` lists what goes and asks; `-n` only lists, `--days N` instead of `images_days`, `--all` every work image no container uses (the next session builds what it needs again: a few minutes). Refused while a session runs or starts; a start waits for a cleanup in progress.
+- **Where**: *Settings › Advanced*, or `-s cleanup.images_days=N`.
 
 ## Security
 
 - **Hardened**: capabilities dropped but the few the start needs, no new privileges, no `sudo`, Docker socket, gpg-agent or display; its configuration is out of its reach (over SSH it stays under `~/.cactus`, and the workspace gets no `.devcontainer/`; with Dev Containers, `.devcontainer/` is read-only).
 - **What you add runs with the session's access**, and extensions can ask your editor for your accounts ([Git security](git.md#security)).
+- **Your Dockerfile runs as root at its build**: keep it where Cactus reads it, out of every container's reach, and review what it downloads as you would any installer.
 - **The lock is the agents' own policy**: each enforces it in its managed settings, read-only in the container; what an agent does not check (Kiro's workspace MCP file, Cursor's servers) is listed above.
 - **`allowed_tools` covers hooked calls only**: the editor's own AI has weaker hooks ([The editor's own AI](agents-and-editors.md#the-editors-own-ai)).
 

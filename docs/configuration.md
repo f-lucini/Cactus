@@ -55,6 +55,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `auth.host_login` | `separate` | With `login`: `separate` leaves your computer's login alone (sign in once in a session); `share` starts the sessions with the login made on your computer and keeps your Claude Code and Codex signed in (a newer login written back, its access token's account checked), with a risk: a session could switch your computer's agent to another account ([Agent sign-in](sign-in.md#signing-in-with-a-login)) |
 | `extensions` | `[]` | Extra editor extensions, besides the agents' own and Live Preview (VS Code). `-ms-vscode.live-server` leaves Live Preview out ([Agent tools](container.md)). CLI: `-w ext=` |
 | `tools` | `[]` | Extra Ubuntu packages in the [tools image](container.md). `-aws-cli`, `-terraform` leave those out. CLI: `-w tool=` |
+| `dockerfile` | none | [Your own Dockerfile](container.md#your-own-dockerfile) on the tools image: the name of `~/.cactus/dockerfiles/<name>.Dockerfile`, without `FROM`. CLI: `-s dockerfile=NAME` |
 | `agent_cli` | `false` | Also install the agents' CLI (`claude`, `codex`) in the tools image; always on without an editor (`--ide none`) |
 | `lock_installs` | `false` | No MCP server, hook, plugin or editor extension added inside the session: only this config's ([Locking installs](container.md#locking-installs)). CLI: `-s lock_installs=true` |
 | `read_only_folders` | `[]` | Other folders the agent may read (repositories, documentation), mounted read-only at `/read-only/<name>`; a remote session gets a copy of each, never brought back. Your home, its parents and `~/.aws`, `~/.ssh`, `~/.cactus`… are refused ([Read-only folders](container.md#read-only-folders)). CLI: `-s read_only_folders=[~/work/lib]` |
@@ -185,6 +186,8 @@ The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts i
 | `assistant_model` | `sonnet` | The Claude model the help assistant asks in the analysis sandbox (a name or alias, as `models` takes) |
 | `assistant_code` | `true` | The help assistant also reads the excerpts of Cactus's own source (your checkout's tracked files) that match the question; never your workspaces |
 | `update_check` | `true` | Ask GitHub once a day for a newer release, shown as a banner; sends nothing about you ([Updating](updating.md)) |
+| `cleanup.auto` | `true` | When a session ends and no other runs, remove the work images no session can use any more or used in `cleanup.images_days` days ([Disk space](container.md#disk-space)); records and folders stay |
+| `cleanup.images_days` | `30` | How long an unused work image is kept, for the automatic cleanup and `cactus clean`; `0` keeps them (only images no session can use go) |
 | `allowed_tools` | none (every tool) | The only tools the agent may call, by name or glob (`Read`, `Bash`, `mcp__github__*`); any other call is refused before it runs ([Limiting the agent's tools](container.md#limiting-the-agents-tools)) |
 | `debug_renewal_seconds` | none | Renew when fewer than N seconds remain. For testing only |
 
@@ -215,6 +218,7 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `sessions/<id>/record/`, `record-ack/` | The agent's hook records, and the host's answers | Read-write, and read-only |
 | `sessions/<id>/context/` | Managed instructions and settings | Read-only, as `/etc/claude-code` and/or `/etc/codex` |
 | `workspaces/<hash>/claude-data/`, `codex-data/` | Agent state (history, settings) | Read-write, as `~/.claude` or `~/.codex` |
+| `dockerfiles/<name>.Dockerfile` | [Your own layer](container.md#your-own-dockerfile) on the tools image | Never (built on your machine) |
 | `workspaces/<hash>/kiro-data/` | Kiro's login for its own AI (`ide: kiro`) | Read-write, as `~/.aws/sso/cache` |
 | `workspaces/<hash>/policies/` | Permissions saved with *Always* | Never |
 | `claude-auth/`, `codex-auth/`, `kiro-auth/` | The shared logins | Copied into each workspace |

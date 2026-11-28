@@ -207,6 +207,17 @@ class TestRemoteConfig:
         assert (bundle.secret / "files").is_dir() and not list((bundle.public / "files").glob("*token*"))
         assert config.policies.default.inline_file == inline  # the computer's config is left as it was
 
+    def test_the_users_dockerfile_stays_here_and_the_instance_cleans_nothing(self, tmp_path):
+        """Built on this computer only (it runs as root at the build); the instance's prepared image stays."""
+        config = Config._from_dict({"dockerfile": "py"})
+        bundle = Bundle(public=tmp_path / "public", secret=tmp_path / "secret")
+        result = remote_config(config, ["dev"], bundle, "r1")
+        assert result.dockerfile is None and not result.cleanup.auto
+        assert any("dockerfile py is not built on the instance" in note for note in bundle.notes)
+        assert config.dockerfile == "py" and config.cleanup.auto  # the computer's config is left as it was
+        decoded = remote_module.decode(Config, json.loads(json.dumps(remote_module.encode(result))))
+        assert decoded.cleanup.auto is False and decoded.dockerfile is None
+
     def test_the_exfiltration_guard_goes_as_resolved_here(self, tmp_path):
         """The instance gets the level this computer showed, not one worked out again there."""
         config = Config._from_dict({"egress": "allowlist"})

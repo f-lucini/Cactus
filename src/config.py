@@ -371,7 +371,7 @@ RETIRED_NOTE = ("no longer used and ignored: without a role, sessions scope your
 KNOWN_KEYS = {
     "source_profile", "profiles", "role_name", "roles", "region", "debug_renewal_seconds", "policies",
     "analysis",
-    "ask_access", "agent_cli", "escalation_guard", "editor", "extensions", "tools",
+    "ask_access", "agent_cli", "escalation_guard", "editor", "extensions", "tools", "dockerfile", "cleanup",
     "default_profile",
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
     "assistant", "assistant_model", "assistant_code", "read_only_folders", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
@@ -603,6 +603,20 @@ class ResumeConfig:
     remote: bool = True
     message: str = ""
     permissions: str = "edits"
+
+
+@dataclass
+class CleanupConfig:
+    """
+    `cleanup:` - the sessions' images in Docker (cleanup.py). `images_days`:
+    a work image neither built nor used by a session in that many days is
+    removed (0 keeps them; images built from an older Dockerfile that a newer
+    build untagged go anyway, no session can use them again). `auto`: done when a session ends and no
+    other one runs; `cactus clean` does it on demand either way.
+    """
+
+    auto: bool = True
+    images_days: int = 30
 
 
 @dataclass
@@ -982,6 +996,11 @@ class Config:
     # tools (installed from the distro repos, APT-verified; one image per
     # set); `-aws-cli` and `-terraform` leave those out.
     tools: list[str] = field(default_factory=list)
+    # A Dockerfile of the user's own built on top of the tools image: the name
+    # of ~/.cactus/dockerfiles/<name>.Dockerfile (devcontainer.ensure_user_image).
+    dockerfile: Optional[str] = None
+    # What cactus removes from Docker by itself (cleanup.py).
+    cleanup: "CleanupConfig" = field(default_factory=lambda: CleanupConfig())
     # Profile to use as [default] in the container. None means no [default] section
     # is created (each profile keeps only its own name). When set, the profile
     # must be in the profiles list.
@@ -1283,6 +1302,12 @@ class Config:
 
         if "tools" in data:
             config.tools = _parse_tools(data["tools"])
+
+        if "dockerfile" in data:
+            config.dockerfile = parse_dockerfile_name(data["dockerfile"])
+
+        if "cleanup" in data:
+            config.cleanup = parse_cleanup(data["cleanup"])
 
         if "default_profile" in data:
             value = data["default_profile"]
@@ -2546,6 +2571,39 @@ def parse_resume(value: Any) -> ResumeConfig:
     return resume
 
 
+# `dockerfile:` names a file of ~/.cactus/dockerfiles (Layout.dockerfile): a name, never a path, so the
+# file is always in a directory no container mounts (what it says runs as root in the image's build).
+# What an image name can carry (it becomes part of one): lower case, separators only between characters.
+DOCKERFILE_NAME = re.compile(r"^[a-z0-9]+(?:[-_][a-z0-9]+)*$")
+MAX_DOCKERFILE_NAME = 40
+MAX_CLEANUP_DAYS = 3650
+
+
+def parse_dockerfile_name(value: Any) -> Optional[str]:
+    """`dockerfile:` - null, or the name of ~/.cactus/dockerfiles/<name>.Dockerfile."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or len(value) > MAX_DOCKERFILE_NAME or not DOCKERFILE_NAME.match(value):
+        raise ValueError(f"dockerfile must be the name of ~/.cactus/dockerfiles/<name>.Dockerfile: up to "
+                         f"{MAX_DOCKERFILE_NAME} lower-case letters and digits, '-' or '_' between them")
+    return value
+
+
+def parse_cleanup(value: Any) -> CleanupConfig:
+    """`cleanup:` - {auto, images_days}, each optional."""
+    if value is None:
+        return CleanupConfig()
+    if not isinstance(value, dict):
+        raise ValueError("cleanup must be a mapping with auto and/or images_days")
+    unknown = sorted(set(value) - {"auto", "images_days"})
+    if unknown:
+        raise ValueError(f"cleanup: unknown keys {', '.join(unknown)}")
+    days = value.get("images_days", CleanupConfig.images_days)
+    if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= MAX_CLEANUP_DAYS:
+        raise ValueError(f"cleanup.images_days must be a whole number of days from 0 to {MAX_CLEANUP_DAYS}")
+    return CleanupConfig(auto=_bool_key(value, "auto", "cleanup", True), images_days=days)
+
+
 MAX_READ_ONLY_FOLDERS = 10
 
 
@@ -2698,6 +2756,7 @@ class Layout:
         workspaces/<hash>/policies/<profile>.json   statements granted with `A`, merged into every session here
         analyzer-token                         Claude token for the analysis sandbox, mode 0600
         ca-certificates.pem                    extra CAs the images trust (a TLS-inspecting proxy's), optional
+        dockerfiles/<name>.Dockerfile          the user's own layer on the tools image (`dockerfile:`), never mounted
         update-check.json                      the last check for a new release (updates.py), host only
 
     Credentials are per session, so two sessions on the same project can run
@@ -2728,6 +2787,14 @@ class Layout:
     @property
     def workspaces(self) -> Path:
         return self.base / "workspaces"
+
+    @property
+    def dockerfiles(self) -> Path:
+        """The user's own Dockerfiles (`dockerfile:`): read on the host, never mounted into a container."""
+        return self.base / "dockerfiles"
+
+    def dockerfile(self, name: str) -> Path:
+        return self.dockerfiles / f"{name}.Dockerfile"
 
     @property
     def notifications(self) -> Path:

@@ -29,6 +29,7 @@ from cactus.config import (
     ChannelConfig,
     RemoteConfig,
     ResumeConfig,
+    CleanupConfig,
     ANALYSIS_ENGINE_CLAUDE,
     ANALYSIS_ENGINES,
     ANALYSIS_LEVELS,
@@ -173,6 +174,8 @@ DEFAULTS: dict[str, Any] = {
     "editor": None,
     "extensions": [],
     "tools": [],
+    "dockerfile": None,
+    "cleanup": asdict(CleanupConfig()),
     "builtin_extensions": list(BUILTIN_EXTENSIONS),
     # Per agent: its own extension first, then Live Preview (VS Code's; see editor_extensions).
     "builtin_extensions_by_agent": {name: list(builtin_extensions(agent)) for name, agent in AGENTS.items()},
@@ -375,6 +378,8 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         editor=config.editor,
         extensions=config.extensions,
         tools=config.tools,
+        dockerfile=config.dockerfile,
+        cleanup=asdict(config.cleanup),
         default_profile=config.default_profile,
         debug_renewal_seconds=config.debug_renewal_seconds,
         policies={

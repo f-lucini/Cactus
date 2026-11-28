@@ -697,22 +697,7 @@ def _remove_older(name: str) -> int:
     the labels): children before parents, by retrying what failed once.
     Images a container still uses fail, and stay. Returns how many went.
     """
-    current = devcontainer._docker("image", "inspect", "--format", "{{.Id}}", name).stdout.strip()
-    listed = devcontainer._docker("image", "ls", "-a", "--no-trunc", "--filter", f"label={EDITOR_IMAGE_LABEL}={name}",
-                     "--format", "{{.ID}}")
-    if listed.returncode != 0 or not current:
-        return 0
-    pending = [i for i in dict.fromkeys(listed.stdout.split()) if i != current]
-    removed = 0
-    for _attempt in range(2):
-        left = []
-        for image in pending:
-            if devcontainer._docker("image", "rm", image).returncode == 0:
-                removed += 1
-            else:
-                left.append(image)
-        pending = left
-    return removed
+    return devcontainer.remove_older_images(name, EDITOR_IMAGE_LABEL)
 
 
 def _age_seconds(created: str) -> Optional[float]:

@@ -70,15 +70,20 @@ from .devcontainer import (
     STOP_MARKER,
     PERM_COMMAND,
     RECORD_COMMAND_NAME,
+    DockerfileError,
     devcontainer_file,
     devcontainer_image,
     ensure_devcontainer_image,
+    ensure_user_image,
     ensure_network,
+    image_identity,
+    read_user_dockerfile,
     check_workspace_location,
     read_only_mounts,
     ensure_mount_sources,
     extra_ca,
     find_container_by_workspace,
+    container_image,
     network_name,
     remove_container,
     remove_network,
@@ -129,7 +134,7 @@ from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
 from .launcher import (ATTACH_DEV_CONTAINER, ATTACH_SSH, close_editor_window, editor_named, editor_version, install_extension_command,
                        open_in_devcontainer, ssh_host)
 from .login import EDITOR_LOGINS, HostLoginWriter, LoginOwner, has_login, refresh_shared_login, sync_login
-from . import bridges, sshremote
+from . import bridges, cleanup, sshremote
 from .permissions import (
     STATUS_APPROVED,
     STATUS_DENIED,
@@ -262,6 +267,12 @@ class SessionMetadata:
     # egress: allowlist - the proxy, the host patterns it let through and its
     # decision log (egress.py). Empty for an open session.
     egress: dict[str, Any] = field(default_factory=dict)
+    # The images the session ran on, what it takes to tell later exactly what
+    # was in the container: the tools image, the user's layer (with its
+    # Dockerfile's digest) and the editor's, each {name, id, created}, and the
+    # container's own image id (`container`). Also what tells cleanup.py an
+    # image was used recently.
+    images: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -707,6 +718,8 @@ class Session:
         self.assume_yes = assume_yes
         # The container `start` brought up itself (an editor that attaches over SSH, or none): its id.
         self.container_id: Optional[str] = None
+        # The images lock (cleanup.hold_images), held from the images' build until the session is marked active.
+        self._images_hold: Optional[int] = None
         self.session_id = generate_session_id()
         self.ws_hash = workspace_hash(self.workspace_path)
         # The coding agents, the first being the primary one, and the editor (agents.py, launcher.py).
@@ -1044,6 +1057,8 @@ class Session:
         built before.
         """
         image = devcontainer_image(self.config.agent_cli, self.config.tools, self.agents, self.config.aws_mcp)
+        if self._images_hold is None:  # no cleanup removes what is checked here before the session is marked active
+            self._images_hold = cleanup.hold_images(self.layout)
         try:
             ca = extra_ca(self.layout.ca_file)
         except (ValueError, OSError) as e:
@@ -1051,12 +1066,26 @@ class Session:
         _built, message = ensure_devcontainer_image(image, self.config.agent_cli, self.config.tools, self.agents,
                                                     self.config.aws_mcp, ca)
         print(message)
+        images: dict[str, Any] = {"tools": image_identity(image)}
+        if self.config.dockerfile:
+            # The user's own layer: what they asked for, so a failure stops the start.
+            try:
+                content = read_user_dockerfile(self.layout.dockerfile(self.config.dockerfile))
+                image, message = ensure_user_image(image, self.config.dockerfile, content)
+            except DockerfileError as e:
+                raise SessionError(f"dockerfile {self.config.dockerfile}: {e}") from e
+            print(message)
+            images["user"] = {**(image_identity(image) or {"name": image}), "dockerfile": self.config.dockerfile,
+                              "dockerfile_sha256": hashlib.sha256(content.encode()).hexdigest()}
         self._image = image
         if self.launch_ide and self.editor.attach == ATTACH_SSH and editor_version(self.editor)[1]:
             editor_image, message = sshremote.ensure_editor_image(
                 image, self.editor, session_extensions(self.agents, self.editor, self.config.extensions))
             print(message)
             self._image = editor_image or image
+            if editor_image:
+                images["editor"] = image_identity(editor_image)
+        self.metadata.images = {role: value for role, value in images.items() if value}
 
     def _write_container_config(self, aws_credentials: bool) -> None:
         """
@@ -1110,6 +1139,9 @@ class Session:
                         "workspace": self.workspace_path}),
             0o600,
         )
+        # Live from here on (live_sessions), which keeps a cleanup away: the images lock can go.
+        cleanup.release(self._images_hold)
+        self._images_hold = None
 
     def agent_homes(self) -> list[tuple[Path, Agent]]:
         """The workspace's agent homes on the host, each with its agent: what the next session here starts with."""
@@ -1335,6 +1367,8 @@ class Session:
         if self._stopped:
             return
         self._stopped = True
+        cleanup.release(self._images_hold)  # a start that failed before it was marked active
+        self._images_hold = None
         if not self._owns_workspace:  # refused before it started: nothing here is this session's
             return
         print("\nStopping session...")
@@ -1364,6 +1398,7 @@ class Session:
         try:
             self._sync_login(final=True)  # a refresh in the last second must reach the shared copy, and the host
             self._report_git_findings()
+            self._record_container_image()
             teardown_container(self.workspace_path, self.ws_hash, self.session_dir,
                                recreated=self.editor.recreates_container)
             close_editor_window(self.folder, self.ws_hash, self.editor)
@@ -1407,6 +1442,34 @@ class Session:
                 self.session_dir.rmdir()
             except OSError:
                 pass
+        self._auto_cleanup()
+
+    def _record_container_image(self) -> None:
+        """The image the container ran on (Dev Containers' own, per workspace), before it goes: images.container."""
+        try:
+            container_id = self.container_id or find_container_by_workspace(self.workspace_path)
+            image = container_image(container_id) if container_id else None
+        except (OSError, subprocess.SubprocessError):
+            image = None
+        if image:
+            self.metadata.images["container"] = image
+
+    def _auto_cleanup(self) -> None:
+        """
+        `cleanup.auto`: the work images no session can use again, or none
+        used in `cleanup.images_days` (cleanup.py), once this session is
+        gone and no other runs. Advice-free housekeeping: it never fails a stop.
+        """
+        if not self.config.cleanup.auto or live_sessions(self.layout):
+            return
+        try:
+            result = cleanup.clean(self.layout, self.config.cleanup.images_days, say=lambda _line: None)
+        except Exception as e:  # docker unreachable, an image that would not go: the next stop tries again
+            print(f"Note: the automatic cleanup of the work images did not run ({e}).")
+            return
+        if result.get("removed"):
+            print(f"Cleanup: removed {len(result['removed'])} work image(s) no session can use or used in "
+                  f"{self.config.cleanup.images_days} days (cactus clean; cleanup: in the settings).")
 
     # --- internals ---------------------------------------------------------
 

@@ -93,6 +93,21 @@ class TestArgv:
         assert (args.session_id, args.no_analysis, args.build) == ("cactus-abc", True, True)
         assert build_parser().parse_args(["scan"]).session_id is None
 
+    def test_clean_options_and_its_days(self, tmp_path, monkeypatch, capsys):
+        from cactus import cleanup
+
+        args = build_parser().parse_args(["clean", "--days", "7", "--all", "-n"])
+        assert (args.days, args.everything, args.dry_run, args.yes) == (7, True, True, False)
+        assert normalize_argv(["clean"]) == ["clean"]  # a command, not a workspace
+        seen = {}
+        monkeypatch.setattr(cleanup, "clean", lambda layout, days, **kw: seen.update(days=days, **kw) or {})
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text("cleanup:\n  images_days: 12\n")
+        assert main(["clean", "-c", str(cfg), "-n"]) == 0 and seen["days"] == 12 and seen["dry_run"]
+        assert main(["clean", "-c", str(cfg), "--days", "-1", "-y"]) == 1  # out of range
+        monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+        assert main(["clean", "-c", str(cfg)]) == 1 and "no terminal" in capsys.readouterr().err
+
     def test_help_lists_the_commands_in_order(self, capsys):
         assert main(["--help"]) == 0
         out = capsys.readouterr().out

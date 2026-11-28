@@ -36,7 +36,9 @@ HTTPS on port 443 only, for the session's own agents and editor (a Kiro session 
 | Git | The hosts in `git.credentials` ([Git security](git.md)) |
 | Yours | `egress.allow` |
 
-Plain HTTP, other ports and IP addresses are refused; a built-in name must resolve to a public address (not your network or the instance metadata service). The AWS CLI and SDKs, git, curl, Terraform, pip and Python use the proxy on their own. Claude Code's telemetry and Terraform's version check are off.
+Plain HTTP, other ports and IP addresses are refused; a built-in name must resolve to a public address (not your network or the instance metadata service). The AWS CLI and SDKs, git, curl, Terraform, pip, npm and Python use the proxy on their own, and so do the tools of [your own Dockerfile](container.md#your-own-dockerfile) that read the usual proxy variables. Claude Code's telemetry and Terraform's version check are off.
+
+- **Terraform**: HashiCorp's providers (`hashicorp/aws`, `hashicorp/random`…) come from the registry and HashiCorp releases. A provider of another publisher, or a module whose source is GitHub, downloads from GitHub, which is not in the list: `terraform init` then fails, and the refused hosts (`github.com` and the one its downloads redirect to) are in the proxy's log and the session's alerts. Allow them ([below](#letting-the-agent-reach-a-host)) if you accept that the agent then reaches GitHub too.
 
 ## Letting the agent reach a host
 

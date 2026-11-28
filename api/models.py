@@ -629,6 +629,10 @@ class ConfigResponse(BaseModel):
     editor: Optional[str]
     extensions: list[str]
     tools: list[str] = []
+    # The user's own layer on the tools image: the name of ~/.cactus/dockerfiles/<name>.Dockerfile.
+    dockerfile: Optional[str] = None
+    # What cactus removes from Docker by itself (src/cleanup.py): {auto, images_days}.
+    cleanup: dict[str, Any] = {}
     default_profile: Optional[str] = None
     debug_renewal_seconds: Optional[int]
     policies: dict[str, Any]

@@ -680,6 +680,10 @@ export interface ConfigResponse {
   editor: string | null;
   extensions: string[];
   tools: string[];
+  /** Your own layer on the tools image: the name of ~/.cactus/dockerfiles/<name>.Dockerfile. */
+  dockerfile?: string | null;
+  /** What cactus removes from Docker by itself: work images unused for images_days (0: only unusable ones), at each stop with auto. */
+  cleanup?: { auto: boolean; images_days: number };
   default_profile: string | null;
   debug_renewal_seconds: number | null;
   policies: { default: PolicySpec | null; rules: PolicyRule[] };

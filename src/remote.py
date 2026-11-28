@@ -1331,6 +1331,11 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
     remote.read_only_folders = [f"{read_only_root(remote_id)}/{name}" for name in read_only]
     if config.git.host_config:
         bundle.notes.append("git.host_config is not carried to the instance")
+    if config.dockerfile:
+        # Built on this computer only: what it runs as root at the build stays on the machine it was written on.
+        bundle.notes.append(f"dockerfile {config.dockerfile} is not built on the instance: its tools image alone")
+        remote.dockerfile = None
+    remote.cleanup.auto = False  # the instance goes with the session; its prepared image must not
 
     files_dir = f"{REMOTE_ROOT}/{remote_id}/files"
     secrets_dir = f"{SECRETS_ROOT}/{remote_id}"
