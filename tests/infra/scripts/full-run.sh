@@ -98,7 +98,7 @@ if [ $estimate = 1 ]; then
   exit 0
 fi
 
-flags=(-var "profile=$CACTUS_TEST_PROFILE")
+flags=(-var "profile=${CACTUS_TEST_PROFILE:-}")   # empty on the Scaleway Mac alone, which uses no Terraform
 for p in ubuntu wsl mac; do
   if has $p; then flags+=(-var "enable_$p=true"); else flags+=(-var "enable_$p=false"); fi
 done
