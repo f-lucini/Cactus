@@ -1728,8 +1728,10 @@ class RemoteHost(RequestAnswers):
         repo = ShadowRepo(self.root / "repo.git", self.workspace)
         try:
             base = repo.git("rev-parse", f"refs/heads/{SNAPSHOT_BRANCH}").decode().strip()
+            # A repository the agent cloned into the folder comes back as its files: its own .git (history,
+            # config, hooks) stays here, said with what was left out.
             result = repo.snapshot(f"refs/heads/{RESULT_BRANCH}", f"cactus: {self.id}, the folder at the end",
-                                   parent=base)
+                                   parent=base, nested=True)
         except ShadowError as e:
             print(f"result: {e}", flush=True)
             return None, []
@@ -1738,7 +1740,7 @@ class RemoteHost(RequestAnswers):
                 self.take_commits(repo)
             except ShadowError as e:  # the files come back all the same
                 print(f"history: {e}", flush=True)
-        return result.commit, result.secrets + result.too_large
+        return result.commit, result.secrets + result.too_large + [f"{p}/.git" for p in result.nested_repos]
 
     def wipe_secrets(self) -> None:
         """

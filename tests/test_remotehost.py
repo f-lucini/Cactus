@@ -1131,6 +1131,26 @@ def test_the_folder_on_the_instance_has_no_git_of_cactus(host, tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_a_repository_the_agent_cloned_comes_back_as_files(host, tmp_path):
+    """A new folder where the agent ran `git clone`: the clone's files are the result, its .git is left out."""
+    from cactus.shadow import ShadowRepo
+
+    h = host()
+    subprocess.run(["git", "init", "-q", "--bare", str(h.root / "repo.git")], check=True)
+    ShadowRepo(h.root / "repo.git", tmp_path).empty_snapshot("refs/heads/snapshot", "a new folder")
+    h.checkout()
+    clone = h.workspace / "repo"
+    clone.mkdir()
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    (clone / "test_new.py").write_text("def test(): pass\n")
+    commit, left_out = h.commit_result()
+    listed = subprocess.run(["git", "--git-dir", str(h.root / "repo.git"), "ls-tree", "-r", "--name-only", commit],
+                            capture_output=True, check=True, text=True).stdout.split()
+    assert listed == ["repo/test_new.py"]
+    assert left_out == ["repo/.git"]
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 def test_read_only_folders_are_copies_beside_the_folder(host, tmp_path, layout):
     """read_only_folders: snapshots in read-only.git, checked out once beside the folder, kept for a continued run."""
     from cactus.shadow import ShadowRepo
