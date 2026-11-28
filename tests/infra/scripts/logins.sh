@@ -47,7 +47,8 @@ if [ "$1" = pack ]; then
   fi
 fi
 stage=$(mktemp -d); trap 'rm -rf "$stage" "$stage.tgz"' EXIT; chmod 700 "$stage"
-python3 - "$src" "$stage" "$access_only" "${homes[@]}" >&2 <<'PY'
+# ${homes[@]+...}: an empty array under set -u is an error in bash 3.2 (macOS), which may run upload.
+python3 - "$src" "$stage" "$access_only" ${homes[@]+"${homes[@]}"} >&2 <<'PY'
 import base64, hashlib, json, os, shutil, sys, time
 from datetime import datetime, timezone
 src, out, access_only, homes = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4:]
