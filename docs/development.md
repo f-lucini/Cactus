@@ -21,7 +21,7 @@ Seconds, with no Docker, AWS or model: AWS stubbed with `botocore.stub.Stubber`,
 
 ### Functional tests on AWS Emulator
 
-`tests/functional/` (part of `pytest`) runs Cactus's AWS side end to end on [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html), AWS's own local emulator: no account, nothing sent to AWS. It covers `cactus setup` deploying the Athena stack, and sessions from start to stop on the emulator's IAM user. The session scenarios are skipped, saying so, while the emulator lacks `sts:GetScopedCredentials` (1.0.545, November 2026: *unknown action*); until then the unit tests (stubbed STS) and the `aws` end-to-end tests (real STS) cover sessions.
+`tests/functional/` (part of `pytest`) runs Cactus's AWS side end to end on [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html), AWS's own local emulator: no account, nothing sent to AWS. It covers `cactus setup` deploying the Athena stack, and sessions from start to stop on the emulator's IAM user. The session scenarios need an emulator with `sts:GetScopedCredentials` (1.0.815 has it, 1.0.545 did not); on an older one they are skipped, saying so.
 
 Each test starts its own emulator on a free port of 127.0.0.1 and stops it at the end; your `~/.aws` and environment are never used. Where the emulator comes from:
 

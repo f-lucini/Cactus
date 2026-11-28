@@ -5,10 +5,10 @@ boto3 calls in between.
 
 Sessions scope the profile's own credentials with sts:GetScopedCredentials.
 The emulator's caller is an IAM user, so a session scopes a session token of
-its keys (sts:GetSessionToken), as it does for any IAM user. AWS Emulator
-did not implement GetScopedCredentials yet when this was written (1.0.545,
-November 2026: "unknown action"): the session tests ask the emulator first
-and are skipped, saying so, until it does.
+its keys (sts:GetSessionToken), as it does for any IAM user. Older AWS
+Emulator releases do not implement GetScopedCredentials (1.0.545: "unknown
+action"; 1.0.815 does): the session tests ask the emulator first and are
+skipped, saying so, on those.
 
 The emulator applies the session's policies to its calls, which these tests
 use to see a grant take effect; it does not promise to evaluate them as AWS
@@ -139,18 +139,23 @@ class TestSession:
         from cactus.report import collect_cloudtrail
         from cactus.session import load_metadata
 
-        # The emulator's CloudTrail records IAM, STS and CloudFormation calls (not S3's): an IAM write, refused.
+        # The emulator's CloudTrail records IAM, STS and CloudFormation calls (not S3's): an AssumeRole, refused by
+        # the session's own deny (sts:AssumeRo*). Not IAM: the session token of an IAM user's keys, without MFA,
+        # cannot call IAM at all (InvalidClientTokenId, as on AWS), so such a call never reaches the policy; and the
+        # emulator does not hold CloudFormation calls to session policies.
         session = start(Config(region=REGION), workspace, layout)
         try:
-            assert denied(lambda: agent_session(session).client("iam").create_user(UserName="acme-agent-tried"))
+            assert denied(lambda: agent_session(session).client("sts").assume_role(
+                RoleArn=f"arn:aws:iam::{ACCOUNT}:role/acme-agent-tried", RoleSessionName="acme-agent-tried"))
             boto3.client("iam").create_user(UserName="acme-someone-else")  # the host's own keys: not the session
         finally:
             session.stop()
 
-        events, warnings, _window = collect_cloudtrail(load_metadata(session.session_dir), sleep=lambda _s: None)
+        meta = load_metadata(session.session_dir)
+        events, warnings, _window = collect_cloudtrail(meta, sleep=lambda _s: None)
         texts = [json.dumps(e, default=str) for e in events]
-        found = [e for e, text in zip(events, texts, strict=True) if e["name"] == "CreateUser" and "acme-agent-tried" in text]
+        found = [e for e, text in zip(events, texts, strict=True) if e["name"] == "AssumeRole" and "acme-agent-tried" in text]
         if not found:
-            pytest.fail(f"the session's refused CreateUser is not in the scan: {texts} {warnings}")
-        assert found[0]["error_code"] == "AccessDenied" and found[0]["is_session_event"]
+            pytest.fail(f"the session's refused AssumeRole is not in the scan: {texts} {warnings}")
+        assert found[0]["error_code"] == "AccessDenied" and found[0]["access_key_id"] in meta.access_key_ids
         assert not any("acme-someone-else" in text for text in texts)
