@@ -98,7 +98,7 @@ max_eur=${CACTUS_SCW_MAX_EUR:-15}
 price_24h() {
   case $1 in
     M1-M) echo 3.17 ;; M2-M) echo 4.90 ;; M2-L) echo 6.05 ;; M4-S) echo 6.34 ;; M4-SP) echo 6.91 ;;
-    M4-M) echo 8.35 ;; *) echo "" ;;
+    M4-M) echo 8.35 ;; M4-XL) echo 14.11 ;; *) echo "" ;;
   esac
 }
 
