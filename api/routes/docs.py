@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from cactus.assistant import STOPWORDS, Page, load_sections
 
 from ..models import ErrorResponse
+from ..security import served_file
 
 
 router = APIRouter(prefix="/documentation", tags=["documentation"])
@@ -167,17 +168,16 @@ def list_docs() -> list[DocSummary]:
 )
 def get_file(path: str = Query(..., max_length=512, description="Path relative to the repository root")) -> PlainTextResponse:
     relative = path.strip().lstrip("/")
-    parts = relative.split("/")
+    tracked = tracked_files()
     allowed = (
-        _plain_relative(relative)
-        and (relative in FILE_NAMES or any(relative == r or relative.startswith(r + "/") for r in FILE_ROOTS))
-        and ".." not in parts
-        and not any(p.startswith(".") for p in parts)
+        (relative in FILE_NAMES or any(relative.startswith(r + "/") for r in FILE_ROOTS))
+        and not any(p.startswith(".") for p in relative.split("/"))
         and Path(relative).suffix in FILE_SUFFIXES
-        and (tracked_files() is None or relative in tracked_files())
+        and (tracked is None or relative in tracked)
     )
-    target = (REPO_ROOT / relative) if allowed else None
-    if target is None or not _inside_repo(target) or not target.is_file() or target.is_symlink():
+    # served_file: inside the checkout, through no link, a path no platform reads differently.
+    target = served_file(REPO_ROOT, relative) if allowed else None
+    if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Not a file the documentation can show: {path}")
     try:
         if target.stat().st_size > MAX_FILE_BYTES:
@@ -187,25 +187,6 @@ def get_file(path: str = Query(..., max_length=512, description="Path relative t
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Cannot read {path}: {e}") from e
     # Shown as text by a link from the page: never as anything that runs.
     return PlainTextResponse(text, headers={"Content-Security-Policy": "default-src 'none'; sandbox"})
-
-
-def _plain_relative(relative: str) -> bool:
-    """
-    Forward slashes only: on Windows a backslash is a separator too, and a drive
-    or stream colon changes what the path names, so neither may get past the
-    checks on the "/"-split parts. These endpoints answer without the token.
-    """
-    return ("\\" not in relative and ":" not in relative and "\0" not in relative
-            # Windows drops a trailing dot or space: "x.tfstate." opens x.tfstate
-            # while its suffix, "", passes the check on suffixes.
-            and not any(p.endswith((".", " ")) for p in relative.split("/")))
-
-
-def _inside_repo(target: Path) -> bool:
-    try:
-        return REPO_ROOT.resolve() in target.resolve().parents
-    except (OSError, ValueError):
-        return False
 
 
 # Images the pages embed (the architecture diagram, the Web UI's screens and short animations): only these,
@@ -221,12 +202,11 @@ IMAGE_TYPES = {".svg": "image/svg+xml", ".png": "image/png", ".gif": "image/gif"
 )
 def get_image(path: str = Query(..., max_length=256, description="Path relative to the repository root")) -> FileResponse:
     relative = path.strip().lstrip("/")
-    parts = relative.split("/")
     suffix = Path(relative).suffix.lower()
-    target = REPO_ROOT / relative
-    if (not _plain_relative(relative) or not _inside_repo(target)
-            or not relative.startswith(IMAGE_DIR) or ".." in parts or any(p.startswith(".") for p in parts)
-            or suffix not in IMAGE_TYPES or not target.is_file() or target.is_symlink()):
+    allowed = (relative.startswith(IMAGE_DIR) and suffix in IMAGE_TYPES
+               and not any(p.startswith(".") for p in relative.split("/")))
+    target = served_file(REPO_ROOT, relative) if allowed else None
+    if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Not an image the documentation embeds: {path}")
     # An SVG opened on its own is a document: no scripts, nothing fetched.
     return FileResponse(target, media_type=IMAGE_TYPES[suffix], headers={

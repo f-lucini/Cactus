@@ -600,6 +600,37 @@ class TestOriginAndHost:
         monkeypatch.setattr(docs, "tracked_files", lambda: None)  # no git: the roots and suffixes decide
         assert client.get("/api/documentation/file", params={"path": "tests/README.md"}).status_code == 200
 
+    def test_the_documentation_follows_no_link_on_the_way(self, client, monkeypatch, tmp_path):
+        """A directory link inside the checkout (a session's agent can make one) serves nothing, even pointing inside it."""
+        from api.routes import docs
+        monkeypatch.setattr(docs, "REPO_ROOT", tmp_path)
+        monkeypatch.setattr(docs, "tracked_files", lambda: None)
+        (tmp_path / "src" / "real").mkdir(parents=True)
+        (tmp_path / "src" / "real" / "x.py").write_text("x = 1\n")
+        (tmp_path / "src" / "link").symlink_to(tmp_path / "src" / "real")
+        (tmp_path / "docs" / "images").mkdir(parents=True)
+        (tmp_path / "docs" / "images" / "a.png").write_bytes(b"\x89PNG")
+        (tmp_path / "docs" / "pictures").symlink_to(tmp_path / "docs" / "images")
+        assert client.get("/api/documentation/file", params={"path": "src/real/x.py"}).text == "x = 1\n"
+        assert client.get("/api/documentation/file", params={"path": "src/link/x.py"}).status_code == 404
+        assert client.get("/api/documentation/image", params={"path": "docs/images/a.png"}).status_code == 200
+        (tmp_path / "docs" / "images" / "b.png").symlink_to(tmp_path / "docs" / "images" / "a.png")
+        assert client.get("/api/documentation/image", params={"path": "docs/images/b.png"}).status_code == 404
+
+    def test_served_file_is_the_one_check_on_a_requested_path(self, tmp_path):
+        from api.security import served_file
+        (tmp_path / "root" / "dir").mkdir(parents=True)
+        (tmp_path / "root" / "dir" / "f.txt").write_text("f")
+        (tmp_path / "outside.txt").write_text("no")
+        (tmp_path / "root" / "out.txt").symlink_to(tmp_path / "outside.txt")
+        (tmp_path / "root" / "alias").symlink_to(tmp_path / "root" / "dir")
+        root = tmp_path / "root"
+        assert served_file(root, "dir/f.txt") == (root / "dir" / "f.txt").resolve()
+        for bad in ("", "/etc/passwd", "../outside.txt", "dir/../dir/f.txt", "dir//f.txt", "./dir/f.txt", "dir/f.txt/",
+                    "dir\\f.txt", "dir/f.txt:stream", "C:dir/f.txt", "dir/f.txt\0", "dir/f.txt.", "dir/f.txt ",
+                    "out.txt", "alias/f.txt", "dir", "dir/missing.txt"):
+            assert served_file(root, bad) is None, repr(bad)
+
     def test_a_build_older_than_the_server_says_so(self, client, monkeypatch, tmp_path):
         """A page built before the server's API revision (or before the tag) asks to be rebuilt."""
         import re
@@ -1181,6 +1212,8 @@ class TestOriginAndHost:
         assert r.json() == {"path": str(tmp_path), "exists": True, "is_dir": True}
         assert client.get("/api/fs/stat", params={"path": str(tmp_path / "new")}).json()["exists"] is False
         assert client.get("/api/fs/stat", params={"path": "relative"}).status_code == 400
+        r = client.get("/api/fs/stat", params={"path": f"{tmp_path}/a\0b"})  # a 400 that says why, not a 500
+        assert r.status_code == 400 and "NUL" in r.json()["detail"]
 
         monkeypatch.setattr("api.routes.config.POLICIES_DIR", tmp_path / "policies")
         document = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "*"}]}
@@ -1333,6 +1366,7 @@ class TestOriginAndHost:
         assert [(e["name"], e["type"]) for e in r.json()["entries"]] == [
             (".hidden", "dir"), ("a-dir", "dir"), ("b-dir", "dir"), ("file.json", "file")]
         assert client.get("/api/fs/list", params={"path": "relative"}).status_code == 400
+        assert client.get("/api/fs/list", params={"path": f"{tmp_path}/a\0b"}).status_code == 400
         assert client.get("/api/fs/list", params={"path": str(tmp_path / "file.json")}).status_code == 400
 
         from cactus.session import SessionMetadata, save_metadata
