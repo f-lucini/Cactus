@@ -42,6 +42,21 @@ settings["remote.SSH.verifyUnknownHosts"] = "accept"
 json.dump(settings, open(sys.argv[1], "w"), indent=1)
 PY
 }
+# Cursor 3 asks "close this window?" when the session's stop closes it (Ubuntu's checks press Return): the
+# answer its "don't ask again" keeps, in its global storage, written while Cursor is closed.
+cursor_answers() {
+  python - "$HOME/Library/Application Support/Cursor/User/globalStorage/state.vscdb" <<'PY'
+import json, sqlite3, sys
+key = "src.vs.platform.reactivestorage.browser.reactiveStorageServiceImpl.persistentStorage.applicationUser"
+db = sqlite3.connect(sys.argv[1])
+db.execute("CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+row = db.execute("SELECT value FROM ItemTable WHERE key = ?", (key,)).fetchone()
+data = json.loads(row[0]) if row else {}
+data.setdefault("dialogDontAskAgainPreferences", {})["closeWindowConfirmation"] = "close"
+db.execute("INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)", (key, json.dumps(data)))
+db.commit()
+PY
+}
 agent_in() {
   docker exec -u vscode "$1" sh -c 'n=$(ls /tmp 2>/dev/null | grep -c ssh-auth); for e in /proc/[0-9]*/environ; do tr "\0" "\n" < "$e" 2>/dev/null; done | grep -q "^SSH_AUTH_SOCK=." && n=$((n + 1)); echo $n' 2>/dev/null || echo 0
 }
@@ -60,6 +75,7 @@ check() {
   echo "== $agent in $ide ($attach)"
   pkill -f "Visual Studio Code.app/Contents/MacOS" ; pkill -f "Cursor.app/Contents/MacOS"; pkill -f "Kiro.app/Contents/MacOS"; sleep 3
   [ "$ide" = kiro ] && kiro_answers
+  [ "$ide" = cursor ] && cursor_answers
   # What the last check left (already counted there) must not be taken for this one's.
   docker ps -aq --filter label=cactus.workspace | xargs docker rm -f >/dev/null 2>&1
   PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide,attach=$attach" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &

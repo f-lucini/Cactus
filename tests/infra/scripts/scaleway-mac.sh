@@ -112,7 +112,7 @@ get() { python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1],
 remote() {  # remote <command>: over SSH as the Mac's user (stdin passed through)
   local s; s=$(server)
   ssh -i "$ssh_key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
-      -o UserKnownHostsFile="$known_hosts" -o ServerAliveInterval=30 \
+      -o UserKnownHostsFile="$known_hosts" -o ServerAliveInterval=30 -o ServerAliveCountMax=20 \
       "$(echo "$s" | get ssh_username)@$(echo "$s" | get ip)" "$@"
 }
 # A new Mac mini takes only its user's password over SSH (the project's SSH keys are not installed):

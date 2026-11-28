@@ -20,9 +20,9 @@
 # pack: the same archive on standard output, with no AWS (scaleway-mac.sh pipes it over SSH). Also
 # looks at this computer's own logins (~/.claude, ~/.codex, ~/.aws/sso/cache, ~/.config/cursor,
 # and in WSL the same under the Windows home), $CACTUS_TEST_LOGINS being optional; of each login
-# the copy whose access token expires last wins. With --access-only the Claude Code, Codex and
-# Cursor copies lose their refresh tokens (and Codex's says it was just refreshed, so it does not
-# try): the machine works with the access tokens while they last (Claude Code's: hours) and can
+# the copy whose access token expires last wins. With --access-only the Claude Code and Cursor
+# copies lose their refresh tokens, and Codex's gets a placeholder instead (and says it was just
+# refreshed, so it does not try): the machine works with the access tokens while they last (Claude Code's: hours) and can
 # never spend a refresh token, so this computer stays signed in. Kiro's IAM Identity Center
 # refresh token is not single-use (login.py) and stays. What is packed goes to standard error,
 # with each access token's expiry, never a token.
@@ -107,7 +107,9 @@ if data:
 data, exp = best([j(src, "codex/auth.json")] + [j(h, ".codex/auth.json") for h in homes], codex_exp)
 if data:
     if access_only and isinstance(data.get("tokens"), dict):
-        data["tokens"].pop("refresh_token", None)
+        # A placeholder, not nothing: Codex, and cactus's copy of the login (login.py), take a Codex
+        # login only with all its token fields; spent, it just fails.
+        data["tokens"]["refresh_token"] = "access-only-copy"
         data["last_refresh"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     put(".codex/auth.json", data, until(exp))
 data, exp = best([j(src, "cursor-home/.config/cursor/auth.json")] + [j(h, ".config/cursor/auth.json") for h in homes], cursor_exp)

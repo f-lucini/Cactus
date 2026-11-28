@@ -196,7 +196,7 @@ Some refresh tokens are single-use. A machine that refreshes one, for example Ki
 **The Scaleway Mac** gets the logins over SSH with `--logins` (or `CACTUS_TEST_LOGINS` set), and runs the same checks:
 
 - they come from this computer's own logins (`~/.claude`, `~/.codex`, `~/.aws/sso/cache`, `~/.config/cursor`; in WSL, also under the Windows home) and from `CACTUS_TEST_LOGINS` when it is set. Of each login, the copy whose access token expires last wins;
-- **access tokens only** (`logins.sh pack --access-only`): Claude Code's, Codex's and the Cursor CLI's copies lose their refresh tokens, so nothing on the Mac can spend one and sign you out here. Kiro's IAM Identity Center refresh token is not single-use and stays;
+- **access tokens only** (`logins.sh pack --access-only`): Claude Code's and the Cursor CLI's copies lose their refresh tokens, and Codex's gets a placeholder instead (Codex and cactus take a Codex login only with all its fields), so nothing on the Mac can spend one and sign you out here. Kiro's IAM Identity Center refresh token is not single-use and stays;
 - Claude Code's access token lasts hours, so the Mac gets the logins again before the desktop checks, and loses them at the end of the run (`scaleway-mac.sh logins-delete`).
 
 An EC2 Mac does not get the logins yet.
