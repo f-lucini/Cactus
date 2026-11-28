@@ -1159,7 +1159,7 @@ def setup_channel(args: argparse.Namespace) -> int:
             return 0
         secret = None
         if args.new or store.secret(service) is None:
-            print(service.secret_help[0].upper() + service.secret_help[1:])
+            print(service.setup_help[0].upper() + service.setup_help[1:])
             secret = getpass.getpass(f"{service.secret_label} (not shown): ")
         start = service.begin(store, secret)
         print(f"\n{service.title}: {start.instructions} Waiting up to 3 minutes...")

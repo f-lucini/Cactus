@@ -37,7 +37,7 @@ def fake_service(monkeypatch):
         return Pairing(chat="42", user="42", username="jane", bot="cactus_bot")
 
     service = Provider(type="telegram", title="Telegram", secret_file="telegram-token", secret_label="Bot token",  # labels  # pragma: allowlist secret
-                       secret_help="from the bot father", open=lambda store, opener: None, begin=begin, finish=finish)  # pragma: allowlist secret
+                       setup_help="from the bot father", open=lambda store, opener: None, begin=begin, finish=finish)
     monkeypatch.setattr(routes, "provider", lambda kind: service)
     return calls
 

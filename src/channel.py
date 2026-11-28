@@ -75,7 +75,7 @@ MAX_AUDIO_BYTES = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 300
 
 # (U+0085 among them, and the line and paragraph separators: a line break to some apps, without the │ mark.)
-_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 # What a messaging app turns into a link or a tappable command: a scheme, any
 # name with a dot before letters (every top-level domain, short-link services
 # included: file names become main[.]py, the price of never missing one), an
@@ -320,7 +320,7 @@ class Provider:
     title: str
     secret_file: str
     secret_label: str  # what the secret is called where it is asked for
-    secret_help: str  # where the user gets it
+    setup_help: str  # where the user gets the secret: shown as is, holds none
     open: Callable[["ChannelStore", Any], Messenger]
     begin: Callable[..., PairingStart]  # (store, secret or None: the kept one, opener=None)
     finish: Callable[..., Pairing]  # (store, start, seconds=..., opener=None)
