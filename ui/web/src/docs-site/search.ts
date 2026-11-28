@@ -15,7 +15,13 @@ export type SearchIndex = { stopwords: string[]; sections: SearchSection[] };
 
 const MAX_HITS = 8;
 const SNIPPET_CHARS = 140;
-const MARKUP = /!?\[([^\]]*)\]\([^)]*\)|[`*_>|#]|<!--.*?-->/g;
+const MARKUP = /!?\[([^\]]*)\]\([^)]*\)|[`*_>|#]/g;
+
+/** A line that is an HTML comment and nothing else (`<!-- cards -->`): left out, as the page leaves it out. */
+function isComment(line: string): boolean {
+  const t = line.trim();
+  return t.startsWith('<!--') && t.endsWith('-->');
+}
 
 function words(query: string, stopwords: Set<string>): string[] {
   return (query.toLowerCase().match(/\w+/g) || []).filter((w) => w.length > 1 && !stopwords.has(w));
@@ -42,6 +48,7 @@ function prose(text: string): string[] {
       fenced = !fenced;
       continue;
     }
+    if (isComment(line)) continue;
     const stripped = line.replace(MARKUP, (_m, label?: string) => label || '').split(/\s+/).filter(Boolean).join(' ');
     if (stripped) (fenced ? code : plain).push(stripped);
   }
