@@ -249,7 +249,7 @@ def begin(store: ChannelStore, secret: Optional[str] = None, opener: Any = None)
     """The bot's token checked (getMe) and kept, and the link the user opens on the mobile device."""
     token = (secret or "").strip() or store.secret(PROVIDER)
     if not token:
-        raise ChannelError("no bot token yet: " + SECRET_HELP)
+        raise ChannelError("no bot token yet: " + SETUP_HELP)
     api = TelegramAPI(token, opener)
     me = api.get_me()
     old = store.secret(PROVIDER)
@@ -309,10 +309,10 @@ def finish(store: ChannelStore, start: PairingStart, seconds: int = PAIRING_SECO
     return pairing
 
 
-SECRET_HELP = ("create a bot for cactus in Telegram: talk to @BotFather, send /newbot, and copy the token it gives "
-               "you. For remote sessions, also turn on its Bot Management Mode (BotFather's Mini App, Bot "
-               "Settings). The token is kept in ~/.cactus/channel/ (0600), never in the config file, and never "
-               "leaves this computer.")  # nosec B105: help text
+SETUP_HELP = ("create a bot for cactus in Telegram: talk to @BotFather, send /newbot, and copy the token it gives "
+              "you. For remote sessions, also turn on its Bot Management Mode (BotFather's Mini App, Bot "
+              "Settings). The token is kept in ~/.cactus/channel/ (0600), never in the config file, and never "
+              "leaves this computer.")
 
 
 def _lease(*args: Any, **kwargs: Any) -> Any:
@@ -336,5 +336,5 @@ def _open_lease(files: dict[str, bytes], opener: Optional[Opener] = None) -> Tel
 
 
 PROVIDER = Provider(type="telegram", title="Telegram", secret_file=TOKEN_FILE, secret_label="Bot token",  # nosec B106  # pragma: allowlist secret (a label)
-                    secret_help=SECRET_HELP, open=open_messenger, begin=begin, finish=finish,
+                    setup_help=SETUP_HELP, open=open_messenger, begin=begin, finish=finish,
                     lease=_lease, release=_release, open_lease=_open_lease)

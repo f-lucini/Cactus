@@ -2846,7 +2846,7 @@ class Retrieved:
     commits: dict[str, str] = field(default_factory=dict)
 
 
-_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def plain(say: Say) -> Say:
