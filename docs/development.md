@@ -159,7 +159,7 @@ python -m api.docs_site --serve 8000      # builds into ui/web/dist-docs, then h
 
 - **`--repository https://github.com/<owner>/<repo>`** links repository files (`src/cli.py`) to GitHub, at `--ref` (default `main`). **`--data-only`** rewrites only the pages, without npm. The site works at `https://<owner>.github.io/<repo>/`.
 - **One source**: pages and search come from `api/routes/docs.py`, written once as JSON; the browser search (`ui/web/src/docs-site/search.ts`) mirrors the API's, so change both. `tests/test_docs_site.py` checks the site has the API's pages and nothing of the host.
-- **Publishing**: **Settings → Pages → Source: GitHub Actions**; `.github/workflows/docs-site.yml` deploys on pushes to `main` touching the docs or Web UI, or manually.
+- **Published** by `.github/workflows/docs-site.yml` on pushes to `main` touching the docs or Web UI.
 
 ## CI security
 
@@ -173,48 +173,6 @@ The workflows in `.github/workflows` run pull requests' code, so they hold nothi
   - required checks are named jobs: a missing one leaves the pull request waiting (CodeQL has its own rule);
   - `.github/CODEOWNERS` requires the maintainer's approval for the workflows, release signers and analyser configuration (`pyproject.toml`, `.hadolint.yaml`);
   - the diff marks every line that silences a check (`nosec`, `nosemgrep`, `noqa`, …) and every change to those files.
-
-Once, in the repository's settings on GitHub (names may change; what matters is what each row asks for):
-
-| Where | What |
-|---|---|
-| Actions → General | Workflow permissions: **Read repository contents**, and **Allow GitHub Actions to create and approve pull requests** off. Fork pull request workflows: approval required for every outside contributor. Actions allowed: GitHub's own, pinned to a full-length commit SHA. |
-| Rules → Rulesets | Two on `main`. **Checks**, with nobody on the bypass list: pull requests only; every job of `tests.yml` and the dependency review of `security.yml` required as status checks from GitHub Actions, the branch up to date before merging; **Require code scanning results** for CodeQL (security alerts high or higher, all alerts errors); no force push or deletion. **Review**: one approval, **Require review from Code Owners**, stale approvals dismissed on a new push, with the repository admin allowed to bypass it for pull requests only (nobody can approve their own pull request). On tags `v*`: no update or deletion ([Releases](#releases)). |
-| Environments → `github-pages` | Deployment branches: `main` only. |
-| Code security | The dependency graph, Dependabot alerts and security updates, secret scanning with push protection, CodeQL's default setup **off** (`security.yml` is its advanced setup), and private vulnerability reporting ([below](#handling-a-vulnerability-report)). |
-
-## Releases
-
-A release is a signed tag `vX.Y.Z` on `main` plus a GitHub release. `./install.sh --update` installs only tags signed by a key in the installed version's `.github/release-signers`: list the key there before the first release.
-
-Once, the release key (an SSH key used only for this, with a passphrase):
-
-```bash
-ssh-keygen -t ed25519 -f ~/.ssh/cactus-release -C cactus-release
-echo "release@cactus namespaces=\"git\" $(cat ~/.ssh/cactus-release.pub)" > .github/release-signers
-git add .github/release-signers && git commit -m "chore(release): the release signing key"
-```
-
-Each release:
-
-1. Set the version in `pyproject.toml` and `src/__init__.py`, update [Where help is most useful](contributing.md#where-help-is-most-useful), commit.
-2. Tag it signed, check it, push `main` and the tag:
-   ```bash
-   git -c gpg.format=ssh -c user.signingkey="$HOME/.ssh/cactus-release" tag -s v0.3.0 -m "Cactus 0.3.0"
-   git -c gpg.ssh.allowedSignersFile=.github/release-signers verify-tag v0.3.0
-   ```
-3. Make a GitHub release from the tag. Its notes **start with the main changes as bullets**, each standing alone (the banner and Updates page show the first six). A vulnerability fix has a `## Security` heading: what was fixed and which versions are affected, not how to exploit it. Drafts and pre-releases are never offered.
-
-Never move or delete a published tag: `./install.sh --update` refuses a changed one, so a mistake gets a new version. To change the key, add the new one in a release signed with the old, sign with the new from the next, remove the old later.
-
-## Handling a vulnerability report
-
-Reports arrive privately on the **Security** tab, once **Settings → Code security → Private vulnerability reporting** is on. [SECURITY.md](../SECURITY.md) is what reporters are promised.
-
-1. Acknowledge the report as soon as possible; agree on the severity with the reporter.
-2. Fix it in the advisory's temporary private fork, with its tests. Commits and the pull request say what changed, not how to exploit it.
-3. Release it with a `## Security` section, then publish the advisory the same day, with a CVE from GitHub when the impact warrants one and the reporter's credit unless they declined.
-4. Reported in a public issue? Edit it down to a pointer to SECURITY.md (or delete it) and carry on privately.
 
 ## Adding an agent, an editor or a platform
 

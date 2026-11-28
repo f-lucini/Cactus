@@ -56,4 +56,4 @@ Sessions now scope your own credentials with `sts:GetScopedCredentials` by defau
 - **What the check sends**: one anonymous HTTPS request to `api.github.com` for the releases of the repository you cloned (a fork checks its own), or of [f-lucini/Cactus](https://github.com/f-lucini/Cactus) otherwise. No version, identifier or account data; your network sees you contacted GitHub. `HTTPS_PROXY` applies.
 - **The answer is untrusted**: shown as plain text; the *Updates* page builds its links from the repository and the tag, never from the answer.
 
-*How it works and why:* [Updates](design/overview.md#updates). How a release is made: [Releases](development.md#releases).
+*How it works and why:* [Updates](design/overview.md#updates).

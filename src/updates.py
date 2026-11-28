@@ -3,8 +3,8 @@ Updates: telling the user that a release exists, and installing it only when the
 
 A release is a signed git tag `vX.Y.Z` of the GitHub repository, with a
 GitHub release whose notes start with the release's highlights as bullets and
-carry a `Security` heading when it fixes a vulnerability (docs/development.md,
-Releases). Two halves, kept apart on purpose:
+carry a `Security` heading when it fixes a vulnerability (docs/design/overview.md,
+Updates). Two halves, kept apart on purpose:
 
 - The check (`update_check`, on by default): at most once a day the Web UI's
   server, or `cactus start` in the background, asks GitHub's API for the

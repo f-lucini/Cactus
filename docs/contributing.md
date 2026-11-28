@@ -100,4 +100,4 @@ Each is a pull request of its own; for a large one, open an issue first to agree
 
 ## Reporting a vulnerability
 
-Report it privately on the repository's **Security** tab (**Report a vulnerability**), never in an issue. [SECURITY.md](../SECURITY.md) says what counts, what to include and what happens next. The fix is prepared in the advisory's private fork, not a public pull request ([how the maintainer handles it](development.md#handling-a-vulnerability-report)).
+Report it privately on the repository's **Security** tab (**Report a vulnerability**), never in an issue. [SECURITY.md](../SECURITY.md) says what counts, what to include and what happens next. The fix is prepared in the advisory's private fork, not a public pull request.
