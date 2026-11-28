@@ -465,6 +465,20 @@ class TestDockerCommand:
         assert "Rate limited" in failure_hint("429 rate_limit_error")
         assert failure_hint("something else") == "" and failure_hint(None) == ""
 
+    def test_a_telemetry_export_failure_is_no_login_refusal(self, tmp_path):
+        """Seen on WSL: an organization's OpenTelemetry export, refused behind the egress proxy, aborted the analysis."""
+        from cactus.analyzer import auth_failure, is_auth_error, last_cli_error
+
+        otel = ('[ERROR] [3P telemetry] OTEL diag error: {"stack":"Error: PeriodicExportingMetricReader: metrics export '
+                'failed (error OTLPExporterError: Forbidden)\\n    at og4._doRun (file:///usr/local/lib/node_modules/'
+                '@anthropic-ai/claude-code/cli.js:2648:58401)"}')
+        (tmp_path / "debug.txt").write_text(f"[ERROR] API error 529 overloaded\n{otel}\n")
+        assert last_cli_error(tmp_path) == "API error 529 overloaded" and auth_failure(tmp_path) is None
+        (tmp_path / "debug.txt").write_text(otel + "\n")
+        assert last_cli_error(tmp_path) is None and auth_failure(tmp_path) is None
+        assert not is_auth_error("at og4._doRun (cli.js:2648:58401)") and not is_auth_error("request 4401 took 3s")
+        assert is_auth_error("API Error: 401 {\"type\":\"error\"}") and is_auth_error("status=401")
+
 
 class TestOutput:
     def test_result_text(self):
