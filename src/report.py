@@ -120,7 +120,7 @@ _NO_AWS_INSTRUCTION = (
     "summary say what the agent did."
 )
 
-# User agent patterns that identify Claude Code SDK calls (AWS SDK calls from within Claude Code sessions)
+# User agent patterns that identify AWS SDK and CLI calls made from within a session's container
 CLAUDE_USER_AGENT_PATTERNS = [
     re.compile(r"Boto3|botocore|aws-sdk|aws-cli", re.IGNORECASE),
 ]

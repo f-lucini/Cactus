@@ -1,3 +1,3 @@
-"""cactus: Run Claude Code in a devcontainer with temporary AWS credentials."""
+"""cactus: run a coding agent in a devcontainer with temporary AWS credentials."""
 
 __version__ = "0.2.0"
