@@ -81,12 +81,15 @@ check() {
   echo "window gone after ${i}s: $left left; containers left: $containers; missing:${missing:- nothing}"
   tail -5 ~/start-$agent-$ide.log
   if [ -n "$attached" ] && [ -z "$missing" ] && [ "$left" -eq 0 ] && [ "$containers" -eq 0 ]; then
-    echo "PASS $agent in $ide ($attach)"
+    result="PASS $agent in $ide ($attach)"
   else
-    echo "FAIL $agent in $ide ($attach)"; failed=$((failed + 1))
+    result="FAIL $agent in $ide ($attach)"; failed=$((failed + 1))
   fi
+  # "-> " here, the lines full-run.sh reads all together at the end: only the job log's tail comes back.
+  echo "-> $result"; results="$results$result
+"
 }
-failed=0
+failed=0; results=""
 check claude-code vscode code "SSH:" .vscode-server anthropic.claude-code
 check codex vscode code "SSH:" .vscode-server openai.chatgpt
 check claude-code cursor cursor "SSH:" .cursor-server anthropic.claude-code
@@ -100,5 +103,6 @@ check claude-code vscode/dev-container code "Dev Container" .vscode-server anthr
 check claude-code cursor/dev-container cursor "Container" .cursor-server anthropic.claude-code
 pkill -f "Cursor.app/Contents/MacOS"; pkill -f "Kiro.app/Contents/MacOS"
 ssh-agent -k >/dev/null
+printf '%s' "$results"
 echo "desktop checks failed: $failed"
 [ "$failed" -eq 0 ]
