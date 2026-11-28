@@ -1831,8 +1831,17 @@ def print_credentials(directory: Path, profile: str, sso: Optional[tuple[Path, s
     credential_process: the role credentials of the mobile sign-in's token
     when there is one (`sso`: its directory, account and role), else the
     profile's source credentials as the computer sent them.
+
+    Written on stdout, which the protocol requires: the AWS CLI or SDK that
+    runs this reads them from a pipe and logs nothing. Never on a terminal,
+    where they would stay in its scrollback and in any recording of the
+    session (someone running the profile's command by hand to debug it).
     """
     if not PROFILE_NAME.match(profile):
+        return 1
+    if sys.stdout.isatty():
+        print(f"cactus: the credentials of {profile} are written only for the AWS CLI or SDK that runs this "
+              "(credential_process), never on a terminal", file=sys.stderr)
         return 1
     if sso is not None:
         from .companion import CompanionError, Tokens

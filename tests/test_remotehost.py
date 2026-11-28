@@ -670,6 +670,16 @@ def test_credential_process(tmp_path, capsys):
     assert print_credentials(tmp_path, "gone") == 1
 
 
+def test_credential_process_never_writes_to_a_terminal(tmp_path, capsys, monkeypatch):
+    """Run by hand on the instance, the profile's command says why it shows nothing instead of showing the keys."""
+    import sys
+    (tmp_path / "dev.json").write_text('{"Version": 1, "SecretAccessKey": "s3cr3t"}')
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    assert print_credentials(tmp_path, "dev") == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "s3cr3t" not in err and "never on a terminal" in err
+
+
 # --- the mobile sign-in (remote.mobile_signin, companion.py) ---------------------------------------
 
 PHONE_KEY, PHONE_NONCE = os.urandom(32), os.urandom(16)
