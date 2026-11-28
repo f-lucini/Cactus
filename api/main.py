@@ -28,7 +28,7 @@ from .models import HealthResponse, LoginExchangeRequest, LoginExchangeResponse,
 from .routes import (assistant, channel, config, docs, fs, notifications, permissions, preferences, remote, reports,
                      sessions, signin, updates)
 from .security import (ALLOWED_HOSTS, PORTS, BrowserPortMiddleware, OriginGuardMiddleware,
-                       SecurityHeadersMiddleware)
+                       SecurityHeadersMiddleware, served_file)
 from .session_manager import get_session_manager
 from .websocket import get_ws_manager, setup_session_manager_events, websocket_endpoint
 
@@ -228,17 +228,12 @@ def _static_file(path: str) -> Optional[Path]:
     or reached through a symbolic link (the directory itself moved, or a link
     inside it), which the build never makes and a session's agent could.
     """
-    if not path or ".." in path or path.startswith("/"):
-        return None
     try:
         if STATIC_DIR.resolve() != STATIC_ROOT:
             return None
-        file_path = (STATIC_DIR / path).resolve()
-        if file_path != STATIC_ROOT / path or not file_path.is_file():
-            return None
-    except (ValueError, OSError):
+    except OSError:
         return None
-    return file_path
+    return served_file(STATIC_ROOT, path)
 
 
 def _index_file() -> Optional[Path]:

@@ -25,6 +25,7 @@ browsers: they pass this guard, and the token (auth.py) decides.
 """
 
 import os
+from pathlib import Path
 from typing import Optional
 
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -66,6 +67,31 @@ def is_allowed_origin(origin: Optional[str], host: Optional[str]) -> bool:
         return True
     dev = os.environ.get(DEV_ORIGIN_ENV, "").strip()
     return bool(dev) and origin == dev
+
+
+def served_file(root: Path, relative: str) -> Optional[Path]:
+    """
+    The regular file `relative` names under `root`, or None. Every endpoint
+    that serves a file a request names goes through here (the built Web UI,
+    the documentation's files and images, some of them without the token):
+    forward slashes only, as a backslash, a drive or stream colon or a name
+    Windows trims would change what the path names after the checks; no
+    empty, `.` or `..` part; and the path must resolve to itself under
+    `root`, so no symbolic link anywhere on the way: the build and the
+    checkout make none, a session's agent could.
+    """
+    parts = relative.split("/")
+    if (not relative or any(c in relative for c in "\\:\0")
+            or any(p in ("", ".", "..") or p.endswith((".", " ")) for p in parts)):
+        return None
+    base = os.path.realpath(root)
+    joined = os.path.normpath(os.path.join(base, *parts))
+    real = os.path.realpath(joined)
+    if not real.startswith(base + os.sep):
+        return None
+    if real != joined or not os.path.isfile(real):
+        return None
+    return Path(real)
 
 
 class OriginGuardMiddleware:

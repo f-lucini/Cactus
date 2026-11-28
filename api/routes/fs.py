@@ -23,6 +23,21 @@ router = APIRouter(tags=["filesystem"])
 MAX_ENTRIES = 2000
 
 
+def _absolute(path: str) -> Path:
+    """
+    The absolute path the request names, or 400. These endpoints browse the
+    whole host for its user, behind the token: what is checked here is only
+    that the path is one (a NUL byte would make the filesystem calls raise
+    ValueError, a 500, instead of saying what is wrong).
+    """
+    if "\0" in path:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="path must not contain a NUL character")
+    target = Path(path).expanduser()
+    if not target.is_absolute():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="path must be absolute")
+    return target
+
+
 @router.get(
     "/fs/stat",
     response_model=PathStat,
@@ -31,9 +46,7 @@ MAX_ENTRIES = 2000
     responses={400: {"model": ErrorResponse, "description": "Not an absolute path"}},
 )
 def stat_path(path: str = Query(..., description="Absolute path")) -> PathStat:
-    target = Path(path).expanduser()
-    if not target.is_absolute():
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="path must be absolute")
+    target = _absolute(path)
     try:
         resolved = target.resolve()
         return PathStat(path=str(resolved), exists=resolved.exists(), is_dir=resolved.is_dir())
@@ -53,9 +66,7 @@ def list_directory(
     files: bool = Query(False, description="Include files"),
     hidden: bool = Query(False, description="Include dotfiles"),
 ) -> DirListing:
-    directory = Path(path).expanduser() if path else Path.home()
-    if not directory.is_absolute():
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="path must be absolute")
+    directory = _absolute(path) if path else Path.home()
     try:
         directory = directory.resolve()
         if not directory.is_dir():
