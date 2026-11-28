@@ -20,6 +20,28 @@ kiro --install-extension jeanp413.open-remote-ssh --force 2>&1 | tail -1
 eval "$(ssh-agent -s)" >/dev/null
 rm -f ~/.ssh/desktop-check ~/.ssh/desktop-check.pub; mkdir -p ~/.ssh
 ssh-keygen -q -t ed25519 -N "" -C desktop-check -f ~/.ssh/desktop-check && ssh-add -q ~/.ssh/desktop-check
+# Kiro asks twice before it attaches: to trust the session's SSH host, then (Open Remote - SSH 0.6, whose
+# default ssh2 backend ignores the StrictHostKeyChecking cactus writes) to accept the container's host
+# key. On Ubuntu and Windows the checks click the answers; macOS lets nothing click without an
+# Accessibility permission nobody can give here. So the answers are given beforehand, as a user's
+# "remember" would keep them: the session's host in Kiro's trusted remote authorities (its global
+# storage, written while Kiro is closed), and unknown host keys accepted (accept-new).
+kiro_host="ssh-remote+cactus-$(python -c 'import os, sys; from cactus.devcontainer import workspace_hash; print(workspace_hash(os.path.realpath(sys.argv[1])))' ~/ws/demo)"
+kiro_answers() {
+  local dir="$HOME/Library/Application Support/Kiro/User"
+  mkdir -p "$dir/globalStorage"
+  sqlite3 "$dir/globalStorage/state.vscdb" "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+    INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('workbench.remote.trustedAuthorities', '[\"$kiro_host\"]');"
+  python - "$dir/settings.json" <<'PY'
+import json, sys
+try:
+    settings = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    settings = {}
+settings["remote.SSH.verifyUnknownHosts"] = "accept"
+json.dump(settings, open(sys.argv[1], "w"), indent=1)
+PY
+}
 agent_in() {
   docker exec -u vscode "$1" sh -c 'n=$(ls /tmp 2>/dev/null | grep -c ssh-auth); for e in /proc/[0-9]*/environ; do tr "\0" "\n" < "$e" 2>/dev/null; done | grep -q "^SSH_AUTH_SOCK=." && n=$((n + 1)); echo $n' 2>/dev/null || echo 0
 }
@@ -37,6 +59,7 @@ check() {
   fi
   echo "== $agent in $ide ($attach)"
   pkill -f "Visual Studio Code.app/Contents/MacOS" ; pkill -f "Cursor.app/Contents/MacOS"; pkill -f "Kiro.app/Contents/MacOS"; sleep 3
+  [ "$ide" = kiro ] && kiro_answers
   # What the last check left (already counted there) must not be taken for this one's.
   docker ps -aq --filter label=cactus.workspace | xargs docker rm -f >/dev/null 2>&1
   PYTHONUNBUFFERED=1 nohup cactus start -p none --yes --agent "$agent" --ide "$ide,attach=$attach" ~/ws/demo > ~/start-$agent-$ide.log 2>&1 &
