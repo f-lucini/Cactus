@@ -18,9 +18,14 @@ import type { AssistantSource, AssistantStatus, AssistantTurn } from '../types';
 import { Button, colors, s } from '../ui';
 import { Markdown } from './Markdown';
 
-interface Message extends AssistantTurn {
-  sources?: AssistantSource[];
-  error?: boolean;
+// The user's words and the answers are kept in fields of their own: a question is always shown as typed,
+// never through the Markdown renderer (no link in it is made clickable), whatever the rendering code does.
+type Message =
+  | { role: 'user'; question: string }
+  | { role: 'assistant'; text: string; sources?: AssistantSource[]; error?: boolean };
+
+function turn(m: Message): AssistantTurn {
+  return m.role === 'user' ? { role: 'user', text: m.question } : { role: 'assistant', text: m.text };
 }
 
 const INTRO = 'Ask me how to use Cactus: starting sessions, settings, permissions, reports, budgets, '
@@ -70,8 +75,8 @@ function AssistantPanel({ model, onClose }: { model: string; onClose: () => void
   const send = async () => {
     const text = question.trim();
     if (!text || busy) return;
-    const history = messages.filter((m) => !m.error).map(({ role, text: t }) => ({ role, text: t }));
-    setMessages([...messages, { role: 'user', text }]);
+    const history = messages.filter((m) => m.role === 'user' || !m.error).map(turn);
+    setMessages([...messages, { role: 'user', question: text }]);
     setQuestion('');
     setBusy(true);
     try {
@@ -101,8 +106,10 @@ function AssistantPanel({ model, onClose }: { model: string; onClose: () => void
         <div style={{ ...styles.bubble, ...styles.bot, color: colors.muted }}>{INTRO}</div>
         {messages.map((m, i) => (
           <div key={i} style={{ ...styles.bubble, ...(m.role === 'user' ? styles.user : m.error ? styles.failed : styles.bot) }}>
-            {m.role === 'user' || m.error ? <span style={{ whiteSpace: 'pre-wrap' }}>{m.text}</span> : <Markdown text={m.text} />}
-            {m.sources && m.sources.length > 0 && (
+            {m.role === 'user'
+              ? <span style={{ whiteSpace: 'pre-wrap' }}>{m.question}</span>
+              : m.error ? <span style={{ whiteSpace: 'pre-wrap' }}>{m.text}</span> : <Markdown text={m.text} />}
+            {m.role === 'assistant' && m.sources && m.sources.length > 0 && (
               <div style={{ marginTop: 6, fontSize: 12 }}>
                 <span style={{ color: colors.faint }}>Sources: </span>
                 {m.sources.map((src, j) => (
