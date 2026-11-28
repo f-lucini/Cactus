@@ -1828,6 +1828,15 @@ def finalize(bundle: Path) -> int:
     return 0
 
 
+def _stdout_is_a_pipe() -> bool:
+    """stdout is a pipe or a socket: how the AWS CLI and the SDKs run credential_process."""
+    try:
+        mode = os.fstat(sys.stdout.fileno()).st_mode
+    except (OSError, ValueError):  # closed, or not a file descriptor at all
+        return False
+    return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
+
+
 def print_credentials(directory: Path, profile: str, sso: Optional[tuple[Path, str, str]] = None) -> int:
     """
     credential_process: the role credentials of the mobile sign-in's token
@@ -1835,15 +1844,17 @@ def print_credentials(directory: Path, profile: str, sso: Optional[tuple[Path, s
     profile's source credentials as the computer sent them.
 
     Written on stdout, which the protocol requires: the AWS CLI or SDK that
-    runs this reads them from a pipe and logs nothing. Never on a terminal,
-    where they would stay in its scrollback and in any recording of the
-    session (someone running the profile's command by hand to debug it).
+    runs this reads them from a pipe and logs nothing. Only to a pipe (or a
+    socket): never on a terminal, where they would stay in its scrollback and
+    in any recording of the session (someone running the profile's command by
+    hand to debug it), nor into a file it was redirected to.
     """
     if not PROFILE_NAME.match(profile):
         return 1
-    if sys.stdout.isatty():
+    if not _stdout_is_a_pipe():
+        where = "on a terminal" if sys.stdout.isatty() else "into a file"
         print(f"cactus: the credentials of {profile} are written only for the AWS CLI or SDK that runs this "
-              "(credential_process), never on a terminal", file=sys.stderr)
+              f"(credential_process), never {where}", file=sys.stderr)
         return 1
     if sso is not None:
         from .companion import CompanionError, Tokens

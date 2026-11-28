@@ -663,7 +663,8 @@ class TestHandoff:
         assert command[command.index("--resume") + 1] == thread
 
 
-def test_credential_process(tmp_path, capsys):
+def test_credential_process(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("cactus.remotehost._stdout_is_a_pipe", lambda: True)  # capsys's stdout is no pipe
     (tmp_path / "dev.json").write_text('{"Version": 1}')
     assert print_credentials(tmp_path, "dev") == 0 and capsys.readouterr().out == '{"Version": 1}'
     assert print_credentials(tmp_path, "../dev") == 1
@@ -678,6 +679,21 @@ def test_credential_process_never_writes_to_a_terminal(tmp_path, capsys, monkeyp
     assert print_credentials(tmp_path, "dev") == 1
     out, err = capsys.readouterr()
     assert out == "" and "s3cr3t" not in err and "never on a terminal" in err
+
+
+def test_credential_process_writes_only_to_a_pipe(tmp_path):
+    """As the AWS CLI runs it (a pipe) the keys come out; redirected into a file, nothing is written there."""
+    import subprocess
+    import sys
+    (tmp_path / "creds").mkdir()
+    (tmp_path / "creds" / "dev.json").write_text('{"Version": 1, "SecretAccessKey": "s3cr3t"}')
+    command = [sys.executable, "-m", "cactus.remotehost", "credentials", "--dir", str(tmp_path / "creds"), "dev"]
+    piped = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    assert piped.returncode == 0 and piped.stdout == '{"Version": 1, "SecretAccessKey": "s3cr3t"}'
+    with open(tmp_path / "out.json", "w") as out:
+        redirected = subprocess.run(command, stdout=out, stderr=subprocess.PIPE, text=True, timeout=60)
+    assert redirected.returncode == 1 and "never into a file" in redirected.stderr
+    assert (tmp_path / "out.json").read_text() == ""
 
 
 # --- the mobile sign-in (remote.mobile_signin, companion.py) ---------------------------------------
@@ -784,6 +800,7 @@ class TestMobileSignIn:
         from cactus import companion
         h = mobile_host()
         monkeypatch.setattr(companion, "_unsigned", h.idc)
+        monkeypatch.setattr(remotehost, "_stdout_is_a_pipe", lambda: True)  # capsys's stdout is no pipe
         command = ["credentials", "--dir", str(h.secrets / "aws"), "dev", "--sso", str(h.secrets / "sso"),
                    "111122223333", "Developers"]
         capsys.readouterr()
