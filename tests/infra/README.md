@@ -109,7 +109,8 @@ tests/infra/scripts/full-run.sh --platforms ubuntu --suites "unit ui" --no-deskt
 
 | Option | Effect |
 |---|---|
-| `--platforms` | Any of `ubuntu`, `wsl`, `scaleway`, `mac`. Default `ubuntu,wsl` |
+| `--platforms` | Any of `ubuntu`, `wsl`, `scaleway`, `mac`. Default `ubuntu,wsl`. `scaleway` alone creates nothing on AWS and needs no profile |
+| `--logins` | On the Scaleway Mac, the agents' and Kiro's logins: [below](#signed-in-agents-and-editors) |
 | `--suites` | Any of `unit e2e ui ext ext-editors` (default: all). `ext-editors`: the extension's tests again in Cursor and in Kiro |
 | `--no-desktop` | Leaves out the desktop checks |
 | `--aws` | The [AWS scenarios](#the-aws-scenarios), on every AWS machine (not on Scaleway) |
@@ -190,20 +191,34 @@ How they travel:
 
 On the WSL machine, Claude Code's and Kiro's logins go into the **Windows** home only, and Codex's into the WSL home. Cactus in WSL must find the first two on the Windows side, as it does for a user whose agents run on Windows.
 
-Some refresh tokens are single-use. A machine that refreshes one, for example Kiro's, whose access token lasts an hour, can leave your own copy dead: sign in again before the next run. The Macs do not get the logins yet.
+Some refresh tokens are single-use. A machine that refreshes one, for example Kiro's, whose access token lasts an hour, can leave your own copy dead: sign in again before the next run.
+
+**The Scaleway Mac** gets the logins over SSH with `--logins` (or `CACTUS_TEST_LOGINS` set), and runs the same checks:
+
+- they come from this computer's own logins (`~/.claude`, `~/.codex`, `~/.aws/sso/cache`, `~/.config/cursor`; in WSL, also under the Windows home) and from `CACTUS_TEST_LOGINS` when it is set. Of each login, the copy whose access token expires last wins;
+- **access tokens only** (`logins.sh pack --access-only`): Claude Code's, Codex's and the Cursor CLI's copies lose their refresh tokens, so nothing on the Mac can spend one and sign you out here. Kiro's IAM Identity Center refresh token is not single-use and stays;
+- Claude Code's access token lasts hours, so the Mac gets the logins again before the desktop checks, and loses them at the end of the run (`scaleway-mac.sh logins-delete`).
+
+An EC2 Mac does not get the logins yet.
 
 ## macOS on Scaleway
 
 Apple's licence makes every cloud Mac a 24-hour rental at least. A Scaleway Mac mini M2 (16 GB) costs 0.17 €/h, about 4 € for those 24 hours, against about 17 $ for an EC2 Mac host (Scaleway's prices, October 2026: check [scaleway.com/en/pricing/apple-silicon](https://www.scaleway.com/en/pricing/apple-silicon/)). The M1 is cheaper, but its 8 GB leave colima 4 GB (it gets half the Mac's memory) and little for the editors. Availability is limited: Mac minis are often out of stock, every type at once at times, for hours. The API's server types say so (`no_stock`), and an order then fails.
 
-`scripts/scaleway-mac.sh` orders the Mac through Scaleway's API and **flags it for deletion as soon as its 24 hours end**: a forgotten Mac costs one day, not a month. Within those 24 hours, `full-run.sh --platforms scaleway` reuses it. The code and the results go through the AWS run's bucket, so `terraform apply` must have run, even with no AWS instance enabled.
+`scripts/scaleway-mac.sh` orders the Mac through Scaleway's API and **flags it for deletion as soon as its 24 hours end**: a forgotten Mac costs one day, not a month. Within those 24 hours, `full-run.sh --platforms scaleway` reuses it. The code goes up and the results come down over SSH: alone, the Mac needs nothing on AWS.
+
+What it orders and what it may spend:
+
+- **the size**: the first of `CACTUS_SCW_TYPES` in stock, by default the 16 GB types from the cheapest, `M2-M M2-L M4-S M4-SP`. With no type in stock, `create` waits, checking every `CACTUS_SCW_POLL` seconds (300) for up to `CACTUS_SCW_WAIT_HOURS` (24). `scaleway-mac.sh wait-stock` does the waiting alone;
+- **the cap**: each Mac ordered is recorded in `out/scaleway-spend.tsv` with its 24 hours' price, VAT included (`price_24h` in the script, from Scaleway's public catalog). An order that would take the total over `CACTUS_SCW_MAX_EUR` (15) is refused, and so is a type with no known price;
+- **one Mac at a time**: a Mac already in the project is reused, never doubled.
 
 ### One-time setup
 
 In the [Scaleway console](https://console.scaleway.com):
 
 1. **Account and billing.** Create the account, add a payment method (Scaleway does not accept prepaid or reloadable cards), and agree to the Bare Metal and macOS licence conditions. This is a new supplier: check with procurement first.
-2. **Project.** Create a project `cactus-tests`. Note its ID (*Project settings*).
+2. **Project.** Create a project `cactus-tests`. Note its ID (*Project settings*): `scaleway-mac.sh keys` asks for it.
 3. **IAM application**, a robot identity that is not you. Under *IAM > Applications*, create `cactus-tests-runner`.
 4. **Policy.** Under *IAM > Policies*, create `cactus-tests-apple-silicon` for that application with one rule: scope *Access to resources* in the project `cactus-tests`, and the permission set **`AppleSiliconFullAccess`** only. The key can then order, read and delete Mac minis in that project, and nothing else. Check that the policy's **principal** is the application: a policy without one gives the key nothing, and ordering fails with `403 permissions_denied`.
 5. **API key.** Under the application's *API keys*, generate a key with an **expiry**, for example 90 days. Scaleway shows the secret key once: keep the page open for the next step.
@@ -249,19 +264,23 @@ What limits the damage if the key leaks is the key itself:
 ### Running
 
 ```bash
+tests/infra/scripts/full-run.sh --platforms scaleway --logins --model   # alone: nothing on AWS, no profile
 export CACTUS_TEST_PROFILE=<the profile of the test machines>
-tests/infra/scripts/full-run.sh --platforms scaleway     # alone (the bucket is still created on AWS)
 tests/infra/scripts/full-run.sh --platforms ubuntu,wsl,scaleway
 ```
+
+On Scaleway there is no instance role, so no AWS scenarios (`--aws`). With `--logins`, `--model` adds the analyses on the Claude and Codex logins.
 
 By hand, `scaleway-mac.sh` takes these commands:
 
 | Command | What it does |
 |---|---|
 | `keys` | Saves the API key and creates the SSH key (once, and again at each key rotation) |
-| `create [M2-M]` | Orders the Mac and waits until it is ready |
+| `wait-stock` | Waits until one of `CACTUS_SCW_TYPES` is in stock and prints it |
+| `create [type]` | Orders the Mac (by default the first type in stock, waiting for one), within the cap, and waits until it is ready |
 | `setup` | Passwordless sudo, autologin into the desktop (the editors need a session), no sleep, reboot, then `mac-install.sh` |
-| `job mac-cactus.sh` | Runs a job, here the suites |
+| `logins`, `logins-delete` | Installs the [logins](#signed-in-agents-and-editors) on the Mac, access tokens only; removes them |
+| `job mac-cactus.sh` | Copies the working tree to the Mac and runs a job, here the suites; `~/results.tgz` comes down to `$RESULTS_DIR/$RESULTS_NAME.tgz` |
 | `job mac-agents.sh` | Runs a job, here the desktop checks |
 | `schedule` | Flags the Mac for deletion at the end of its 24 hours, if `create` could not (`create` and `setup` do it) |
 | `info` | Shows the address, the user and when the Mac can be deleted (`deletable_at`) |

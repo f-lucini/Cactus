@@ -1,7 +1,12 @@
 # A mac-job.sh job (EC2 Mac) or scaleway-mac.sh job (Scaleway Mac mini): unpack the working tree
-# and run test-suite.sh (unit, e2e, Web UI, extension), then the desktop checks 1-2 (VS Code
-# attaches; it closes at stop), with a PASS or FAIL line.
-rm -rf ~/cactus && mkdir -p ~/cactus && cd ~/cactus && curl -fsSL "$CODE_URL" | tar -xz
+# ($CODE_URL; scaleway-mac.sh copies it to ~/cactus over SSH instead) and run test-suite.sh (unit,
+# e2e, Web UI, extension), then the desktop checks 1-2 (VS Code attaches; it closes at stop), with
+# a PASS or FAIL line.
+if [ -n "${CODE_URL:-}" ]; then
+  rm -rf ~/cactus && mkdir -p ~/cactus && cd ~/cactus && curl -fsSL "$CODE_URL" | tar -xz
+else
+  cd ~/cactus || exit 1
+fi
 [ -d ~/venv ] || python3.13 -m venv ~/venv
 bash tests/infra/scripts/test-suite.sh; suites=$?
 # shellcheck source=/dev/null

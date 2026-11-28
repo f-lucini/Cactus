@@ -10,7 +10,10 @@
 #
 #   --platforms     any of ubuntu, wsl, scaleway, mac. Default: ubuntu,wsl.
 #                   scaleway = a Scaleway Mac mini (scaleway-mac.sh: 24 hours at least, reused
-#                   while they last); mac = an EC2 Mac dedicated host (24 hours at least, dearer)
+#                   while they last; alone, nothing is created on AWS and no AWS profile is
+#                   needed); mac = an EC2 Mac dedicated host (24 hours at least, dearer)
+#   --logins        on the Scaleway Mac, the agents' and Kiro's logins: this computer's own and
+#                   CACTUS_TEST_LOGINS's, access tokens only (logins.sh pack --access-only)
 #   --aws           also the `aws` scenarios: the machines' instance role is their host profile,
 #                   its credentials scoped down by cactus (terraform/iam.tf); no user credentials
 #                   reach the machines. Not on Scaleway (no instance role there)
@@ -25,20 +28,21 @@
 #
 # With CACTUS_TEST_LOGINS set (a folder in your home: logins.sh), the agents' and editors' logins are
 # installed on the AWS machines before the suites, and the desktop checks also check that they reach
-# the container and that each agent answers one prompt. Not on the Macs yet.
+# the container and that each agent answers one prompt. On the Scaleway Mac, the same with --logins
+# (or CACTUS_TEST_LOGINS set), over SSH. Not on an EC2 Mac yet.
 #
 # Results: tests/infra/out/<run>/ with one folder per platform (JUnit XML, coverage, logs,
 # screenshots), one log per platform and SUMMARY.md. Exit status 0 only if everything passed.
 set -uo pipefail
-: "${CACTUS_TEST_PROFILE:?set CACTUS_TEST_PROFILE to the AWS profile the user chose for the test machines}"
 here=$(cd "$(dirname "$0")" && pwd)
 INFRA=$(cd "$here/.." && pwd)
-export AWS_PROFILE=$CACTUS_TEST_PROFILE
 
-platforms=ubuntu,wsl; keep=0; estimate=0; desktop=1; aws=0; extra=(); max_hours=4
+platforms=ubuntu,wsl; keep=0; estimate=0; desktop=1; aws=0; extra=(); max_hours=4; logins=0
+[ -n "${CACTUS_TEST_LOGINS:-}" ] && logins=1
 while [ $# -gt 0 ]; do
   case $1 in
     --platforms) platforms=$2; shift ;;
+    --logins) logins=1 ;;
     --max-hours) max_hours=$2; shift ;;
     --aws) aws=1 ;;
     --var) extra+=(-var "$2"); shift ;;
@@ -53,6 +57,14 @@ while [ $# -gt 0 ]; do
   shift
 done
 has() { case ",$platforms," in *",$1,"*) return 0 ;; esac; return 1; }
+# The Scaleway Mac alone needs nothing on AWS: no profile, no Terraform, no bucket.
+on_aws=0; for p in ubuntu wsl mac; do has $p && on_aws=1; done
+if [ $on_aws = 1 ]; then
+  : "${CACTUS_TEST_PROFILE:?set CACTUS_TEST_PROFILE to the AWS profile the user chose for the test machines}"
+  export AWS_PROFILE=$CACTUS_TEST_PROFILE
+elif [ $aws = 1 ]; then
+  echo "--aws needs an AWS machine (ubuntu, wsl or mac): not on Scaleway" >&2; exit 2
+fi
 region=$(sed -n 's/^ *default *= *"\(..-[a-z]*-[0-9]\)".*/\1/p' "$INFRA/terraform/main.tf" | head -1)
 for v in "${extra[@]}"; do case $v in region=*) region=${v#region=} ;; esac; done
 if [ $aws = 0 ] && [ -n "${CACTUS_E2E_SLOW:-}" ]; then
@@ -63,6 +75,10 @@ case $max_hours in ''|*[!0-9.]*|.*|*.*.*) echo "--max-hours takes a number of ho
 terminate_at=$(python3 -c 'import datetime as d, sys
 print((d.datetime.now(d.timezone.utc) + d.timedelta(hours=float(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%S"))' "$max_hours")
 
+if [ $estimate = 1 ] && [ $on_aws = 0 ]; then
+  echo "scaleway: a Mac mini is billed 24 hours at least: M2-M about 4.90 EUR, M4-S about 6.34 EUR, VAT included (scaleway-mac.sh price_24h; check ../README.md, macOS on Scaleway). Nothing on AWS."
+  exit 0
+fi
 if [ $estimate = 1 ]; then
   # Spot prices move: the last few per type, and what the platforms chosen cost per hour.
   echo "Spot prices now in $region (USD/hour):"
@@ -92,7 +108,6 @@ flags+=("${extra[@]}")
 run=$(date +%Y%m%d-%H%M%S)
 OUT="$INFRA/out/$run"; mkdir -p "$OUT"
 echo "run $run: platforms $platforms; logs and results in $OUT"
-echo "the instances are terminated at $terminate_at UTC at the latest (--max-hours $max_hours)"
 
 destroy() {
   [ -n "${TEST_LOGINS:-}" ] && "$here/logins.sh" delete
@@ -101,14 +116,17 @@ destroy() {
   terraform -chdir="$INFRA/terraform" destroy -auto-approve -input=false "${flags[@]}" > "$OUT/destroy.log" 2>&1 \
     || echo "destroy failed (a Mac host cannot be released for 24 hours): see $OUT/destroy.log and ../README.md, Cleanup"
 }
-terraform -chdir="$INFRA/terraform" init -input=false > "$OUT/init.log" 2>&1 || { tail "$OUT/init.log"; exit 1; }
-terraform -chdir="$INFRA/terraform" apply -auto-approve -input=false "${flags[@]}" > "$OUT/apply.log" 2>&1
-applied=$?
-trap destroy EXIT
-[ $applied = 0 ] || { tail -20 "$OUT/apply.log"; exit 1; }
-source "$here/env.sh"; set +e   # env.sh's errexit would end the run at the first failed check
+if [ $on_aws = 1 ]; then
+  echo "the instances are terminated at $terminate_at UTC at the latest (--max-hours $max_hours)"
+  terraform -chdir="$INFRA/terraform" init -input=false > "$OUT/init.log" 2>&1 || { tail "$OUT/init.log"; exit 1; }
+  terraform -chdir="$INFRA/terraform" apply -auto-approve -input=false "${flags[@]}" > "$OUT/apply.log" 2>&1
+  applied=$?
+  trap destroy EXIT
+  [ $applied = 0 ] || { tail -20 "$OUT/apply.log"; exit 1; }
+  source "$here/env.sh"; set +e   # env.sh's errexit would end the run at the first failed check
+fi
 id_of() { terraform -chdir="$INFRA/terraform" output -raw "${1}_id"; }
-if [ -n "${CACTUS_TEST_LOGINS:-}" ]; then
+if [ $on_aws = 1 ] && [ -n "${CACTUS_TEST_LOGINS:-}" ]; then
   echo "logins from $CACTUS_TEST_LOGINS:"
   "$here/logins.sh" upload && export TEST_LOGINS=1 || { echo "the logins could not be uploaded"; exit 1; }
 fi
@@ -189,9 +207,18 @@ run_scaleway() {
   if [ ! -e "$INFRA/out/scaleway-mac.setup" ]; then
     step setup "$here/scaleway-mac.sh" setup && date > "$INFRA/out/scaleway-mac.setup" || return 1
   fi
-  # No instance role on Scaleway: the AWS scenarios are left out there.
-  CACTUS_E2E_AWS='' RESULTS_NAME=scaleway step suites "$here/scaleway-mac.sh" job "$here/mac-cactus.sh" || rc=1
-  [ $desktop = 1 ] && { RESULTS_NAME=scaleway-desktop step desktop "$here/scaleway-mac.sh" job "$here/mac-agents.sh" || rc=1; }
+  # The logins again before the desktop checks: Claude Code's access token lasts hours, and the
+  # Mac gets no refresh token (logins.sh --access-only).
+  local signed=""
+  if [ $logins = 1 ]; then step logins "$here/scaleway-mac.sh" logins && signed=1 || rc=1; fi
+  # No instance role on Scaleway: the AWS scenarios are left out there. Results come down over SSH.
+  CACTUS_E2E_AWS='' TEST_LOGINS=$signed RESULTS_DIR=$OUT RESULTS_NAME=scaleway \
+    step suites "$here/scaleway-mac.sh" job "$here/mac-cactus.sh" || rc=1
+  if [ $desktop = 1 ]; then
+    [ -n "$signed" ] && { step logins "$here/scaleway-mac.sh" logins || signed=""; }
+    TEST_LOGINS=$signed step desktop "$here/scaleway-mac.sh" job "$here/mac-agents.sh" || rc=1
+  fi
+  [ $logins = 1 ] && step logins-delete "$here/scaleway-mac.sh" logins-delete
   step info "$here/scaleway-mac.sh" info
   return $rc
 }
@@ -217,7 +244,8 @@ for p in ubuntu wsl mac scaleway; do
   has $p || continue
   rc=$(cat "$OUT/$p.rc" 2>/dev/null || echo 1); [ "$rc" = 0 ] || status=1
   mkdir -p "$OUT/$p"
-  "$here/get.sh" "$p.tgz" "$OUT/$p.tgz" 2>/dev/null && tar -xzf "$OUT/$p.tgz" -C "$OUT/$p" && rm -f "$OUT/$p.tgz"
+  # Scaleway's came down over SSH already (scaleway-mac.sh job, RESULTS_DIR); the others are in S3.
+  { [ -f "$OUT/$p.tgz" ] || "$here/get.sh" "$p.tgz" "$OUT/$p.tgz" 2>/dev/null; } && tar -xzf "$OUT/$p.tgz" -C "$OUT/$p" && rm -f "$OUT/$p.tgz"
   suites=$(tr '\n' ';' < "$OUT/$p/summary.txt" 2>/dev/null)
   desk=$(grep -E '^(PASS|FAIL) ' "$OUT/$p.log" | tr '\n' ';')
   echo "| $p | $([ "$rc" = 0 ] && echo pass || echo FAIL) | ${suites:-no results} ${desk} |" >> "$OUT/SUMMARY.md"

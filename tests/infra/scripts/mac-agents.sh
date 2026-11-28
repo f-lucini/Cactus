@@ -4,6 +4,8 @@
 # extension), and both agents together in VS Code. For each one: the editor attaches, what it needs
 # is in the container, and at stop the window closes and the container is gone. One PASS or FAIL
 # line each; the job fails if any failed. Whether the session window's extension ran is reported.
+# With the logins installed (TEST_LOGINS), each agent's login, and Kiro's, reach the container, and
+# with both agents each one answers a prompt there (agents-prompt.sh: a few tokens).
 # A Scaleway Mac set up before mac-install.sh installed them: set it up again (scaleway-mac.sh setup).
 command -v cursor >/dev/null && command -v kiro >/dev/null || { echo "FAIL: Cursor or Kiro is not installed (mac-install.sh)"; exit 1; }
 cursor --version | head -1; kiro --version | head -1
@@ -27,6 +29,12 @@ agent_in() {
 check() {
   attach=ssh; case $2 in */*) attach=${2#*/} ;; esac
   agent=$1 ide=${2%/*} cli=$3 marker=$4 server=$5; shift 5
+  # With the logins installed (TEST_LOGINS: scaleway-mac.sh logins), each one must reach the container.
+  if [ -n "${TEST_LOGINS:-}" ]; then
+    case ,$agent, in *,claude-code,*) set -- "$@" /home/vscode/.claude/.credentials.json ;; esac
+    case ,$agent, in *,codex,*) set -- "$@" /home/vscode/.codex/auth.json ;; esac
+    [ "$ide" = kiro ] && set -- "$@" /home/vscode/.aws/sso/cache/kiro-auth-token.json
+  fi
   echo "== $agent in $ide ($attach)"
   pkill -f "Visual Studio Code.app/Contents/MacOS" ; pkill -f "Cursor.app/Contents/MacOS"; pkill -f "Kiro.app/Contents/MacOS"; sleep 3
   # What the last check left (already counted there) must not be taken for this one's.
@@ -51,6 +59,12 @@ check() {
     sleep 10
     docker exec -u vscode "$C" sh -c "ls ~/$server/extensions" 2>/dev/null | grep -qiE '^(anthropic\.claude-code|openai\.chatgpt)' \
       && missing="$missing (an agent's extension is there)"
+  fi
+  # Signed in, both agents answer one prompt each from their extension's own CLI (a few tokens).
+  if [ -n "${TEST_LOGINS:-}" ] && [ "$agent" = claude-code,codex ]; then
+    docker exec -i -u vscode "$C" sh -s "$server" < ~/cactus/tests/infra/scripts/agents-prompt.sh > ~/prompt.log 2>&1
+    cat ~/prompt.log
+    for a in claude codex; do grep -q "^$a answered" ~/prompt.log || missing="$missing ($a did not answer)"; done
   fi
   sleep 5
   forwarded=$(agent_in "$C")
