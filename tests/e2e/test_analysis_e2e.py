@@ -38,9 +38,17 @@ WINDOW = {
 }
 
 
+def own_auth():
+    """
+    Your own `auth:` settings, as `cactus scan` loads them: with `auth.host_login: share` the host's
+    own login is taken up. The default Config() never reads it (`separate`).
+    """
+    return Config.load().auth
+
+
 @pytest.fixture(scope="module")
 def login(docker_env):
-    sandbox = analysis_sandbox(Config(), Layout())  # takes up the host's own login, as `cactus scan` does
+    sandbox = analysis_sandbox(Config(auth=own_auth()), Layout())  # takes up the host's own login, as `cactus scan` does
     if not ANALYZER_TOKEN_FILE.exists() and not has_login(sandbox.login_file):
         pytest.skip("no Claude login: sign in once inside a session, or create ~/.cactus/analyzer-token")
     ensure_image(sandbox.image, context=sandbox.context)
@@ -71,7 +79,7 @@ CODEX_CONFIG = Config(analysis=AnalysisConfig(engine="codex"), egress=EgressConf
 
 @pytest.fixture(scope="module")
 def codex_sandbox(docker_env):
-    sandbox = analysis_sandbox(CODEX_CONFIG, Layout())
+    sandbox = analysis_sandbox(Config(analysis=CODEX_CONFIG.analysis, egress=CODEX_CONFIG.egress, auth=own_auth()), Layout())
     if not has_login(sandbox.login_file, CODEX):
         pytest.skip("no Codex login: sign in to Codex once inside a session")
     ensure_image(sandbox.image, context=sandbox.context)
