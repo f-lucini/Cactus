@@ -612,7 +612,7 @@ class CleanupConfig:
     a work image neither built nor used by a session in that many days is
     removed (0 keeps them; images built from an older Dockerfile that a newer
     build untagged go anyway, no session can use them again). `auto`: done when a session ends and no
-    other one runs; `cactus clean` does it on demand either way.
+    other one runs; `cactus sweep` does it on demand either way.
     """
 
     auto: bool = True

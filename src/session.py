@@ -1469,7 +1469,7 @@ class Session:
             return
         if result.get("removed"):
             print(f"Cleanup: removed {len(result['removed'])} work image(s) no session can use or used in "
-                  f"{self.config.cleanup.images_days} days (cactus clean; cleanup: in the settings).")
+                  f"{self.config.cleanup.images_days} days (cactus sweep; cleanup: in the settings).")
 
     # --- internals ---------------------------------------------------------
 

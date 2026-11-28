@@ -1,5 +1,5 @@
 """
-The disk the sessions' images take, and giving it back (`cactus clean`, `cleanup:`).
+The disk the sessions' images take, and giving it back (`cactus sweep`, `cleanup:`).
 
 Every session runs on a work image: the tools image (devcontainer.py), the
 user's own layer on it (`dockerfile:`), an editor's image on top
@@ -247,11 +247,11 @@ def clean(layout: Layout, days: int, everything: bool = False, dry_run: bool = F
 
     lock = _lock(layout, fcntl.LOCK_EX | fcntl.LOCK_NB) if fcntl is not None else -1
     if lock is None:
-        say("A session is starting: nothing is removed while one does (clean once it runs or ends).")
+        say("A session is starting: nothing is removed while one does (sweep once it runs or ends).")
         return {"refused": "a session is starting", "removed": [], "left": []}
     try:
         if live_sessions(layout):
-            say("A session is running: nothing is removed while one does (stop it, then clean).")
+            say("A session is running: nothing is removed while one does (stop it, then sweep).")
             return {"refused": "a session is running", "removed": [], "left": []}
         return _clean(layout, days, everything, dry_run, confirm, say)
     finally:

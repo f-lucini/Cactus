@@ -50,7 +50,7 @@ from .launcher import ATTACH_MODES, ATTACH_SSH, EDITORS
 from .session import Session, SessionError, list_sessions, option_settings, start_options, stop_workspace
 
 # In the order of the help: the everyday commands first, the one-off setup last.
-COMMANDS = ("start", "stop", "status", "shell", "schedule", "scan", "clean", "setup", "settings")
+COMMANDS = ("start", "stop", "status", "shell", "schedule", "scan", "sweep", "setup", "settings")
 # `start` options that consume the next token; the shorthand detection must not take that token for the workspace
 START_VALUE_OPTIONS = (
     "--permission", "-p", "--role", "-r", "--ask-access", "-a", "--escalation-guard", "-g", "--budget", "-b",
@@ -67,7 +67,7 @@ COMMAND_HELP = {
     "shell": ("<workspace> [command]", "a shell, or the agent's CLI, in a running session's container"),
     "schedule": ("[list|run|cancel]", "what is scheduled; run: keep running the schedule and phone commands"),
     "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
-    "clean": ("", "remove the work images no session can use or used lately; records and folders stay"),
+    "sweep": ("", "remove the work images no session can use or used lately; records and folders stay"),
     "setup": ("[<file>|remote|channel]", "the Athena table over your trail; remote sessions; Telegram on your phone"),
     "settings": ("[KEY[=VALUE]]", "show or change the configuration (~/.cactus/cactus.yaml)"),
 }
@@ -517,9 +517,9 @@ def build_parser() -> argparse.ArgumentParser:
     _help_option(scan)
     scan.set_defaults(func=cmd_scan)
 
-    clean = _command(
-        sub, "clean",
-        usage="cactus clean [options]",
+    sweep = _command(
+        sub, "sweep",
+        usage="cactus sweep [options]",
         description="Remove from Docker the sessions' work images (tools image, your own layer, the editor's,\n"
                     "and each workspace's) that no session can use any more, or that none used in the last\n"
                     "cleanup.images_days days. An image a container uses, or that a kept one is built on,\n"
@@ -527,15 +527,15 @@ def build_parser() -> argparse.ArgumentParser:
                     "evidence), the agents' history and your folders stay. Refused while a session runs.",
         epilog="SEE ALSO\n  docs/container.md#disk-space",
     )
-    _config_option(clean)
-    clean.add_argument("--days", type=int, metavar="N", help="instead of cleanup.images_days (0: only images "
+    _config_option(sweep)
+    sweep.add_argument("--days", type=int, metavar="N", help="instead of cleanup.images_days (0: only images "
                                                               "no session can use)")
-    clean.add_argument("--all", dest="everything", action="store_true",
+    sweep.add_argument("--all", dest="everything", action="store_true",
                        help="every work image no container uses: the next session builds what it needs again")
-    clean.add_argument("-n", "--dry-run", action="store_true", help="only list what would go")
-    clean.add_argument("-y", "--yes", action="store_true", help="do not ask")
-    _help_option(clean)
-    clean.set_defaults(func=cmd_clean)
+    sweep.add_argument("-n", "--dry-run", action="store_true", help="only list what would go")
+    sweep.add_argument("-y", "--yes", action="store_true", help="do not ask")
+    _help_option(sweep)
+    sweep.set_defaults(func=cmd_sweep)
 
     setup = _command(
         sub, "setup",
@@ -1898,8 +1898,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
     return run_report(args.session_id, config, layout, analyze=not args.no_analysis, rebuild_image=args.build)
 
 
-def cmd_clean(args: argparse.Namespace) -> int:
-    """`cactus clean`: cleanup.clean with the config's images_days, or --days, after asking."""
+def cmd_sweep(args: argparse.Namespace) -> int:
+    """`cactus sweep`: cleanup.clean with the config's images_days, or --days, after asking."""
     from .cleanup import clean
     from .config import MAX_CLEANUP_DAYS
 

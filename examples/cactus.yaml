@@ -178,7 +178,7 @@ tools: []
 
 # The work images Cactus removes by itself, when a session ends and no other runs: those
 # no session can use any more, and those unused for images_days (0 keeps them). Records
-# and folders stay. On demand: cactus clean (docs/container.md#disk-space).
+# and folders stay. On demand: cactus sweep (docs/container.md#disk-space).
 # cleanup:
 #   auto: true
 #   images_days: 30

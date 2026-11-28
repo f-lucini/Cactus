@@ -123,7 +123,7 @@ read_only_folders: [~/work/shared-lib, ~/work/specs]
 
 ## Rebuilding the image
 
-It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway: `cactus clean --all`, then start a session (with Dev Containers, also **Rebuild Container**). The editor's image (`…-vscode`, `…-cursor`, `…-kiro`) rebuilds by itself after an editor update or a new tools image, and weekly for its extensions; [your own](#your-own-dockerfile) when its file or the tools image changes.
+It rebuilds when its Dockerfile changes. To update a tool or the agent's CLI anyway: `cactus sweep --all`, then start a session (with Dev Containers, also **Rebuild Container**). The editor's image (`…-vscode`, `…-cursor`, `…-kiro`) rebuilds by itself after an editor update or a new tools image, and weekly for its extensions; [your own](#your-own-dockerfile) when its file or the tools image changes.
 
 ## Disk space
 
@@ -131,14 +131,14 @@ Each session runs on a work image of a few GB: the tools image, your layer, the 
 
 ```yaml
 cleanup:
-  auto: true          # default; false: only `cactus clean`
+  auto: true          # default; false: only `cactus sweep`
   images_days: 30     # default; 0: only images no session can use any more
 ```
 
 - **What goes**: images built from an older Cactus Dockerfile that a newer build has replaced (no session can use them again), and those neither built nor used by a session in `images_days` days. An older one still in use by name stays until then: a start whose rebuild fails (offline, a proxy) runs on it.
 - **What stays**: an image a container uses, one a kept image is built on, the analysis sandbox's and the egress proxy's, every image that is not Cactus's, Docker's build cache (shared with your other builds: `docker builder prune` is yours to run), and on your disk the sessions' records (journal, reports, the analyses' evidence), the agents' history and your folders. Sessions create no volume; their containers and networks go when they stop.
 - **A Docker engine shared with other users**: their Cactus images look like yours here (theirs in use still stay); set `cleanup.auto: false` there.
-- **On demand**: `cactus clean` lists what goes and asks; `-n` only lists, `--days N` instead of `images_days`, `--all` every work image no container uses (the next session builds what it needs again: a few minutes). Refused while a session runs or starts; a start waits for a cleanup in progress.
+- **On demand**: `cactus sweep` lists what goes and asks; `-n` only lists, `--days N` instead of `images_days`, `--all` every work image no container uses (the next session builds what it needs again: a few minutes). Refused while a session runs or starts; a start waits for a cleanup in progress.
 - **Where**: *Settings › Advanced*, or `-s cleanup.images_days=N`.
 
 ## Security

@@ -187,7 +187,7 @@ The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts i
 | `assistant_code` | `true` | The help assistant also reads the excerpts of Cactus's own source (your checkout's tracked files) that match the question; never your workspaces |
 | `update_check` | `true` | Ask GitHub once a day for a newer release, shown as a banner; sends nothing about you ([Updating](updating.md)) |
 | `cleanup.auto` | `true` | When a session ends and no other runs, remove the work images no session can use any more or used in `cleanup.images_days` days ([Disk space](container.md#disk-space)); records and folders stay |
-| `cleanup.images_days` | `30` | How long an unused work image is kept, for the automatic cleanup and `cactus clean`; `0` keeps them (only images no session can use go) |
+| `cleanup.images_days` | `30` | How long an unused work image is kept, for the automatic cleanup and `cactus sweep`; `0` keeps them (only images no session can use go) |
 | `allowed_tools` | none (every tool) | The only tools the agent may call, by name or glob (`Read`, `Bash`, `mcp__github__*`); any other call is refused before it runs ([Limiting the agent's tools](container.md#limiting-the-agents-tools)) |
 | `debug_renewal_seconds` | none | Renew when fewer than N seconds remain. For testing only |
 

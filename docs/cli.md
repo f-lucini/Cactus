@@ -17,7 +17,7 @@ Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the 
 | `cactus shell <workspace> [command]` | A shell in the running session's container, or a command there such as the agent's CLI ([without an editor](#without-an-editor)) |
 | `cactus schedule [list\|run\|cancel <target>]` | [What is scheduled](#the-schedule), and the process that runs it |
 | `cactus scan [<session id>]` | [The activity report](#scanning-a-session); without an id, the recent sessions |
-| `cactus clean [-n] [--days N] [--all]` | Removes the work images no session can use or used lately, after listing them ([Disk space](container.md#disk-space)); records and folders stay |
+| `cactus sweep [-n] [--days N] [--all]` | Removes the work images no session can use or used lately, after listing them ([Disk space](container.md#disk-space)); records and folders stay |
 | `cactus setup …` | [The optional Athena table](aws-setup.md); `setup remote` prepares [remote sessions](#setting-up-aws), `setup channel` [Telegram](#telegram) |
 | `cactus settings [KEY[=VALUE]]` | [Shows or changes the configuration](#settings-from-the-terminal) |
 
