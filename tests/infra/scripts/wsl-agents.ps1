@@ -151,9 +151,13 @@ function Check($agent, $ide, $proc, $marker, $server) {
   $containers = @(Host-Run docker ps -aq --filter label=cactus.workspace).Count
   "window gone after ${i}s: $left left; containers left: $containers; missing: $(if ($missing) { $missing -join ' ' } else { 'nothing' })"
   Get-Content $log, "$log.err" -ErrorAction SilentlyContinue | Select-String -Pattern 'error|warning' | Select-Object -First 3
-  if ($window -and -not $missing -and $left -eq 0 -and $containers -eq 0) { "PASS $agent in $ide ($attach)" }
-  else { "FAIL $agent in $ide ($attach)"; $global:failed++ }
+  # The verdicts are printed together at the end: SSM keeps only the last 24000 characters of the
+  # output, and the first checks' details (with a verdict among them) fell off the start.
+  $verdict = if ($window -and -not $missing -and $left -eq 0 -and $containers -eq 0) { 'PASS' } else { 'FAIL'; $global:failed++ }
+  "-> $verdict"
+  $global:verdicts += "$verdict $agent in $ide ($attach)"
 }
+$global:verdicts = @()
 Check claude-code vscode Code 'SSH:' .vscode-server anthropic.claude-code
 Check codex vscode Code 'SSH:' .vscode-server openai.chatgpt
 Check claude-code cursor Cursor 'SSH:' .cursor-server anthropic.claude-code
@@ -167,5 +171,6 @@ Check claude-code vscode/dev-container Code 'Dev Container' .vscode-server anthr
 Check claude-code cursor/dev-container Cursor 'Container' .cursor-server anthropic.claude-code
 Get-Process Code, Cursor, Kiro -ErrorAction SilentlyContinue | Stop-Process -Force
 ssh-add.exe -D 2>&1 | Out-Null
+$global:verdicts
 "desktop checks failed: $global:failed"
 $global:LASTEXITCODE = [int]($global:failed -gt 0)
