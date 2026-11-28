@@ -64,6 +64,8 @@ class TestReading:
 
     def test_missing(self, tmp_path):
         Layout(tmp_path).dockerfiles.mkdir()
+        os.chmod(Layout(tmp_path).dockerfiles, 0o755)  # as `mkdir` makes it with umask 002 or 022
+        os.chmod(tmp_path, 0o755)
         with pytest.raises(DockerfileError, match="does not exist"):
             read_user_dockerfile(Layout(tmp_path).dockerfile("tools"))
 
@@ -91,8 +93,15 @@ class TestReading:
     @pytest.mark.skipif(not POSIX, reason="POSIX permissions")
     @pytest.mark.parametrize("mode,dir_mode", [(0o620, 0o700), (0o602, 0o700), (0o600, 0o770)])
     def test_writable_by_others_is_refused(self, tmp_path, mode, dir_mode):
+        os.chmod(tmp_path, 0o755)  # a ~/.cactus others can enter
         with pytest.raises(DockerfileError, match="writable by you alone"):
             read_user_dockerfile(write(tmp_path, "RUN true\n", mode, dir_mode))
+
+    @pytest.mark.skipif(not POSIX, reason="POSIX permissions")
+    def test_group_writable_inside_a_private_cactus_home_is_read(self, tmp_path):
+        """Ubuntu's umask 002 makes `mkdir dockerfiles` 0775: no one else reaches it through a 0700 ~/.cactus."""
+        os.chmod(tmp_path, 0o700)
+        assert read_user_dockerfile(write(tmp_path, "RUN true\n", 0o664, 0o775)) == "RUN true\n"
 
     def test_size_and_encoding(self, tmp_path):
         with pytest.raises(DockerfileError, match="larger"):

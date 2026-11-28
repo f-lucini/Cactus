@@ -100,7 +100,7 @@ dockerfile: python
 
 - **No `FROM`**: Cactus builds it on the tools image (the one the session would use: the agent's CLI, `tools`, the editor's image on top) and gives the image its user back at the end. Instructions run as root; the session still runs as `vscode`, without `sudo`.
 - **Nothing of your machine goes in**: the build sees the Dockerfile alone, so `COPY` and `ADD` of local files have nothing to copy; download in `RUN`, or with `ADD <url>`.
-- **The file** is a name, not a path: it must be in `~/.cactus/dockerfiles`, yours, writable by you alone (`chmod 600`), not a symbolic link, at most 64 KiB. Several files, one per kind of project: choose per session with `-s dockerfile=<name>`, or per project with `--config`.
+- **The file** is a name, not a path: it must be in `~/.cactus/dockerfiles`, yours, not a symbolic link, at most 64 KiB, and writable by no one else (inside `~/.cactus`, which Cactus keeps private, a group-writable file from your umask is fine). Several files, one per kind of project: choose per session with `-s dockerfile=<name>`, or per project with `--config`.
 - **When it builds**: the first time, then when the file or the tools image under it changes. Pin versions for the same image every time; the session's record keeps the images it ran on (`images` in `meta.json`: their ids and your file's digest).
 - **A failed build stops the start**, with Docker's message.
 - **Network at run time**: what your tools download while the session runs goes through the [allowlist](egress.md) like the rest (the proxy variables are set for every program); add their hosts to `egress.allow`.

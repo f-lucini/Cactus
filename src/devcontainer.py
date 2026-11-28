@@ -683,6 +683,14 @@ def read_user_dockerfile(path: Path) -> str:
     Raises:
         DockerfileError: with what to do.
     """
+    # Inside a ~/.cactus that is ours and closed to everyone else (Layout makes it 0700), group or
+    # other write bits below it reach no one: Ubuntu's default umask (002) must not refuse the file.
+    try:
+        base = os.lstat(path.parent.parent)
+        private = stat.S_ISDIR(base.st_mode) and not base.st_mode & 0o077 and \
+            (not hasattr(os, "getuid") or base.st_uid == os.getuid())
+    except OSError:
+        private = False
     for target, kind in ((path.parent, "directory"), (path, "file")):
         try:
             st = os.lstat(target)
@@ -693,7 +701,7 @@ def read_user_dockerfile(path: Path) -> str:
             raise DockerfileError(f"{target}: {e.strerror}") from e
         if stat.S_ISLNK(st.st_mode) or not (stat.S_ISDIR(st.st_mode) if kind == "directory" else stat.S_ISREG(st.st_mode)):
             raise DockerfileError(f"{target} must be a {kind}, not a symbolic link or anything else")
-        if hasattr(os, "getuid") and (st.st_uid != os.getuid() or st.st_mode & 0o022):
+        if hasattr(os, "getuid") and (st.st_uid != os.getuid() or (not private and st.st_mode & 0o022)):
             raise DockerfileError(f"{target} must be yours and writable by you alone: chmod go-w {target}")
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
