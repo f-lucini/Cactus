@@ -65,6 +65,7 @@ from .revoke import (
     role_lock,
 )
 from .devcontainer import (
+    CLAUDE_WRAPPER_NAME,
     CONTAINER_BIN_DIR,
     CONTROL_DIR,
     STOP_MARKER,
@@ -2116,15 +2117,20 @@ class Session:
             print(f"\nTool call refused (allowed_tools): {clean_text(str(event.get('tool_name') or '(unnamed)'))[:200]}")
 
     def _open_record_channel(self) -> None:
-        """cactus-record, the agents' hook command, copied where the container mounts it read-only."""
+        """
+        cactus-record, the agents' hook command, and cactus-claude, which
+        starts Claude Code with those hooks: copied where the container
+        mounts them read-only.
+        """
         bin_dir = self.layout.bin_dir(self.session_id)
         self.layout.ensure_dirs(bin_dir)
-        command = bin_dir / RECORD_COMMAND_NAME
-        shutil.copyfile(CONTAINER_BIN_DIR / RECORD_COMMAND_NAME, command)
-        try:
-            command.chmod(0o755)
-        except (OSError, NotImplementedError):
-            pass
+        for name in (RECORD_COMMAND_NAME, CLAUDE_WRAPPER_NAME):
+            command = bin_dir / name
+            shutil.copyfile(CONTAINER_BIN_DIR / name, command)
+            try:
+                command.chmod(0o755)
+            except (OSError, NotImplementedError):
+                pass
 
     def _start_journal(self) -> None:
         """The host's copy of the chat (journal.py), from before the container starts."""

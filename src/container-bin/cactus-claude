@@ -1,0 +1,119 @@
+#!/bin/bash
+# cactus-claude: starts Claude Code with the session's own settings
+# (/etc/claude-code/cactus-settings.json: the journal's hooks), passed with
+# --settings. Mounted read-only twice:
+#
+# - /usr/local/bin/cactus-claude, the Claude Code extension's process wrapper
+#   (claudeCode.claudeProcessWrapper, a machine setting the workspace cannot
+#   override): the extension runs `cactus-claude <its claude binary> <args>`;
+# - /usr/local/bin/claude, ahead of the real CLI on PATH: `claude` typed in a
+#   terminal, and a remote session's `claude -p`, find it first.
+#
+# Why not the managed settings alone: with a claude.ai login, the
+# organization's settings from claude.ai replace the managed settings file
+# whole, hooks included. Settings given with --settings are merged with the
+# organization's instead, and win over the user and project settings the agent
+# can write (disableAllHooks is set false here). Only one --settings counts, so
+# one the caller passes (the extension's own) is merged into ours, not dropped.
+# Settings that cannot be read stop the start: Claude Code never runs without
+# the session's hooks because of them.
+#
+# The work is Python's (JSON), run isolated (-I: no module or variable of the
+# agent's environment is read); the tools image has python3.
+set -u
+
+read -r -d '' PROGRAM <<'PY'
+import json
+import os
+import sys
+
+SETTINGS = "/etc/claude-code/cactus-settings.json"
+SHIM = "/usr/local/bin/claude"
+MAX_BYTES = 1024 * 1024
+
+
+def fail(message):
+    sys.stderr.write(f"cactus-claude: {message}\n")
+    sys.exit(1)
+
+
+def load(value, what):
+    """--settings' value: a JSON object, or the path of a file holding one."""
+    text = value
+    if not value.lstrip().startswith("{"):
+        try:
+            with open(value, encoding="utf-8") as f:
+                text = f.read(MAX_BYTES + 1)
+        except OSError as e:
+            fail(f"cannot read {what} {value!r}: {e.strerror}")
+        if len(text) > MAX_BYTES:
+            fail(f"{what} {value!r} is too large")
+    try:
+        settings = json.loads(text)
+    except ValueError:
+        fail(f"{what} {value[:200]!r} is not JSON")
+    if not isinstance(settings, dict):
+        fail(f"{what} {value[:200]!r} is not a JSON object")
+    return settings
+
+
+def real_cli():
+    """The `claude` that comes after this one on PATH."""
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = os.path.join(folder or ".", "claude")
+        try:
+            if os.path.samefile(candidate, SHIM):
+                continue
+        except OSError:
+            pass
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    fail("Claude Code's CLI is not installed in this container (agent_cli: true bakes it into the image)")
+
+
+def main(name, args):
+    if os.path.basename(name) == "claude":
+        binary = real_cli()
+    else:
+        if not args:
+            fail("usage: cactus-claude <claude binary> [arguments]")
+        binary, args = args[0], args[1:]
+    if not os.path.exists(SETTINGS):
+        os.execv(binary, [binary, *args])  # a session without the journal's hooks
+    ours = load(SETTINGS, "the session's settings")
+
+    rest, theirs = [], {}
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            rest += args[i:]
+            break
+        if arg == "--settings" and i + 1 < len(args):
+            theirs.update(load(args[i + 1], "the settings"))
+            i += 2
+            continue
+        if arg.startswith("--settings="):
+            theirs.update(load(arg.split("=", 1)[1], "the settings"))
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+
+    merged = dict(theirs)
+    hooks = merged.get("hooks", {})
+    if not isinstance(hooks, dict):
+        fail("the settings' hooks are not a JSON object")
+    hooks = dict(hooks)
+    for event, entries in (ours.get("hooks") or {}).items():
+        before = hooks.get(event, [])
+        hooks[event] = (before if isinstance(before, list) else []) + entries
+    merged["hooks"] = hooks
+    merged["disableAllHooks"] = False
+    os.execv(binary, [binary, "--settings", json.dumps(merged), *rest])
+
+
+main(sys.argv[1], sys.argv[2:])
+PY
+
+exec /usr/bin/python3 -I -c "$PROGRAM" "$0" "$@"
