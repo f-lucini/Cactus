@@ -381,16 +381,18 @@ if [ "$ATTACH" = ssh ]; then
       *) pkg_install nodejs npm ;;
     esac
   fi
-  say "OpenSSH client (ssh-keygen: Cactus's own key for the session's SSH host)"
-  if have ssh-keygen; then ok "ssh-keygen"
-  elif need "the OpenSSH client"; then
-    case "$PKG" in
-      brew) brew_install openssh ;;
-      apt) apt_install openssh-client ;;
-      pacman) pkg_install openssh ;;
-      *) pkg_install openssh-clients ;;
-    esac
-  fi
+fi
+
+# Whatever the attach: ./install.sh --update checks each release's SSH signature with it.
+say "OpenSSH client (ssh-keygen: the releases' signatures, and Cactus's own key for the session's SSH host)"
+if have ssh-keygen; then ok "ssh-keygen"
+elif need "the OpenSSH client"; then
+  case "$PKG" in
+    brew) brew_install openssh ;;
+    apt) apt_install openssh-client ;;
+    pacman) pkg_install openssh ;;
+    *) pkg_install openssh-clients ;;
+  esac
 fi
 
 # VS Code from the AUR on Arch: Arch's own code package is Code - OSS, whose

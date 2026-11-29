@@ -258,6 +258,16 @@ class TestUpdate:
             self.run(repos)
         assert git(repos["root"], "rev-parse", "HEAD") == before
 
+    def test_without_ssh_keygen_it_says_what_to_install(self, repos, monkeypatch):
+        """No ssh-keygen: a genuine release would fail its check, so the error names the missing tool instead."""
+        repos["release"]()
+        before = git(repos["root"], "rev-parse", "HEAD")
+        which = shutil.which
+        monkeypatch.setattr(updates.shutil, "which", lambda name: None if name == "ssh-keygen" else which(name))
+        with pytest.raises(updates.UpdateError, match="needs ssh-keygen: install the OpenSSH client"):
+            self.run(repos)
+        assert git(repos["root"], "rev-parse", "HEAD") == before
+
     def test_a_signed_tag_under_another_name_stops_the_update(self, repos):
         """A genuine release's tag pushed again as a newer version: signed, but not as that version."""
         repos["release"]()
