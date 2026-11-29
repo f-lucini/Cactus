@@ -442,7 +442,9 @@ class TestTurnsAndLimits:
         assert state["status"] == "ended" and state["result"] == "a" * 40 and state["left_out"] == [".env"]
         assert h.session.stopped and not h.secrets.exists()
         assert h.commands[-1][:4] == ["sudo", "-n", "shutdown", "-h"]
-        assert "Bring back" in h.client.sent[-1][0]
+        said = h.client.sent[-1][0]
+        assert "no longer reads your messages" in said and "Continue on your computer" in said
+        assert "Bring back" in said
 
     def test_whatever_the_container_left_at_a_login_path_the_end_completes(self, host, monkeypatch, tmp_path):
         from cactus.devcontainer import workspace_hash
@@ -493,6 +495,7 @@ class TestTurnsAndLimits:
         assert json.loads((h.root / "state.json").read_text())["status"] == "ended"
         assert not any(command[:3] == ["sudo", "-n", "shutdown"] for command in h.commands)
         assert "on its way to your computer" in h.client.sent[-1][0] and status_when_sent == ["ending"]
+        assert "no longer reads your messages" in h.client.sent[-1][0]
 
     def test_times_are_the_computers(self, host):
         h = host(bundle_extra={"timezone": "+02:00"})
@@ -1364,16 +1367,17 @@ class TestTaskDone:
                         lambda command, **kw: subprocess.CompletedProcess(command, 0, b"> Done.\nCACTUS: DONE\n", b""))
         assert kiro.done and kiro.reply == "> Done."
 
-    def test_with_a_channel_it_ends_five_minutes_later(self, host):
-        h = host()
+    def test_with_a_channel_it_waits_the_idle_minutes(self, host):
+        h = host()  # remote.idle_minutes: 60 in this bundle
         h.session = FakeSession()
         ended = []
         h.finish = ended.append
         h.on_turn(remotehost.Turn(ok=True, reply="Fixed the parser.", done=True, seconds=60))
         text, buttons = h.client.sent[-1]
-        assert "Task done" in text and "(in 5 min) unless you reply" in text and "Fixed the parser." in text
+        assert "Task done" in text and "Reply to go on" in text and "(in 60 min)" in text
+        assert text.index("Task done") < text.index("Fixed the parser.")  # the reply before the end
         assert "CACTUS" not in text and buttons[0][0] == "End the session"
-        assert h.done_by - h.idle_since == timedelta(minutes=5) and "task is done" in h.status_text()
+        assert h.done_by - h.idle_since == timedelta(minutes=60) and "task is done" in h.status_text()
         h.check_limits()
         assert ended == []
         h.done_by = datetime.now(timezone.utc) - timedelta(seconds=1)

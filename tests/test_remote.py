@@ -43,7 +43,7 @@ class TestSettings:
     def test_off_by_default(self):
         config = Config._from_dict({})
         assert not config.remote.enabled and not config.channel.enabled
-        assert (config.remote.max_hours, config.remote.idle_minutes) == (8, 15)
+        assert (config.remote.max_hours, config.remote.idle_minutes) == (8, 5)
         assert config.remote.agent_permissions is None and config.remote.spot is True  # ask with a channel
         assert config.remote.end_with_credentials is False and config.remote.public_subnet is False
 

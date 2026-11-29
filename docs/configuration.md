@@ -138,7 +138,7 @@ models:
 | `remote.instance_type` | `t3.large` | The instance type |
 | `remote.spot` | `true` | Spot capacity; an interruption stops the instance |
 | `remote.volume_gb` | `40` | The encrypted disk, 20 to 500 |
-| `remote.idle_minutes` | `15` | End this long after the agent's last unanswered turn |
+| `remote.idle_minutes` | `5` | End this long after the agent's last unanswered turn (its final one included) |
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
 | `remote.agent_permissions` | `ask` with Telegram (not Cursor's or Kiro's CLI), else `edits` | With nobody at a terminal: `ask` (edits allowed except outside the folder or into agent and editor settings; other tool calls asked on your phone), `edits` (edits only; not with Codex) or `all` (every tool, in the container) |
 | `remote.end_with_credentials` | `false` | End the session with its AWS credentials (else the agent goes on without AWS) |

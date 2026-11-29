@@ -89,7 +89,7 @@ MIN_REMOTE_VOLUME_GB = 20
 MAX_REMOTE_VOLUME_GB = 500
 DEFAULT_REMOTE_MAX_HOURS = 8
 MAX_REMOTE_HOURS = 36  # the most a session token of an IAM user lasts, the longest source the instance gets
-DEFAULT_REMOTE_IDLE_MINUTES = 15
+DEFAULT_REMOTE_IDLE_MINUTES = 5
 MAX_REMOTE_IDLE_MINUTES = 24 * 60
 # What the agent may do in the container, where nobody is at a terminal to
 # answer its prompts: `edits`, file edits (Claude Code's acceptEdits; its

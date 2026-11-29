@@ -29,9 +29,8 @@ instance, as a systemd unit, from start to shutdown:
    (requestchat.py, shared with local sessions' chats).
    Without a channel nobody can answer, and a request
    gets the answer a session with no terminal gets;
-5. the session ends at /stop, after `remote.idle_minutes` with no new input,
-   DONE_GRACE after the agent said the task is done with no reply (at once
-   without a channel), or at `remote.max_hours` (also when its credentials end, with
+5. the session ends at /stop, after `remote.idle_minutes` with no new input
+   (after the agent said the task is done too: at once without a channel), or at `remote.max_hours` (also when its credentials end, with
    `remote.end_with_credentials`); then the folder is committed on top of
    its snapshot, the secrets are deleted, the channel told, and the
    instance shuts down (it stops: `cactus stop <workspace>` brings the work back),
@@ -75,10 +74,14 @@ WARN_BEFORE_END = timedelta(minutes=30)
 TICK_SECONDS = 1.0
 MAX_QUEUED_INPUTS = 3
 MAX_REPLY_CHARS = 200_000
-# After the agent said the task is done (DONE_MARKER): how long the session waits for a reply before it ends,
-# when it has a channel to reply on (without one it ends at once). Never longer than remote.idle_minutes.
-DONE_GRACE = timedelta(minutes=5)
+# After the agent said the task is done (DONE_MARKER) the session waits remote.idle_minutes for a reply, as after
+# any turn, when it has a channel to reply on (without one it ends at once): one setting for both waits, which the
+# user raises when the final reply needs longer to be read and answered.
 DONE_REASON = "the agent finished the task"
+# The last thing the chat says: it is not read any more, and where the session goes on.
+CHAT_CLOSED = "This chat no longer reads your messages."
+CONTINUE_HINT = ("To carry the session on, use Continue on your computer (its card in Sessions › Remote, or "
+                 "cactus start --continue); Bring back takes its work home.")
 # Signing in on the mobile device: how long before the computer's credentials end it is asked for, how
 # often the sign-in is checked, and how often it is asked again when there is none.
 SIGN_IN_LEAD = timedelta(minutes=20)
@@ -1498,10 +1501,9 @@ class RemoteHost(RequestAnswers):
             return
         elif done:
             self.idle_since = _now()
-            grace = min(DONE_GRACE, self.idle)
-            self.done_by = self.idle_since + grace
-            head = (f"Task done (turn {self.turns}, {minutes} min). The session ends at {self._hhmm(self.done_by)} "
-                    f"(in {int(grace.total_seconds() // 60)} min) unless you reply.")
+            self.done_by = self.idle_since + self.idle
+            head = (f"Task done (turn {self.turns}, {minutes} min). Reply to go on; no reply: the session ends at "
+                    f"{self._hhmm(self.done_by)} (in {int(self.idle.total_seconds() // 60)} min).")
         else:
             self.idle_since = _now()
             head = (f"Turn {self.turns} done ({minutes} min). Reply to go on; no reply: it ends at "
@@ -1769,10 +1771,10 @@ class RemoteHost(RequestAnswers):
         result, left_out = _attempt(self.commit_result) or (None, [])
         # Said before "ended": the computer, which waits for it, then brings the work back and replaces the
         # session bot's token, after which this chat can no longer be written.
-        _attempt(lambda: self.send(f"cactus · {self.workspace.name}: session ended ({reason}). "
-                                   + ("Its work is on its way to your computer." if not shutdown else
-                                      "Its work waits on the instance, stopped: Bring back from your computer, "
-                                      "or Continue to carry it on there.")))
+        _attempt(lambda: self.send(message(
+            f"cactus · {self.workspace.name}: session ended ({reason}). {CHAT_CLOSED}",
+            "Its work is on its way to your computer." if not shutdown else
+            f"Its work and conversation wait on the instance, stopped. {CONTINUE_HINT}")))
         self.wipe_secrets()
         _attempt(lambda: self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
                                           last_reply=self.last_reply[:4000]))
@@ -1789,8 +1791,9 @@ class RemoteHost(RequestAnswers):
             traceback.print_exc()
         # Whatever the agent did before the failure is kept, to be brought back.
         result, left_out = (_attempt(self.commit_result) if self.workspace.is_dir() else None) or (None, [])
-        _attempt(lambda: self.send(f"cactus · {self.workspace.name}: session failed ({error[:300]}). The instance "
-                                   f"stops; what was done comes back with Bring back."))  # before "failed", as in finish
+        _attempt(lambda: self.send(f"cactus · {self.workspace.name}: session failed ({error[:300]}). {CHAT_CLOSED} "
+                                   f"The instance stops; what was done comes back with Bring back from your "
+                                   f"computer."))  # before "failed", as in finish
         self.wipe_secrets()
         _attempt(lambda: self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50]))
         self.shutdown()
