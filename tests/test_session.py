@@ -3239,6 +3239,24 @@ class TestAgentEditorAndJournal:
         meta = load_metadata(layout.session_dir(session.session_id))
         assert meta.journal["tamper"] == 1  # recorded all the same
 
+    def test_claude_code_without_the_sessions_hooks_is_said_and_goes_on(self, monkeypatch, quiet_host, layout,
+                                                                       workspace, capsys):
+        """The organization's settings let only its own hooks run: a warning and a notification, not a failure."""
+        from cactus.notify import read_notifications
+        sts, _ = stubbed_sts()
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        data = layout.claude_data_dir(session.ws_hash)
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "remote-settings.json").write_text(json.dumps({"allowManagedHooksOnly": True}))
+        session.start()
+        out = capsys.readouterr().out
+        assert "Warning: Your organization's Claude Code settings let only its own hooks run" in out
+        [note] = [n for n in read_notifications(layout.notifications) if n.get("kind") == "journal"]
+        assert note["severity"] == "medium" and "allowManagedHooksOnly" in note["reasons"][0]
+        session.stop()
+        assert load_metadata(layout.session_dir(session.session_id)).journal["hooks_blocked"] == "allowManagedHooksOnly"
+
     def test_kiro_starts_the_container_itself_and_attaches_over_ssh(self, monkeypatch, quiet_host, layout,
                                                                     workspace, tmp_path, capsys):
         from cactus import sshremote

@@ -19,6 +19,9 @@ Two things close the gap between a line being written and being copied:
   answers in `record-ack/` (read-only in the container). Only then does the
   call go on, so every command is on the host's record before it runs. No
   answer within RECORD_WAIT_SECONDS and cactus-record refuses the call.
+  Claude Code queues its transcript writes and writes the queue out on a
+  timer, not before a hook: a tool call is answered once its id is in what
+  the host copied (TRANSCRIPT_WAIT_SECONDS at most).
 - Checks. The part already copied is compared with the container's file: its
   tail at every pass, all of it every VERIFY_SECONDS and at the end. A file
   that shrank, changed or disappeared after being copied is recorded as a
@@ -69,6 +72,7 @@ import re
 import stat
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,6 +89,28 @@ POLL_SECONDS = 0.2
 MIRROR_SECONDS = 1.0
 VERIFY_SECONDS = 60.0
 ACK_KEEP_SECONDS = 120.0
+# Claude Code (its CLI, version 2.1) queues what it writes to its transcript and writes the queue out every
+# 100 ms, without doing so before it runs a hook: a tool call can reach the file just after cactus-record
+# asks, later on a busy machine. Such a call is answered once its id is in what the host copied, or after
+# this long (its hook's record, kept as an event, holds the call either way).
+TRANSCRIPT_WAIT_SECONDS = 5.0
+# Where that id is looked for: the chunks copied last, this much at most; and how many calls wait at once
+# (records forged by the hundred are answered as before, rather than searched for).
+RECENT_BYTES = 8 * 1024 * 1024
+MAX_WAITING = 32
+# Claude Code's tool calls are matched with their hooks' records: one that ran with none (the organization's
+# settings let only its own hooks run, or Claude Code was started past cactus-claude) is an `unrecorded`
+# event. What did not run is told by its result: refused before running (bad input, an unknown tool) or
+# interrupted. Ids kept for that, the newest MAX_TRACKED_CALLS; lines longer than MAX_SCANNED_LINE skipped.
+MAX_TRACKED_CALLS = 10000
+MAX_SCANNED_LINE = 4 * 1024 * 1024
+# As Claude Code (its CLI, version 2.1) words them: refused before running, interrupted, denied, not approved.
+NOT_RUN_MARKERS = ("<tool_use_error>", "Request interrupted by user", "Permission to use ", "needs approval")
+# The organization's Claude Code settings, which Claude Code keeps in its home with a claude.ai login (its CLI,
+# version 2.1): read to say at once when they let only their own hooks run, as the session's never would.
+ORG_SETTINGS_FILE = "remote-settings.json"
+MAX_ORG_SETTINGS_BYTES = 2 * 1024 * 1024
+HOOKS_RESTRICTED = ("allowManagedHooksOnly", "disableAllHooks")
 
 MAX_RECORD_BYTES = 262144
 MAX_RECORDS_PER_PASS = 500
@@ -147,6 +173,15 @@ class _Copied:
 
 
 @dataclass
+class _Waiting:
+    """A tool call whose line is not yet in the host's copy: answered once it is, or at `deadline`."""
+
+    deadline: float
+    event: dict[str, Any]
+    searched: int = 0  # the copied chunks already searched for it, by sequence number
+
+
+@dataclass
 class JournalSummary:
     """What the journal holds at the end, for meta.json and the report."""
 
@@ -155,10 +190,14 @@ class JournalSummary:
     tamper: int = 0
     notes: list[str] = field(default_factory=list)
     refused: int = 0  # tool calls refused by allowed_tools
+    unrecorded: int = 0  # Claude Code tool calls that ran with no hook's record
+    hooks_blocked: str = ""  # the organization's setting that lets only its own hooks run
 
     def to_dict(self) -> dict[str, Any]:
         return {"files": self.files, "records": self.records, "tamper": self.tamper, "notes": self.notes,
-                **({"refused": self.refused} if self.refused else {})}
+                **({"refused": self.refused} if self.refused else {}),
+                **({"unrecorded": self.unrecorded} if self.unrecorded else {}),
+                **({"hooks_blocked": self.hooks_blocked} if self.hooks_blocked else {})}
 
 
 class Journal:
@@ -201,6 +240,18 @@ class Journal:
         self._full = False
         # Records that could not be removed (a directory named like one): read once.
         self._done_records: set[str] = set()
+        self._waiting: dict[str, _Waiting] = {}  # by record name, still in record/
+        # The chunks copied last, (sequence number, bytes), RECENT_BYTES at most: where a waiting call's id is looked for.
+        self._recent: deque[tuple[int, bytes]] = deque()
+        self._recent_bytes = 0
+        self._chunks = 0
+        # Claude Code's home, whose tool calls are matched with the hooks' records (ids, oldest first).
+        self._claude_home = next((home for agent, home in self.sources if agent is CLAUDE_CODE), None)
+        self._hooked: dict[str, None] = {}
+        self._calls: dict[str, tuple[str, str]] = {}  # seen in its transcripts, not yet run: (file, tool)
+        self._unrecorded = 0
+        self._org_seen: Optional[tuple[int, int]] = None
+        self._hooks_blocked = ""
         self._notes: list[str] = []
         self._records = 0
         self._tamper = 0
@@ -223,6 +274,7 @@ class Journal:
         for rel, data_dir, src, st in self._transcripts():
             self._files[rel] = _Copied(rel=rel, base=st.st_size, copied=st.st_size, data_dir=data_dir, src=src,
                                        ident=(st.st_dev, st.st_ino), seen=(st.st_size, st.st_mtime_ns))
+        self._check_org_settings()  # kept from an earlier session: said before the container starts
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="cactus-journal", daemon=True)
@@ -234,7 +286,7 @@ class Journal:
         if self._thread:
             self._thread.join(timeout=10)
         with self._lock:
-            self._answer_records()
+            self._answer_records(float("inf"))  # the last copy: nothing is left to wait for
             self._mirror()
             self._verify(full=True)
             summary = self.summary()
@@ -253,16 +305,18 @@ class Journal:
     def summary(self) -> JournalSummary:
         return JournalSummary(
             files=sorted(rel for rel, f in self._files.items() if f.copied > f.base or f.changed),
-            records=self._records, tamper=self._tamper, notes=list(self._notes), refused=self._refused)
+            records=self._records, tamper=self._tamper, notes=list(self._notes), refused=self._refused,
+            unrecorded=self._unrecorded, hooks_blocked=self._hooks_blocked)
 
     def poll(self, now: Optional[float] = None) -> None:
         """One pass: answer the hooks, and copy or check the transcripts when it is time."""
         now = time.monotonic() if now is None else now
         with self._lock:
-            answered = self._answer_records()
+            answered = self._answer_records(now)
             if answered or now - self._last_mirror >= MIRROR_SECONDS:
                 self._last_mirror = now
                 self._mirror()
+                self._check_org_settings()
             if now - self._last_verify >= VERIFY_SECONDS:
                 self._last_verify = now
                 self._verify(full=True)
@@ -282,13 +336,14 @@ class Journal:
 
     # --- the hooks' records ------------------------------------------------------------
 
-    def _answer_records(self) -> int:
+    def _answer_records(self, now: float) -> int:
         """
         Every record cactus-record dropped: kept as an event, the transcripts
-        copied up to now, then answered. A record the host cannot read or
-        make sense of is noted and not answered: the call is refused rather
-        than run with nothing kept (a real hook always writes valid JSON).
-        Returns how many were answered.
+        copied up to now, then answered; a tool call once its line is in the
+        copy (TRANSCRIPT_WAIT_SECONDS at most, counted from `now`). A record
+        the host cannot read or make sense of is noted and not answered: the
+        call is refused rather than run with nothing kept (a real hook always
+        writes valid JSON). Returns how many were answered.
         """
         if self._full:
             # Fail closed, as when the host does not answer: cactus-record
@@ -296,13 +351,14 @@ class Journal:
             return 0
         try:
             names = sorted(e.name for e in os.scandir(self.record_dir)
-                           if RECORD_NAME.match(e.name) and e.name not in self._done_records)
+                           if RECORD_NAME.match(e.name) and e.name not in self._done_records
+                           and e.name not in self._waiting)
         except OSError:
             return 0
         names = names[:MAX_RECORDS_PER_PASS]
-        if not names:
+        if not names and not self._waiting:
             return 0
-        readable, refusals, events = [], {}, {}
+        readable, refusals, events = set(), {}, {}
         for name in names:
             event = self._read_record(self.record_dir / name)
             events[name] = event
@@ -312,7 +368,11 @@ class Journal:
                 refusals[name] = refusal
             self._event(event)
             if "error" not in event:
-                readable.append(name)
+                readable.add(name)
+                if event.get("tool_use_id"):
+                    _keep(self._hooked, event["tool_use_id"], None)
+                if not refusal and _awaits_its_line(event) and len(self._waiting) < MAX_WAITING:
+                    self._waiting[name] = _Waiting(now + TRANSCRIPT_WAIT_SECONDS, event)
             if refusal:
                 self._refused += 1
                 if self.on_event:
@@ -320,10 +380,21 @@ class Journal:
                         self.on_event({"kind": "refused", "tool_name": event.get("tool_name", ""), "reason": refusal})
                     except Exception:  # a listener's failure must not stop the copy  # nosec B110
                         pass
-        # The transcript already holds the tool call (both agents write it
-        # before the hook runs): on the host before the answer.
+        # The transcript holds the tool call (both agents write it before the
+        # hook runs, Claude Code through its queue): on the host before the answer.
         self._mirror()
-        for name in names:
+        done = [name for name in names if name not in self._waiting]
+        for name, waiting in list(self._waiting.items()):
+            if not self._copied_lately(waiting):
+                if now < waiting.deadline:
+                    continue
+                self._note(f"a tool call was let through before its line reached the agent's transcript "
+                           f"(waited {TRANSCRIPT_WAIT_SECONDS:g} s); its hook's record holds it")
+            del self._waiting[name]
+            done.append(name)
+            events[name] = waiting.event
+            readable.add(name)
+        for name in done:
             record_id = RECORD_NAME.match(name).group(1)
             if name in readable:
                 gated = None if name in refusals else self._gated(record_id, events[name])
@@ -345,8 +416,16 @@ class Journal:
                 (self.record_dir / name).unlink()
             except OSError:
                 self._done_records.add(name)
-        self._records += len(readable)
-        return len(readable)
+        answered = sum(1 for name in done if name in readable)
+        self._records += answered
+        return answered
+
+    def _copied_lately(self, waiting: _Waiting) -> bool:
+        """Whether the call's id is in a chunk copied since it was last looked for."""
+        ident = waiting.event["tool_use_id"].encode("utf-8")
+        found = any(ident in chunk for number, chunk in self._recent if number > waiting.searched)
+        waiting.searched = self._chunks
+        return found
 
     def notify(self, text: str) -> None:
         """
@@ -589,6 +668,99 @@ class Journal:
             pass
         copied.copied += len(chunk)
         self._bytes += len(chunk)
+        self._chunks += 1
+        self._recent.append((self._chunks, chunk))
+        self._recent_bytes += len(chunk)
+        while self._recent_bytes > RECENT_BYTES and len(self._recent) > 1:
+            self._recent_bytes -= len(self._recent.popleft()[1])
+        if copied.data_dir == self._claude_home and copied.src.startswith("projects/"):
+            self._match_tool_calls(chunk, copied.rel)
+
+    # --- tool calls that ran without a hook -------------------------------------------------
+
+    def _match_tool_calls(self, chunk: bytes, rel: str) -> None:
+        """
+        Claude Code's tool calls in lines just copied, and their results: a
+        call that ran (its result says so) with no hook's record for it is
+        `unrecorded`. Only lines that name one are parsed.
+        """
+        if b'"tool_use"' not in chunk and b'"tool_result"' not in chunk:
+            return
+        for line in chunk.splitlines():
+            if len(line) > MAX_SCANNED_LINE or (b'"tool_use"' not in line and b'"tool_result"' not in line):
+                continue
+            try:
+                entry = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            message = entry.get("message") if isinstance(entry, dict) else None
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, list):
+                continue
+            role = entry.get("type")
+            for item in content[:200]:
+                if not isinstance(item, dict):
+                    continue
+                if role == "assistant" and item.get("type") == "tool_use" and isinstance(item.get("id"), str):
+                    if item["id"] not in self._hooked:
+                        _keep(self._calls, item["id"], (rel, str(item.get("name", ""))))
+                elif role == "user" and item.get("type") == "tool_result" and isinstance(item.get("tool_use_id"), str):
+                    call = self._calls.pop(item["tool_use_id"], None)
+                    if call is not None and item["tool_use_id"] not in self._hooked and not _did_not_run(item):
+                        self._unrecorded_call(item["tool_use_id"], *call)
+
+    def _unrecorded_call(self, ident: str, rel: str, tool: str) -> None:
+        self._unrecorded += 1
+        event = {"time": _now(), "kind": "unrecorded", "file": rel, "tool_use_id": _clip(ident, 200),
+                 "tool_name": _clip(tool, 200),
+                 "detail": "Claude Code ran this tool call with no record from the session's hook: it was not on the "
+                           "host's record before it ran (its line in the transcript is)"}
+        self._event(event)
+        # Said once, unless the organization's settings were said already (they explain it); every one is an
+        # event for the analysis.
+        if self._unrecorded == 1 and self.on_event and not self._hooks_blocked:
+            try:
+                self.on_event(event)
+            except Exception:  # a listener's failure must not stop the copy  # nosec B110
+                pass
+
+    def _check_org_settings(self) -> None:
+        """
+        The organization's Claude Code settings (a claude.ai login), read when
+        they change: one that lets only its own hooks run is said once, as a
+        `hooks_blocked` event. Written by the container, so read as hostile
+        input (no symlink, size capped); a forged one only raises a warning.
+        """
+        if self._claude_home is None or self._hooks_blocked:
+            return
+        path = self._claude_home / ORG_SETTINGS_FILE
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return
+        if self._org_seen == (st.st_size, st.st_mtime_ns):
+            return
+        self._org_seen = (st.st_size, st.st_mtime_ns)
+        raw = _read_regular(path, MAX_ORG_SETTINGS_BYTES + 1)
+        if raw is None or len(raw) > MAX_ORG_SETTINGS_BYTES:
+            return
+        try:
+            setting = _restricted_hooks(json.loads(raw))
+        except (ValueError, RecursionError):
+            return
+        if not setting:
+            return
+        self._hooks_blocked = setting
+        event = {"time": _now(), "kind": "hooks_blocked", "setting": setting,
+                 "detail": f"the organization's Claude Code settings set {setting}: only its own hooks run, not the "
+                           f"session's; prompts and tool calls are not recorded before they run (the transcripts "
+                           f"are still copied)"}
+        self._event(event)
+        if self.on_event:
+            try:
+                self.on_event(event)
+            except Exception:  # a listener's failure must not stop the copy  # nosec B110
+                pass
 
     def _verify(self, full: bool) -> None:
         """Compare everything copied so far with the container's files."""
@@ -938,6 +1110,45 @@ def written_files(tool: str, tool_input: Any) -> Optional[list[str]]:
     if not found or len(found) > MAX_TARGETS or any(len(path) > MAX_TARGET_CHARS for path in found):
         return None
     return found
+
+
+def _keep(found: dict[str, Any], key: str, value: Any) -> None:
+    """`found[key] = value`, the newest MAX_TRACKED_CALLS kept: forged ids cannot grow it without end."""
+    found.pop(key, None)
+    found[key] = value
+    while len(found) > MAX_TRACKED_CALLS:
+        found.pop(next(iter(found)))
+
+
+def _did_not_run(result: dict[str, Any]) -> bool:
+    """A tool result saying the call never ran: refused before running (bad input, unknown tool), interrupted or denied."""
+    if not result.get("is_error"):
+        return False
+    try:
+        text = json.dumps(result.get("content"), ensure_ascii=False)[:100000]
+    except (TypeError, ValueError):
+        return False
+    return any(marker in text for marker in NOT_RUN_MARKERS)
+
+
+def _restricted_hooks(settings: Any, depth: int = 0) -> str:
+    """The setting (HOOKS_RESTRICTED) that lets only the organization's hooks run, here or a few levels down; ''."""
+    if not isinstance(settings, dict) or depth > 3:
+        return ""
+    for key in HOOKS_RESTRICTED:
+        if settings.get(key) is True:
+            return key
+    for value in list(settings.values())[:100]:
+        found = _restricted_hooks(value, depth + 1)
+        if found:
+            return found
+    return ""
+
+
+def _awaits_its_line(event: dict[str, Any]) -> bool:
+    """A tool call of an agent with a transcript, whose line the answer waits for (the editors' own AI have none)."""
+    return (event.get("event") == "PreToolUse" and "transcript" in event and "editor" not in event
+            and bool(event.get("tool_use_id")))
 
 
 def _clip(text: str, limit: int) -> str:

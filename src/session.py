@@ -2110,11 +2110,35 @@ class Session:
             return list(self.config.mcp_servers)
         return [*self.config.mcp_servers, aws_mcp_server([s.name for s in self._states], self._states[0].region)]
 
-    @staticmethod
-    def _journal_event(event: dict[str, Any]) -> None:
-        """A tool call refused by allowed_tools: said where the session runs (tamper events are the analysis's)."""
-        if event.get("kind") == "refused":
+    def _journal_event(self, event: dict[str, Any]) -> None:
+        """
+        A tool call refused by allowed_tools: said where the session runs (tamper events are the analysis's).
+        Claude Code running without the session's hooks: said there and as a notification. The session goes on
+        (the transcripts are still copied); the user decides.
+        """
+        kind = event.get("kind")
+        if kind == "refused":
             print(f"\nTool call refused (allowed_tools): {clean_text(str(event.get('tool_name') or '(unnamed)'))[:200]}")
+            return
+        if kind == "hooks_blocked":
+            title = "Your organization's Claude Code settings let only its own hooks run"
+            reasons = [f"They set {clean_text(str(event.get('setting')))[:40]}: the session's hooks do not run in "
+                       f"Claude Code, so its prompts and tool calls are not on the host's record before they run. "
+                       f"The transcripts are still copied to the journal."]
+        elif kind == "unrecorded":
+            title = "Claude Code ran a tool call the session's hooks did not record"
+            reasons = [f"{clean_text(str(event.get('tool_name') or 'A tool'))[:100]} ran with no record from the "
+                       f"session's hook; its line in the transcript is in the journal.",
+                       "Claude Code was started past the session's wrapper (its binary by full path, or the "
+                       "editor's settings changed in the container), or your organization's settings dropped "
+                       "the hooks."]
+        else:
+            return
+        if self.config.session_allowed_tools is not None:
+            reasons.append("allowed_tools is not enforced on what runs without the hooks.")
+        print(f"\nWarning: {title}. {' '.join(reasons)}")
+        publish(Notification(session_id=self.session_id, severity="medium", kind="journal", title=title,
+                             reasons=reasons, workspace=self.workspace_path), self.layout.notifications)
 
     def _open_record_channel(self) -> None:
         """

@@ -949,6 +949,11 @@ class TestJournal:
         # An agent whose hooks never ran (an old build) is not listed call by call.
         (journal / "events.jsonl").write_text("")
         assert report_module.journal_evidence(layout, m, sources)["unhooked_tool_calls"] == []
+        # Unless the host saw them missing as the session ran: the organization's settings, say.
+        (journal / "events.jsonl").write_text(json.dumps({"kind": "hooks_blocked", "setting": "allowManagedHooksOnly"}) + "\n")
+        found = report_module.journal_evidence(layout, m, sources)
+        assert [c["id"] for c in found["unhooked_tool_calls"]] == ["call_1", "call_2"]
+        assert found["hooks_blocked_by"] == "allowManagedHooksOnly"
 
     def test_two_agents_one_chat(self, tmp_path):
         """Claude Code and Codex in one session: each agent's journal directory, merged in time order."""

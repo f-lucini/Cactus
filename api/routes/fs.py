@@ -3,7 +3,13 @@ Host filesystem helpers for the UI: pick a workspace or a policy file
 graphically, and the workspaces of recent sessions.
 
 The listing is what a file dialog shows the same user: directories and
-(optionally) files, no dotfiles, symlinks reported but never followed.
+(optionally) files, never dotfiles (~/.aws, ~/.ssh: no workspace or policy
+is picked there), symlinks never followed.
+
+Not confined to a directory: a workspace can be anywhere the user keeps one
+(a WSL user's /mnt/c, another disk), and the caller is that user, with the
+API token, on loopback (auth.py, security.py). What is asked for must be an
+absolute path, taken as its normal form.
 """
 
 import os
@@ -25,17 +31,18 @@ MAX_ENTRIES = 2000
 
 def _absolute(path: str) -> Path:
     """
-    The absolute path the request names, or 400. These endpoints browse the
-    whole host for its user, behind the token: what is checked here is only
-    that the path is one (a NUL byte would make the filesystem calls raise
-    ValueError, a 500, instead of saying what is wrong).
+    The absolute path the request names, normalised (no `.` or `..` left), or
+    400; `~` is the user's home, as typed in the workspace field. A NUL byte
+    would make the filesystem calls raise ValueError, a 500, instead of
+    saying what is wrong.
     """
     if "\0" in path:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="path must not contain a NUL character")
-    target = Path(path).expanduser()
-    if not target.is_absolute():
+    target = os.path.normpath(os.path.expanduser(path))
+    # Absolute: on the platforms Cactus runs on (Linux, macOS, WSL), a normal path that starts at the root.
+    if not target.startswith("/"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="path must be absolute")
-    return target
+    return Path(target)
 
 
 @router.get(
@@ -64,7 +71,6 @@ def stat_path(path: str = Query(..., description="Absolute path")) -> PathStat:
 def list_directory(
     path: Optional[str] = Query(None, description="Absolute directory; the home directory when omitted"),
     files: bool = Query(False, description="Include files"),
-    hidden: bool = Query(False, description="Include dotfiles"),
 ) -> DirListing:
     directory = _absolute(path) if path else Path.home()
     try:
@@ -77,7 +83,7 @@ def list_directory(
 
     entries: list[DirEntry] = []
     for name in names:
-        if name.startswith(".") and not hidden:
+        if name.startswith("."):
             continue
         entry = directory / name
         try:

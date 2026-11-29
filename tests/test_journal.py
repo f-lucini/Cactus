@@ -27,6 +27,7 @@ class World:
             d.mkdir(parents=True)
         self.events = []
         self.journal = Journal([(agent, self.data)], self.dir, self.record, self.acks, on_event=self.events.append)
+        self.agent = agent
         self.now = 1000.0
 
     def transcript(self, rel="projects/-w/s.jsonl") -> Path:
@@ -41,12 +42,19 @@ class World:
     def copy(self, rel="projects/-w/s.jsonl") -> str:
         return (self.dir / "transcripts" / rel).read_text()
 
-    def hook(self, record_id="1790000000000-1-2", data=None, raw=None):
+    def hook(self, record_id="1790000000000-1-2", data=None, raw=None, line=True):
+        """A hook's record; for a tool call, its line in the transcript first, as the agents write it (`line`)."""
+        data = data or HOOK
+        transcript = data.get("transcript_path") if isinstance(data, dict) else None
+        if raw is None and line and data.get("tool_use_id") and isinstance(transcript, str) \
+                and transcript.startswith(self.agent.home + "/"):
+            with open(self.transcript(transcript[len(self.agent.home) + 1:]), "a", newline="") as f:
+                f.write(json.dumps({"tool_use": data["tool_use_id"]}) + "\n")
         path = self.record / f"{record_id}.json"
         if raw is not None:
             path.write_bytes(raw)
         else:
-            path.write_text(json.dumps(data or HOOK), newline="")
+            path.write_text(json.dumps(data), newline="")
         return path
 
 
@@ -273,6 +281,63 @@ class TestRecords:
         assert json.loads(event["tool_input"]) == {"command": "aws s3 ls"}
         assert event["transcript"] == "projects/-w/s.jsonl" and event["tool_use_id"] == "toolu_1"
 
+    def test_a_tool_call_waits_for_its_line(self, world):
+        """
+        Claude Code writes its transcript on a timer, not before the hook: the
+        call is answered once its line is on the host, with one event for it.
+        """
+        world.journal.baseline()
+        world.transcript().write_text('{"user": "run the check"}\n', newline="")
+        world.hook(line=False)
+        world.poll(0.2)
+        assert os.listdir(world.acks) == [] and os.listdir(world.record) == ["1790000000000-1-2.json"]
+        world.poll(0.2)
+        assert os.listdir(world.acks) == []  # looked for again, still not there
+        with open(world.transcript(), "a", newline="") as f:
+            f.write('{"tool_use": "toolu_1"}\n')
+        world.poll(0.2)
+        assert os.listdir(world.acks) == ["1790000000000-1-2"] and os.listdir(world.record) == []
+        assert "toolu_1" in world.copy()
+        assert [e["kind"] for e in read_events(world.dir)] == ["hook"] and world.journal.summary().records == 1
+
+    def test_the_line_may_be_in_another_transcript(self, world):
+        """A subagent's call is written to the subagent's own file: any file copied lately counts."""
+        world.journal.baseline()
+        world.hook(line=False)
+        world.transcript("projects/-w/s/subagents/agent-a.jsonl").write_text('{"tool_use": "toolu_1"}\n',
+                                                                            newline="")
+        world.poll(0.2)
+        assert os.listdir(world.acks) == ["1790000000000-1-2"]
+
+    def test_a_call_whose_line_never_comes_is_answered_in_the_end(self, world):
+        world.hook(line=False)
+        world.poll(0.2)
+        assert os.listdir(world.acks) == []
+        world.poll(journal_module.TRANSCRIPT_WAIT_SECONDS)
+        assert os.listdir(world.acks) == ["1790000000000-1-2"]
+        assert "before its line reached" in read_events(world.dir)[-1]["detail"]
+
+    def test_what_does_not_run_or_has_no_transcript_does_not_wait(self, world):
+        world.journal.allowed_tools = ["Read"]
+        world.hook(line=False)  # refused: it does not run
+        world.hook(record_id="1790000000000-1-3", data={"hook_event_name": "UserPromptSubmit", "prompt": "hi"})
+        world.hook(record_id="1790000000000-1-4.kiro", data={"hook_event_name": "PreToolUse", "tool_name": "x",
+                                                              "tool_use_id": "t"})
+        world.poll(0.2)
+        assert sorted(os.listdir(world.acks)) == ["1790000000000-1-2", "1790000000000-1-3", "1790000000000-1-4"]
+
+    def test_forged_calls_do_not_all_wait(self, world, monkeypatch):
+        monkeypatch.setattr(journal_module, "MAX_WAITING", 1)
+        world.hook(line=False)
+        world.hook(record_id="1790000000000-1-3", line=False)
+        world.poll(0.2)
+        assert os.listdir(world.acks) == ["1790000000000-1-3"]
+
+    def test_stop_answers_what_waits(self, world):
+        world.hook(line=False)
+        world.poll(0.2)
+        assert world.journal.stop().records == 1 and os.listdir(world.acks) == ["1790000000000-1-2"]
+
     def test_a_notice_reaches_claude_code_once_with_its_next_step(self, world):
         """notify(): the answer to the next prompt or tool call carries it as additionalContext; then plain."""
         world.journal.notify("The user changed this session: a git token for bitbucket.org.")
@@ -290,7 +355,7 @@ class TestRecords:
         """Codex's hooks are not known to take it, nor the editor's own AI's: the notice is not spent on them."""
         world = World(tmp_path, agent=CODEX)
         world.journal.notify("changed")
-        world.hook(data={**HOOK, "transcript_path": f"{CODEX.home}/sessions/s.jsonl"})
+        world.hook(data={**HOOK, "transcript_path": f"{CODEX.home}/sessions/2026/09/25/rollout-a.jsonl"})
         world.poll(0.2)
         assert os.listdir(world.acks) == ["1790000000000-1-2"] and world.journal._notices == ["changed"]
 
@@ -372,6 +437,105 @@ class TestRecords:
         os.utime(old, (1, 1))
         world.poll(journal_module.ACK_KEEP_SECONDS + 1)
         assert not old.exists()
+
+
+def tool_use(ident, name="Bash"):
+    return json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": ident, "name": name, "input": {"command": "aws s3 ls"}}]}}) + "\n"
+
+
+def tool_result(ident, content="ok", error=False):
+    return json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": ident, "content": content, **({"is_error": True} if error else {})}]}}) + "\n"
+
+
+class TestHooksMissing:
+    """Claude Code without the session's hooks: the organization's settings, or a start past cactus-claude."""
+
+    def append(self, world, text, rel="projects/-w/s.jsonl"):
+        with open(world.transcript(rel), "a", newline="") as f:
+            f.write(text)
+
+    def test_a_call_that_ran_with_no_hook_is_unrecorded_and_said_once(self, world):
+        world.journal.baseline()
+        self.append(world, tool_use("toolu_9") + tool_result("toolu_9"))
+        self.append(world, tool_use("toolu_8", "Write") + tool_result("toolu_8", "failed", error=True),
+                    "projects/-w/s/subagents/agent-a.jsonl")
+        world.poll()
+        unrecorded = [e for e in read_events(world.dir) if e["kind"] == "unrecorded"]
+        assert [(e["tool_use_id"], e["tool_name"]) for e in unrecorded] == [("toolu_9", "Bash"), ("toolu_8", "Write")]
+        assert [e["kind"] for e in world.events] == ["unrecorded"]  # said once
+        assert world.journal.stop().to_dict()["unrecorded"] == 2
+
+    def test_a_call_its_hook_recorded_is_not(self, world):
+        world.journal.baseline()
+        self.append(world, tool_use("toolu_1"))  # the line first, copied before the record is read
+        world.poll()
+        world.hook(line=False)
+        world.poll(0.2)
+        assert os.listdir(world.acks) == ["1790000000000-1-2"]
+        self.append(world, tool_result("toolu_1"))
+        world.hook(record_id="1790000000000-1-3", data={**HOOK, "tool_use_id": "toolu_2"})
+        self.append(world, tool_use("toolu_2") + tool_result("toolu_2"))
+        world.poll()
+        assert not [e for e in read_events(world.dir) if e["kind"] == "unrecorded"] and world.events == []
+
+    @pytest.mark.parametrize("content", ["<tool_use_error>InputValidationError: command is missing</tool_use_error>",
+                                         [{"type": "text", "text": "[Request interrupted by user for tool use]"}],
+                                         "Permission to use Bash with command rm -rf x has been denied."])
+    def test_a_call_that_never_ran_is_not(self, world, content):
+        world.journal.baseline()
+        self.append(world, tool_use("toolu_9") + tool_result("toolu_9", content, error=True))
+        world.poll()
+        assert world.events == [] and read_events(world.dir) == []
+
+    def test_earlier_lines_and_other_agents_are_left_alone(self, tmp_path):
+        world = World(tmp_path)
+        self.append(world, tool_use("toolu_0"))
+        world.journal.baseline()  # an earlier session's call
+        self.append(world, tool_result("toolu_0"))
+        world.poll()
+        assert world.events == []
+        codex = World(tmp_path / "codex", CODEX)
+        codex.journal.baseline()
+        self.append(codex, tool_use("call_1") + tool_result("call_1"), "sessions/2026/09/25/rollout-a.jsonl")
+        codex.poll()
+        assert codex.events == []
+
+    def test_the_organizations_settings_are_said_before_the_start(self, world):
+        (world.data / "remote-settings.json").write_text(json.dumps({"settings": {"allowManagedHooksOnly": True}}))
+        world.journal.baseline()
+        assert [(e["kind"], e["setting"]) for e in world.events] == [("hooks_blocked", "allowManagedHooksOnly")]
+        self.append(world, tool_use("toolu_9") + tool_result("toolu_9"))
+        world.poll()
+        assert len(world.events) == 1  # the calls that follow are events, not said again
+        assert [e["kind"] for e in read_events(world.dir)] == ["hooks_blocked", "unrecorded"]
+        summary = world.journal.stop().to_dict()
+        assert summary["hooks_blocked"] == "allowManagedHooksOnly" and summary["unrecorded"] == 1
+
+    def test_settings_that_come_later_or_disable_every_hook(self, world):
+        world.journal.baseline()
+        (world.data / "remote-settings.json").write_text(json.dumps({"allowManagedHooksOnly": False}))
+        world.poll()
+        assert world.events == []
+        (world.data / "remote-settings.json").write_text(json.dumps({"disableAllHooks": True, "x": 1}))
+        os.utime(world.data / "remote-settings.json", ns=(1, 1))
+        world.poll()
+        assert [e.get("setting") for e in world.events] == ["disableAllHooks"]
+
+    @pytest.mark.parametrize("make", ["symlink", "huge", "not json"])
+    def test_the_settings_are_read_as_hostile_input(self, world, tmp_path, make):
+        target = world.data / "remote-settings.json"
+        if make == "symlink":
+            real = tmp_path / "elsewhere.json"
+            real.write_text(json.dumps({"allowManagedHooksOnly": True}))
+            target.symlink_to(real)
+        elif make == "huge":
+            target.write_text(json.dumps({"allowManagedHooksOnly": True, "pad": "x" * journal_module.MAX_ORG_SETTINGS_BYTES}))
+        else:
+            target.write_text("{allowManagedHooksOnly: true")
+        world.journal.baseline()
+        assert world.events == []
 
 
 class TestAllowedTools:
@@ -474,7 +638,7 @@ class TestThread:
             time.sleep(0.02)
         summary = world.journal.stop()
         assert os.listdir(world.acks) == ["1790000000000-1-2"] and summary.records == 1
-        assert world.copy() == '{"n": 1}\n'
+        assert world.copy() == '{"n": 1}\n{"tool_use": "toolu_1"}\n'
 
 
 class TestWrittenFiles:
@@ -556,6 +720,8 @@ class TestAskedCalls:
         local.write_text(script.replace("RECORD=/run/cactus/record", f"RECORD={record}")
                          .replace("ACKS=/run/cactus/record-ack", f"ACKS={acks}"))
         held = []
+        (tmp_path / "data" / "projects" / "-w").mkdir(parents=True)
+        (tmp_path / "data" / "projects" / "-w" / "s.jsonl").write_text('{"tool_use": "toolu_1"}\n')
         journal = Journal([(CLAUDE_CODE, tmp_path / "data")], tmp_path / "journal", record, acks,
                           gate=lambda record_id, event: held.append(record_id) or ("hold", ""))
         proc = subprocess.Popen(["bash", str(local)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,

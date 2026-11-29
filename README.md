@@ -19,6 +19,8 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 🎯 [Least privilege](docs/permission-requests.md#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts each request with AWS's IAM Policy Autopilot, from the very code it is about to run.
 - 🚫 [Escalation guard](docs/session-policies.md#escalation-guard): assuming a role is always denied; where a session could rewrite IAM, Cactus proposes escalation denies.
 - 🗑️ [Deletion guard](docs/session-policies.md#deletion-guard): optionally no delete, terminate or purge, or only of what the agent creates itself.
+- 🛡️ [Exfiltration guard](docs/egress.md#exfiltration-guard): no copying data through AWS's own APIs to resources outside your account or organization.
+- 🔌 [MCP only](docs/session-policies.md#aws-through-mcp-only): optionally AWS only through the AWS MCP Server; the CLI, SDKs and Terraform get AccessDenied.
 
 ![The journal and CloudTrail feed deterministic findings and a sandboxed AI analysis: a report at the end, alerts while it runs](docs/images/cactus-observability.png)
 
