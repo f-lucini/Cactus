@@ -74,8 +74,9 @@ DEFAULT_BUDGET_ENFORCE = False
 # model the question and the documentation, never session data.
 DEFAULT_ASSISTANT = True
 # `assistant_model`: the Claude model it asks in the analysis sandbox (a name or alias, as `models:` takes);
-# Sonnet by default, for answers that follow a question through several pages. Haiku answers faster.
-DEFAULT_ASSISTANT_MODEL = "sonnet"
+# Haiku by default: the answer's writing is nearly all of the wait (about 16 s of 17 on Sonnet, measured), and the
+# documentation it needs is already in the prompt. Sonnet follows a question through several pages better.
+DEFAULT_ASSISTANT_MODEL = "haiku"
 # `assistant_code`: it also reads the excerpts of Cactus's own source (this checkout's tracked files, the code
 # published on GitHub at the version installed) that best match the question. Never the user's code.
 DEFAULT_ASSISTANT_CODE = True

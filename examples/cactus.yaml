@@ -375,8 +375,9 @@ budget:
 # from the documentation on the analyses' engine. It sends no session data.
 assistant: true
 # The Claude model it asks in the analysis sandbox (Codex answers at medium
-# effort, Bedrock with Amazon Nova Lite); haiku answers faster.
-assistant_model: sonnet
+# effort, Bedrock with Amazon Nova Lite); sonnet answers slower, following a
+# question through several pages better.
+assistant_model: haiku
 # It also reads the excerpts of Cactus's own source (this checkout's tracked
 # files: the code on GitHub, at the version installed) that match the
 # question. Never your workspace's code.

@@ -774,8 +774,8 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
           <KeyField label="assistant" hint="Sends no session data.">
             {bool(['assistant'], config.assistant)}
           </KeyField>
-          <KeyField label="assistant_model" hint="Claude, in the analysis sandbox; haiku is faster.">
-            {text(['assistant_model'], config.assistant_model || 'sonnet', { mono: true })}
+          <KeyField label="assistant_model" hint="Claude, in the analysis sandbox; sonnet is slower, more thorough.">
+            {text(['assistant_model'], config.assistant_model || 'haiku', { mono: true })}
           </KeyField>
           <KeyField label="assistant_code" hint="Reads Cactus's own source too, never yours.">
             {bool(['assistant_code'], config.assistant_code ?? true)}

@@ -88,7 +88,7 @@ class TestAnswer:
 
 
 class TestAsk:
-    def test_in_the_sandbox_on_sonnet(self, pages, monkeypatch, layout):
+    def test_in_the_sandbox_on_haiku(self, pages, monkeypatch, layout):
         seen = {}
         monkeypatch.setattr(assistant, "ensure_image", lambda image, context=None, ca="": seen.update(image=image))
 
@@ -99,8 +99,8 @@ class TestAsk:
         monkeypatch.setattr(assistant, "run_analysis", run)
         result = ask(Config(), pages, "How do I set a token budget?", layout=layout)
         assert result["sources"][0]["heading"] == "Budget" and result["on_topic"]
-        assert result["model"] == "Claude Sonnet in the analysis sandbox"
-        assert seen["kwargs"]["model"] == "sonnet" and seen["kwargs"]["system_prompt_file"].name == "assistant-prompt.md"
+        assert result["model"] == "Claude Haiku in the analysis sandbox"
+        assert seen["kwargs"]["model"] == "haiku" and seen["kwargs"]["system_prompt_file"].name == "assistant-prompt.md"
         assert "budget.agent_tokens" in seen["prompt"]
         assert not any((layout.base / "assistant").iterdir())  # the work directory is gone
 
@@ -108,8 +108,8 @@ class TestAsk:
         seen = {}
         monkeypatch.setattr(assistant, "ensure_image", lambda image, context=None, ca="": None)
         monkeypatch.setattr(assistant, "run_analysis", lambda *a, **k: seen.update(k) or ANSWER)
-        result = ask(Config._from_dict({"assistant_model": "haiku"}), pages, "budget?", layout=layout)
-        assert seen["model"] == "haiku" and result["model"] == "Claude Haiku in the analysis sandbox"
+        result = ask(Config._from_dict({"assistant_model": "sonnet"}), pages, "budget?", layout=layout)
+        assert seen["model"] == "sonnet" and result["model"] == "Claude Sonnet in the analysis sandbox"
         with pytest.raises(ValueError, match="assistant_model"):
             Config._from_dict({"assistant_model": "no spaces allowed"})
 
@@ -208,7 +208,7 @@ class TestApi:
         # .git (the platform test machines) has the documentation alone.
         code = bool(source_files())
         assert client.get("/api/assistant").json() == {
-            "enabled": True, "model": "Claude Sonnet in the analysis sandbox" + (", with Cactus's source" if code else ""),
+            "enabled": True, "model": "Claude Haiku in the analysis sandbox" + (", with Cactus's source" if code else ""),
             "error": ""}
         seen = {}
         monkeypatch.setattr("api.routes.assistant.ask", lambda config, pages, q, h, source: seen.update(
@@ -225,7 +225,7 @@ class TestApi:
 
     def test_no_source_when_it_is_off(self, client, monkeypatch, tmp_path):
         Path(tmp_path / "cactus.yaml").write_text("assistant_code: false\n")
-        assert client.get("/api/assistant").json()["model"] == "Claude Sonnet in the analysis sandbox"
+        assert client.get("/api/assistant").json()["model"] == "Claude Haiku in the analysis sandbox"
         seen = {}
         monkeypatch.setattr("api.routes.assistant.ask", lambda config, pages, q, h, source: seen.update(
             source=source) or {**ANSWER, "sources": [], "model": "m"})

@@ -667,7 +667,7 @@ class ConfigResponse(BaseModel):
     read_only_folders: list[str] = []
     assistant: bool = True
     # The Claude model the assistant asks, and whether it reads Cactus's own source too.
-    assistant_model: str = "sonnet"
+    assistant_model: str = "haiku"
     assistant_code: bool = True
     # Ask GitHub for the latest release once a day (src/updates.py).
     update_check: bool = True

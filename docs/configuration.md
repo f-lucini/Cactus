@@ -184,7 +184,7 @@ The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts i
 |---|---|---|
 | `orgs_dir` | `~/.cactus/orgs` | Where organization files live (main file only) |
 | `assistant` | `true` | The Web UI's [help assistant](ui.md#the-help-assistant), on the analyses' engine. It sends no session data |
-| `assistant_model` | `sonnet` | The Claude model the help assistant asks in the analysis sandbox (a name or alias, as `models` takes) |
+| `assistant_model` | `haiku` | The Claude model the help assistant asks in the analysis sandbox (a name or alias, as `models` takes) |
 | `assistant_code` | `true` | The help assistant also reads the excerpts of Cactus's own source (your checkout's tracked files) that match the question; never your workspaces |
 | `update_check` | `true` | Ask GitHub once a day for a newer release, shown as a banner; sends nothing about you ([Updating](updating.md)) |
 | `cleanup.auto` | `true` | When a session ends and no other runs, remove the work images no session can use any more or used in `cleanup.images_days` days ([Disk space](container.md#disk-space)); records and folders stay |
