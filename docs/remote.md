@@ -105,6 +105,7 @@ cactus start --remote -s remote.git_history=true --task "Merge upstream and fix 
 - ***Always* allows the tool, not the call**: one *Always* on a shell command allows every shell command for the rest of the session.
 - **Risky edits are always asked** (*Allow* or *Deny*): outside the folder, into `.claude`, `.codex`, `.git`, `.mcp.json`, `.vscode`, `.devcontainer`, through a link or `..`, or to a target that cannot be told.
 - **`ask` needs Claude Code or Codex.** Never asked: reads and `cactus-perm`. The container, session policy, allowlist and `allowed_tools` still apply.
+- **Long calls** are shown whole over up to five messages, the buttons on the last. Longer ones (about 14,000 characters), and calls with something that looks like a credential, are refused at once: the agent is told to split them, and its instructions say so from the start.
 
 ### On a new folder
 
@@ -169,7 +170,8 @@ Each session has its own chat, with a [session bot](telegram.md#session-bots-mad
 **Permission requests** follow the [same risk rules as a local session's chat](telegram.md#a-local-sessions-chat): a low-risk one is approved by its button, a high-risk one needs your authenticator code (`/approve r1 123456`, or reply with it), which approves only that request.
 
 - **With `analysis.auto_minutes: 0`** (default) the checks are off: the warnings alone decide.
-- **Too long to show, or partly masked**: only *Deny* from the phone; answer at your computer, or let the agent ask for less. A request's reason and expected calls come last, cut to 300 characters each.
+- **Long requests** are shown whole over up to five messages; a code may reply to any of them. Longer, or partly masked: only *Deny* from the phone, and the agent can split it into smaller requests. A request's reason and expected calls come last, cut to 300 characters each.
+- **Live monitoring** runs on the instance: its alerts come to the chat, the start message says it is on, and `/status` says when it last looked. A window with no AWS change, request or refused connection sends nothing.
 - **Codes**: five wrong ones and the session takes no more ([more](telegram.md#what-else-to-know)).
 
 ## When the agent reaches its usage limit

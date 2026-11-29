@@ -13,8 +13,9 @@ Each request is shown with what an answer applies to, by risk:
   the chat at all. Five wrong codes and the session takes none.
 
 A request whose statements (or hosts) and warnings do not fit one message
-whole, or whose text was masked, can only be denied from the chat: the agent
-may have made it so. What the chat shows is the container's text, marked as
+is shown over several (channel.MAX_PARTS at most), the buttons on the last.
+One that does not fit even so, or whose text was masked, can only be denied
+from the chat: the agent may have made it so. What the chat shows is the container's text, marked as
 such (channel.untrusted). The class here is a mixin: the session's chat
 gives it the messenger, the buttons and the store, and decides how an answer
 is applied (`apply_answer`).
@@ -23,11 +24,11 @@ is applied (`apply_answer`).
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from . import totp
-from .channel import message, shown_whole, untrusted
+from .channel import MAX_PARTS, message, part_messages, untrusted, untrusted_parts
 
 # A permission request's id is its number (permissions.py: req-<n>.json); typed with or without "req-".
 REQUEST_ID = re.compile(r"^(?:req-)?(\d{1,20})$")
@@ -118,6 +119,7 @@ class Pending:
     alias: str = ""  # r<n>: what the chat calls it
     explained: str = ""  # the agent's reason and calls, cut
     whole: bool = True  # the summary shown in full: otherwise it can only be denied here
+    part_ids: list[str] = field(default_factory=list)  # the messages before the last, when it took several
 
 
 def _eof(_prompt: str) -> str:
@@ -265,20 +267,42 @@ class RequestAnswers:
             buttons = [("Deny", deny)]
         if pending.tier == "high" and not self.buttons_shown:
             head += f"\n/deny {pending.alias}"
+        # Approved only as shown: every statement (or host), warning and finding, over several messages when one
+        # cannot carry them (the buttons on the last); the agent's reason and calls follow, cut.
+        parts = untrusted_parts(pending.summary)
+        texts = part_messages(head, ["Asked by the agent:\n" + parts[0], *parts[1:]],
+                              untrusted(pending.explained) if pending.explained else "",
+                              pending.alias) if parts else None
+        if texts:
+            pending.part_ids, leading = self.send_leading(texts[:-1])
+            texts = texts if leading else None
+        pending.whole = texts is not None
+        if texts:
+            pending.message_id = self.send(texts[-1], buttons)
+            return
+        # Masked, longer than MAX_PARTS messages, or a part the service refused: the agent may have made it so,
+        # and it can only be denied here.
+        self.buttons.revoke(request_id)
+        buttons = [("Deny", self.buttons.issue("deny", request_id))]
+        head = (f"{pending.alias} · {what}: cannot be shown here in full (even over {MAX_PARTS} messages), so it "
+                f"cannot be approved from the mobile device. Deny it (the agent can split it into smaller requests), "
+                f"or leave it waiting." + ("" if self.buttons_shown else f"\n/deny {pending.alias}"))
         body = "Asked by the agent:\n" + untrusted("\n".join(p for p in (pending.summary, pending.explained) if p))
-        text = message(head, body)
-        # Approved only as shown: when the message cannot carry every statement (or host) and warning, or masks
-        # part of them, the agent may have made it so, and it can only be denied here.
-        pending.whole = shown_whole(pending.summary, text)
-        if not pending.whole:
-            self.buttons.revoke(request_id)
-            deny = self.buttons.issue("deny", request_id)
-            buttons = [("Deny", deny)]
-            head = (f"{pending.alias} · {what}: too long to show here in full, so it cannot be approved from the "
-                    f"mobile device. Deny it (the agent can ask for less), or leave it waiting."
-                    + ("" if self.buttons_shown else f"\n/deny {pending.alias}"))
-            text = message(head, body)
-        pending.message_id = self.send(text, buttons)
+        pending.message_id = self.send(message(head, body), buttons)
+
+    def send_leading(self, texts: list[str]) -> tuple[list[str], bool]:
+        """
+        The messages before a request's or a tool call's last (which carries
+        the buttons), in order: their ids, and whether every one was sent
+        (one refused, and what the last approves was not all shown).
+        """
+        ids = []
+        for text in texts:
+            sent = self.send(text)
+            if not sent:
+                return ids, False
+            ids.append(sent)
+        return ids, True
 
     def forget_code(self, message_id: Optional[str]) -> None:
         """
@@ -324,7 +348,9 @@ class RequestAnswers:
         one the reply points at, so a request shown later cannot take the code.
         False when the reply is to another message.
         """
-        request_id = next((rid for rid, p in self.sent.items() if p.message_id == event.reply_to), None)
+        request_id = next((rid for rid, p in self.sent.items()
+                           if event.reply_to and (p.message_id == event.reply_to or event.reply_to in p.part_ids)),
+                          None)
         if request_id is None:
             return False
         answer = event.text.strip()
@@ -384,7 +410,7 @@ class RequestAnswers:
         pending = self.sent[request_id]
         used_code = False
         if approve and not pending.whole:
-            self.send(f"{pending.alias} is too long to show here in full: it cannot be approved from the mobile "
+            self.send(f"{pending.alias} could not be shown here in full: it cannot be approved from the mobile "
                       f"device, only denied.")
             return
         if approve and pending.tier == "high":

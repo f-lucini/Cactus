@@ -59,8 +59,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .agents import CLAUDE_EFFORTS, CODEX_EFFORTS, KIRO_EFFORTS
-from .channel import (CHAT_RULES, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
-                      looks_like_signin_secret, message, shown_whole, untrusted)
+from .channel import (CHAT_RULES, MAX_PARTS, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
+                      looks_like_signin_secret, masked, message, part_messages, untrusted, untrusted_parts)
 from .companion import REPLY_PREFIX
 from .context import DONE_MARKER
 from .journal import ASK_SECONDS, EDIT_TOOLS, written_files
@@ -112,7 +112,9 @@ SHELL_TOOLS = {"Bash", "shell", "exec_command", "local_shell", "container.exec"}
 CLAUDE_ALLOW = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                                   "permissionDecisionReason": "the user allowed it on their mobile "
                                                                               "device"}})
-ASK_SHOWN_CHARS = 1500
+# What a tool call can take to be shown on the phone, over channel.MAX_PARTS messages: the agent is told
+# (context.phone_ask_lines), and a longer call is refused at once with how to split it.
+ASK_SHOWN_CHARS = 14_000
 ASK_ID = re.compile(r"^t(\d{1,6})$")
 
 HELP = ("Text: the agent's next instruction.\n"
@@ -338,7 +340,6 @@ class ToolAsk:
     always: str  # what "always" allows: the tool
     since: float = 0.0
     message_id: Optional[str] = None
-    whole: bool = True  # shown in full: otherwise it can only be denied from the mobile device
 
 
 def tool_detail(event: dict[str, Any]) -> tuple[str, str]:
@@ -874,9 +875,11 @@ class RemoteHost(RequestAnswers):
         with its commits under remote.git_history), and where its replies go
         when they go to the mobile device.
         """
-        from .context import phone_reply_lines, remote_folder_lines, remote_turn_lines
+        from .context import phone_ask_lines, phone_reply_lines, remote_folder_lines, remote_turn_lines
 
         lines = remote_folder_lines(self.history_branch()) + remote_turn_lines(self.messenger is not None)
+        if self.messenger is not None:
+            lines += phone_ask_lines(self.permissions == "ask")
         instructions = (self.data.get("template") or {}).get("instructions")
         if isinstance(instructions, str) and instructions.strip():
             lines += ["", "## From the session's template", "", instructions.strip()[:4000]]
@@ -959,6 +962,8 @@ class RemoteHost(RequestAnswers):
             f"({int(self.done.total_seconds() // 60)} min once the task is done), or at "
             f"{self._hhmm(self.ends_by)}" + (f" (or {self._hhmm(end)}, when its AWS access ends)" if ends_with else "")
             + (f". AWS access until {self._hhmm(end)}." if end and not ends_with and end < self.ends_by else ".")
+            + (f" Live monitoring every {self.config.analysis.monitor_minutes} min: an alert here only on an "
+               f"anomaly, /status says when it last looked." if getattr(session, "monitor", None) else "")
             + " /help: the commands."))
         self.start_polling()
         self.start_turn(self.data["task"])
@@ -1180,37 +1185,63 @@ class RemoteHost(RequestAnswers):
         record_id, tool, shown, always, clipped = payload
         self._ask_count += 1
         ask = ToolAsk(self._ask_count, record_id, tool, shown, always, since=time.monotonic())
-        self.asks[ask.number] = ask
         label = f"t{ask.number}"
-        title, shown_text = f"{label} · {untrusted(tool, 80)[2:]}:", untrusted(shown, ASK_SHOWN_CHARS)
+        title = f"{label} · {untrusted(tool, 80)[2:]}:"
         always_too = tool not in EDIT_TOOLS
         commands = "" if self.buttons_shown else \
             (f"/allow {label}, " + (f"/always {label} (every {tool_label(tool)} call), " if always_too else "")
              + f"/deny {label}. ")
-        text = message(title, shown_text, f"{commands}No answer in {ASK_SECONDS // 60} min: denied.")
-        # Allowed only as shown: a call cut here (or clipped by the journal), or with a part masked (which the
-        # container chose: a key's BEGIN line masks all that follows), can only be denied.
-        ask.whole = not clipped and shown_whole(shown, text)
-        deny = ("Deny", self.buttons.issue("tool-deny", str(ask.number)))
-        if ask.whole:
-            buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number)))]
-            if always_too:
-                buttons.append((f"Always {tool_label(tool)}", self.buttons.issue("tool-always", str(ask.number))))
-            buttons.append(deny)
+        # Allowed only as shown: over several messages when one cannot carry it, the buttons on the last. A call
+        # the journal clipped, longer than that, or with a part masked (the container's choice: a key's BEGIN
+        # line masks all that follows) is never shown whole: it is refused at once, the agent told how to make it
+        # readable, rather than shown with Deny as the only answer.
+        parts = None if clipped or len(shown) > ASK_SHOWN_CHARS else untrusted_parts(shown)
+        texts = part_messages(title, parts, f"{commands}No answer in {ASK_SECONDS // 60} min: denied.",
+                              label) if parts else None
+        if texts is None:
+            self.refuse_unshown(ask, title, "masked" if masked(shown) else "long")
+            return
+        self.asks[ask.number] = ask
+        _ids, leading = self.send_leading(texts[:-1])
+        if not leading:
+            del self.asks[ask.number]
+            self.refuse_unshown(ask, title, "refused")
+            return
+        buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number)))]
+        if always_too:
+            buttons.append((f"Always {tool_label(tool)}", self.buttons.issue("tool-always", str(ask.number))))
+        buttons.append(("Deny", self.buttons.issue("tool-deny", str(ask.number))))
+        ask.message_id = self.send(texts[-1], buttons)
+
+    def refuse_unshown(self, ask: ToolAsk, title: str, why: str) -> None:
+        """
+        A tool call that cannot be shown whole on the phone, refused at once:
+        the agent is told what to change, the chat what happened.
+        """
+        if why == "masked":
+            agent = ("it contains text that looks like a credential (an access key, a token, a private key), which "
+                     "is never shown on the user's mobile device, so it was not run. Do not put credentials in a "
+                     "tool call: have the command read them from where they are kept.")
+            said = "it contains text that looks like a credential, which is never shown here"
+        elif why == "refused":
+            agent = ("it could not be shown to the user on their mobile device (the messaging service refused part "
+                     "of it), so it was not run. Try again; if it fails again, make it shorter.")
+            said = "the messaging service refused part of it"
         else:
-            buttons = [deny]
-            text = message(title, shown_text,
-                           "Too long to show here in full, so it cannot be allowed from the mobile device: "
-                           + ("deny it" if self.buttons_shown else f"/deny {label}")
-                           + f", or leave it: no answer in {ASK_SECONDS // 60} min, denied.")
-        ask.message_id = self.send(text, buttons)
+            agent = (f"it is too long to show the user on their mobile device ({len(ask.shown):,} characters; at "
+                     f"most about {ASK_SHOWN_CHARS:,}), so it was not run. Do the same in shorter steps: split a "
+                     "long script or file into several smaller calls, each short enough to read on a phone.")
+            said = f"too long to show here, even over {MAX_PARTS} messages"
+        if self.session is not None and getattr(self.session, "journal", None) is not None:
+            self.session.journal.decide(ask.record_id, False, agent)
+        self.log_decision(action="tool-unshown", why=why, tool=ask.tool, shown=ask.shown[:500],
+                          channel_user=self.channel_user)
+        self.send(message(title, untrusted(ask.shown, 600),
+                          f"Not run: {said}. The agent was told to make it shorter and ask again."
+                          if why != "masked" else f"Not run: {said}. The agent was told so."))
 
     def answer_ask(self, number: int, verdict: str, message_id: Optional[str]) -> None:
         waiting = self.asks.get(number)
-        if waiting is not None and verdict != "deny" and not waiting.whole:
-            self.send(f"t{number} is too long to show here in full: it cannot be allowed from the mobile device, "
-                      f"only denied.")
-            return
         if waiting is not None and verdict == "always" and waiting.tool in EDIT_TOOLS:
             self.send(f"t{number} writes outside the folder, the agent's settings, or through a link: allow it "
                       f"this once, or deny it.")
@@ -1383,8 +1414,14 @@ class RemoteHost(RequestAnswers):
             state, idle = f"waiting for the agent's usage limit to reset (resumes at {self._hhmm(self.resume_at)})", ""
         elif not self.busy and self.limit:
             state = "stopped at the agent's usage limit (/resume sets when it goes on)"
+        monitor = getattr(self.session, "monitor", None) if self.session else None
+        watched = ""
+        if monitor is not None:
+            from .monitor import describe_status
+            watched = describe_status(monitor.status, self._hhmm)
         return message(f"{self.workspace.name}: {state}{idle}.",
                        f"Turns: {self.turns}. Requests waiting: {waiting}.",
+                       watched,
                        f"Ends by {self._hhmm(self.ends_by)}"
                        + (f"; AWS credentials until {self._hhmm(end)}" if end else "")
                        + aws

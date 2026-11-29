@@ -70,6 +70,9 @@ CACTUS_BOT_LOCK = ".cactus-bot-updates.lock"
 TOTP_STATE_FILE = "totp-state.json"
 MAX_MESSAGE_CHARS = 4000  # within every service's limit for one message (Telegram: 4096)
 MAX_UNTRUSTED_CHARS = 3000  # what an agent's text may take of it
+# A tool call or a request too long for one message is shown over several, up to this many (about 15,000
+# characters): beyond that it cannot be read on a phone, and it is never approved there.
+MAX_PARTS = 5
 MAX_BUTTON_DATA_BYTES = 64
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 300
@@ -190,15 +193,76 @@ def untrusted(text: str, limit: int = MAX_UNTRUSTED_CHARS) -> str:
     return "\n".join(f"│ {line}" for line in lines)
 
 
-def shown_whole(text: str, sent: str) -> bool:
+def _units(text: str) -> int:
+    """A text's length as Telegram counts it: in UTF-16 units, where a letter outside the basic plane takes two."""
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
+def _pieces(line: str, budget: int) -> list[str]:
+    """One marked line (`│ ...`) longer than `budget` units, split into lines of at most that, each marked again."""
+    body, pieces, current, size = line[2:], [], "", 0
+    for char in body:
+        width = 2 if ord(char) > 0xFFFF else 1
+        if current and size + width > budget - 2:
+            pieces.append("│ " + current)
+            current, size = "", 0
+        current += char
+        size += width
+    return pieces + ["│ " + current]
+
+
+def masked(text: str) -> bool:
     """
-    Whether the message `sent` shows the container's `text` in full, as
-    untrusted() makes it: nothing cut, and nothing masked, since what a mask
-    hides is the container's choice (a private key's BEGIN line with no END
-    masks all that follows it).
+    Whether untrusted() would mask part of the container's `text`: then it
+    is never shown whole, since what a mask hides is the container's choice
+    (a private key's BEGIN line with no END masks all that follows it).
     """
     cleaned = _CONTROL.sub("", text or "")
-    return mask_secrets(cleaned) == cleaned and untrusted(text, sys.maxsize) in sent
+    return mask_secrets(cleaned) != cleaned
+
+
+def untrusted_parts(text: str, budget: int = MAX_UNTRUSTED_CHARS, max_parts: int = MAX_PARTS) -> Optional[list[str]]:
+    """
+    The container's `text` as untrusted() shows it, whole, in at most
+    `max_parts` pieces of at most `budget` UTF-16 units each, split at line
+    ends (a longer line is split too, each piece marked `│`). None when it
+    does not fit, or when part of it is masked (masked()): then it is never
+    approved from the phone.
+    """
+    if masked(text):
+        return None
+    parts: list[str] = []
+    current: list[str] = []
+    size = 0
+    for line in untrusted(text, sys.maxsize).split("\n"):
+        for piece in _pieces(line, budget) if _units(line) > budget else [line]:
+            width = _units(piece) + (1 if current else 0)
+            if current and size + width > budget:
+                parts.append("\n".join(current))
+                current, width = [], _units(piece)
+                size = 0
+            current.append(piece)
+            size += width
+        if len(parts) > max_parts:
+            return None
+    if current:
+        parts.append("\n".join(current))
+    return parts if len(parts) <= max_parts else None
+
+
+def part_messages(head: str, parts: list[str], tail: str = "", label: str = "") -> Optional[list[str]]:
+    """
+    The messages that show `parts` (untrusted_parts) in order: the first
+    after `head`, the others after `label (2/3)`, `tail` after the last.
+    None when one of them would be cut: what was shown must be all of it.
+    """
+    if len(parts) == 1:
+        texts = [message(head, parts[0], tail)]
+    else:
+        texts = [message(head if i == 0 else f"{label} ({i + 1}/{len(parts)}), continued:", part,
+                         tail if i == len(parts) - 1 else f"Continued in the next message ({i + 2}/{len(parts)}).")
+                 for i, part in enumerate(parts)]
+    return texts if all(part in text for part, text in zip(parts, texts, strict=True)) else None
 
 
 def message(*parts: str) -> str:
