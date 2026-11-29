@@ -67,11 +67,23 @@ RUN set -eux; \
     aws --version
 
 # --- Terraform (HashiCorp APT repo, GPG-verified) ---------------------------
+# The repository key is kept only if it is the one with this fingerprint, as for
+# NodeSource below: a key swapped on the download server fails the build instead
+# of being trusted. HashiCorp's Linux package key since 2026-09-10, as listed on
+# hashicorp.com/trust/security; when HashiCorp rotates it, update it here.
+# A public fingerprint, not a secret:
+# pragma: allowlist nextline secret
+ARG HASHICORP_SIGNER_FINGERPRINT="D55C0D1AC78A8D8126CB631CFC9CA96ACA026560"
 RUN set -eux; \
     case " ${WITHOUT_TOOLS} " in *" terraform "*) exit 0;; esac; \
     install -m 0755 -d /etc/apt/keyrings; \
-    curl -fsSL https://apt.releases.hashicorp.com/gpg | gpg --dearmor -o /etc/apt/keyrings/hashicorp.gpg; \
+    curl -fsSL https://apt.releases.hashicorp.com/gpg -o /tmp/hashicorp.key; \
+    GNUPGHOME="$(mktemp -d)"; export GNUPGHOME; \
+    gpg --batch --import /tmp/hashicorp.key; \
+    gpg --batch --export "${HASHICORP_SIGNER_FINGERPRINT}" > /etc/apt/keyrings/hashicorp.gpg; \
+    test -s /etc/apt/keyrings/hashicorp.gpg; \
     chmod a+r /etc/apt/keyrings/hashicorp.gpg; \
+    rm -rf /tmp/hashicorp.key "${GNUPGHOME}"; unset GNUPGHOME; \
     echo "deb [signed-by=/etc/apt/keyrings/hashicorp.gpg] https://apt.releases.hashicorp.com $(. /etc/os-release && echo "$VERSION_CODENAME") main" \
       > /etc/apt/sources.list.d/hashicorp.list; \
     apt-get update; apt-get install -y --no-install-recommends terraform; rm -rf /var/lib/apt/lists/*; \

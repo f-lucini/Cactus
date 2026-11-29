@@ -54,7 +54,7 @@ token and pairing of the session's own bot (sessionbots.py: never the cactus
 bot's, which stays here) and the authenticator seed. The agent's login goes
 to its home on the volume while the session runs.
 
-When it ends (the agent done with its task, or idle for `remote.idle_minutes`,
+When it ends (the agent done with its task and `remote.done_minutes` with no reply, or idle for `remote.idle_minutes`,
 `remote.max_hours`, /stop), the instance commits the folder, deletes the secrets and stops
 itself; an OS-level shutdown, set again at every boot, stops it at
 `max_hours` whatever the session does. A stopped instance costs only its
@@ -1293,14 +1293,15 @@ READ_ONLY_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,254}$")
 
 
 def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id: str,
-                  read_only: Sequence[str] = ()) -> Config:
+                  read_only: Sequence[str] = (), prefix: str = "") -> Config:
     """
     The session's config as the instance uses it: the profiles already
     expanded, the computer's file paths replaced by the copies sent, and what
     belongs to the computer (the editor, the automatic scan, the Athena
     reporting, the clone mode, the analysis on Bedrock) left out.
     `read_only`: the names of the read-only folders' copies sent (none of this
-    computer's paths go).
+    computer's paths go). `prefix`: put before the names of the files sent,
+    so a running session's change (remotelive.py) never overwrites the start's.
     """
     from copy import deepcopy
 
@@ -1345,7 +1346,7 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
         source = Path(path).expanduser()
         if not source.is_file():
             raise RemoteError(f"{source}: not found; it is needed on the instance")
-        name = f"{next(counter):03d}-{source.name}"
+        name = f"{prefix}{next(counter):03d}-{source.name}"
         target_dir = bundle.secret / "files" if secret else bundle.public / "files"
         target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         shutil.copyfile(source, target_dir / name)
@@ -1374,7 +1375,7 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
                 credential.username, token = resolve_token(credential)
             except GitAccessError as e:
                 raise RemoteError(str(e)) from e
-            name = f"{next(counter):03d}-{credential.host}.token"
+            name = f"{prefix}{next(counter):03d}-{credential.host}.token"
             target_dir = bundle.secret / "files"
             target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             atomic_write(target_dir / name, token + "\n", 0o600)
@@ -1577,6 +1578,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "handoff": ({"agent": handoff.agent, "thread_id": handoff.thread_id,
                      "files": [rel for rel, _ in handoff.files]} if handoff else None),
         "idle_minutes": remote.idle_minutes,
+        "done_minutes": remote.done_minutes,
         "agent_permissions": agent_permissions_of(config),
         # The times said on the mobile device are the user's own.
         "timezone": local_zone(),
@@ -2049,7 +2051,8 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
     bedrock_profile = bool(config.auth.bedrock and config.auth.agent_profile)
     lines = [f"Instances: profile {remote.profile}{f' ({region})' if region else ''}, {remote.instance_type} "
              f"{'spot' if remote.spot else 'on demand'}, {remote.volume_gb} GB disk, at most {remote.max_hours} h, "
-             f"stops {remote.idle_minutes} min after a turn with no reply",
+             f"stops {remote.idle_minutes} min after a turn with no reply ({remote.done_minutes} min once the "
+             f"task is done)",
              "Network: the instance's own, as at its start" if existing else network_line(remote, record),
              image_line(config, record, agent, template),
              "Reached: SSH with a key only this computer has, through the VPC's EC2 Instance Connect Endpoint; no "
@@ -2620,6 +2623,9 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
             connection.ssh(f"PYTHONPATH={PACKAGE_DIR} {PYTHON} -m cactus.remotehost finalize "
                            f"{REMOTE_ROOT}/{remote_id}/bundle.json", check=False, timeout=STOP_TIMEOUT)
             status = remote_status(connection, remote_id)
+        # The login the run before kept for this computer, taken back before this run gets this computer's.
+        from .remotelive import take_back_logins
+        take_back_logins(layout, remote_id, connection, state, say)
         limit = status.get("limit") if isinstance(status.get("limit"), dict) else None
         if not task.strip():
             task = (config.resume.message or CONTINUE_TASK) if limit else CONTINUE_TASK
@@ -2765,19 +2771,23 @@ def other_ways_in(connection: Connection) -> list[str]:
     Systems Manager agent still running or installed, an AuthorizedKeysCommand
     (EC2 Instance Connect's key lookup), another authorized key.
     """
-    # Process names (comm, 15 characters), not command lines: this script's own text names the agent.
-    script = ("ps -eo comm= | grep -Eq '^(amazon-ssm-agen|ssm-agent-worke|ssm-session-wor)' && echo agent-running; "
-              "{ command -v amazon-ssm-agent || ls /snap/amazon-ssm-agent; } >/dev/null 2>&1 && echo agent-installed; "
-              "sudo -n sshd -T 2>/dev/null | grep -i '^authorizedkeyscommand ' | grep -qvi ' none$' "
-              "&& echo authorized-keys-command; "
-              "systemctl cat ssh.service 2>/dev/null | grep -qi authorizedkeyscommand && echo ssh-unit-keys-command; "
-              f"test \"$(wc -l < /home/{OS_USER}/.ssh/authorized_keys)\" = 1 || echo other-keys; "
-              "sudo -n find /root/.ssh -name 'authorized_keys*' -size +0 2>/dev/null | grep -q . && echo root-keys; "
-              "echo checked")
-    out = connection.ssh(script, check=False).stdout.decode("utf-8", errors="replace").split()
+    out = connection.ssh(WAYS_IN_SCRIPT, check=False).stdout.decode("utf-8", errors="replace").split()
     if "checked" not in out:
         return ["the check did not run"]
     return [word for word in out if word != "checked"]
+
+
+# other_ways_in's check, as one shell command: each way in found is printed as a word, then "checked".
+# Process names (comm, 15 characters), not command lines: this script's own text names the agent.
+WAYS_IN_SCRIPT = (
+    "ps -eo comm= | grep -Eq '^(amazon-ssm-agen|ssm-agent-worke|ssm-session-wor)' && echo agent-running; "
+    "{ command -v amazon-ssm-agent || ls /snap/amazon-ssm-agent; } >/dev/null 2>&1 && echo agent-installed; "
+    "sudo -n sshd -T 2>/dev/null | grep -i '^authorizedkeyscommand ' | grep -qvi ' none$' "
+    "&& echo authorized-keys-command; "
+    "systemctl cat ssh.service 2>/dev/null | grep -qi authorizedkeyscommand && echo ssh-unit-keys-command; "
+    f"test \"$(wc -l < /home/{OS_USER}/.ssh/authorized_keys)\" = 1 || echo other-keys; "
+    "sudo -n find /root/.ssh -name 'authorized_keys*' -size +0 2>/dev/null | grep -q . && echo root-keys; "
+    "echo checked")
 
 
 def set_deadline_command(deadline: int, minutes: int) -> str:
@@ -2935,6 +2945,10 @@ def _retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = pri
             say("Stopping the session on the instance (it stays up until its work is here)...")
             connection.ssh(f"touch {REMOTE_ROOT}/{remote_id}/stop")
             status = wait_remote_status(connection, remote_id, ("ended", "failed"), STOP_TIMEOUT)
+    # The login its end kept for this computer: a token it refreshed while this computer was off is the only
+    # good one left (remotelive.take_back_logins).
+    from .remotelive import take_back_logins
+    take_back_logins(layout, remote_id, connection, state, say)
     found = Retrieved(status=str(status.get("status")), reason=str(status.get("reason") or status.get("error") or ""),
                       left_out=[str(p) for p in (status.get("left_out") or [])][:50])
     say(f"Session on the instance: {found.status} ({found.reason or '-'})")

@@ -339,6 +339,27 @@ def remote_turn_lines(answerable: bool) -> list[str]:
     ]
 
 
+def phone_ask_lines(asks: bool) -> list[str]:
+    """
+    A remote session answered on the mobile device (remotehost.py): what the
+    user is asked there must be readable on a phone, or it can never be
+    approved. `asks`: the tool calls that need an answer are asked there
+    too (remote.agent_permissions: ask).
+    """
+    calls = ("Tool calls that need the user's approval (shell commands, MCP tools, writes outside the folder) "
+             "are shown to them in full there, and one too long to show (about 10,000 characters or more) is "
+             "refused without being run. So keep each such call short enough to read on a phone: split a long "
+             "script into several smaller steps. "
+             if asks else "")
+    return [
+        "",
+        "## The user answers on their phone",
+        "",
+        calls + "Keep each `cactus-perm` request to what the next step needs: several small requests read better "
+        "on a phone than one long one, and a request too long to show there in full can only be denied.",
+    ]
+
+
 def phone_reply_lines(service: str) -> list[str]:
     """
     A remote session whose replies go to the mobile device (remotehost.py,

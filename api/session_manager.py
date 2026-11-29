@@ -688,6 +688,8 @@ class SessionManager:
             guard_raised=managed.session.metadata.guard_raised if managed.session else {},
             start_options=managed.session.metadata.start_options if managed.session else None,
             budget=load_usage(managed.session.session_dir) if managed.session else None,
+            monitor=dict(managed.session.monitor.status) if managed.session and managed.session.monitor
+            and managed.status == SessionStatus.RUNNING else None,
             resume=resume_state(managed.session.session_dir) if managed.session else None,
         )
 

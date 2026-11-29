@@ -137,7 +137,7 @@ Click a point to find it in the list below; lane chips, **Denials only**, the se
 
 **Ask the assistant** answers questions about Cactus, in any language, from this documentation and Cactus's own source, with links to its sources. It answers nothing else, and never how to get around Cactus's controls.
 
-- **Runs on** the analyses' [engine](reports.md#which-model-runs-the-analyses): Claude Sonnet unless `assistant_model` names another (`haiku` answers faster), Codex at medium effort, or Amazon Nova Lite with `analysis.engine: bedrock`. The first question may build the sandbox image.
+- **Runs on** the analyses' [engine](reports.md#which-model-runs-the-analyses): Claude Haiku unless `assistant_model` names another (`sonnet` answers slower, following a question through several pages better), Codex at medium effort, or Amazon Nova Lite with `analysis.engine: bedrock`. The first question may build the sandbox image.
 - **Reads the source** too (`assistant_code: true`, the default): excerpts of Cactus's code from your checkout's tracked files, never from the network or your workspaces. `assistant_code: false` sends the documentation only. How: [The help assistant](design/overview.md#the-help-assistant).
 - **Is sent** your question, the last turns, matching documentation sections and source excerpts; no session data, configuration or credentials. Do not paste secrets.
 - Only the page keeps the conversation, until you reload or *Clear*. `assistant: false` (*Settings › Advanced*) hides it; `assistant_model` and `assistant_code` are there too.

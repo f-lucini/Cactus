@@ -29,8 +29,8 @@ instance, as a systemd unit, from start to shutdown:
    (requestchat.py, shared with local sessions' chats).
    Without a channel nobody can answer, and a request
    gets the answer a session with no terminal gets;
-5. the session ends at /stop, after `remote.idle_minutes` with no new input,
-   DONE_GRACE after the agent said the task is done with no reply (at once
+5. the session ends at /stop, after `remote.idle_minutes` with no new input
+   (`remote.done_minutes` after the agent said the task is done: at once
    without a channel), or at `remote.max_hours` (also when its credentials end, with
    `remote.end_with_credentials`); then the folder is committed on top of
    its snapshot, the secrets are deleted, the channel told, and the
@@ -59,14 +59,15 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .agents import CLAUDE_EFFORTS, CODEX_EFFORTS, KIRO_EFFORTS
-from .channel import (CHAT_RULES, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
-                      looks_like_signin_secret, message, shown_whole, untrusted)
+from .channel import (CHAT_RULES, MAX_PARTS, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
+                      looks_like_signin_secret, masked, message, part_messages, untrusted, untrusted_parts)
 from .companion import REPLY_PREFIX
 from .context import DONE_MARKER
 from .journal import ASK_SECONDS, EDIT_TOOLS, written_files
-from .config import Config, Layout
+from .config import DEFAULT_REMOTE_DONE_MINUTES, Config, Layout
 from .devcontainer import PERM_COMMAND
 from .credentials import atomic_write
+from .remotelive import RETURN_DIR, LiveControl
 from .requestchat import CODE, Pending, RequestAnswers
 from .remote import END_MARGIN, HISTORY_BRANCH, PACKAGE_DIR, PYTHON, RESULT_BRANCH, SNAPSHOT_BRANCH, decode
 
@@ -75,10 +76,13 @@ WARN_BEFORE_END = timedelta(minutes=30)
 TICK_SECONDS = 1.0
 MAX_QUEUED_INPUTS = 3
 MAX_REPLY_CHARS = 200_000
-# After the agent said the task is done (DONE_MARKER): how long the session waits for a reply before it ends,
-# when it has a channel to reply on (without one it ends at once). Never longer than remote.idle_minutes.
-DONE_GRACE = timedelta(minutes=5)
+# After the agent said the task is done (DONE_MARKER) the session waits remote.done_minutes for a reply, when it
+# has a channel to reply on (without one it ends at once); after any other turn, remote.idle_minutes.
 DONE_REASON = "the agent finished the task"
+# The last thing the chat says: it is not read any more, and where the session goes on.
+CHAT_CLOSED = "This chat no longer reads your messages."
+CONTINUE_HINT = ("To carry the session on, use Continue on your computer (its card in Sessions › Remote, or "
+                 "cactus start --continue); Bring back takes its work home.")
 # Signing in on the mobile device: how long before the computer's credentials end it is asked for, how
 # often the sign-in is checked, and how often it is asked again when there is none.
 SIGN_IN_LEAD = timedelta(minutes=20)
@@ -109,7 +113,9 @@ SHELL_TOOLS = {"Bash", "shell", "exec_command", "local_shell", "container.exec"}
 CLAUDE_ALLOW = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                                   "permissionDecisionReason": "the user allowed it on their mobile "
                                                                               "device"}})
-ASK_SHOWN_CHARS = 1500
+# What a tool call can take to be shown on the phone, over channel.MAX_PARTS messages: the agent is told
+# (context.phone_ask_lines), and a longer call is refused at once with how to split it.
+ASK_SHOWN_CHARS = 14_000
 ASK_ID = re.compile(r"^t(\d{1,6})$")
 
 HELP = ("Text: the agent's next instruction.\n"
@@ -335,7 +341,6 @@ class ToolAsk:
     always: str  # what "always" allows: the tool
     since: float = 0.0
     message_id: Optional[str] = None
-    whole: bool = True  # shown in full: otherwise it can only be denied from the mobile device
 
 
 def tool_detail(event: dict[str, Any]) -> tuple[str, str]:
@@ -428,8 +433,8 @@ def _attempt(action: Callable[[], Any]) -> Any:
 # --- the host ------------------------------------------------------------------
 
 
-class RemoteHost(RequestAnswers):
-    """One remote session on its instance."""
+class RemoteHost(LiveControl, RequestAnswers):
+    """One remote session on its instance; the computer sees and changes it through LiveControl (remotelive.py)."""
 
     def __init__(self, bundle_path: Path, layout: Optional[Layout] = None,
                  run: Callable[..., subprocess.CompletedProcess] = subprocess.run):
@@ -442,6 +447,7 @@ class RemoteHost(RequestAnswers):
         self.workspace = self.root / "work" / data["workspace_name"]
         self.ends_by = datetime.fromisoformat(data["ends_by"])
         self.idle = timedelta(minutes=int(data["idle_minutes"]))
+        self.done = timedelta(minutes=int(data.get("done_minutes") or DEFAULT_REMOTE_DONE_MINUTES))
         self.permissions = str(data.get("agent_permissions", "edits"))
         self.zone = zone_of(data.get("timezone"))
         # Claude Code or Codex, or the editor's own AI as its CLI (Kiro's, Cursor's): remote.py chose.
@@ -844,6 +850,32 @@ class RemoteHost(RequestAnswers):
         if re.match(r"^[0-9a-f-]{36}$", str(handoff.get("thread_id", ""))):
             self.thread_id = handoff["thread_id"]
 
+    def keep_login_for_computer(self) -> None:
+        """
+        At the end, before the logins go: the agents' newest login (the
+        container's copy against the shared one) kept beside the session's
+        state, out of the container's reach, on the disk encrypted with the
+        user's key, until the computer takes it back (Bring back, Continue:
+        remotelive.take_back_logins), which deletes it. A token refreshed here
+        while the computer was off is the only good one left: the computer's
+        copy holds a spent refresh token.
+        """
+        from .devcontainer import workspace_hash
+        from .login import has_login, sync_login
+
+        ws_hash = workspace_hash(str(self.workspace))
+        for agent in self.config.agent_records:
+            shared = self.layout.agent_auth(agent) / agent.login_file
+            try:
+                sync_login(shared, self.layout.agent_data_dir(ws_hash, agent) / agent.login_file, agent)
+            except OSError as e:  # the container's copy, whatever it is: the shared one is still kept
+                print(f"logins: {e}", flush=True)
+            if not has_login(shared, agent):
+                continue
+            target = self.root / RETURN_DIR / agent.auth_dir
+            target.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(target / agent.login_file, shared.read_text(encoding="utf-8"), 0o600)
+
     def remove_logins(self) -> None:
         """
         The agents' logins out of their homes, which the container writes:
@@ -870,9 +902,11 @@ class RemoteHost(RequestAnswers):
         with its commits under remote.git_history), and where its replies go
         when they go to the mobile device.
         """
-        from .context import phone_reply_lines, remote_folder_lines, remote_turn_lines
+        from .context import phone_ask_lines, phone_reply_lines, remote_folder_lines, remote_turn_lines
 
         lines = remote_folder_lines(self.history_branch()) + remote_turn_lines(self.messenger is not None)
+        if self.messenger is not None:
+            lines += phone_ask_lines(self.permissions == "ask")
         instructions = (self.data.get("template") or {}).get("instructions")
         if isinstance(instructions, str) and instructions.strip():
             lines += ["", "## From the session's template", "", instructions.strip()[:4000]]
@@ -920,6 +954,8 @@ class RemoteHost(RequestAnswers):
         self.write_aws_config()
         self.checkout()
         self.install_saved()
+        # A run before this one kept its login for the computer, which took it back before sending this run's.
+        shutil.rmtree(self.root / RETURN_DIR, ignore_errors=True)
         self.install_logins()
         self.install_handoff()
         self.connect_channel()
@@ -951,9 +987,12 @@ class RemoteHost(RequestAnswers):
         ends_with = self.config.remote.end_with_credentials and end and end < self.ends_by
         self.send(message(
             f"cactus · {self.workspace.name}: remote session started.",
-            f"Ends {int(self.idle.total_seconds() // 60)} min after a turn with no reply, or at "
+            f"Ends {int(self.idle.total_seconds() // 60)} min after a turn with no reply "
+            f"({int(self.done.total_seconds() // 60)} min once the task is done), or at "
             f"{self._hhmm(self.ends_by)}" + (f" (or {self._hhmm(end)}, when its AWS access ends)" if ends_with else "")
             + (f". AWS access until {self._hhmm(end)}." if end and not ends_with and end < self.ends_by else ".")
+            + (f" Live monitoring every {self.config.analysis.monitor_minutes} min: an alert here only on an "
+               f"anomaly, /status says when it last looked." if getattr(session, "monitor", None) else "")
             + " /help: the commands."))
         self.start_polling()
         self.start_turn(self.data["task"])
@@ -1175,37 +1214,63 @@ class RemoteHost(RequestAnswers):
         record_id, tool, shown, always, clipped = payload
         self._ask_count += 1
         ask = ToolAsk(self._ask_count, record_id, tool, shown, always, since=time.monotonic())
-        self.asks[ask.number] = ask
         label = f"t{ask.number}"
-        title, shown_text = f"{label} · {untrusted(tool, 80)[2:]}:", untrusted(shown, ASK_SHOWN_CHARS)
+        title = f"{label} · {untrusted(tool, 80)[2:]}:"
         always_too = tool not in EDIT_TOOLS
         commands = "" if self.buttons_shown else \
             (f"/allow {label}, " + (f"/always {label} (every {tool_label(tool)} call), " if always_too else "")
              + f"/deny {label}. ")
-        text = message(title, shown_text, f"{commands}No answer in {ASK_SECONDS // 60} min: denied.")
-        # Allowed only as shown: a call cut here (or clipped by the journal), or with a part masked (which the
-        # container chose: a key's BEGIN line masks all that follows), can only be denied.
-        ask.whole = not clipped and shown_whole(shown, text)
-        deny = ("Deny", self.buttons.issue("tool-deny", str(ask.number)))
-        if ask.whole:
-            buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number)))]
-            if always_too:
-                buttons.append((f"Always {tool_label(tool)}", self.buttons.issue("tool-always", str(ask.number))))
-            buttons.append(deny)
+        # Allowed only as shown: over several messages when one cannot carry it, the buttons on the last. A call
+        # the journal clipped, longer than that, or with a part masked (the container's choice: a key's BEGIN
+        # line masks all that follows) is never shown whole: it is refused at once, the agent told how to make it
+        # readable, rather than shown with Deny as the only answer.
+        parts = None if clipped or len(shown) > ASK_SHOWN_CHARS else untrusted_parts(shown)
+        texts = part_messages(title, parts, f"{commands}No answer in {ASK_SECONDS // 60} min: denied.",
+                              label) if parts else None
+        if texts is None:
+            self.refuse_unshown(ask, title, "masked" if masked(shown) else "long")
+            return
+        self.asks[ask.number] = ask
+        _ids, leading = self.send_leading(texts[:-1])
+        if not leading:
+            del self.asks[ask.number]
+            self.refuse_unshown(ask, title, "refused")
+            return
+        buttons = [("Allow", self.buttons.issue("tool-allow", str(ask.number)))]
+        if always_too:
+            buttons.append((f"Always {tool_label(tool)}", self.buttons.issue("tool-always", str(ask.number))))
+        buttons.append(("Deny", self.buttons.issue("tool-deny", str(ask.number))))
+        ask.message_id = self.send(texts[-1], buttons)
+
+    def refuse_unshown(self, ask: ToolAsk, title: str, why: str) -> None:
+        """
+        A tool call that cannot be shown whole on the phone, refused at once:
+        the agent is told what to change, the chat what happened.
+        """
+        if why == "masked":
+            agent = ("it contains text that looks like a credential (an access key, a token, a private key), which "
+                     "is never shown on the user's mobile device, so it was not run. Do not put credentials in a "
+                     "tool call: have the command read them from where they are kept.")
+            said = "it contains text that looks like a credential, which is never shown here"
+        elif why == "refused":
+            agent = ("it could not be shown to the user on their mobile device (the messaging service refused part "
+                     "of it), so it was not run. Try again; if it fails again, make it shorter.")
+            said = "the messaging service refused part of it"
         else:
-            buttons = [deny]
-            text = message(title, shown_text,
-                           "Too long to show here in full, so it cannot be allowed from the mobile device: "
-                           + ("deny it" if self.buttons_shown else f"/deny {label}")
-                           + f", or leave it: no answer in {ASK_SECONDS // 60} min, denied.")
-        ask.message_id = self.send(text, buttons)
+            agent = (f"it is too long to show the user on their mobile device ({len(ask.shown):,} characters; at "
+                     f"most about {ASK_SHOWN_CHARS:,}), so it was not run. Do the same in shorter steps: split a "
+                     "long script or file into several smaller calls, each short enough to read on a phone.")
+            said = f"too long to show here, even over {MAX_PARTS} messages"
+        if self.session is not None and getattr(self.session, "journal", None) is not None:
+            self.session.journal.decide(ask.record_id, False, agent)
+        self.log_decision(action="tool-unshown", why=why, tool=ask.tool, shown=ask.shown[:500],
+                          channel_user=self.channel_user)
+        self.send(message(title, untrusted(ask.shown, 600),
+                          f"Not run: {said}. The agent was told to make it shorter and ask again."
+                          if why != "masked" else f"Not run: {said}. The agent was told so."))
 
     def answer_ask(self, number: int, verdict: str, message_id: Optional[str]) -> None:
         waiting = self.asks.get(number)
-        if waiting is not None and verdict != "deny" and not waiting.whole:
-            self.send(f"t{number} is too long to show here in full: it cannot be allowed from the mobile device, "
-                      f"only denied.")
-            return
         if waiting is not None and verdict == "always" and waiting.tool in EDIT_TOOLS:
             self.send(f"t{number} writes outside the folder, the agent's settings, or through a link: allow it "
                       f"this once, or deny it.")
@@ -1378,25 +1443,33 @@ class RemoteHost(RequestAnswers):
             state, idle = f"waiting for the agent's usage limit to reset (resumes at {self._hhmm(self.resume_at)})", ""
         elif not self.busy and self.limit:
             state = "stopped at the agent's usage limit (/resume sets when it goes on)"
+        monitor = getattr(self.session, "monitor", None) if self.session else None
+        watched = ""
+        if monitor is not None:
+            from .monitor import describe_status
+            watched = describe_status(monitor.status, self._hhmm)
         return message(f"{self.workspace.name}: {state}{idle}.",
                        f"Turns: {self.turns}. Requests waiting: {waiting}.",
+                       watched,
                        f"Ends by {self._hhmm(self.ends_by)}"
                        + (f"; AWS credentials until {self._hhmm(end)}" if end else "")
                        + aws
                        + (". AWS credentials revoked." if self.session and self.session.credentials_revoked else "."))
 
-    def revoke(self) -> None:
+    def revoke(self) -> Optional[list[str]]:
+        """The session's AWS access taken away for good (the chat's /revoke, or the computer): its notes, or None."""
         try:
             notes = self.session.revoke_credentials()
         except Exception as e:  # reported, never fatal: the session can still be stopped
             self.send(f"Revoking failed: {e}")
-            return
+            return None
         if self.mobile:
             self.signed_in = False
             notes.append("Your mobile sign-in is logged out." if self.tokens.logout()
                          else "There was no mobile sign-in to log out.")
         self.log_decision(action="revoke")
         self.send(message("The session's AWS credentials are revoked.", "\n".join(notes[:5])))
+        return notes
 
     # --- turns ---------------------------------------------------------------------
 
@@ -1498,10 +1571,9 @@ class RemoteHost(RequestAnswers):
             return
         elif done:
             self.idle_since = _now()
-            grace = min(DONE_GRACE, self.idle)
-            self.done_by = self.idle_since + grace
-            head = (f"Task done (turn {self.turns}, {minutes} min). The session ends at {self._hhmm(self.done_by)} "
-                    f"(in {int(grace.total_seconds() // 60)} min) unless you reply.")
+            self.done_by = self.idle_since + self.done
+            head = (f"Task done (turn {self.turns}, {minutes} min). Reply to go on; no reply: the session ends at "
+                    f"{self._hhmm(self.done_by)} (in {int(self.done.total_seconds() // 60)} min).")
         else:
             self.idle_since = _now()
             head = (f"Turn {self.turns} done ({minutes} min). Reply to go on; no reply: it ends at "
@@ -1710,6 +1782,8 @@ class RemoteHost(RequestAnswers):
             except queue.Empty:
                 pass
             self.scan_requests()
+            self.process_controls()  # the computer's answers and changes (remotelive.py)
+            self.write_live()
             self.forward_alerts()
             self.check_signin()
             self.scan_limits()
@@ -1750,6 +1824,7 @@ class RemoteHost(RequestAnswers):
         """
         if self.tokens is not None:
             _attempt(self.tokens.logout)  # the mobile sign-in ends with the session
+        _attempt(self.keep_login_for_computer)
         _attempt(self.remove_logins)
         shutil.rmtree(self.secrets, ignore_errors=True)
 
@@ -1769,10 +1844,10 @@ class RemoteHost(RequestAnswers):
         result, left_out = _attempt(self.commit_result) or (None, [])
         # Said before "ended": the computer, which waits for it, then brings the work back and replaces the
         # session bot's token, after which this chat can no longer be written.
-        _attempt(lambda: self.send(f"cactus · {self.workspace.name}: session ended ({reason}). "
-                                   + ("Its work is on its way to your computer." if not shutdown else
-                                      "Its work waits on the instance, stopped: Bring back from your computer, "
-                                      "or Continue to carry it on there.")))
+        _attempt(lambda: self.send(message(
+            f"cactus · {self.workspace.name}: session ended ({reason}). {CHAT_CLOSED}",
+            "Its work is on its way to your computer." if not shutdown else
+            f"Its work and conversation wait on the instance, stopped. {CONTINUE_HINT}")))
         self.wipe_secrets()
         _attempt(lambda: self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
                                           last_reply=self.last_reply[:4000]))
@@ -1789,8 +1864,9 @@ class RemoteHost(RequestAnswers):
             traceback.print_exc()
         # Whatever the agent did before the failure is kept, to be brought back.
         result, left_out = (_attempt(self.commit_result) if self.workspace.is_dir() else None) or (None, [])
-        _attempt(lambda: self.send(f"cactus · {self.workspace.name}: session failed ({error[:300]}). The instance "
-                                   f"stops; what was done comes back with Bring back."))  # before "failed", as in finish
+        _attempt(lambda: self.send(f"cactus · {self.workspace.name}: session failed ({error[:300]}). {CHAT_CLOSED} "
+                                   f"The instance stops; what was done comes back with Bring back from your "
+                                   f"computer."))  # before "failed", as in finish
         self.wipe_secrets()
         _attempt(lambda: self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50]))
         self.shutdown()
@@ -1885,6 +1961,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         return print_credentials(Path(args[2]), args[3], (Path(args[5]), args[6], args[7]))
     if len(args) == 2 and args[0] == "finalize":
         return finalize(Path(args[1]))
+    if len(args) == 2 and args[0] in ("live", "control"):
+        # The computer's view of the running session and its commands (remotelive.py), over its SSH.
+        from .remotelive import MAX_COMMAND_BYTES, envelope, relay
+        host = RemoteHost(Path(args[1]))
+        found = envelope(host) if args[0] == "live" else relay(host, sys.stdin.buffer.read(MAX_COMMAND_BYTES + 1))
+        sys.stdout.write(json.dumps(found, default=str))
+        return 0
     if len(args) == 2 and args[0] == "build-images":
         # The image's builder (remotesetup.py): no session, no secret; the tools images only.
         from .remotesetup import build_images_on_instance
@@ -1894,7 +1977,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 2
         return build_images_on_instance(spec if isinstance(spec, dict) else {})
     if len(args) != 2 or args[0] != "run":
-        print("usage: python -m cactus.remotehost run|finalize <bundle.json> | credentials --dir DIR PROFILE "
+        print("usage: python -m cactus.remotehost run|finalize|live|control <bundle.json> | credentials --dir DIR PROFILE "
               "[--sso DIR ACCOUNT ROLE] | build-images <json>",
               file=sys.stderr)
         return 2

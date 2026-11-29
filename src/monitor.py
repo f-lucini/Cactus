@@ -98,6 +98,7 @@ MAX_EARLIER = 8
 # before the previous one, and the event ids already seen are skipped.
 CLOUDTRAIL_LOOKBACK = timedelta(minutes=30)
 CHAT_MARGIN = timedelta(minutes=5)
+LOOKUP_FAILED = "CloudTrail lookup failed"
 
 REVIEW_SEVERITIES = ("none", "low", "medium", "high", "critical")
 ALERT_FROM = "medium"
@@ -198,6 +199,10 @@ class Monitor:
         self.index = 0
         # The git review's findings already alerted on (_git_alert).
         self.git_reported: set[str] = set()
+        # What the Web UI and the remote chat's /status show: a window with nothing to review writes no record,
+        # so without this a working monitor and a stalled one look the same.
+        self.status: dict[str, Any] = {"every_minutes": minutes, "checks": 0, "last_check": None, "reviewed": 0,
+                                       "alerts": 0, "last_error": None}
         # With an AWS budget, each review also estimates the window's cost (budget.py).
         config = session.config
         self.with_cost = config.budget.aws_usd is not None and not config.no_aws
@@ -221,6 +226,7 @@ class Monitor:
             try:
                 self.tick()
             except Exception as e:  # never let monitoring take the session down
+                self.status["last_error"] = f"a window could not be checked: {str(e)[:200]}"
                 print(f"\nMonitoring: this window could not be checked ({e!r}); the next one will be.")
 
     # --- one window --------------------------------------------------------
@@ -249,6 +255,7 @@ class Monitor:
 
         self.permission_entries = len(requests)
         self.egress_since = now.isoformat(timespec="seconds")
+        self._checked(now, next((w for w in warnings if w.startswith(LOOKUP_FAILED)), None))
         if not events and not new_requests and not refused and not changes:
             return None  # nothing for a model: the chat is carried over to the next window
 
@@ -308,6 +315,9 @@ class Monitor:
         self._append(record)
 
         self.seen.update(record["event_ids"])
+        self.status["reviewed"] += 1 if review is not None else 0
+        if error:
+            self.status["last_error"] = f"the model could not review a window: {error[:200]}"
         self.chat_since = now
         self.earlier.append({"window": f"{record['start']} - {record['end']}",
                              "anomaly": bool(review and review["anomaly"]),
@@ -316,7 +326,21 @@ class Monitor:
             self._raise(alert)
         return record
 
+    def _checked(self, now: datetime, failed: Optional[str]) -> None:
+        """
+        One wake-up done. A CloudTrail lookup that failed leaves the window
+        blind to AWS activity: said once per cause (the session's log, the
+        status), even when nothing else happened in the window.
+        """
+        self.status["checks"] += 1
+        self.status["last_check"] = now.isoformat(timespec="seconds")
+        if failed and failed != self.status["last_error"]:
+            print(f"\nMonitoring: {failed}; AWS activity is looked up again at the next check.", flush=True)
+        if failed or (self.status["last_error"] or "").startswith(LOOKUP_FAILED):
+            self.status["last_error"] = failed
+
     def _raise(self, alert: Notification) -> None:
+        self.status["alerts"] += 1
         if self.session.config.analysis.notify:
             publish(alert, self.session.layout.notifications)
         self.on_alert(alert)
@@ -390,7 +414,7 @@ class Monitor:
             found, warnings, _window = self.collect_events(
                 lookup, now=now, include_read=self.session.config.analysis.level == "low")
         except Exception as e:  # an expired SSO login, a throttled API: say so, try again next time
-            return [], [f"CloudTrail lookup failed: {e}"]
+            return [], [f"{LOOKUP_FAILED}: {str(e)[:300]}"]
         self.last_lookup = now
         return [e for e in found if e["event_id"] not in self.seen][:MAX_WINDOW_EVENTS], warnings
 
@@ -481,6 +505,21 @@ class Monitor:
         finally:
             shutil.rmtree(work, ignore_errors=True)
         return review, f"codex ({CODEX_EFFORT} effort)" if sandbox.codex else SANDBOX_MODEL
+
+
+def describe_status(status: dict[str, Any], hhmm: Callable[[datetime], str]) -> str:
+    """Monitor.status in one line, for a chat: when it last looked, what it reviewed, the last problem."""
+    line = f"Live monitoring every {status['every_minutes']} min: "
+    if status["last_check"]:
+        reviewed = status["reviewed"]
+        line += (f"last check at {hhmm(_utc(status['last_check']))}, "
+                 f"{reviewed} window{'' if reviewed == 1 else 's'} with activity reviewed, "
+                 + (f"{status['alerts']} alert(s)" if status["alerts"] else "no alert"))
+    else:
+        line += "no check yet"
+    if status["last_error"]:
+        line += f"; last problem: {status['last_error']}"
+    return line + "."
 
 
 def _notify_severity(severity: str) -> str:

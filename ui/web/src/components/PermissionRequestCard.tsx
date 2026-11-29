@@ -12,10 +12,13 @@ export function PermissionRequestCard({
   request,
   onRespond,
   disabled = false,
+  allowAlways = true,
 }: {
   request: PermissionRequestInfo;
   onRespond: (action: PermissionAction, edited?: PermissionStatement[]) => Promise<void>;
   disabled?: boolean;
+  /** "Always" saves the grant for the workspace: not offered for a remote session, whose saves stay on its instance. */
+  allowAlways?: boolean;
 }) {
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -163,7 +166,7 @@ export function PermissionRequestCard({
         <Button kind="success" onClick={() => respond('approve')} disabled={loading || disabled}>
           {push ? `Push ${request.branch}` : editing ? 'Approve edited (this session)' : 'Approve (this session)'}
         </Button>
-        {!push && <Button kind="primary" onClick={() => respond('always')} disabled={loading || disabled}>
+        {!push && allowAlways && <Button kind="primary" onClick={() => respond('always')} disabled={loading || disabled}>
           {editing ? 'Always (edited)' : 'Always (this workspace)'}
         </Button>}
         <Button kind="danger" onClick={() => respond('deny')} disabled={loading || disabled}>

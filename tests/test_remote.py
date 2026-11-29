@@ -43,14 +43,14 @@ class TestSettings:
     def test_off_by_default(self):
         config = Config._from_dict({})
         assert not config.remote.enabled and not config.channel.enabled
-        assert (config.remote.max_hours, config.remote.idle_minutes) == (8, 15)
+        assert (config.remote.max_hours, config.remote.idle_minutes, config.remote.done_minutes) == (8, 15, 5)
         assert config.remote.agent_permissions is None and config.remote.spot is True  # ask with a channel
         assert config.remote.end_with_credentials is False and config.remote.public_subnet is False
 
     def test_parsed(self):
         config = Config._from_dict({
             "remote": {"profile": "sandbox", "region": "eu-west-1", "instance_type": "t4g.large", "max_hours": 12,
-                       "idle_minutes": 30, "agent_permissions": "all", "subnet": "subnet-0123abcd",
+                       "idle_minutes": 30, "done_minutes": 10, "agent_permissions": "all", "subnet": "subnet-0123abcd",
                        "security_group": "sg-0123abcd", "spot": False,
                        "end_with_credentials": True, "public_subnet": True},
             "channel": {"type": "telegram", "agent_replies": False, "totp": True, "voice": True},
@@ -58,7 +58,7 @@ class TestSettings:
         assert config.remote == RemoteConfig(profile="sandbox", region="eu-west-1", instance_type="t4g.large",
                                              subnet="subnet-0123abcd",
                                              security_group="sg-0123abcd", spot=False, max_hours=12, idle_minutes=30,
-                                             agent_permissions="all", end_with_credentials=True,
+                                             done_minutes=10, agent_permissions="all", end_with_credentials=True,
                                              public_subnet=True)
         assert config.channel == ChannelConfig(type="telegram", notify=False, agent_replies=False, totp=True,
                                                 voice=True)  # notify: a local session's chat, off unless asked
@@ -68,6 +68,7 @@ class TestSettings:
         ({"max_hours": 0}, "remote.max_hours"),
         ({"max_hours": 37}, "remote.max_hours"),
         ({"idle_minutes": True}, "remote.idle_minutes"),
+        ({"done_minutes": 0}, "remote.done_minutes"),
         ({"agent_permissions": "root"}, "remote.agent_permissions"),
         ({"renew": True}, "unknown keys"),
         ({"subnet": "vpc-1"}, "remote.subnet"),

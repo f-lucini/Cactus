@@ -165,7 +165,8 @@ class TestAnalysisEngine:
 class TestContainer:
     def test_managed_settings_point_claude_code_at_the_profile(self):
         settings = json.loads(managed_settings("claude", "eu-west-1", "eu.anthropic.claude-sonnet-4-6"))
-        assert settings == {"env": {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "claude",
+        assert settings == {"disableClaudeAiConnectors": True,
+                            "env": {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "claude",
                                     "AWS_REGION": "eu-west-1", "ANTHROPIC_MODEL": "eu.anthropic.claude-sonnet-4-6"}}
 
     def test_bedrock_mounts_settings_and_aws_read_only_and_skips_the_login_prompt(self, tmp_path):
@@ -193,12 +194,19 @@ class TestContainer:
         files = managed_files(CLAUDE_CODE)
         managed = json.loads(files[CLAUDE_CODE.managed_settings_file])
         session = json.loads(files[CLAUDE_SESSION_SETTINGS])
-        assert session == {"disableAllHooks": False, "hooks": managed["hooks"]}
+        assert session == {"disableAllHooks": False, "disableClaudeAiConnectors": True, "hooks": managed["hooks"]}
         assert CLAUDE_SESSION_SETTINGS not in managed_files(CLAUDE_CODE, record=False)
         assert CLAUDE_SESSION_SETTINGS not in managed_files(CODEX)
         mounts = generate_devcontainer_json(tmp_path, "h", "s", ask_access=False)["mounts"]
         for target in (CLAUDE_WRAPPER, CLAUDE_SHIM):
             assert any(m.endswith(f"/sessions/s/bin/cactus-claude,target={target},type=bind,readonly") for m in mounts)
+
+    def test_claude_ai_connectors_never_reach_a_container(self):
+        """They run with the access given on claude.ai: out of the session's policy, CloudTrail record and reports."""
+        settings = json.loads(managed_files(CLAUDE_CODE, record=False)[CLAUDE_CODE.managed_settings_file])
+        assert settings["disableClaudeAiConnectors"] is True
+        # In --settings too (above): a claude.ai organization's settings replace the managed file whole.
+        assert json.loads(managed_files(CLAUDE_CODE)[CLAUDE_SESSION_SETTINGS])["disableClaudeAiConnectors"] is True
 
     def test_no_wrapper_without_claude_code_or_the_journal(self, tmp_path):
         for kwargs in ({"agents": [CODEX]}, {"record": False}):

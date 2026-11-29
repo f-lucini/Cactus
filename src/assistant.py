@@ -2,7 +2,7 @@
 The Web UI's help assistant: questions about Cactus, answered from its
 documentation (`assistant:`, on by default).
 
-It runs where the analyses run: Claude (`assistant_model`, Sonnet by
+It runs where the analyses run: Claude (`assistant_model`, Haiku by
 default) or Codex at medium effort in the analysis sandbox, on the shared
 login of the agent the config names, or Amazon Nova Lite with
 `analysis.engine: bedrock` (analyzer.py, bedrock.py). Tool-less in both: the

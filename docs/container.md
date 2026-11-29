@@ -44,12 +44,13 @@ For one session: `-s lock_installs=true`, or the start panel's **Container** in 
 
 | | Blocked with the lock |
 |---|---|
-| Claude Code | MCP servers but `mcp_servers` (its managed MCP file; claude.ai connectors too), hooks but cactus's, plugin marketplaces, plugins synced from the claude.ai account |
+| Claude Code | MCP servers but `mcp_servers` (its managed MCP file), hooks but cactus's, plugin marketplaces, plugins synced from the claude.ai account |
 | Codex | MCP servers but `mcp_servers` (allowlist by command and arguments, or URL), hooks but cactus's, plugins |
 | Kiro | Its user MCP file, read-only, holds `mcp_servers`; a workspace's `.kiro/settings/mcp.json` still adds its own |
 | Cursor | Every MCP call (its `beforeMCPExecution` hook refuses it); `mcp_servers` does not reach it |
 | Editor extensions | Installing or updating one inside the session (over SSH, the default: the editor server's extensions folder is read-only); `extensions:` adds them. Not with `attach: dev-container`, whose extension installs them itself |
 
+- **claude.ai connectors are always off** in Claude Code, lock or not: they run in Anthropic's cloud with the access you gave them on claude.ai (its AWS MCP, mail, chat, drives), so the session's policy, its CloudTrail record and its reports would not cover them. AWS through MCP goes through `mcp_only`'s server, which signs with the session's credentials ([AWS through MCP only](session-policies.md)).
 - **`mcp_servers`**: a `command` with `args` and `env`, or a `url`. Claude Code then runs only these, lock or not (its managed MCP file is exclusive); Codex adds them to its own unless locked. They are written in the container, readable by the agent: **no secrets** in `env`.
 - **Still possible**: `pip install` and `npm install` into the home, scripts the agent writes, skills and instructions it writes in its home (the [git review](git.md#protecting-your-machines-git) reports them). Only the [network allowlist](egress.md) limits downloads.
 

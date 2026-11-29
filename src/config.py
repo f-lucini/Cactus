@@ -74,8 +74,9 @@ DEFAULT_BUDGET_ENFORCE = False
 # model the question and the documentation, never session data.
 DEFAULT_ASSISTANT = True
 # `assistant_model`: the Claude model it asks in the analysis sandbox (a name or alias, as `models:` takes);
-# Sonnet by default, for answers that follow a question through several pages. Haiku answers faster.
-DEFAULT_ASSISTANT_MODEL = "sonnet"
+# Haiku by default: the answer's writing is nearly all of the wait (about 16 s of 17 on Sonnet, measured), and the
+# documentation it needs is already in the prompt. Sonnet follows a question through several pages better.
+DEFAULT_ASSISTANT_MODEL = "haiku"
 # `assistant_code`: it also reads the excerpts of Cactus's own source (this checkout's tracked files, the code
 # published on GitHub at the version installed) that best match the question. Never the user's code.
 DEFAULT_ASSISTANT_CODE = True
@@ -90,6 +91,9 @@ MAX_REMOTE_VOLUME_GB = 500
 DEFAULT_REMOTE_MAX_HOURS = 8
 MAX_REMOTE_HOURS = 36  # the most a session token of an IAM user lasts, the longest source the instance gets
 DEFAULT_REMOTE_IDLE_MINUTES = 15
+# After the agent said the task is done: shorter than after a turn that asks something, since a finished session
+# waits only for a follow-up, billed meanwhile.
+DEFAULT_REMOTE_DONE_MINUTES = 5
 MAX_REMOTE_IDLE_MINUTES = 24 * 60
 # What the agent may do in the container, where nobody is at a terminal to
 # answer its prompts: `edits`, file edits (Claude Code's acceptEdits; its
@@ -506,7 +510,8 @@ class RemoteConfig:
     the instance's disk, by default with a KMS key only the user may use.
 
     The session ends when the agent has had no new input for `idle_minutes`
-    after its last turn, or after `max_hours`; with `end_with_credentials`,
+    after its last turn (`done_minutes` when it said the task is done), or
+    after `max_hours`; with `end_with_credentials`,
     also when the session's source credentials (the user's own, sent from the
     computer) end (otherwise the agent goes on without AWS); `mobile_signin`
     renews them by a sign-in on the mobile device (off unless set).
@@ -522,6 +527,7 @@ class RemoteConfig:
     volume_gb: int = DEFAULT_REMOTE_VOLUME_GB
     max_hours: int = DEFAULT_REMOTE_MAX_HOURS
     idle_minutes: int = DEFAULT_REMOTE_IDLE_MINUTES
+    done_minutes: int = DEFAULT_REMOTE_DONE_MINUTES
     agent_permissions: Optional[str] = None
     end_with_credentials: bool = False
     # The folder's current branch goes with its history, and the agent's commits come back onto it (off: the
@@ -2408,7 +2414,7 @@ def parse_remote(value: Any) -> RemoteConfig:
     if not isinstance(value, dict):
         raise ValueError("remote must be a mapping")
     known = {"profile", "region", "subnet", "security_group", "instance_type", "spot",
-             "volume_gb", "max_hours", "idle_minutes", "agent_permissions", "end_with_credentials",
+             "volume_gb", "max_hours", "idle_minutes", "done_minutes", "agent_permissions", "end_with_credentials",
              "mobile_signin", "disk_key", "public_subnet", "templates", "template", "folders",
              "git_history"}
     retired = sorted(set(value) & set(RETIRED_REMOTE_KEYS))
@@ -2437,6 +2443,8 @@ def parse_remote(value: Any) -> RemoteConfig:
                                 MIN_REMOTE_VOLUME_GB, MAX_REMOTE_VOLUME_GB)
     remote.max_hours = _int_key(value, "max_hours", "remote", DEFAULT_REMOTE_MAX_HOURS, 1, MAX_REMOTE_HOURS)
     remote.idle_minutes = _int_key(value, "idle_minutes", "remote", DEFAULT_REMOTE_IDLE_MINUTES, 1,
+                                   MAX_REMOTE_IDLE_MINUTES)
+    remote.done_minutes = _int_key(value, "done_minutes", "remote", DEFAULT_REMOTE_DONE_MINUTES, 1,
                                    MAX_REMOTE_IDLE_MINUTES)
     if value.get("agent_permissions") is not None:
         if value["agent_permissions"] not in REMOTE_AGENT_PERMISSIONS:

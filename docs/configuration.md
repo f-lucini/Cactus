@@ -138,7 +138,8 @@ models:
 | `remote.instance_type` | `t3.large` | The instance type |
 | `remote.spot` | `true` | Spot capacity; an interruption stops the instance |
 | `remote.volume_gb` | `40` | The encrypted disk, 20 to 500 |
-| `remote.idle_minutes` | `15` | End this long after the agent's last unanswered turn |
+| `remote.idle_minutes` | `15` | End this long after a turn you did not answer |
+| `remote.done_minutes` | `5` | End this long after the agent said the task is done, unless you reply |
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
 | `remote.agent_permissions` | `ask` with Telegram (not Cursor's or Kiro's CLI), else `edits` | With nobody at a terminal: `ask` (edits allowed except outside the folder or into agent and editor settings; other tool calls asked on your phone), `edits` (edits only; not with Codex) or `all` (every tool, in the container) |
 | `remote.end_with_credentials` | `false` | End the session with its AWS credentials (else the agent goes on without AWS) |
@@ -183,7 +184,7 @@ The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts i
 |---|---|---|
 | `orgs_dir` | `~/.cactus/orgs` | Where organization files live (main file only) |
 | `assistant` | `true` | The Web UI's [help assistant](ui.md#the-help-assistant), on the analyses' engine. It sends no session data |
-| `assistant_model` | `sonnet` | The Claude model the help assistant asks in the analysis sandbox (a name or alias, as `models` takes) |
+| `assistant_model` | `haiku` | The Claude model the help assistant asks in the analysis sandbox (a name or alias, as `models` takes) |
 | `assistant_code` | `true` | The help assistant also reads the excerpts of Cactus's own source (your checkout's tracked files) that match the question; never your workspaces |
 | `update_check` | `true` | Ask GitHub once a day for a newer release, shown as a banner; sends nothing about you ([Updating](updating.md)) |
 | `cleanup.auto` | `true` | When a session ends and no other runs, remove the work images no session can use any more or used in `cleanup.images_days` days ([Disk space](container.md#disk-space)); records and folders stay |

@@ -30,9 +30,10 @@ ARG CODEX_VERSION=0.158.0
 RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
     && npm cache clean --force
 
-# Non-root user with no home content: the home is a tmpfs at run time.
+# Non-root user with no home content: the home is a tmpfs at run time. USER by
+# its uid, so that the image says it runs as non-root without a name lookup.
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin analyzer
-USER analyzer
+USER 10001
 WORKDIR /home/analyzer
 
 ENV HOME=/home/analyzer \

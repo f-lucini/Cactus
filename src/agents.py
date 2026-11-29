@@ -393,7 +393,11 @@ def managed_files(agent: Agent, instructions: Optional[str] = None,
     files = {}
     if instructions is not None:
         files[agent.instructions_file] = instructions
-    settings: dict = {}
+    # claude.ai's connectors (its AWS MCP, mail, chat, drives) run in Anthropic's cloud with the access the user
+    # gave them on claude.ai, not the session's: none of the session's limits, CloudTrail attribution or
+    # reports would cover them, so the account's login never brings them into a container. MCP servers the
+    # session runs (config mcp_servers, the AWS MCP Server with mcp_only) are unaffected.
+    settings: dict = {"disableClaudeAiConnectors": True}
     if bedrock:
         settings["env"] = bedrock_env(bedrock.profile, bedrock.region, bedrock.model)
     if record:
@@ -402,9 +406,11 @@ def managed_files(agent: Agent, instructions: Optional[str] = None,
             "PreToolUse": [{"matcher": "*", "hooks": [_claude_hook()]}],
         }
         # The same hooks for --settings (CLAUDE_SESSION_SETTINGS), which outranks the user and project
-        # settings the agent can write: their disableAllHooks cannot turn these off.
-        files[CLAUDE_SESSION_SETTINGS] = json.dumps({"disableAllHooks": False, "hooks": settings["hooks"]},
-                                                    indent=2) + "\n"
+        # settings the agent can write: their disableAllHooks cannot turn these off. The connectors' switch
+        # too: a claude.ai organization's settings replace the managed file whole, and it holds "in any
+        # settings source".
+        files[CLAUDE_SESSION_SETTINGS] = json.dumps({"disableAllHooks": False, "disableClaudeAiConnectors": True,
+                                                     "hooks": settings["hooks"]}, indent=2) + "\n"
     if choice is not None and choice.model and not bedrock:  # on Bedrock, auth.model names the model
         settings["model"] = choice.model
     if choice is not None and choice.effort == "max":

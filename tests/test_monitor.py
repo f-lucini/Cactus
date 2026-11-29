@@ -77,6 +77,35 @@ class TestWindows:
         assert world.monitor.tick(START + timedelta(minutes=15)) is None
         assert world.prompts == [] and not (world.session.session_dir / MONITOR_FILE).exists()
 
+    def test_its_status_says_it_looked_even_when_nothing_happened(self, world):
+        """A quiet window writes no record: the status is what tells a working monitor from a stalled one."""
+        from cactus.monitor import describe_status
+
+        assert describe_status(world.monitor.status, lambda t: "x").endswith("no check yet.")
+        world.monitor.tick(START + timedelta(minutes=15))
+        world.trail["events"] = [event("e1", "DeleteTable")]
+        world.reviews.append(ALARM)
+        world.monitor.tick(START + timedelta(minutes=30))
+        status = world.monitor.status
+        assert status["checks"] == 2 and status["reviewed"] == 1 and status["alerts"] == 1
+        assert status["last_check"] == (START + timedelta(minutes=30)).isoformat() and status["last_error"] is None
+        assert describe_status(status, lambda t: t.strftime("%H:%M")) == (
+            "Live monitoring every 15 min: last check at 10:30, 1 window with activity reviewed, 1 alert(s).")
+
+    def test_a_failed_lookup_is_said_even_in_a_quiet_window(self, world, capsys):
+        """Blind to AWS activity: said once per cause, and cleared once a lookup works again."""
+        def failing(meta, now=None, include_read=False):
+            raise RuntimeError("the SSO session has expired")
+
+        world.monitor.collect_events = failing
+        for minutes in (15, 30):
+            assert world.monitor.tick(START + timedelta(minutes=minutes)) is None
+        assert "SSO session has expired" in world.monitor.status["last_error"]
+        assert capsys.readouterr().out.count("CloudTrail lookup failed") == 1
+        world.monitor.collect_events = lambda meta, now=None, include_read=False: ([], [], {})
+        world.monitor.tick(START + timedelta(minutes=45))
+        assert world.monitor.status["last_error"] is None
+
     def test_new_events_are_reviewed_once(self, world):
         world.trail["events"] = [event("e1")]
         first = world.monitor.tick(START + timedelta(minutes=15))
