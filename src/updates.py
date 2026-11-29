@@ -34,6 +34,7 @@ github.com), else RELEASES_REPOSITORY: a fork checks its own releases.
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -307,6 +308,10 @@ def verify(tag: str, root: Path = CHECKOUT) -> Optional[str]:
     # release's genuine tag, pushed again as a newer one, would check out and pin the checkout to it.
     if f"tag {tag}" not in signed.split("\n\n", 1)[0].splitlines():
         return f"{tag} is another release's signed tag under this name"
+    if not shutil.which("ssh-keygen"):
+        # git checks SSH signatures with it: without it a genuine release would look forged.
+        raise UpdateError("checking the release's signature needs ssh-keygen: install the OpenSSH client "
+                          "(./install.sh does), then run the update again.")
     with tempfile.TemporaryDirectory(prefix="cactus-update-") as tmp:
         allowed = Path(tmp) / "allowed_signers"
         allowed.write_text(signers.stdout, encoding="utf-8")
