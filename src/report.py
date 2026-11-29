@@ -491,7 +491,9 @@ def journal_evidence(layout: Layout, meta: SessionMetadata, sources: list[tuple[
       that the copied transcript does not show.
     - `unhooked_tool_calls`: calls the transcript shows that no hook recorded
       (the hook was stopped or got around; only when hooks recorded anything
-      in the session at all).
+      in the session at all, or the host saw them missing as it ran).
+    - `hooks_blocked_by`: the organization's setting that let only its own
+      hooks run, when the host found one.
     """
     journal_dir = layout.journal_dir(meta.session_id)
     events = read_journal_events(journal_dir)
@@ -526,15 +528,18 @@ def journal_evidence(layout: Layout, meta: SessionMetadata, sources: list[tuple[
     missing = [{"time": str(e.get("time", "")), "tool": _clip(str(e.get("tool_name", "?")), 100),
                 "input": _clip(str(e.get("tool_input", "")), MAX_TOOL_RESULT_CHARS)}
                for e in calls if e["tool_use_id"] not in in_transcript]
+    # The host saw the hooks missing while the session ran (journal.py): then every call counts, even with none.
+    blocked = next((str(e.get("setting", "")) for e in events if e.get("kind") == "hooks_blocked"), "")
+    missed = hooks or blocked or any(e.get("kind") == "unrecorded" for e in events)
     unhooked = [{"time": _clip(when, 40), "tool": _clip(tool, 100), "id": _clip(call_id, 100)}
-                for call_id, (tool, when) in in_transcript.items() if call_id not in hooked] if hooks else []
+                for call_id, (tool, when) in in_transcript.items() if call_id not in hooked] if missed else []
     # Tool calls the host refused before they ran (allowed_tools).
     refused = [{"time": str(e.get("time", "")), "tool": _clip(str(e.get("tool_name", "") or "(unnamed)"), 100),
                 "input": _clip(str(e.get("tool_input", "")), MAX_TOOL_RESULT_CHARS)}
                for e in events if e.get("kind") == "hook" and e.get("refused")]
     return {"source": "journal", "recorded": True, "records": len(hooks), "changes": changes[:50],
             "unrecorded_tool_calls": missing[:50], "unhooked_tool_calls": unhooked[:50],
-            "refused_tool_calls": refused[:50]}
+            "refused_tool_calls": refused[:50], **({"hooks_blocked_by": _clip(blocked, 40)} if blocked else {})}
 
 
 # --- CloudTrail -------------------------------------------------------------
