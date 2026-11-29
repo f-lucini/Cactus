@@ -1497,7 +1497,7 @@ class TestClaudePerm:
             # with the journal's hooks alone (twice: managed, and for --settings).
             context = layout.context_dir(session.session_id)
             assert sorted(p.name for p in context.iterdir()) == ["cactus-settings.json", "managed-settings.json"]
-            assert set(json.loads((context / "managed-settings.json").read_text())) == {"hooks"}
+            assert set(json.loads((context / "managed-settings.json").read_text())) == {"hooks", "disableClaudeAiConnectors"}
             assert not layout.requests_dir(session.session_id).exists()
             assert session._channel is None
             devcontainer = json.loads(session._devcontainer_file().read_text())
