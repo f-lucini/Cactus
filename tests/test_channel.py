@@ -179,6 +179,26 @@ class TestTelegram:
         with pytest.raises(ChannelError, match="409 terminated by other getUpdates"):
             TelegramAPI(TOKEN, conflict).updates(None)
 
+    def test_a_message_waits_once_for_telegrams_rate_limit(self):
+        """A request shown over several messages may meet Telegram's limit per chat: waited for, briefly, once."""
+        calls, slept = [], []
+
+        def limited(wait):
+            def opener(request, timeout):
+                calls.append(request)
+                if len(calls) % 2:
+                    raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {}, FakeResponse(
+                        {"ok": False, "description": "Too Many Requests: retry after 2",
+                         "parameters": {"retry_after": wait}}))
+                return FakeResponse({"ok": True, "result": {"message_id": 7}})
+            return opener
+
+        assert TelegramAPI(TOKEN, limited(2), sleep=slept.append).send("42", "part 2/3") == "7"
+        assert slept == [2.0] and len(calls) == 2
+        with pytest.raises(ChannelError, match="429"):  # longer than that: the caller's (the request not whole)
+            TelegramAPI(TOKEN, limited(30), sleep=slept.append).send("42", "part 2/3")
+        assert slept == [2.0]
+
 
 class TestPairingAndUpdates:
     def test_pair_waits_for_the_code_in_a_private_chat(self):

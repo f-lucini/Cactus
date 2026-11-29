@@ -51,6 +51,7 @@ API_BASE = "https://api.telegram.org"
 TOKEN_FILE = "telegram-token"  # nosec B105: a file name
 POLL_SECONDS = 25  # long polling: Telegram holds the request until a message comes
 PAIRING_SECONDS = 180
+MAX_RETRY_AFTER = 5.0  # the longest Telegram's "retry after" a message waits for, once
 
 # A bot token: <bot id>:<35 characters>. Checked before it is ever put in a URL.
 TOKEN_PATTERN = re.compile(r"^\d{5,16}:[A-Za-z0-9_-]{30,64}$")
@@ -64,11 +65,12 @@ _default_opener = no_redirect_opener
 class TelegramAPI:
     """The few calls of Telegram's Bot API the channel needs."""
 
-    def __init__(self, token: str, opener: Optional[Opener] = None):
+    def __init__(self, token: str, opener: Optional[Opener] = None, sleep: Callable[[float], None] = time.sleep):
         if not TOKEN_PATTERN.match(token or ""):
             raise ChannelError("this is not a Telegram bot token (from @BotFather: digits, a colon, then letters)")
         self._token = token
         self._open = opener or _default_opener
+        self._sleep = sleep
 
     def call(self, method: str, params: Optional[dict[str, Any]] = None, timeout: float = 20) -> Any:
         body = json.dumps(params or {}).encode("utf-8")
@@ -80,10 +82,16 @@ class TelegramAPI:
         except urllib.error.HTTPError as e:
             # The error's body says why (a 409: another reader of the same bot); its URL has the token.
             try:
-                detail = json.loads(e.read(4096).decode("utf-8", errors="replace")).get("description", "")
+                body = json.loads(e.read(4096).decode("utf-8", errors="replace"))
             except (ValueError, OSError):
-                detail = ""
-            raise ChannelError(self._scrub(f"Telegram refused {method}: HTTP {e.code} {detail}".strip())) from None
+                body = {}
+            body = body if isinstance(body, dict) else {}
+            detail = str(body.get("description", ""))
+            error = ChannelError(self._scrub(f"Telegram refused {method}: HTTP {e.code} {detail}".strip()))
+            wait = (body.get("parameters") or {}).get("retry_after") if isinstance(body.get("parameters"), dict) else None
+            if e.code == 429 and isinstance(wait, (int, float)) and not isinstance(wait, bool):
+                error.retry_after = float(wait)  # several messages in a row (a long request): send() waits once
+            raise error from None
         # HTTPException: a reply cut short or a malformed status line, which urllib does not wrap in URLError.
         except (urllib.error.URLError, http.client.HTTPException, socket.timeout, TimeoutError, OSError, ValueError) as e:
             reason = getattr(e, "reason", None) or type(e).__name__
@@ -126,7 +134,16 @@ class TelegramAPI:
                                                            for label, data in buttons]]}
         elif markup:
             params["reply_markup"] = markup
-        result = self.call("sendMessage", params)
+        try:
+            result = self.call("sendMessage", params)
+        except ChannelError as e:
+            # Telegram limits how fast a bot writes to one chat: a request shown over several messages may meet
+            # it. Waited for once, briefly; a longer wait is left to the caller (the request is then not shown whole).
+            wait = getattr(e, "retry_after", None)
+            if wait is None or wait > MAX_RETRY_AFTER:
+                raise
+            self._sleep(wait)
+            result = self.call("sendMessage", params)
         return str(result["message_id"]) if isinstance(result, dict) and "message_id" in result else None
 
     def updates(self, offset: Optional[int], timeout: int = POLL_SECONDS,
