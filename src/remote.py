@@ -54,7 +54,7 @@ token and pairing of the session's own bot (sessionbots.py: never the cactus
 bot's, which stays here) and the authenticator seed. The agent's login goes
 to its home on the volume while the session runs.
 
-When it ends (the agent done with its task, or idle for `remote.idle_minutes`,
+When it ends (the agent done with its task and `remote.done_minutes` with no reply, or idle for `remote.idle_minutes`,
 `remote.max_hours`, /stop), the instance commits the folder, deletes the secrets and stops
 itself; an OS-level shutdown, set again at every boot, stops it at
 `max_hours` whatever the session does. A stopped instance costs only its
@@ -1577,6 +1577,7 @@ def prepare_bundle(config: Config, layout: Layout, workspace: Path, ws_hash: str
         "handoff": ({"agent": handoff.agent, "thread_id": handoff.thread_id,
                      "files": [rel for rel, _ in handoff.files]} if handoff else None),
         "idle_minutes": remote.idle_minutes,
+        "done_minutes": remote.done_minutes,
         "agent_permissions": agent_permissions_of(config),
         # The times said on the mobile device are the user's own.
         "timezone": local_zone(),
@@ -2049,7 +2050,8 @@ def plan_lines(config: Config, layout: Layout, agent_title: str, permissions: st
     bedrock_profile = bool(config.auth.bedrock and config.auth.agent_profile)
     lines = [f"Instances: profile {remote.profile}{f' ({region})' if region else ''}, {remote.instance_type} "
              f"{'spot' if remote.spot else 'on demand'}, {remote.volume_gb} GB disk, at most {remote.max_hours} h, "
-             f"stops {remote.idle_minutes} min after a turn with no reply",
+             f"stops {remote.idle_minutes} min after a turn with no reply ({remote.done_minutes} min once the "
+             f"task is done)",
              "Network: the instance's own, as at its start" if existing else network_line(remote, record),
              image_line(config, record, agent, template),
              "Reached: SSH with a key only this computer has, through the VPC's EC2 Instance Connect Endpoint; no "

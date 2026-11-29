@@ -1367,17 +1367,17 @@ class TestTaskDone:
                         lambda command, **kw: subprocess.CompletedProcess(command, 0, b"> Done.\nCACTUS: DONE\n", b""))
         assert kiro.done and kiro.reply == "> Done."
 
-    def test_with_a_channel_it_waits_the_idle_minutes(self, host):
-        h = host()  # remote.idle_minutes: 60 in this bundle
+    def test_with_a_channel_it_waits_the_done_minutes(self, host):
+        h = host(bundle_extra={"done_minutes": 7})  # remote.idle_minutes: 60 in this bundle
         h.session = FakeSession()
         ended = []
         h.finish = ended.append
         h.on_turn(remotehost.Turn(ok=True, reply="Fixed the parser.", done=True, seconds=60))
         text, buttons = h.client.sent[-1]
-        assert "Task done" in text and "Reply to go on" in text and "(in 60 min)" in text
+        assert "Task done" in text and "Reply to go on" in text and "(in 7 min)" in text
         assert text.index("Task done") < text.index("Fixed the parser.")  # the reply before the end
         assert "CACTUS" not in text and buttons[0][0] == "End the session"
-        assert h.done_by - h.idle_since == timedelta(minutes=60) and "task is done" in h.status_text()
+        assert h.done_by - h.idle_since == timedelta(minutes=7) and "task is done" in h.status_text()
         h.check_limits()
         assert ended == []
         h.done_by = datetime.now(timezone.utc) - timedelta(seconds=1)
@@ -1429,6 +1429,7 @@ class TestTaskDone:
         reply, done = remotehost.split_done("CACTUS: DONE\nWhich region should I use?")
         h.on_turn(remotehost.Turn(ok=True, reply=reply, done=done))
         assert h.done_by is None and "Reply to go on" in h.client.sent[-1][0]
+        assert h.done == timedelta(minutes=5)  # remote.done_minutes' default, for a bundle without it
 
     def test_the_agent_is_told_how_to_finish(self, host):
         h = host()

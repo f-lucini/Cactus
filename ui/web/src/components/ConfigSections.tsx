@@ -109,7 +109,8 @@ export const KEY_TITLES: Record<string, string> = {
   debug_renewal_seconds: 'Renewal threshold (testing)',
   allowed_tools: "Agent's allowed tools",
   'remote.profile': 'Account', 'remote.subnet': 'Subnet', 'remote.mobile_signin': 'Sign in on the phone',
-  'remote.idle_minutes': 'Stop when idle (minutes)', 'remote.max_hours': 'Longest run (hours)',
+  'remote.idle_minutes': 'Stop with no reply (minutes)', 'remote.done_minutes': 'Stop when done (minutes)',
+  'remote.max_hours': 'Longest run (hours)',
   'remote.agent_permissions': 'The agent may', 'remote.region': 'Region', 'remote.instance_type': 'Instance type', 'remote.spot': 'Spot',
   'remote.security_group': 'Security group', 'remote.public_subnet': 'Public subnet', 'remote.volume_gb': 'Disk (GB)',
   'remote.end_with_credentials': 'End with the credentials', 'remote.disk_key': 'Disk key', 'remote.folders': 'Folders brought back',
@@ -641,8 +642,11 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
         </div>
         {!remoteBar && <Sub title="Each session">
           <div style={GRID}>
-            <KeyField label="remote.idle_minutes" hint="After the agent's last turn.">
+            <KeyField label="remote.idle_minutes" hint="After a turn you did not answer.">
               {text(['remote', 'idle_minutes'], config.remote.idle_minutes, { type: 'number' })}
+            </KeyField>
+            <KeyField label="remote.done_minutes" hint="After the agent said the task is done.">
+              {text(['remote', 'done_minutes'], config.remote.done_minutes, { type: 'number' })}
             </KeyField>
             <KeyField label="remote.max_hours">
               {text(['remote', 'max_hours'], config.remote.max_hours, { type: 'number' })}

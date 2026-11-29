@@ -187,6 +187,8 @@ export interface RemoteConfig {
   volume_gb: number;
   max_hours: number;
   idle_minutes: number;
+  /** After the agent said the task is done: how long the session waits for a reply. */
+  done_minutes: number;
   /** edits, ask (on the mobile device) or all; null: ask with a channel, edits without. */
   agent_permissions: 'edits' | 'ask' | 'all' | null;
   end_with_credentials: boolean;

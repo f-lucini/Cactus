@@ -30,7 +30,8 @@ instance, as a systemd unit, from start to shutdown:
    Without a channel nobody can answer, and a request
    gets the answer a session with no terminal gets;
 5. the session ends at /stop, after `remote.idle_minutes` with no new input
-   (after the agent said the task is done too: at once without a channel), or at `remote.max_hours` (also when its credentials end, with
+   (`remote.done_minutes` after the agent said the task is done: at once
+   without a channel), or at `remote.max_hours` (also when its credentials end, with
    `remote.end_with_credentials`); then the folder is committed on top of
    its snapshot, the secrets are deleted, the channel told, and the
    instance shuts down (it stops: `cactus stop <workspace>` brings the work back),
@@ -63,7 +64,7 @@ from .channel import (CHAT_RULES, Buttons, ChannelError, ChannelStore, Event, Me
 from .companion import REPLY_PREFIX
 from .context import DONE_MARKER
 from .journal import ASK_SECONDS, EDIT_TOOLS, written_files
-from .config import Config, Layout
+from .config import DEFAULT_REMOTE_DONE_MINUTES, Config, Layout
 from .devcontainer import PERM_COMMAND
 from .credentials import atomic_write
 from .requestchat import CODE, Pending, RequestAnswers
@@ -74,9 +75,8 @@ WARN_BEFORE_END = timedelta(minutes=30)
 TICK_SECONDS = 1.0
 MAX_QUEUED_INPUTS = 3
 MAX_REPLY_CHARS = 200_000
-# After the agent said the task is done (DONE_MARKER) the session waits remote.idle_minutes for a reply, as after
-# any turn, when it has a channel to reply on (without one it ends at once): one setting for both waits, which the
-# user raises when the final reply needs longer to be read and answered.
+# After the agent said the task is done (DONE_MARKER) the session waits remote.done_minutes for a reply, when it
+# has a channel to reply on (without one it ends at once); after any other turn, remote.idle_minutes.
 DONE_REASON = "the agent finished the task"
 # The last thing the chat says: it is not read any more, and where the session goes on.
 CHAT_CLOSED = "This chat no longer reads your messages."
@@ -445,6 +445,7 @@ class RemoteHost(RequestAnswers):
         self.workspace = self.root / "work" / data["workspace_name"]
         self.ends_by = datetime.fromisoformat(data["ends_by"])
         self.idle = timedelta(minutes=int(data["idle_minutes"]))
+        self.done = timedelta(minutes=int(data.get("done_minutes") or DEFAULT_REMOTE_DONE_MINUTES))
         self.permissions = str(data.get("agent_permissions", "edits"))
         self.zone = zone_of(data.get("timezone"))
         # Claude Code or Codex, or the editor's own AI as its CLI (Kiro's, Cursor's): remote.py chose.
@@ -954,7 +955,8 @@ class RemoteHost(RequestAnswers):
         ends_with = self.config.remote.end_with_credentials and end and end < self.ends_by
         self.send(message(
             f"cactus · {self.workspace.name}: remote session started.",
-            f"Ends {int(self.idle.total_seconds() // 60)} min after a turn with no reply, or at "
+            f"Ends {int(self.idle.total_seconds() // 60)} min after a turn with no reply "
+            f"({int(self.done.total_seconds() // 60)} min once the task is done), or at "
             f"{self._hhmm(self.ends_by)}" + (f" (or {self._hhmm(end)}, when its AWS access ends)" if ends_with else "")
             + (f". AWS access until {self._hhmm(end)}." if end and not ends_with and end < self.ends_by else ".")
             + " /help: the commands."))
@@ -1501,9 +1503,9 @@ class RemoteHost(RequestAnswers):
             return
         elif done:
             self.idle_since = _now()
-            self.done_by = self.idle_since + self.idle
+            self.done_by = self.idle_since + self.done
             head = (f"Task done (turn {self.turns}, {minutes} min). Reply to go on; no reply: the session ends at "
-                    f"{self._hhmm(self.done_by)} (in {int(self.idle.total_seconds() // 60)} min).")
+                    f"{self._hhmm(self.done_by)} (in {int(self.done.total_seconds() // 60)} min).")
         else:
             self.idle_since = _now()
             head = (f"Turn {self.turns} done ({minutes} min). Reply to go on; no reply: it ends at "

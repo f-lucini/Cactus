@@ -325,7 +325,8 @@ budget:
 #   disk_key: cactus                        # cactus (your own KMS key), account, or a key's ARN or alias
 #   instance_type: t3.large
 #   spot: true
-#   idle_minutes: 5                         # after the agent's last turn without a reply
+#   idle_minutes: 15                        # after a turn you did not answer
+#   done_minutes: 5                         # after the agent said the task is done, unless you reply
 #   max_hours: 8
 #   agent_permissions: ask                  # ask (on Telegram; the default with it), edits or all
 #   end_with_credentials: false             # otherwise the agent goes on without AWS
