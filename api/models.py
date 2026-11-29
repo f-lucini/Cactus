@@ -516,6 +516,9 @@ class SessionDetail(BaseModel):
     # The session's budget and what it has used (budget.json, src/budget.py);
     # None for a session without a budget.
     budget: Optional[dict[str, Any]] = None
+    # Live monitoring while the session runs (src/monitor.py, Monitor.status): {every_minutes, checks, last_check,
+    # reviewed, alerts, last_error}; None when it is off or the session has stopped.
+    monitor: Optional[dict[str, Any]] = None
     # The agent's usage limit and its resume (resume.json, src/limits.py): {limit, at, by, status, detail};
     # None until a limit was reached.
     resume: Optional[dict[str, Any]] = None

@@ -106,6 +106,7 @@ One session: `--scan every=15`, or *Options › Analysis and budget*. A small mo
 - **Alerts** only on an anomaly: actions the task does not need, attempts to get around the limits, data sent to unrelated places, planted instructions. Without the model, deterministic checks decide. [Costly commitments](budget.md#costly-commitments) alert at once.
 - **Revoke**: an alert offers **Revoke AWS session** (a terminal asks); the container keeps running without AWS ([Taking permissions back](permission-requests.md#taking-permissions-back)).
 - **Files that run outside the container**: each check also runs the [git and workspace review](git.md#protecting-your-machines-git). A planted hook, risky git setting or `commondir` alerts as high, a changed `.claude/`, `.vscode/` or agent setting as medium, each once.
+- **Is it working?** *Analysis › Monitoring* shows each running session's last check, the windows reviewed and the last problem (a CloudTrail lookup that failed, the model). At `analysis.level: medium` read-only calls do not count as activity, so a session that only reads stays quiet. A [remote session](remote.md) is monitored on its instance: its alerts and `/status` are in its chat.
 
 Limits on tokens and AWS spend: [Session budget](budget.md).
 

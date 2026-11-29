@@ -155,8 +155,23 @@ export interface SessionDetail {
   start_options?: Partial<StartSessionOptions> | null;
   /** The session's budget and what it used so far (null without a budget). */
   budget?: BudgetUsage | null;
+  /** Live monitoring while it runs (null when off or stopped). */
+  monitor?: MonitorStatus | null;
   /** The agent's usage limit and its resume (null until one was reached). */
   resume?: ResumeState | null;
+}
+
+/** A running session's live monitor (src/monitor.py, Monitor.status). */
+export interface MonitorStatus {
+  every_minutes: number;
+  /** Wake-ups so far; a window with no activity is looked at but not sent to a model. */
+  checks: number;
+  last_check: string | null;
+  /** Windows with activity the model reviewed. */
+  reviewed: number;
+  alerts: number;
+  /** The last thing that went wrong (a CloudTrail lookup, the model), null when the last check went well. */
+  last_error: string | null;
 }
 
 /** budget.json of a session (src/budget.py). */
