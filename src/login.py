@@ -62,7 +62,6 @@ cache is only ever read, and only for those two files.
 """
 
 import base64
-import hashlib
 import json
 import os
 import re
@@ -627,7 +626,9 @@ class HostLoginWriter:
         default = (lambda token: token_account(token)) if agent is CLAUDE_CODE else (lambda token: codex_identity(token))
         self._verify = verify or default
         self._paths = paths
-        self._checked: dict[str, tuple[Any, float]] = {}  # sha256 of the access token -> (its account, when asked)
+        # The access token -> (its account, when asked). Kept as it is: this process already holds the tokens it
+        # reads (`_confirmed` keeps one per file), and a digest would only add a hash of a secret beside it.
+        self._checked: dict[str, tuple[Any, float]] = {}
         # Host files written into: the account confirmed, and the access token now known to be of it.
         self._confirmed: dict[Path, tuple[Any, str]] = {}
         self._switched: set[Path] = set()  # host files found on another account after a write-back
@@ -709,12 +710,11 @@ class HostLoginWriter:
 
     def _identify(self, token: str) -> Any:
         """Whose the token is, as its issuer says (None: it could not tell), asked once per token."""
-        key = hashlib.sha256(token.encode()).hexdigest()
-        done = self._checked.get(key)
+        done = self._checked.get(token)
         if done is not None and (done[0] is not None or time.time() - done[1] < VERIFY_RETRY_SECONDS):
             return done[0]
         who = self._verify(token)
-        self._checked[key] = (who, time.time())
+        self._checked[token] = (who, time.time())
         return who
 
     def _same_account(self, token: str, account: Any) -> bool:
