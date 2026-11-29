@@ -572,8 +572,23 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const cliPreview = useMemo(() => cliCommand({ ...options, org: options.org === '' && !orgs?.active ? null : options.org,
     new_folder: remote && onNewFolder ? (workspace.trim() || '<folder>') : null },
     Boolean(confirmCreate)), [options, confirmCreate, orgs, remote, onNewFolder, workspace]);
-  // A plan is about one start: any change to it asks for a new one.
-  useEffect(() => { setPlan(null); }, [options]);
+  // A plan is about one start: any change to it asks for a new one. Except the change the plan itself brings:
+  // a new folder, confirmed in the dialog, is checked as one and then becomes the form's (checkPlan).
+  const keepPlan = useRef(false);
+  useEffect(() => {
+    if (keepPlan.current) {
+      keepPlan.current = false;
+      return;
+    }
+    setPlan(null);
+  }, [options]);
+  // What is sent is shown above the options: brought into view when it comes, as the button is far below it.
+  const planRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!plan) return;
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    planRef.current?.scrollIntoView?.({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+  }, [plan]);
 
   // The draft (drafts.ts): kept from the first thing the user changes, or from the start when the form
   // opened from it; while the panel is open, the dock leaves it out.
@@ -754,8 +769,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           return;
         }
       }
-      setPlan(await api.planRemote(asNewFolder ? { ...options, new_folder: options.workspace } : options));
-      if (asNewFolder) setOnNewFolder(true);
+      const found = await api.planRemote(asNewFolder ? { ...options, new_folder: options.workspace } : options);
+      if (asNewFolder && !onNewFolder) {
+        keepPlan.current = true;  // the options change below is the one this plan was made for
+        setOnNewFolder(true);
+      }
+      setPlan(found);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to check the remote start');
     } finally {
@@ -1232,7 +1251,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           </div>
         )}
         {remote && plan && (
-          <div style={{ ...styles.note, marginTop: -6, marginBottom: 14 }}>
+          <div ref={planRef} style={{ ...styles.note, marginTop: -6, marginBottom: 14 }}>
             {plan.lines.map((line) => <div key={line}>{line}</div>)}
             <div style={{ marginTop: 6 }}>
               {onNewFolder ? 'The folder:' : plan.git ? 'The folder as it is now, uncommitted changes included, through a shadow repository (your repository is not touched):'

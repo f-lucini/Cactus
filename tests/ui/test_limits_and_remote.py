@@ -94,6 +94,38 @@ def test_remote_cards_say_their_state_and_continue_later(page, server, sign_in, 
         shutil.rmtree(directory, ignore_errors=True)
 
 
+def test_a_new_folder_is_checked_once_and_shown(page, server, sign_in, expect, keep_files, tmp_path):
+    """
+    Check what is sent, on a folder that does not exist: confirmed as a new
+    folder, its plan is on screen at once (no second Check), brought into view.
+    """
+    keep_files(server.config_file)
+    write_config(server, {"remote": {"profile": "sandbox"}})
+    asked = []
+
+    def plan(route):
+        asked.append(json.loads(route.request.post_data))
+        route.fulfill(json={"lines": ["An instance in eu-west-1, for this session"], "folder": ["nothing: a new folder"],
+                            "git": False, "profiles": [], "workspace": asked[-1]["workspace"]})
+
+    page.route(re.compile(r"/api/remote/plan$"), plan)
+    sign_in(page, "remote")
+    page.get_by_role("button", name="New remote session").click()
+    panel = page.get_by_role("dialog", name="New remote session")
+    workspace = tmp_path / "ui-new-folder"
+    panel.get_by_label("Workspace", exact=True).fill(str(workspace))
+    panel.get_by_label("Task", exact=True).fill("Clone the API and fix its tests")
+    panel.get_by_role("button", name="Check what is sent").click()
+    confirm = page.get_by_role("dialog", name="Start on a new folder?")
+    confirm.get_by_role("button", name="New folder, check").click()
+    expect(confirm).to_have_count(0)
+    expect(panel.get_by_text("An instance in eu-west-1, for this session")).to_be_in_viewport()
+    expect(panel.get_by_text("A new folder: made here when the work comes back.")).to_be_visible()
+    expect(panel.get_by_role("button", name="Check what is sent")).to_have_count(0)
+    assert len(asked) == 1 and asked[0]["new_folder"] == str(workspace)
+    assert not workspace.exists()  # made only when the work comes back
+
+
 def test_templates_are_edited_in_the_remote_page(page, server, sign_in, expect, keep_files):
     keep_files(server.config_file)
     write_config(server, {"remote": {"profile": "sandbox"}})
