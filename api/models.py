@@ -478,6 +478,61 @@ class PolicyMeasure(BaseModel):
     error: Optional[str] = None
 
 
+class RemoteRequestInfo(PermissionRequestInfo):
+    """A request waiting in a running remote session (src/remotelive.py): answered on the version shown."""
+    digest: str = Field(..., pattern=r"^[0-9a-f]{12}$", description="Its fingerprint, sent back with the answer")
+    alias: str = ""  # what its chat calls it (r1, r2...)
+    tier: str = "low"  # "low" or "high", as its chat shows it
+
+
+class RemoteToolCall(BaseModel):
+    """A tool call waiting for an answer in a running remote session (remote.agent_permissions: ask)."""
+    number: int
+    tool: str
+    shown: str
+    clipped: bool = False
+
+
+class RemoteLive(BaseModel):
+    """
+    A running remote session as its instance shows it to this computer (live.json, src/remotelive.py): the
+    instance's writing, partly the container's, validated here.
+    """
+    status: str
+    busy: bool = False
+    turns: int = 0
+    ends_by: Optional[str] = None
+    session_id: Optional[str] = None
+    time: Optional[str] = None  # when the instance wrote it
+    looked_at: str  # when this computer read it
+    pending: list[RemoteRequestInfo] = []
+    asks: list[RemoteToolCall] = []
+    granted_permissions: list[GrantInfo] = Field([], alias="grants")
+    given_back: list[GivenBackInfo] = []
+    credentials_revoked: bool = False
+    profiles: list[str] = []
+    monitor: Optional[dict[str, Any]] = None
+    budget: Optional[dict[str, Any]] = None
+    # The options it runs with, as this computer keeps them: what "Change access" opens.
+    start_options: Optional[dict[str, Any]] = None
+
+    model_config = {"populate_by_name": True}
+
+
+class RemoteAnswerRequest(PermissionResponseRequest):
+    """
+    An answer to a remote session's request, on the version that was shown. No "always": what it would save
+    for the workspace stays on the instance.
+    """
+    action: str = Field(..., pattern="^(approve|deny)$", description="Response action")
+    digest: str = Field(..., pattern=r"^[0-9a-f]{12}$", description="The fingerprint of the version shown")
+
+
+class ToolAnswerRequest(BaseModel):
+    """An answer to a remote session's tool call."""
+    verdict: str = Field(..., pattern="^(allow|always|deny)$")
+
+
 class ReconfigureResult(RevocationResult):
     """What changing a running session's AWS access did."""
     # False when the change left every profile's credentials as they were (the warnings say so).

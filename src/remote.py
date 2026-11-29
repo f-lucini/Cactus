@@ -1293,14 +1293,15 @@ READ_ONLY_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,254}$")
 
 
 def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id: str,
-                  read_only: Sequence[str] = ()) -> Config:
+                  read_only: Sequence[str] = (), prefix: str = "") -> Config:
     """
     The session's config as the instance uses it: the profiles already
     expanded, the computer's file paths replaced by the copies sent, and what
     belongs to the computer (the editor, the automatic scan, the Athena
     reporting, the clone mode, the analysis on Bedrock) left out.
     `read_only`: the names of the read-only folders' copies sent (none of this
-    computer's paths go).
+    computer's paths go). `prefix`: put before the names of the files sent,
+    so a running session's change (remotelive.py) never overwrites the start's.
     """
     from copy import deepcopy
 
@@ -1345,7 +1346,7 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
         source = Path(path).expanduser()
         if not source.is_file():
             raise RemoteError(f"{source}: not found; it is needed on the instance")
-        name = f"{next(counter):03d}-{source.name}"
+        name = f"{prefix}{next(counter):03d}-{source.name}"
         target_dir = bundle.secret / "files" if secret else bundle.public / "files"
         target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         shutil.copyfile(source, target_dir / name)
@@ -1374,7 +1375,7 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
                 credential.username, token = resolve_token(credential)
             except GitAccessError as e:
                 raise RemoteError(str(e)) from e
-            name = f"{next(counter):03d}-{credential.host}.token"
+            name = f"{prefix}{next(counter):03d}-{credential.host}.token"
             target_dir = bundle.secret / "files"
             target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             atomic_write(target_dir / name, token + "\n", 0o600)
@@ -2767,19 +2768,23 @@ def other_ways_in(connection: Connection) -> list[str]:
     Systems Manager agent still running or installed, an AuthorizedKeysCommand
     (EC2 Instance Connect's key lookup), another authorized key.
     """
-    # Process names (comm, 15 characters), not command lines: this script's own text names the agent.
-    script = ("ps -eo comm= | grep -Eq '^(amazon-ssm-agen|ssm-agent-worke|ssm-session-wor)' && echo agent-running; "
-              "{ command -v amazon-ssm-agent || ls /snap/amazon-ssm-agent; } >/dev/null 2>&1 && echo agent-installed; "
-              "sudo -n sshd -T 2>/dev/null | grep -i '^authorizedkeyscommand ' | grep -qvi ' none$' "
-              "&& echo authorized-keys-command; "
-              "systemctl cat ssh.service 2>/dev/null | grep -qi authorizedkeyscommand && echo ssh-unit-keys-command; "
-              f"test \"$(wc -l < /home/{OS_USER}/.ssh/authorized_keys)\" = 1 || echo other-keys; "
-              "sudo -n find /root/.ssh -name 'authorized_keys*' -size +0 2>/dev/null | grep -q . && echo root-keys; "
-              "echo checked")
-    out = connection.ssh(script, check=False).stdout.decode("utf-8", errors="replace").split()
+    out = connection.ssh(WAYS_IN_SCRIPT, check=False).stdout.decode("utf-8", errors="replace").split()
     if "checked" not in out:
         return ["the check did not run"]
     return [word for word in out if word != "checked"]
+
+
+# other_ways_in's check, as one shell command: each way in found is printed as a word, then "checked".
+# Process names (comm, 15 characters), not command lines: this script's own text names the agent.
+WAYS_IN_SCRIPT = (
+    "ps -eo comm= | grep -Eq '^(amazon-ssm-agen|ssm-agent-worke|ssm-session-wor)' && echo agent-running; "
+    "{ command -v amazon-ssm-agent || ls /snap/amazon-ssm-agent; } >/dev/null 2>&1 && echo agent-installed; "
+    "sudo -n sshd -T 2>/dev/null | grep -i '^authorizedkeyscommand ' | grep -qvi ' none$' "
+    "&& echo authorized-keys-command; "
+    "systemctl cat ssh.service 2>/dev/null | grep -qi authorizedkeyscommand && echo ssh-unit-keys-command; "
+    f"test \"$(wc -l < /home/{OS_USER}/.ssh/authorized_keys)\" = 1 || echo other-keys; "
+    "sudo -n find /root/.ssh -name 'authorized_keys*' -size +0 2>/dev/null | grep -q . && echo root-keys; "
+    "echo checked")
 
 
 def set_deadline_command(deadline: int, minutes: int) -> str:
@@ -2934,6 +2939,13 @@ def _retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = pri
                            f"{REMOTE_ROOT}/{remote_id}/bundle.json", check=False, timeout=STOP_TIMEOUT)
             status = remote_status(connection, remote_id)
         else:
+            # The agents' logins compared once more first: its end deletes them, and a token it refreshed
+            # since the last comparison would leave this computer's copy with a spent refresh token.
+            try:
+                from .remotelive import RemoteLink
+                RemoteLink(layout, remote_id, connection=connection, state=state).snapshot()
+            except Exception as e:  # the work matters more: said, and the session is stopped all the same
+                say(f"The agent's login was not compared with the instance's ({e}).")
             say("Stopping the session on the instance (it stays up until its work is here)...")
             connection.ssh(f"touch {REMOTE_ROOT}/{remote_id}/stop")
             status = wait_remote_status(connection, remote_id, ("ended", "failed"), STOP_TIMEOUT)

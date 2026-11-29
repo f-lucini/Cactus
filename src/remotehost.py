@@ -67,6 +67,7 @@ from .journal import ASK_SECONDS, EDIT_TOOLS, written_files
 from .config import DEFAULT_REMOTE_DONE_MINUTES, Config, Layout
 from .devcontainer import PERM_COMMAND
 from .credentials import atomic_write
+from .remotelive import LiveControl
 from .requestchat import CODE, Pending, RequestAnswers
 from .remote import END_MARGIN, HISTORY_BRANCH, PACKAGE_DIR, PYTHON, RESULT_BRANCH, SNAPSHOT_BRANCH, decode
 
@@ -432,8 +433,8 @@ def _attempt(action: Callable[[], Any]) -> Any:
 # --- the host ------------------------------------------------------------------
 
 
-class RemoteHost(RequestAnswers):
-    """One remote session on its instance."""
+class RemoteHost(LiveControl, RequestAnswers):
+    """One remote session on its instance; the computer sees and changes it through LiveControl (remotelive.py)."""
 
     def __init__(self, bundle_path: Path, layout: Optional[Layout] = None,
                  run: Callable[..., subprocess.CompletedProcess] = subprocess.run):
@@ -1427,18 +1428,20 @@ class RemoteHost(RequestAnswers):
                        + aws
                        + (". AWS credentials revoked." if self.session and self.session.credentials_revoked else "."))
 
-    def revoke(self) -> None:
+    def revoke(self) -> Optional[list[str]]:
+        """The session's AWS access taken away for good (the chat's /revoke, or the computer): its notes, or None."""
         try:
             notes = self.session.revoke_credentials()
         except Exception as e:  # reported, never fatal: the session can still be stopped
             self.send(f"Revoking failed: {e}")
-            return
+            return None
         if self.mobile:
             self.signed_in = False
             notes.append("Your mobile sign-in is logged out." if self.tokens.logout()
                          else "There was no mobile sign-in to log out.")
         self.log_decision(action="revoke")
         self.send(message("The session's AWS credentials are revoked.", "\n".join(notes[:5])))
+        return notes
 
     # --- turns ---------------------------------------------------------------------
 
@@ -1751,6 +1754,8 @@ class RemoteHost(RequestAnswers):
             except queue.Empty:
                 pass
             self.scan_requests()
+            self.process_controls()  # the computer's answers and changes (remotelive.py)
+            self.write_live()
             self.forward_alerts()
             self.check_signin()
             self.scan_limits()
@@ -1927,6 +1932,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         return print_credentials(Path(args[2]), args[3], (Path(args[5]), args[6], args[7]))
     if len(args) == 2 and args[0] == "finalize":
         return finalize(Path(args[1]))
+    if len(args) == 2 and args[0] in ("live", "control"):
+        # The computer's view of the running session and its commands (remotelive.py), over its SSH.
+        from .remotelive import envelope, relay
+        host = RemoteHost(Path(args[1]))
+        found = envelope(host) if args[0] == "live" else relay(host, sys.stdin.buffer.read())
+        sys.stdout.write(json.dumps(found, default=str))
+        return 0
     if len(args) == 2 and args[0] == "build-images":
         # The image's builder (remotesetup.py): no session, no secret; the tools images only.
         from .remotesetup import build_images_on_instance
@@ -1936,7 +1948,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 2
         return build_images_on_instance(spec if isinstance(spec, dict) else {})
     if len(args) != 2 or args[0] != "run":
-        print("usage: python -m cactus.remotehost run|finalize <bundle.json> | credentials --dir DIR PROFILE "
+        print("usage: python -m cactus.remotehost run|finalize|live|control <bundle.json> | credentials --dir DIR PROFILE "
               "[--sso DIR ACCOUNT ROLE] | build-images <json>",
               file=sys.stderr)
         return 2

@@ -110,6 +110,7 @@ The principal is `*`, narrowed by conditions on the ARN's text (a named principa
 | Its home (EBS, your key) | The cactus package, the session's config, the folder's snapshot, the records |
 | `/run/cactus/<id>` (memory) | The source credentials and the AWS config that reads them; the mobile sign-in's sealing key, token and role credentials; git tokens, an editor CLI's API key, the session bot's token, the pairing and the authenticator seed |
 | The agent's home (EBS) | The agent's login, deleted at the end |
+| Beside the session's state (EBS, host-only) | `live.json`, what the computer shows of the running session; `control/`, the computer's commands and their answers |
 
 ## The files
 
@@ -186,6 +187,17 @@ When the work is back, or the instance gone, the computer replaces the bot's tok
 A local session gets a chat only when asked (`channel.notify`, off by default): a notification with nothing to answer was noise on a phone, so the chat carries only what can be answered (requests, the alerts that offer Revoke or End). Its requests follow the same rules as a remote session's, by the same code: the phone is one more place to answer, not a weaker one. Two places may answer one request, so the chat's answer takes the Web UI's own path (the server's lock, the first answer wins, the other side told), and the checks behind the risk run once for both. What the chat shows is the server's copy of the request, not its own read of the file, and its answer carries that copy's fingerprint: the server refuses it if its copy differs, so a request the container rewrites in between is never approved in a version the phone did not show. A session in a terminal has none: its prompt blocks until answered there, and nothing else could answer it meanwhile. Text typed in the chat never reaches the agent, whose instructions come from the editor.
 
 **Voice messages** are fetched only from the paired account and Telegram's own host, and transcribed on the instance by faster-whisper, installed at boot, so the audio goes to no other service.
+
+### The computer while it runs
+
+The Web UI's *Manage* shows a running remote session as a local one is shown, and changes it the same way, over the SSH the computer already has for Bring back: no listener, no new service, nothing the instance can start. Each exchange runs one command on the instance, after the check Bring back makes (no other way in); with another way in, nothing is read or sent.
+
+- **What it reads** is `live.json`, which the host rewrites every few seconds beside its state, out of the container's reach: the requests waiting as the request card shows them, with their fingerprints; the tool calls waiting; the grants; the monitor's status. Partly the container's text, so it is validated and capped on the computer.
+- **What it sends** is one command, dropped in the host's `control/` directory and applied by the host's main loop, the loop that applies the chat's answers: the first answer wins, the other side is told, and an answer carries the fingerprint of the version shown, as the chat's does with the Web UI. The computer is the user's, so its answers need no authenticator code, as a local session's Web UI's. *Always* is not offered: what it saves for the workspace would stay on the instance.
+- **A change of access** is `Session.reconfigure`, as for a local session: the config made for the instance as at the start (the files it names sent under a prefix of their own), and a profile the instance has no source credentials for gets them exported on the computer and sent. Git keeps the start's files there: changing them would mean sending tokens again for little use.
+- **Only with a chat**: a session without one refuses its requests at once, since nobody would know one waits; keeping them for the computer was weighed and dropped, as the computer is often off.
+
+**The agent's login.** The instance gets a copy of the shared login, and a refresh token is good for one refresh. Claude Code refreshes on its own five minutes before the access token expires, so a session longer than the token's life refreshes on the instance, and whichever side refreshes second is refused as revoked. The login is therefore kept as a local workspace's is, best token wins on both sides (`login.sync_login`, with its checks on what the container wrote), whenever the computer reaches the instance: the schedule's runner (`cactus-ui`, `cactus schedule run`) compares them when the computer's copy changed, once the instance's token has reached its refresh time (then every few minutes until a newer one is seen: the CLI refreshes only during a turn), and every half hour; Bring back compares them before stopping the session, whose end deletes its copy. With the computer off, the race remains. Refreshing on the computer before a start, so the instance never needs to, was weighed: it would mean calling Claude Code's private token endpoint, which the [container's sign-in](container.md#signing-in-once) already declines.
 
 ### Commands in the cactus chat
 

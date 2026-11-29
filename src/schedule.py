@@ -30,6 +30,10 @@ continuation's plan is the settings', as when they continue it by hand, and
 its checks (the instance's user data, no other way in) run all the same.
 Each run's outcome is a notification (the Web UI, VS Code, the phone).
 
+Between the jobs the runner also keeps the agents' logins equal with the
+running remote sessions (remotelive.keep_logins), when one side may have
+refreshed its token.
+
 A new session is started by the Web UI's server's runner (api/schedule_runner.py,
 `start_session`): its options are read with the start form's own parser, so
 the checks of a start made by hand apply, then. A local one needs that
@@ -414,6 +418,13 @@ class Runner:
                     self.run_once()
                 except Exception as e:  # the next tick tries again
                     self.say(f"schedule: {type(e).__name__}: {e}")
+                try:
+                    # The agents' logins kept equal with the running remote sessions, when one side may have
+                    # refreshed (remotelive.py): a refresh token is good for one refresh.
+                    from .remotelive import keep_logins
+                    keep_logins(self.layout, say=self.say)
+                except Exception as e:  # the next tick tries again
+                    self.say(f"remote logins: {type(e).__name__}: {e}")
                 try:
                     config = self.load_config()
                 except ValueError:

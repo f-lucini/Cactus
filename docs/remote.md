@@ -5,6 +5,7 @@
 <!-- cards -->
 - ☁️ [Runs on EC2](#starting-a-remote-session): your folder and your credentials, or a new folder cloned from a template.
 - 📱 [On Telegram](#following-it-on-telegram): replies, instructions, permission requests and tool calls.
+- 🖥️ [From your computer](#from-your-computer-while-it-runs): its requests, grants and AWS access, as for a local session.
 - 🔁 [Continued later](#continuing-a-session-on-its-instance): on its instance, now or at a time.
 - 🛡️ [Isolated](#security): SSH only through an EC2 Instance Connect Endpoint, a disk key only you can use.
 
@@ -174,6 +175,20 @@ Each session has its own chat, with a [session bot](telegram.md#session-bots-mad
 - **Live monitoring** runs on the instance: its alerts come to the chat, the start message says it is on, and `/status` says when it last looked. A window with no AWS change, request or refused connection sends nothing.
 - **Codes**: five wrong ones and the session takes no more ([more](telegram.md#what-else-to-know)).
 
+## From your computer while it runs
+
+*Manage…* on a running session's card in *Remote* opens what a local session shows, read from its instance over the session's SSH:
+
+- **Permission requests**: approve (as edited, if you like) or deny, no authenticator code needed; *Always* is not offered (it would save on the instance only). The chat is told, and the first answer, here or there, wins.
+- **Tool calls** (`remote.agent_permissions: ask`): *Allow*, *Always*, *Deny*, as in the chat.
+- **Granted permissions**: take one or all back. **Revoke AWS credentials**, as `/revoke`.
+- **Change access…**: the start form's AWS options (profiles, session policies, ceiling, region, guards) and the allowlist's hosts, applied at once; a profile the session did not have gets your temporary credentials sent. Git keeps the start's settings there.
+- **Live monitoring**: when it last looked, the windows reviewed, the last problem.
+
+Only a session with a chat has requests to answer: without one they are refused at once. Each look is one SSH exchange, so your computer must be signed in to `remote.profile`, and the panel refreshes every 20 seconds.
+
+**The agent's login** stays usable on both sides. A login token can be refreshed only once, and Claude Code refreshes it on its own five minutes before it expires, so the instance and your computer would otherwise sign each other out. While `cactus-ui` (or `cactus schedule run`) runs, your computer compares the two copies when either may have refreshed, and keeps the newer on both; *Stop and bring back* compares them once more. With your computer off, the side that refreshes first wins, and the other may ask you to sign in again.
+
 ## When the agent reaches its usage limit
 
 The chat says when the limit resets ([what is covered](usage-limits.md#what-is-supported)).
@@ -212,6 +227,7 @@ In *Sessions › Remote*:
 
 | The session | Its button | What happens |
 |---|---|---|
+| Running | *Manage…* | [Its requests, grants and AWS access](#from-your-computer-while-it-runs), as for a local session |
 | Running | *Stop and bring back* | The agent stops, the work comes back, the instance stops |
 | Ended (*stopped*) | *Continue…* | [Continued](#continuing-a-session-on-its-instance), now or at a time |
 | Ended (*stopped*) | *Bring back* | The instance starts, the work comes back, it stops |
@@ -234,7 +250,7 @@ On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there)
 
 | What | Who |
 |---|---|
-| Log in, run a command | Only your computer, with the session's SSH key: no Systems Manager or other way in |
+| Log in, run a command | Only your computer, with the session's SSH key: no Systems Manager or other way in. *Manage…* uses it too, after the same check for another way in |
 | Open a tunnel to its SSH port | Whoever may use EC2 Instance Connect: useless without the key |
 | Read its disk or a snapshot | Only you (your KMS key), but see [spot](#the-disk-key) |
 | Start it again, maybe with other user data | Only you, and EC2's Spot service after an interruption |

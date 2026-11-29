@@ -51,7 +51,8 @@ from cactus.remote import (
     retrieve,
 )
 
-from ..models import RemoveRequest, StartSessionRequest
+from ..models import (ReconfigureResult, RemoteAnswerRequest, RemoteLive, RemoveRequest, RevocationResult,
+                      StartSessionRequest, ToolAnswerRequest)
 
 router = APIRouter(prefix="/remote", tags=["remote"])
 
@@ -375,6 +376,163 @@ def destroy_remote(remote_id: str) -> dict[str, Any]:
     _checked(remote_id)
     _run(remote_id, "destroy", lambda say: destroy(layout, remote_id, say=say) or {})
     return {"remote_id": remote_id, "status": "destroying"}
+
+
+# --- a running remote session, as a local one is seen and changed (src/remotelive.py) -----------------------
+
+# What the instance showed, kept a few seconds: several pages (or tabs) asking at once make one SSH exchange.
+LIVE_CACHE_SECONDS = 8.0
+_views: dict[str, tuple[float, RemoteLive]] = {}
+# Keys of the start options that are git's: on the instance git keeps the start's files.
+_GIT_OPTIONS = {"git_identity", "git_tokens", "git_credentials", "git_ssh_key", "git_ssh_key_file",
+                "git_host_config", "git_push_branches"}
+# Keys a remote start records beside its options (remote.launch): not options a change compares.
+_REMOTE_KEYS = ("remote", "task", "template", "new_folder", "continue_session", "remote_id")
+
+
+def _link(remote_id: str) -> Any:
+    from cactus.remotelive import RemoteLink
+
+    _checked(remote_id)
+    with _lock:
+        current = _jobs.get(remote_id)
+        if current and current.running:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=f"{remote_id} is busy ({current.action})")
+    try:
+        return RemoteLink(_layout(), remote_id)
+    except RemoteError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
+    except (ClientError, BotoCoreError) as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"AWS error: {e}") from e
+
+
+def _unreachable(e: Exception) -> HTTPException:
+    detail = f"AWS error: {e}" if isinstance(e, (ClientError, BotoCoreError)) else str(e)
+    return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail)
+
+
+@router.get("/{remote_id}/live", response_model=RemoteLive, response_model_by_alias=False,
+            summary="A running remote session as its instance shows it: requests, tool calls, grants, monitoring")
+def remote_live(remote_id: str, fresh: bool = False) -> RemoteLive:
+    from pydantic import ValidationError
+
+    cached = _views.get(remote_id)
+    if cached and not fresh and time.monotonic() - cached[0] < LIVE_CACHE_SECONDS:
+        return cached[1]
+    link = _link(remote_id)
+    try:
+        found = link.snapshot()
+    except (RemoteError, ClientError, BotoCoreError) as e:
+        raise _unreachable(e) from e
+    found = {k: v for k, v in found.items() if k != "looked_at"}
+    try:
+        view = RemoteLive(**{"status": "starting", **found, "start_options": link.state.start_options,
+                             "looked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    except ValidationError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail=f"the instance's view could not be read: {e.error_count()} problem(s)") from e
+    _views[remote_id] = (time.monotonic(), view)
+    return view
+
+
+def _command(remote_id: str, command: dict[str, Any]) -> dict[str, Any]:
+    link = _link(remote_id)
+    try:
+        result = link.send(command)
+    except (RemoteError, ClientError, BotoCoreError) as e:
+        raise _unreachable(e) from e
+    finally:
+        _views.pop(remote_id, None)
+    if not result.get("ok"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(result.get("error") or "refused"))
+    return result
+
+
+def _warnings(result: dict[str, Any]) -> list[str]:
+    return [str(w) for w in result.get("warnings") or []][:50]
+
+
+@router.post("/{remote_id}/permissions/{request_id}", status_code=status.HTTP_204_NO_CONTENT,
+             summary="Answer a running remote session's permission request, on the version shown (its digest)")
+def answer_remote_request(remote_id: str, request_id: str, answer: RemoteAnswerRequest) -> None:
+    if not request_id.isdigit() or len(request_id) > 20:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="not a request id")
+    _command(remote_id, {"action": "answer", "request": request_id, "digest": answer.digest,
+                         "verdict": answer.action, "edited": answer.edited_statements})
+
+
+@router.post("/{remote_id}/tool-calls/{number}", status_code=status.HTTP_204_NO_CONTENT,
+             summary="Answer a running remote session's tool call (remote.agent_permissions: ask)")
+def answer_remote_tool(remote_id: str, number: int, answer: ToolAnswerRequest) -> None:
+    _command(remote_id, {"action": "tool", "number": number, "verdict": answer.verdict})
+
+
+@router.delete("/{remote_id}/grants/{grant_id}", response_model=RevocationResult,
+               summary="Take one permission granted in a running remote session back")
+def remove_remote_grant(remote_id: str, grant_id: str) -> RevocationResult:
+    from .sessions import GRANT_ID_PATTERN
+
+    if not GRANT_ID_PATTERN.match(grant_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid grant id")
+    return RevocationResult(warnings=_warnings(_command(remote_id, {"action": "remove_grants", "grants": [grant_id]})))
+
+
+@router.delete("/{remote_id}/grants", response_model=RevocationResult,
+               summary="Take every permission granted in a running remote session back")
+def remove_remote_grants(remote_id: str) -> RevocationResult:
+    return RevocationResult(warnings=_warnings(_command(remote_id, {"action": "remove_grants", "grants": None})))
+
+
+@router.post("/{remote_id}/revoke-credentials", response_model=RevocationResult,
+             summary="Revoke a running remote session's AWS credentials; its container keeps running")
+def revoke_remote(remote_id: str) -> RevocationResult:
+    return RevocationResult(warnings=_warnings(_command(remote_id, {"action": "revoke"})))
+
+
+@router.post("/{remote_id}/reconfigure", response_model=ReconfigureResult,
+             summary="Change a running remote session's AWS access and allowlist",
+             description="As for a local session: the profiles, their credentials, session policies, ceiling and "
+                         "region, the guards and the allowlist's lists apply at once on the instance (a new profile's "
+                         "source credentials are made here and sent). Git keeps the start's files on the instance, "
+                         "and any other option differing from the start's is refused.")
+def reconfigure_remote_session(remote_id: str, request: StartSessionRequest) -> ReconfigureResult:
+    from cactus.remotelive import reconfigure_remote
+    from cactus.session import options_needing_restart
+
+    from .sessions import session_config
+
+    link = _link(remote_id)
+    previous = dict(link.state.start_options or {})
+    plain = request.model_copy(update={"remote": False, "task": None, "template": None, "new_folder": None,
+                                       "continue_session": None})
+    try:
+        workspace, config, options, _config_path = session_config(plain)
+        if str(workspace) != link.state.workspace:
+            raise ValueError("the workspace of a running session cannot change")
+        before = {k: v for k, v in previous.items() if k not in _REMOTE_KEYS}
+        # No editor opens on the instance: whatever the form says about one changes nothing there.
+        fixed = [k for k in options_needing_restart(before, options) if k != "launch_ide"]
+        git = sorted(k for k in _GIT_OPTIONS if (before.get(k) or None) != (options.get(k) or None))
+        git += sorted({item.split("=", 1)[0].rstrip("+") for item in
+                       set(before.get("settings") or []) ^ set(options.get("settings") or [])
+                       if item.startswith("git.")})
+        if fixed:
+            raise ValueError(f"{', '.join(fixed)}: these apply only when a session starts")
+        if git:
+            raise ValueError(f"{', '.join(git)}: git keeps the start's settings on the instance")
+        record = {**options, **{k: previous[k] for k in _REMOTE_KEYS if k in previous}}
+        result = reconfigure_remote(_layout(), remote_id, config, options, record=record, link=link)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
+    except (RemoteError, ClientError, BotoCoreError) as e:
+        raise _unreachable(e) from e
+    finally:
+        _views.pop(remote_id, None)
+    if not result.get("ok"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(result.get("error") or "refused"))
+    return ReconfigureResult(warnings=_warnings(result), changed=bool(result.get("changed", True)),
+                             denied=[str(d) for d in result.get("denied") or []])
 
 
 # Remote sessions taken off the list, their directory kept: ids.

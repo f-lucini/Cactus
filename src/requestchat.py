@@ -25,6 +25,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from . import totp
@@ -120,6 +121,13 @@ class Pending:
     explained: str = ""  # the agent's reason and calls, cut
     whole: bool = True  # the summary shown in full: otherwise it can only be denied here
     part_ids: list[str] = field(default_factory=list)  # the messages before the last, when it took several
+    # The request as the Web UI's request card takes it (api/models.py PermissionRequestInfo): what a remote
+    # session shows the computer, which answers it too (remotelive.py).
+    info: dict[str, Any] = field(default_factory=dict)
+
+
+def _received() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def _eof(_prompt: str) -> str:
@@ -220,8 +228,12 @@ class RequestAnswers:
                 request = session.prepare_network_request(incoming)
                 warnings = check_network_request(request)
                 summary, explained = phone_network_summary(request, warnings)
+                info = {"id": request.id, "type": TYPE_NETWORK, "profile": "", "reason": request.reason,
+                        "statements": [], "hosts": list(request.hosts), "expected_calls": list(request.expected_calls),
+                        "warnings": warnings, "analysis": {"status": "off"}, "received_at": _received()}
                 return Pending(incoming, "network", "high" if warnings else "low", summary,
-                               reason=first_warning(warnings, request.notes), digest=digest, explained=explained)
+                               reason=first_warning(warnings, request.notes), digest=digest, explained=explained,
+                               info=info)
             request, state, removed, _candidate = session.prepare_request(incoming)
         except (RequestError, PolicyError):
             self.reject_unreadable(incoming)  # returned to the agent as it cannot be applied
@@ -241,8 +253,15 @@ class RequestAnswers:
             reason = (checks.describe() or checks.errors or [""])[0] if risky else ""
         summary, explained = phone_summary(request, state.account_id, warnings, checks.describe(),
                                            [describe_grant(g) for g in removed])
+        info = {"id": request.id, "type": "aws-policy", "profile": request.profile, "reason": request.reason,
+                "statements": request.statements, "expected_calls": list(request.expected_calls),
+                "warnings": warnings, "remove": [{"id": g.id, "scope": g.scope, "statements": g.statements}
+                                                 for g in removed],
+                "analysis": {"status": "done", "clean": checks.clean, "lines": checks.describe(),
+                             "fixed_statements": checks.fixed_statements} if session.checks_enabled
+                else {"status": "off"}, "received_at": _received()}
         return Pending(incoming, "aws", "high" if risky else "low", summary, checks=checks, reason=str(reason),
-                       digest=digest, explained=explained)
+                       digest=digest, explained=explained, info=info)
 
     def show(self, pending: Pending) -> None:
         request_id = pending.incoming.id

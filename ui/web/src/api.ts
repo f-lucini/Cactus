@@ -24,6 +24,7 @@ import type {
   PolicyFileSaved,
   PolicyMeasure,
   SavedPolicy,
+  RemoteLive,
   RemotePlan,
   RemoteRow,
   ReportContent,
@@ -425,6 +426,40 @@ export async function planRemote(options: StartSessionOptions): Promise<RemotePl
 
 export async function getRemoteSessions(): Promise<RemoteRow[]> {
   return apiFetch('/remote');
+}
+
+/** A running remote session as its instance shows it (one SSH exchange; kept a few seconds unless `fresh`). */
+export async function getRemoteLive(remoteId: string, fresh = false): Promise<RemoteLive> {
+  return apiFetch(`/remote/${encodeURIComponent(remoteId)}/live${fresh ? '?fresh=true' : ''}`);
+}
+
+/** A remote session's request answered on the version shown (its digest), edited or not. */
+export async function answerRemoteRequest(remoteId: string, requestId: string, action: 'approve' | 'deny', digest: string,
+  editedStatements?: PermissionStatement[]): Promise<void> {
+  return apiFetch(`/remote/${encodeURIComponent(remoteId)}/permissions/${encodeURIComponent(requestId)}`, {
+    method: 'POST', body: JSON.stringify({ action, digest, edited_statements: editedStatements }),
+  });
+}
+
+export async function answerRemoteTool(remoteId: string, num: number, verdict: 'allow' | 'always' | 'deny'): Promise<void> {
+  return apiFetch(`/remote/${encodeURIComponent(remoteId)}/tool-calls/${num}`, { method: 'POST', body: JSON.stringify({ verdict }) });
+}
+
+export async function removeRemoteGrant(remoteId: string, grantId: string): Promise<RevocationResult> {
+  return apiFetch(`/remote/${encodeURIComponent(remoteId)}/grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
+}
+
+export async function removeRemoteGrants(remoteId: string): Promise<RevocationResult> {
+  return apiFetch(`/remote/${encodeURIComponent(remoteId)}/grants`, { method: 'DELETE' });
+}
+
+export async function revokeRemote(remoteId: string): Promise<RevocationResult> {
+  return apiFetch(`/remote/${encodeURIComponent(remoteId)}/revoke-credentials`, { method: 'POST' });
+}
+
+/** A running remote session's AWS access and allowlist changed, as reconfigureSession does for a local one. */
+export async function reconfigureRemote(remoteId: string, options: StartSessionOptions): Promise<ReconfigureResult> {
+  return apiFetch(`/remote/${encodeURIComponent(remoteId)}/reconfigure`, { method: 'POST', body: JSON.stringify(options) });
 }
 
 export async function fetchRemote(remoteId: string, stopRunning = false): Promise<{ status: string }> {

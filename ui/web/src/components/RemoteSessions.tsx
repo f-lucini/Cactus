@@ -20,6 +20,7 @@ import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'reac
 
 import * as api from '../api';
 import { agentList, agentsAndEditor } from '../cli';
+import { RemoteLivePanel } from './RemoteLivePanel';
 import { SessionTimeline } from './SessionTimeline';
 import { RemoveDialog } from './RemoveDialog';
 import { WhenPicker } from './WhenPicker';
@@ -55,7 +56,7 @@ function stateOf(row: RemoteRow): { label: string; tone: Tone; live?: boolean; l
   }
   if (row.status === 'launching') return { label: 'starting', tone: 'info', live: true, line: 'The instance is starting.' };
   if (row.status === 'failed') return { label: 'failed', tone: 'danger', line: row.error || 'The start failed.' };
-  if (open && live === 'running') return { label: 'running', tone: 'success', live: true, line: 'The agent works on its instance; answer it in its chat.' };
+  if (open && live === 'running') return { label: 'running', tone: 'success', live: true, line: 'The agent works on its instance; answer it in its chat, or here with Manage.' };
   if (open && row.scheduled) return { label: `continues ${shortTime(row.scheduled.at)}`, tone: 'info', line: 'Its run ended; it is scheduled to carry on.' };
   if (open && (live === 'stopped' || live === 'stopping')) return { label: 'stopped', tone: 'warning', line: 'Its run ended: its work and the conversation wait on the stopped instance (only its disk is billed).' };
   if (open) return { label: 'on its instance', tone: 'warning', line: 'Its work is on its instance (its state is unknown: sign in to AWS to see it).' };
@@ -97,6 +98,8 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
   const [busy, setBusy] = useState(false);
   // A terminated (or failed) session being taken off the list: the dialog asks what goes with it.
   const [removing, setRemoving] = useState<RemoteRow | null>(null);
+  // A running session open in its panel: seen and changed from here (RemoteLivePanel).
+  const [managing, setManaging] = useState<RemoteRow | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -226,9 +229,15 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
                       onClick={() => onEdit(restartOptions(row))}>Edit and start again…</Button>
                   )}
                   {open && row.instance_id && live === 'running' && (
-                    <Button kind="primary" small disabled={job?.running} onClick={() => setAsking({ row, action: 'stop' })}>
-                      Stop and bring back
-                    </Button>
+                    <>
+                      <Button kind="outline" small disabled={job?.running} onClick={() => setManaging(row)}
+                        title="Its requests, tool calls and grants; revoke or change its AWS access, as for a local session">
+                        Manage…
+                      </Button>
+                      <Button kind="primary" small disabled={job?.running} onClick={() => setAsking({ row, action: 'stop' })}>
+                        Stop and bring back
+                      </Button>
+                    </>
                   )}
                   {open && row.instance_id && live !== 'running' && (
                     <>
@@ -317,6 +326,7 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
           onClose={() => setContinuing(null)}
         />
       )}
+      {managing && <RemoteLivePanel row={managing} onClose={() => setManaging(null)} />}
       {timeline?.session_id && (
         <Modal title={`Timeline · ${baseName(timeline.workspace) || timeline.id}`} onClose={() => setTimeline(null)} width={1100}>
           <SessionTimeline sessionId={timeline.session_id} />

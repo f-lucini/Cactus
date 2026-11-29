@@ -107,13 +107,13 @@ export function MonitoringTab({ refreshKey = 0, onOpenReport }: { refreshKey?: n
 /** What a remote session's monitoring is, as far as this computer knows: it runs on the instance. */
 function remoteMonitoring(r: RemoteRow): string {
   const every = r.start_options?.monitor_every;
-  const where = 'Runs on its instance: alerts go to its chat, where /status says when it last looked; its timeline and spend come back with the work.';
+  const where = 'Runs on its instance: alerts go to its chat; its card\'s Manage (or /status in the chat) says when it last looked. Its timeline and spend come back with the work.';
   if (every === 0) return 'Live monitoring off. Its timeline and spend come back with the work.';
   return every ? `Every ${every} min. ${where}` : `As your settings say (analysis.monitor_minutes). ${where}`;
 }
 
-/** A local session's live monitoring: when it last looked, what it reviewed, the last problem. */
-function Monitoring({ status }: { status?: MonitorStatus | null }) {
+/** A session's live monitoring: when it last looked, what it reviewed, the last problem. */
+export function Monitoring({ status }: { status?: MonitorStatus | null }) {
   if (!status) return <span style={s.muted}>Off</span>;
   const last = status.last_check ? new Date(status.last_check).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
   return (

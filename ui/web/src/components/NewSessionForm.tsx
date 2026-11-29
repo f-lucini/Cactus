@@ -189,7 +189,11 @@ interface NewSessionFormProps {
    * policies, ceiling, region, guards), the allowlist's lists and git's access can change, applied at once
    * (POST /sessions/{id}/reconfigure); the rest is hidden and sent as it started, since it changes only at a start.
    */
-  live?: { sessionId: string; onApplied: (result: ReconfigureResult) => void };
+  live?: {
+    sessionId: string; onApplied: (result: ReconfigureResult) => void;
+    /** A running remote session (POST /remote/{id}/reconfigure): git keeps the start's files there, so no git tab. */
+    remoteId?: string;
+  };
 }
 
 // A running session's form shows only what it can change: its AWS access, the allowlist's lists and the
@@ -656,7 +660,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     setError(null);
     try {
       if (live) {
-        const result = await api.reconfigureSession(live.sessionId, options);
+        const result = live.remoteId ? await api.reconfigureRemote(live.remoteId, options)
+          : await api.reconfigureSession(live.sessionId, options);
         live.onApplied(result);
         return;
       }
@@ -911,12 +916,14 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     setFieldSettings({}); setOtherSettings([]); setConfigPath(''); setAllRoleChosen(false); setAllPolicy('');
   };
 
+  // A remote session's git keeps the start's files on its instance: its form has no git tab.
+  const liveTabs = live?.remoteId ? LIVE_TABS.filter((t) => t !== 'git') : LIVE_TABS;
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0;
     if (!step) return;
     e.preventDefault();
-    const tabs = live ? TABS.filter((t) => LIVE_TABS.includes(t.id)) : TABS;
+    const tabs = live ? TABS.filter((t) => liveTabs.includes(t.id)) : TABS;
     const next = tabs[(tabs.findIndex((t) => t.id === tab) + step + tabs.length) % tabs.length].id;
     setTab(next);
     tabRefs.current[next]?.focus();
@@ -979,7 +986,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const whereNow = remote ? 'remote' : 'local';
   const startLabel = live ? 'Apply to the running session' : scheduled ? `Schedule ${remote ? 'the remote session' : 'the session'}`
     : remote ? 'Start on the remote instance' : (submitLabel || 'Start session');
-  const shownTabs = live ? TABS.filter((t) => LIVE_TABS.includes(t.id)) : TABS;
+  const shownTabs = live ? TABS.filter((t) => liveTabs.includes(t.id)) : TABS;
 
   // The agent's model and effort: remotely after the chips, locally under the scheduled session's first instruction.
   const modelFields = modelAgents.length > 0 && (
@@ -1027,7 +1034,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       )}
 
       <div style={styles.essentials}>
-        {live && (
+        {live && !live.remoteId && (
           <div style={{ ...styles.note, ...styles.liveNote }}>
             Applied at once, the container left running: the profiles and their credentials, session policies,
             ceiling and region, the escalation, exfiltration and deletion guards, the allowlist&apos;s hosts, and
@@ -1035,6 +1042,14 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             the earlier ones keep their permissions until they expire (30 minutes at most). Claude Code is told what
             changed at its next step. The agent, the editor, the network mode, clone mode and the analyses stay as
             they started: they change with <b>Modify options and start</b>, after a stop.
+          </div>
+        )}
+        {live?.remoteId && (
+          <div style={{ ...styles.note, ...styles.liveNote }}>
+            Applied at once on the instance, over its SSH: the profiles and their credentials (a new profile&apos;s
+            are made here and sent), session policies, ceiling and region, the guards and the allowlist&apos;s hosts.
+            Copies of the earlier credentials keep their permissions until they expire (30 minutes at most). Git keeps
+            the start&apos;s settings there; everything else changes only with a new start.
           </div>
         )}
         {whereChoices.length > 1 && (

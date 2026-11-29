@@ -161,6 +161,43 @@ export interface SessionDetail {
   resume?: ResumeState | null;
 }
 
+/** A request waiting in a running remote session: answered on the version shown (its digest). */
+export interface RemoteRequestInfo extends PermissionRequestInfo {
+  digest: string;
+  /** What its chat calls it (r1, r2...). */
+  alias: string;
+  tier: 'low' | 'high';
+}
+
+/** A tool call waiting in a running remote session (remote.agent_permissions: ask). */
+export interface RemoteToolCall {
+  number: number;
+  tool: string;
+  shown: string;
+  clipped: boolean;
+}
+
+/** A running remote session as its instance shows it (api/routes/remote.py, GET /remote/{id}/live). */
+export interface RemoteLive {
+  status: string;
+  busy: boolean;
+  turns: number;
+  ends_by?: string | null;
+  session_id?: string | null;
+  /** When the instance wrote it, and when this computer read it. */
+  time?: string | null;
+  looked_at: string;
+  pending: RemoteRequestInfo[];
+  asks: RemoteToolCall[];
+  granted_permissions: GrantInfo[];
+  given_back: GivenBackInfo[];
+  credentials_revoked: boolean;
+  profiles: string[];
+  monitor?: MonitorStatus | null;
+  budget?: BudgetUsage | null;
+  start_options?: Partial<StartSessionOptions> | null;
+}
+
 /** A running session's live monitor (src/monitor.py, Monitor.status). */
 export interface MonitorStatus {
   every_minutes: number;
