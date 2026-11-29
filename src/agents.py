@@ -29,6 +29,10 @@ override, follows each agent's own convention and is mounted read-only:
 Both agents get the same two hooks (journal.py): every prompt the user sends
 and every tool call, before it runs, is recorded on the host by
 `cactus-record`, which waits until the host has copied the transcript.
+Claude Code gets them twice: in its managed settings, and in a file it is
+started with (`--settings`, by `cactus-claude`), because a claude.ai
+organization's own settings replace the managed settings file whole
+(CLAUDE_SESSION_SETTINGS).
 
 `lock_installs` (off by default) takes from the agent what it could add to
 itself: MCP servers, hooks and plugins. Claude Code gets `managed-mcp.json`,
@@ -108,6 +112,14 @@ HOST_LOGIN_MODES = (HOST_LOGIN_SHARE, HOST_LOGIN_SEPARATE)
 
 # The hook command both agents run (container-bin/cactus-record, mounted read-only).
 RECORD_COMMAND = "/usr/local/bin/cactus-record"
+# Claude Code's journal hooks a second time, in a file of the managed directory that Claude Code reads only as
+# `--settings`: with a claude.ai login the organization's settings from claude.ai replace the managed settings
+# file whole, while --settings is merged with them. container-bin/cactus-claude passes it, mounted read-only as
+# the extension's process wrapper (CLAUDE_WRAPPER, claudeCode.claudeProcessWrapper) and ahead of the CLI on
+# PATH (CLAUDE_SHIM). Claude Code runs a hook named in both files once.
+CLAUDE_SESSION_SETTINGS = "cactus-settings.json"
+CLAUDE_WRAPPER = "/usr/local/bin/cactus-claude"
+CLAUDE_SHIM = "/usr/local/bin/claude"
 # What Claude Code and Codex give a hook before it is killed. cactus-record
 # gives up sooner (journal.py, RECORD_WAIT_SECONDS; ASK_SECONDS when the host
 # holds a call for the user's answer on the mobile device) and then refuses
@@ -389,6 +401,10 @@ def managed_files(agent: Agent, instructions: Optional[str] = None,
             "UserPromptSubmit": [{"hooks": [_claude_hook()]}],
             "PreToolUse": [{"matcher": "*", "hooks": [_claude_hook()]}],
         }
+        # The same hooks for --settings (CLAUDE_SESSION_SETTINGS), which outranks the user and project
+        # settings the agent can write: their disableAllHooks cannot turn these off.
+        files[CLAUDE_SESSION_SETTINGS] = json.dumps({"disableAllHooks": False, "hooks": settings["hooks"]},
+                                                    indent=2) + "\n"
     if choice is not None and choice.model and not bedrock:  # on Bedrock, auth.model names the model
         settings["model"] = choice.model
     if choice is not None and choice.effort == "max":

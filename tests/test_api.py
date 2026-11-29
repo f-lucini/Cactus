@@ -1269,6 +1269,10 @@ class TestOriginAndHost:
         snippet = next(h["snippet"] for h in hits if h["anchor"] == "turning-on-the-allowlist")
         assert "allowlist" in snippet.lower() and "`" not in snippet and "**" not in snippet
         assert client.get("/api/documentation/search", params={"q": "x" * 201}).status_code == 422
+        # A comment line (the cards marker) is left out, as the page leaves it out; nothing else is taken for markup.
+        from api.routes.docs import _prose
+        assert _prose("<!-- cards -->\n  <!--x-->  \nThe **allowlist** a<!--b-->c\n```\n<!-- in code -->\nls\n```") == [
+            "The allowlist a<!--b--c", "ls"]
 
         # Repository files the docs link to are readable as text; nothing else is
         r = client.get("/api/documentation/file", params={"path": "src/escalation.py"})

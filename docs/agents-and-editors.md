@@ -113,11 +113,12 @@ With `ask_access` (the default), every AI in the session gets the same rules: it
 | | Claude Code | Codex | Kiro's AI | Cursor's AI |
 |---|---|---|---|---|
 | Rules | `/etc/claude-code/CLAUDE.md` | `/etc/codex/requirements.toml` (readable copy: `/etc/codex/AGENTS.md`) | Global steering, `~/.kiro/steering/cactus.md`, always included | `/etc/cursor/cactus-session-start.json`, added by its `sessionStart` hook when a chat starts |
-| Journal hooks | `/etc/claude-code/managed-settings.json` | `/etc/codex/requirements.toml` | `~/.kiro/hooks/cactus.json` (`UserPromptSubmit`, `PreToolUse`) | `/etc/cursor/hooks.json` (`beforeSubmitPrompt`, `preToolUse`) |
+| Journal hooks | `/etc/claude-code/managed-settings.json`, and `/etc/claude-code/cactus-settings.json` given at start by `cactus-claude` | `/etc/codex/requirements.toml` | `~/.kiro/hooks/cactus.json` (`UserPromptSubmit`, `PreToolUse`) | `/etc/cursor/hooks.json` (`beforeSubmitPrompt`, `preToolUse`) |
 | Other settings | Bedrock: managed settings | `/etc/codex/config.toml`: full access; Bedrock | | |
 | Recorded | Prompts, tool calls, the transcript | Prompts, tool calls, the transcript | Prompts and tool calls, not replies | Prompts and tool calls, not replies |
 | Checked | Supported ([status](#support-status)) | End-to-end suite | Hooks: end-to-end suite. Steering and `cactus-perm` from Kiro's chat: not yet | Not yet in the Cursor window |
 
+- **Your organization's Claude settings stay.** Signed in with a claude.ai organization that sets its own Claude Code settings, those replace the managed settings file, so Claude Code is always started through `cactus-claude` (the extension's process wrapper, and `claude` in a terminal), which adds the journal's hooks as its start-up settings, merged with the organization's. If the organization allows only its own hooks, none of the session's run.
 - **`cactus-perm` is a command in the container** (`/usr/local/bin`), so any AI that runs commands there can ask, the editor's AI included. You answer every request the same way ([Permission requests](permission-requests.md)).
 - **Cursor reads the rules when a chat starts**: a chat opened before a grant does not see it in its rules, only in the answer to its request. Start a new chat to give it the current rules.
 - **Without AWS** (`-p none`) there are no rules to give: the agents are told the budget, the editor's AI gets the hooks only.

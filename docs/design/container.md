@@ -67,11 +67,12 @@ Each agent and editor is one short description in the code; the AWS side does no
 | | Claude Code | Codex |
 |---|---|---|
 | Session rules | Managed instructions file | Administrator requirements (developer instructions) |
-| Journal hooks | Managed settings | Administrator requirements |
+| Journal hooks | Managed settings, and the same as start-up settings (`--settings`) | Administrator requirements |
 | Bedrock | Environment in managed settings | Built-in Bedrock provider, pinned in the requirements |
 | Own sandbox | Not used | Full access: the container is the sandbox |
 
 - **The vendor's organization-level layer**, mounted read-only, which user and project settings cannot override.
+- **Claude Code's hooks also come at start-up**, because a claude.ai organization's own settings replace the managed settings file whole rather than merge with it: with them, the session's hooks were silently gone. Settings given on the command line merge with the organization's and outrank the user and project settings the agent can write (they also set `disableAllHooks` false), so a read-only `cactus-claude` starts Claude Code with them: as the extension's process wrapper, a machine setting a workspace cannot override, and ahead of the CLI on `PATH`. The organization's settings are never bypassed: where they allow only their own hooks, the session's do not run. A setting the extension passes at start is merged in, not dropped, and one that cannot be read stops the start. Not covered, with such an organization: a Claude Code started without `cactus-claude`, by the agent naming the binary's full path, or by the extension after the agent edited the editor's machine settings in the container. Its calls are then not recorded before they run, but its transcript is still copied to the journal.
 - **The container is Codex's sandbox** because Codex's Linux sandboxes need user namespaces or Landlock, which a container without capabilities lacks.
 - **Two agents** keep separate homes, logins and transcripts; their managed files differ in name, so one read-only directory serves both.
 - **The editor's own AI** (Cursor, Kiro) gets the rules and the same `cactus-record` hooks through the editor's global layer (Kiro's global steering and hooks, Cursor's administrator hooks). Weaker: an editor may let its user switch a hook off, and Kiro runs hooks only in a trusted workspace. Cursor's user rules live on your machine, not in the container, so its rules come as the context its `sessionStart` hook adds when a chat starts. Each of these files is mounted on its own, which keeps the file it was given: the host rewrites them in place, never by replacing them, so a grant reaches the editor's AI too.

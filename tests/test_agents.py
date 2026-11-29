@@ -10,7 +10,9 @@ import pytest
 from botocore.credentials import Credentials, RefreshableCredentials
 
 from cactus import session as session_module
-from cactus.agents import CLAUDE_CODE, managed_settings
+from cactus.agents import (
+    CLAUDE_CODE, CLAUDE_SESSION_SETTINGS, CLAUDE_SHIM, CLAUDE_WRAPPER, CODEX, managed_files, managed_settings,
+)
 from cactus.credentials import AWS_MOUNT, MODEL_ACCESS_POLICY, SessionCredentials
 from cactus.config import Config
 from cactus.devcontainer import generate_devcontainer_json
@@ -181,8 +183,28 @@ class TestContainer:
         assert any(m.endswith(f"target={CLAUDE_CODE.managed_dir},type=bind,readonly") for m in config["mounts"])
         settings = config["customizations"]["vscode"]["settings"]
         assert "claudeCode.disableLoginPrompt" not in settings  # the login prompt belongs in this mode
-        # VS Code never answers git in the container with the host's account (gitaccess.py).
-        assert settings == {"git.terminalAuthentication": False, "github.gitAuthentication": False}
+        # VS Code never answers git in the container with the host's account (gitaccess.py); the extension
+        # starts Claude Code through cactus-claude, which adds the journal's hooks.
+        assert settings == {"git.terminalAuthentication": False, "github.gitAuthentication": False,
+                            "claudeCode.claudeProcessWrapper": CLAUDE_WRAPPER}
+
+    def test_claude_code_gets_the_hooks_as_its_own_settings_too(self, tmp_path):
+        """A claude.ai organization's settings replace the managed file: the hooks also come as --settings."""
+        files = managed_files(CLAUDE_CODE)
+        managed = json.loads(files[CLAUDE_CODE.managed_settings_file])
+        session = json.loads(files[CLAUDE_SESSION_SETTINGS])
+        assert session == {"disableAllHooks": False, "hooks": managed["hooks"]}
+        assert CLAUDE_SESSION_SETTINGS not in managed_files(CLAUDE_CODE, record=False)
+        assert CLAUDE_SESSION_SETTINGS not in managed_files(CODEX)
+        mounts = generate_devcontainer_json(tmp_path, "h", "s", ask_access=False)["mounts"]
+        for target in (CLAUDE_WRAPPER, CLAUDE_SHIM):
+            assert any(m.endswith(f"/sessions/s/bin/cactus-claude,target={target},type=bind,readonly") for m in mounts)
+
+    def test_no_wrapper_without_claude_code_or_the_journal(self, tmp_path):
+        for kwargs in ({"agents": [CODEX]}, {"record": False}):
+            config = generate_devcontainer_json(tmp_path, "h", "s", ask_access=False, **kwargs)
+            assert "claudeCode.claudeProcessWrapper" not in config["customizations"]["vscode"]["settings"]
+            assert not any("cactus-claude" in m for m in config["mounts"])
 
 
 class TestNovaAnalyses:
@@ -675,7 +697,7 @@ class TestLockInstalls:
     def test_off_by_default_changes_nothing(self):
         from cactus.agents import CODEX, managed_files
         assert Config().lock_installs is False and Config().mcp_servers == []
-        assert set(managed_files(CLAUDE_CODE, None)) == {"managed-settings.json"}
+        assert set(managed_files(CLAUDE_CODE, None)) == {"managed-settings.json", "cactus-settings.json"}
         settings = json.loads(managed_files(CLAUDE_CODE, None)["managed-settings.json"])
         assert not {"allowManagedHooksOnly", "strictKnownMarketplaces", "syncClaudeAiPlugins"} & set(settings)
         assert "allow_managed_hooks_only" not in managed_files(CODEX, None)["requirements.toml"]

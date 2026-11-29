@@ -55,6 +55,10 @@ SECRET_PATTERNS = (
 )
 # Look like secrets by name, are not: examples and templates.
 NOT_SECRETS = ("*.example", "*.sample", "*.template", "*.dist", "*.pub")
+# A remote session's result takes the files of the repositories the agent made in the folder (a clone), this
+# deep and this many at most.
+MAX_NESTED_DEPTH = 5
+MAX_NESTED_REPOS = 50
 MAX_FILE_BYTES = 50 * 1024 * 1024
 WARN_TOTAL_BYTES = 500 * 1024 * 1024
 GIT_TIMEOUT = 600
@@ -224,16 +228,18 @@ class ShadowRepo:
 
     # --- the folder as a tree ----------------------------------------------------
 
-    def _tree_of_folder(self, worktree: Path) -> tuple[str, Snapshot]:
-        """The folder as git would store it, without what is left out; the Snapshot's lists say what was."""
+    def _tree_of_folder(self, worktree: Path, nested: bool = False) -> tuple[str, Snapshot]:
+        """
+        The folder as git would store it, without what is left out; the
+        Snapshot's lists say what was. A repository of its own inside it
+        (a directory with its own `.git`) is left out, or with `nested` its
+        files go in as the folder's, its `.git` still left out.
+        """
         with tempfile.TemporaryDirectory(prefix="cactus-shadow-") as tmp:
             index = Path(tmp) / "index"
             kept: list[str] = []
             outcome = Snapshot(commit="", files=0, total_bytes=0)
-            for path in self.git_paths(index, worktree):
-                if path.endswith("/"):
-                    outcome.nested_repos.append(path.rstrip("/"))
-                    continue
+            for path in self._folder_paths(Path(tmp), worktree, nested, outcome):
                 if looks_secret(path):
                     outcome.secrets.append(path)
                     continue
@@ -253,6 +259,35 @@ class ShadowRepo:
             outcome.files = len(kept)
             return tree, outcome
 
+    def _folder_paths(self, tmp: Path, worktree: Path, nested: bool, outcome: Snapshot) -> list[str]:
+        """
+        The files `git_paths` lists, a nested repository's own (git lists only
+        its directory) included with `nested`: listed with that directory as
+        the work tree, so its .gitignore files apply and its `.git` is
+        skipped as git skips every one. Each is noted in `nested_repos`.
+        """
+        paths: list[str] = []
+        pending = [("", 0)]
+        listings = 0
+        while pending:
+            prefix, depth = pending.pop()
+            listings += 1  # an index of its own, empty, for each listing
+            for path in self.git_paths(tmp / f"listing-{listings}", worktree / prefix if prefix else worktree):
+                if not path.endswith("/"):
+                    paths.append(prefix + path)
+                    continue
+                inner = prefix + path
+                outcome.nested_repos.append(inner.rstrip("/"))
+                # Only a real directory: the agent's folder could hold a link to anywhere on the instance.
+                if nested and depth < MAX_NESTED_DEPTH and len(outcome.nested_repos) <= MAX_NESTED_REPOS:
+                    try:
+                        real_dir = S_ISDIR(os.lstat(worktree / inner).st_mode)
+                    except OSError:
+                        real_dir = False
+                    if real_dir:
+                        pending.append((inner, depth + 1))
+        return paths
+
     def git_paths(self, index: Path, worktree: Path) -> list[str]:
         """The files git would add from `worktree` (its .gitignore files and DEFAULT_EXCLUDES applied)."""
         out = self.git("ls-files", "-z", "--others", "--exclude-standard", worktree=worktree, index=index)
@@ -261,15 +296,17 @@ class ShadowRepo:
     # --- snapshot and result -----------------------------------------------------
 
     def snapshot(self, ref: str, message: str, parent: Optional[str] = None,
-                 worktree: Optional[Path] = None) -> Snapshot:
+                 worktree: Optional[Path] = None, nested: bool = False) -> Snapshot:
         """
         Commit the folder as it is now under `ref`: an orphan commit at the
         start (the folder's history is not ours), the result on top of it.
         `worktree`: another folder, left out the same way (a remote session's
-        read_only_folders, which go along with the workspace).
+        read_only_folders, which go along with the workspace). `nested`: the
+        files of the repositories inside it too (the result of a remote
+        session, where the agent may have cloned one into the folder).
         """
         self.ensure()
-        tree, outcome = self._tree_of_folder(worktree or self.worktree)
+        tree, outcome = self._tree_of_folder(worktree or self.worktree, nested)
         commit = self.git("commit-tree", tree, *(("-p", parent) if parent else ()), "-m", message).decode().strip()
         self.git("update-ref", ref, commit)
         outcome.commit = commit

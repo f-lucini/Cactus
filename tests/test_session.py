@@ -1494,9 +1494,9 @@ class TestClaudePerm:
         session.start()
         try:
             # No instructions, no request channel; the managed directory stays,
-            # with the journal's hooks alone.
+            # with the journal's hooks alone (twice: managed, and for --settings).
             context = layout.context_dir(session.session_id)
-            assert sorted(p.name for p in context.iterdir()) == ["managed-settings.json"]
+            assert sorted(p.name for p in context.iterdir()) == ["cactus-settings.json", "managed-settings.json"]
             assert set(json.loads((context / "managed-settings.json").read_text())) == {"hooks"}
             assert not layout.requests_dir(session.session_id).exists()
             assert session._channel is None
@@ -3184,7 +3184,8 @@ class TestAgentEditorAndJournal:
         try:
             context = layout.context_dir(session.session_id)
             assert sorted(p.name for p in context.iterdir()) == [
-                "AGENTS.md", "CLAUDE.md", "config.toml", "managed-settings.json", "requirements.toml"]
+                "AGENTS.md", "CLAUDE.md", "cactus-settings.json", "config.toml", "managed-settings.json",
+                "requirements.toml"]
             assert (context / "CLAUDE.md").read_text() == (context / "AGENTS.md").read_text()
             assert tomllib.loads((context / "requirements.toml").read_text())["features"]["hooks"] is True
             assert "hooks" in json.loads((context / "managed-settings.json").read_text())

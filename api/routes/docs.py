@@ -216,11 +216,22 @@ def get_image(path: str = Query(..., max_length=256, description="Path relative 
 # The filter's content matches: few, so the index stays an index.
 MAX_HITS = 8
 SNIPPET_CHARS = 140
-_MARKUP = re.compile(r"!?\[([^\]]*)\]\([^)]*\)|[`*_>|#]|<!--.*?-->")
+_MARKUP = re.compile(r"!?\[([^\]]*)\]\([^)]*\)|[`*_>|#]")
 
 
 def _words(query: str) -> list[str]:
     return [w for w in re.findall(r"\w+", query.lower()) if len(w) > 1 and w not in STOPWORDS]
+
+
+def _comment(line: str) -> bool:
+    """
+    A line that is an HTML comment and nothing else (`<!-- cards -->`), the
+    only kind the pages have and the only kind the Web UI hides: a snippet
+    leaves it out, as the page does. Text, not markup: the snippet is shown
+    as text, so nothing here is sanitising.
+    """
+    line = line.strip()
+    return line.startswith("<!--") and line.endswith("-->")
 
 
 def _prose(text: str) -> list[str]:
@@ -229,6 +240,8 @@ def _prose(text: str) -> list[str]:
     for line in text.splitlines():
         if line.lstrip().startswith("```"):
             fenced = not fenced
+            continue
+        if _comment(line):
             continue
         plain = " ".join(_MARKUP.sub(lambda m: m.group(1) or "", line).split())
         if plain:

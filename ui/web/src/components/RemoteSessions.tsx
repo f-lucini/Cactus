@@ -277,7 +277,7 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
                         <div style={s.hint}>The agent's commits: {Object.entries(result.commits ?? {}).map(([name, commit]) => `${name} at ${commit.slice(0, 7)}`).join(', ')}</div>
                       )}
                       {(result.symlinks?.length ?? 0) > 0 && <div style={s.hint}>Symbolic links among them: {result.symlinks?.join(', ')}</div>}
-                      {(result.left_out?.length ?? 0) > 0 && <div style={s.hint}>Not brought back (secrets, large files): {result.left_out?.join(', ')}</div>}
+                      {(result.left_out?.length ?? 0) > 0 && <div style={s.hint}>Not brought back (secrets, large files, the .git of a repository made in the folder): {result.left_out?.join(', ')}</div>}
                       {applied[row.id] ? (
                         <div style={{ ...s.hint, color: colors.success }}>{applied[row.id]}</div>
                       ) : (

@@ -28,6 +28,7 @@ import contextlib
 import functools
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -576,7 +577,13 @@ def codex_run_command(
 
 
 def last_cli_error(debug_dir: Path) -> Optional[str]:
-    """The last `[ERROR]` line of the newest CLI debug log in `debug_dir`, or None."""
+    """
+    The last `[ERROR]` line of the newest CLI debug log in `debug_dir`, or None.
+
+    Telemetry export failures are left out: an organization's managed settings
+    can turn OpenTelemetry on, its collector is refused behind the egress proxy,
+    and that says nothing about the model call.
+    """
     try:
         logs = sorted((p for p in debug_dir.glob("*.txt") if p.is_file() and not p.is_symlink()),
                       key=lambda p: p.stat().st_mtime)
@@ -588,14 +595,22 @@ def last_cli_error(debug_dir: Path) -> Optional[str]:
         except OSError:
             continue
         for line in reversed(lines):
-            if "[ERROR]" in line:
+            if "[ERROR]" in line and not TELEMETRY_ERROR.search(line):
                 return line.split("[ERROR]", 1)[1].strip()[:500]
     return None
 
 
+TELEMETRY_ERROR = re.compile(r"telemetry\]|\botel\b|opentelemetry|otlpexporter", re.IGNORECASE)
+
+
+def _status(code: int, text: str) -> bool:
+    """An HTTP status in an error line, as a number of its own: not the 401 in a stack's `cli.js:2648:58401`."""
+    return re.search(rf"(?<![\w.:]){code}(?![\w.:])", text) is not None
+
+
 def is_auth_error(error: Optional[str]) -> bool:
     text = (error or "").lower()
-    return ("401" in text or "revoked" in text or "authentication" in text or "not logged in" in text
+    return (_status(401, text) or "revoked" in text or "authentication" in text or "not logged in" in text
             # Bedrock: the profile may not invoke the model, or its credentials expired
             or "accessdenied" in text or "expiredtoken" in text or "security token" in text)
 
@@ -615,7 +630,7 @@ def failure_hint(error: Optional[str], agent: Agent = CLAUDE_CODE, bedrock: Opti
         return (" The Claude login the analysis uses was revoked or has expired: sign in again inside a session "
                 "(/login in the container; the login is shared), or put a token from `claude setup-token` in the token file.")
     text = (error or "").lower()
-    if "429" in text or "rate" in text:
+    if _status(429, text) or "rate" in text:
         return " Rate limited: try again later."
     return ""
 

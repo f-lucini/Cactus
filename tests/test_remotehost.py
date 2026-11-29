@@ -663,11 +663,37 @@ class TestHandoff:
         assert command[command.index("--resume") + 1] == thread
 
 
-def test_credential_process(tmp_path, capsys):
+def test_credential_process(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("cactus.remotehost._stdout_is_a_pipe", lambda: True)  # capsys's stdout is no pipe
     (tmp_path / "dev.json").write_text('{"Version": 1}')
     assert print_credentials(tmp_path, "dev") == 0 and capsys.readouterr().out == '{"Version": 1}'
     assert print_credentials(tmp_path, "../dev") == 1
     assert print_credentials(tmp_path, "gone") == 1
+
+
+def test_credential_process_never_writes_to_a_terminal(tmp_path, capsys, monkeypatch):
+    """Run by hand on the instance, the profile's command says why it shows nothing instead of showing the keys."""
+    import sys
+    (tmp_path / "dev.json").write_text('{"Version": 1, "SecretAccessKey": "s3cr3t"}')
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    assert print_credentials(tmp_path, "dev") == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "s3cr3t" not in err and "never on a terminal" in err
+
+
+def test_credential_process_writes_only_to_a_pipe(tmp_path):
+    """As the AWS CLI runs it (a pipe) the keys come out; redirected into a file, nothing is written there."""
+    import subprocess
+    import sys
+    (tmp_path / "creds").mkdir()
+    (tmp_path / "creds" / "dev.json").write_text('{"Version": 1, "SecretAccessKey": "s3cr3t"}')
+    command = [sys.executable, "-m", "cactus.remotehost", "credentials", "--dir", str(tmp_path / "creds"), "dev"]
+    piped = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    assert piped.returncode == 0 and piped.stdout == '{"Version": 1, "SecretAccessKey": "s3cr3t"}'
+    with open(tmp_path / "out.json", "w") as out:
+        redirected = subprocess.run(command, stdout=out, stderr=subprocess.PIPE, text=True, timeout=60)
+    assert redirected.returncode == 1 and "never into a file" in redirected.stderr
+    assert (tmp_path / "out.json").read_text() == ""
 
 
 # --- the mobile sign-in (remote.mobile_signin, companion.py) ---------------------------------------
@@ -774,6 +800,7 @@ class TestMobileSignIn:
         from cactus import companion
         h = mobile_host()
         monkeypatch.setattr(companion, "_unsigned", h.idc)
+        monkeypatch.setattr(remotehost, "_stdout_is_a_pipe", lambda: True)  # capsys's stdout is no pipe
         command = ["credentials", "--dir", str(h.secrets / "aws"), "dev", "--sso", str(h.secrets / "sso"),
                    "111122223333", "Developers"]
         capsys.readouterr()
@@ -1118,6 +1145,26 @@ def test_the_folder_on_the_instance_has_no_git_of_cactus(host, tmp_path):
                            capture_output=True, check=True).stdout
     assert shown == b"print(2)\n"
     assert "## This folder is a copy, without git" in "\n".join(h.reply_context())
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_a_repository_the_agent_cloned_comes_back_as_files(host, tmp_path):
+    """A new folder where the agent ran `git clone`: the clone's files are the result, its .git is left out."""
+    from cactus.shadow import ShadowRepo
+
+    h = host()
+    subprocess.run(["git", "init", "-q", "--bare", str(h.root / "repo.git")], check=True)
+    ShadowRepo(h.root / "repo.git", tmp_path).empty_snapshot("refs/heads/snapshot", "a new folder")
+    h.checkout()
+    clone = h.workspace / "repo"
+    clone.mkdir()
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    (clone / "test_new.py").write_text("def test(): pass\n")
+    commit, left_out = h.commit_result()
+    listed = subprocess.run(["git", "--git-dir", str(h.root / "repo.git"), "ls-tree", "-r", "--name-only", commit],
+                            capture_output=True, check=True, text=True).stdout.split()
+    assert listed == ["repo/test_new.py"]
+    assert left_out == ["repo/.git"]
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="needs git")

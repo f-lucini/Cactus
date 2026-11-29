@@ -108,7 +108,7 @@ cactus start --remote -s remote.git_history=true --task "Merge upstream and fix 
 
 ### On a new folder
 
-A new folder sends nothing from your computer: it is empty, or holds a [template](#templates)'s repositories cloned on the instance. In the Web UI, give a workspace that does not exist: **Check what is sent** asks to use it as a new folder. On a terminal, use `--new-folder` with a path, or a bare name that goes under `remote.folders` (`~/cactus-remote`). The folder is made only when the work comes back.
+A new folder sends nothing from your computer: it is empty, or holds a [template](#templates)'s repositories cloned on the instance. In the Web UI, give a workspace that does not exist: **Check what is sent** asks to use it as a new folder. On a terminal, use `--new-folder` with a path, or a bare name that goes under `remote.folders` (`~/cactus-remote`). The folder is made only when the work comes back, and only if the agent wrote something: a session that changed no file makes none. A repository the agent clones into the folder comes back as its files; its `.git` (the clone's history) stays on the instance and is listed as not brought back.
 
 ```bash
 cactus start --remote --new-folder api-fix --template api --task "Fix issue 42"

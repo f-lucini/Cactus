@@ -2846,7 +2846,7 @@ class Retrieved:
     commits: dict[str, str] = field(default_factory=dict)
 
 
-_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def plain(say: Say) -> Say:
@@ -3187,7 +3187,8 @@ def fetch(layout: Layout, remote_id: str, assume_yes: bool, prompt_input: Callab
         if found.symlinks:
             say(f"  Symbolic links among them: {', '.join(found.symlinks[:10])}")
         if found.left_out:
-            say(f"  Not brought back, they look like secrets or are too large: {', '.join(found.left_out[:10])}")
+            say(f"  Not brought back (secrets, large files, the .git of a repository made in the folder): "
+                f"{', '.join(found.left_out[:10])}")
         if assume_yes or confirm(f"Apply them to {state.workspace}?", prompt_input, True):
             outcome = apply_result(layout, remote_id)
             if isinstance(outcome, NewFolderOutcome):

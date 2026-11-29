@@ -72,6 +72,41 @@ def test_large_files_and_nested_repositories_are_left_out(tmp_path, folder):
     assert snapshot.nested_repos == ["vendor/lib"]
 
 
+def test_nested_repositories_files_go_in_when_asked(tmp_path, folder):
+    """A remote session's result: a repository the agent cloned into the folder comes back as its files."""
+    clone = folder / "repo"
+    (clone / "src").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(clone)], check=True)
+    (clone / "src" / "main.py").write_text("x\n")
+    (clone / ".gitignore").write_text("*.log\n")
+    (clone / "run.log").write_text("ignored by the clone's own .gitignore\n")
+    (clone / ".env").write_text("TOKEN=secret\n")
+    inner = clone / "third_party" / "lib"
+    inner.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(inner)], check=True)
+    (inner / "lib.c").write_text("int x;\n")
+    repo = repo_for(tmp_path, folder)
+    snapshot = repo.snapshot("refs/cactus/result/r1", "end", nested=True)
+    files = tree_files(repo, snapshot.commit)
+    assert {"repo/src/main.py", "repo/.gitignore", "repo/third_party/lib/lib.c"} <= set(files)
+    assert "repo/run.log" not in files and not any("/.git/" in f or f.endswith("/.git") for f in files)
+    assert sorted(snapshot.nested_repos) == ["repo", "repo/third_party/lib"]
+    assert "repo/.env" in snapshot.secrets
+    # Without asking (what is sent to the instance), the same folder leaves the repository out.
+    assert not any(f.startswith("repo/") for f in tree_files(repo, repo.snapshot("refs/x", "start").commit))
+
+
+def test_a_link_to_a_repository_is_not_followed(tmp_path, folder):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    subprocess.run(["git", "init", "-q", str(elsewhere)], check=True)
+    (elsewhere / "outside.txt").write_text("not the folder's\n")
+    (folder / "link").symlink_to(elsewhere, target_is_directory=True)
+    repo = repo_for(tmp_path, folder)
+    files = tree_files(repo, repo.snapshot("refs/cactus/result/r1", "end", nested=True).commit)
+    assert not any("outside.txt" in f for f in files)
+
+
 def result_from(tmp_path, repo, base, change):
     """What the instance does: the folder changed elsewhere, committed on top of the snapshot."""
     other = tmp_path / "instance"

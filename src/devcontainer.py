@@ -17,7 +17,9 @@ import tempfile
 from pathlib import Path
 from typing import Optional, Sequence, Union
 
-from .agents import CLAUDE_CODE, RECORD_COMMAND, Agent, agents_title, as_agents, editor_ai_files
+from .agents import (
+    CLAUDE_CODE, CLAUDE_SHIM, CLAUDE_WRAPPER, RECORD_COMMAND, Agent, agents_title, as_agents, editor_ai_files,
+)
 from .config import BASE_DIR_NAME, added, removed, session_extensions
 from .credentials import AWS_MOUNT
 from .gitaccess import GIT_MOUNT, GITCONFIG_FILE
@@ -41,6 +43,8 @@ MANAGED_SETTINGS_FILE = AGENT.managed_settings_file
 RECORD_MOUNT = "/run/cactus/record"
 RECORD_ACK_MOUNT = "/run/cactus/record-ack"
 RECORD_COMMAND_NAME = RECORD_COMMAND.rsplit("/", 1)[-1]
+# What starts Claude Code with the journal's hooks as --settings (container-bin/cactus-claude, agents.py).
+CLAUDE_WRAPPER_NAME = CLAUDE_WRAPPER.rsplit("/", 1)[-1]
 # Editors that attach over SSH (Kiro): the public key sshd accepts, mounted
 # read-only; sshd itself and its configuration are in the tools image.
 SSH_MOUNT = "/run/cactus/ssh"
@@ -386,6 +390,11 @@ def generate_devcontainer_json(
             f"source={session}/record,target={RECORD_MOUNT},type=bind",
             f"source={session}/record-ack,target={RECORD_ACK_MOUNT},type=bind,readonly",
         ]
+        if CLAUDE_CODE in agents:
+            # Claude Code started with the hooks as --settings: by the extension (the process wrapper, in the
+            # settings below) and by `claude` on PATH (a terminal, a remote session's `claude -p`).
+            mounts += [f"source={session}/bin/{CLAUDE_WRAPPER_NAME},target={target},type=bind,readonly"
+                       for target in (CLAUDE_WRAPPER, CLAUDE_SHIM)]
     if editor.attach == ATTACH_SSH:
         mounts.append(f"source={session}/ssh,target={SSH_MOUNT},type=bind,readonly")
     for socket_path in FORWARDED_SOCKETS:
@@ -494,6 +503,9 @@ def generate_devcontainer_json(
                 "github.gitAuthentication": False,
                 # Bedrock needs no claude.ai sign-in; the extension must not ask for one.
                 **({"claudeCode.disableLoginPrompt": True} if bedrock and CLAUDE_CODE in agents else {}),
+                # The extension starts Claude Code through cactus-claude, which adds the journal's hooks: a
+                # machine setting, which a workspace's .vscode/settings.json cannot override.
+                **({"claudeCode.claudeProcessWrapper": CLAUDE_WRAPPER} if record and CLAUDE_CODE in agents else {}),
             },
         }},
         # VS Code must not forward a server in the container to the host's
