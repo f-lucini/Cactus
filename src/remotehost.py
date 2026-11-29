@@ -67,7 +67,7 @@ from .journal import ASK_SECONDS, EDIT_TOOLS, written_files
 from .config import DEFAULT_REMOTE_DONE_MINUTES, Config, Layout
 from .devcontainer import PERM_COMMAND
 from .credentials import atomic_write
-from .remotelive import LiveControl
+from .remotelive import RETURN_DIR, LiveControl
 from .requestchat import CODE, Pending, RequestAnswers
 from .remote import END_MARGIN, HISTORY_BRANCH, PACKAGE_DIR, PYTHON, RESULT_BRANCH, SNAPSHOT_BRANCH, decode
 
@@ -850,6 +850,32 @@ class RemoteHost(LiveControl, RequestAnswers):
         if re.match(r"^[0-9a-f-]{36}$", str(handoff.get("thread_id", ""))):
             self.thread_id = handoff["thread_id"]
 
+    def keep_login_for_computer(self) -> None:
+        """
+        At the end, before the logins go: the agents' newest login (the
+        container's copy against the shared one) kept beside the session's
+        state, out of the container's reach, on the disk encrypted with the
+        user's key, until the computer takes it back (Bring back, Continue:
+        remotelive.take_back_logins), which deletes it. A token refreshed here
+        while the computer was off is the only good one left: the computer's
+        copy holds a spent refresh token.
+        """
+        from .devcontainer import workspace_hash
+        from .login import has_login, sync_login
+
+        ws_hash = workspace_hash(str(self.workspace))
+        for agent in self.config.agent_records:
+            shared = self.layout.agent_auth(agent) / agent.login_file
+            try:
+                sync_login(shared, self.layout.agent_data_dir(ws_hash, agent) / agent.login_file, agent)
+            except OSError as e:  # the container's copy, whatever it is: the shared one is still kept
+                print(f"logins: {e}", flush=True)
+            if not has_login(shared, agent):
+                continue
+            target = self.root / RETURN_DIR / agent.auth_dir
+            target.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(target / agent.login_file, shared.read_text(encoding="utf-8"), 0o600)
+
     def remove_logins(self) -> None:
         """
         The agents' logins out of their homes, which the container writes:
@@ -928,6 +954,8 @@ class RemoteHost(LiveControl, RequestAnswers):
         self.write_aws_config()
         self.checkout()
         self.install_saved()
+        # A run before this one kept its login for the computer, which took it back before sending this run's.
+        shutil.rmtree(self.root / RETURN_DIR, ignore_errors=True)
         self.install_logins()
         self.install_handoff()
         self.connect_channel()
@@ -1796,6 +1824,7 @@ class RemoteHost(LiveControl, RequestAnswers):
         """
         if self.tokens is not None:
             _attempt(self.tokens.logout)  # the mobile sign-in ends with the session
+        _attempt(self.keep_login_for_computer)
         _attempt(self.remove_logins)
         shutil.rmtree(self.secrets, ignore_errors=True)
 
@@ -1934,9 +1963,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         return finalize(Path(args[1]))
     if len(args) == 2 and args[0] in ("live", "control"):
         # The computer's view of the running session and its commands (remotelive.py), over its SSH.
-        from .remotelive import envelope, relay
+        from .remotelive import MAX_COMMAND_BYTES, envelope, relay
         host = RemoteHost(Path(args[1]))
-        found = envelope(host) if args[0] == "live" else relay(host, sys.stdin.buffer.read())
+        found = envelope(host) if args[0] == "live" else relay(host, sys.stdin.buffer.read(MAX_COMMAND_BYTES + 1))
         sys.stdout.write(json.dumps(found, default=str))
         return 0
     if len(args) == 2 and args[0] == "build-images":

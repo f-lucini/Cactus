@@ -2623,6 +2623,9 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
             connection.ssh(f"PYTHONPATH={PACKAGE_DIR} {PYTHON} -m cactus.remotehost finalize "
                            f"{REMOTE_ROOT}/{remote_id}/bundle.json", check=False, timeout=STOP_TIMEOUT)
             status = remote_status(connection, remote_id)
+        # The login the run before kept for this computer, taken back before this run gets this computer's.
+        from .remotelive import take_back_logins
+        take_back_logins(layout, remote_id, connection, state, say)
         limit = status.get("limit") if isinstance(status.get("limit"), dict) else None
         if not task.strip():
             task = (config.resume.message or CONTINUE_TASK) if limit else CONTINUE_TASK
@@ -2939,16 +2942,13 @@ def _retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = pri
                            f"{REMOTE_ROOT}/{remote_id}/bundle.json", check=False, timeout=STOP_TIMEOUT)
             status = remote_status(connection, remote_id)
         else:
-            # The agents' logins compared once more first: its end deletes them, and a token it refreshed
-            # since the last comparison would leave this computer's copy with a spent refresh token.
-            try:
-                from .remotelive import RemoteLink
-                RemoteLink(layout, remote_id, connection=connection, state=state).snapshot()
-            except Exception as e:  # the work matters more: said, and the session is stopped all the same
-                say(f"The agent's login was not compared with the instance's ({e}).")
             say("Stopping the session on the instance (it stays up until its work is here)...")
             connection.ssh(f"touch {REMOTE_ROOT}/{remote_id}/stop")
             status = wait_remote_status(connection, remote_id, ("ended", "failed"), STOP_TIMEOUT)
+    # The login its end kept for this computer: a token it refreshed while this computer was off is the only
+    # good one left (remotelive.take_back_logins).
+    from .remotelive import take_back_logins
+    take_back_logins(layout, remote_id, connection, state, say)
     found = Retrieved(status=str(status.get("status")), reason=str(status.get("reason") or status.get("error") or ""),
                       left_out=[str(p) for p in (status.get("left_out") or [])][:50])
     say(f"Session on the instance: {found.status} ({found.reason or '-'})")

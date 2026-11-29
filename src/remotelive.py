@@ -10,7 +10,8 @@ Three things go over it:
   waiting, the grants, what the agent gave back, the monitor's status, the
   budget.
 - What the computer decides. One command at a time, written into the host's
-  `control/` directory and applied by its main loop, the loop that applies
+  `control/` directory (memory only, beside the session's secrets: a change
+  of access carries source credentials) and applied by its main loop, the loop that applies
   the chat's answers, so the first answer wins and the other side is told:
   a request answered on the version shown (its fingerprint) and, as in a
   local session, approved as edited; a tool call answered; grants taken
@@ -23,8 +24,9 @@ Three things go over it:
   five minutes before its access token expires: whichever side refreshes
   first leaves the other's copy dead until the new token reaches it. The Web
   UI's server exchanges them when one side may have refreshed (sync_due):
-  the computer's copy changed, or the instance's reached its refresh time;
-  Bring back does it once more before the session ends.
+  the computer's copy changed, or the instance's reached its refresh time.
+  With the computer off, the session's end keeps its newest login for the
+  computer, which Bring back and Continue take back (take_back_logins).
 
 The computer is the user's: its answers need no authenticator code, as the
 Web UI's for a local session. What comes back is the instance's writing,
@@ -53,6 +55,9 @@ from .credentials import atomic_write
 
 LIVE_FILE = "live.json"
 CONTROL_DIR = "control"
+# Where a session's end keeps the agents' newest login for the computer (remotehost.keep_login_for_computer),
+# until Bring back or Continue takes it (take_back_logins) and deletes it.
+RETURN_DIR = "login-return"
 LIVE_SECONDS = 2.0  # how often the host rewrites live.json when something changed
 LIVE_REFRESH_SECONDS = 30.0  # and at least this often, so its time says it is alive
 CONTROL_WAIT_SECONDS = 140  # what a command waits for the host's loop (a change of AWS access calls STS)
@@ -147,8 +152,12 @@ class LiveControl:
         atomic_write(self.root / LIVE_FILE, json.dumps({"time": _now(), **json.loads(body)}) + "\n", 0o600)
 
     def process_controls(self) -> None:
-        """The computer's commands, oldest first, each answered in a file of its own."""
-        directory = self.root / CONTROL_DIR
+        """
+        The computer's commands, oldest first, each answered in a file of its
+        own. In the memory-only directory: a change of access carries source
+        credentials, a login its tokens.
+        """
+        directory = self.secrets / CONTROL_DIR
         if not directory.is_dir() or directory.is_symlink():
             return
         for path in sorted(directory.glob("cmd-*.json"), key=lambda p: p.stat().st_mtime):
@@ -361,9 +370,12 @@ def envelope(host: Any) -> dict[str, Any]:
             live = None
     logins = {}
     for agent in host.config.agent_records:
-        login = host.layout.agent_auth(agent) / agent.login_file
-        if login.is_file() and not login.is_symlink() and login.stat().st_size <= MAX_LOGIN_BYTES:
-            logins[agent.name] = login.read_text(encoding="utf-8", errors="replace")
+        # While the session runs, its shared copy; once it ended, the one its end kept for the computer.
+        for login in (host.layout.agent_auth(agent) / agent.login_file,
+                      host.root / RETURN_DIR / agent.auth_dir / agent.login_file):
+            if login.is_file() and not login.is_symlink() and login.stat().st_size <= MAX_LOGIN_BYTES:
+                logins[agent.name] = login.read_text(encoding="utf-8", errors="replace")
+                break
     return {"live": live, "logins": logins}
 
 
@@ -378,7 +390,9 @@ def relay(host: Any, data: bytes, timeout: float = CONTROL_WAIT_SECONDS,
         return _fail("not JSON")
     if not isinstance(command, dict):
         return _fail("not a command")
-    directory = host.root / CONTROL_DIR
+    if not host.secrets.is_dir():
+        return _fail("the session has ended")  # its memory-only directory went with its secrets
+    directory = host.secrets / CONTROL_DIR
     directory.mkdir(mode=0o700, exist_ok=True)
     nonce = secrets.token_hex(16)
     request, answer = directory / f"cmd-{nonce}.json", directory / f"res-{nonce}.json"
@@ -455,11 +469,12 @@ class RemoteLink:
         """One command, applied by the session's loop; its answer ({"ok": ..., "error"/"warnings"...})."""
         return self._call("control", stdin=json.dumps(command, default=str).encode(), timeout=timeout)
 
-    def sync_logins(self, logins: dict[str, Any]) -> list[str]:
+    def sync_logins(self, logins: dict[str, Any], push: bool = True) -> list[str]:
         """
         The instance's logins against this computer's shared ones (login.py),
         the better token winning on both sides: one refreshed there comes
-        here, one refreshed here goes there. Returns the agents sent there.
+        here, one refreshed here goes there (not with `push` False: the
+        session ended). Returns the agents sent there.
         """
         from .login import sync_login
 
@@ -474,17 +489,46 @@ class RemoteLink:
             self.layout.ensure_dirs(directory, mirror.parent, self.layout.agent_auth(agent))
             atomic_write(mirror, text, 0o600)
             shared = self.layout.agent_auth(agent) / agent.login_file
-            if sync_login(shared, mirror, agent) == "to-local":
-                pushed[agent.name] = mirror.read_text(encoding="utf-8")
+            try:
+                if sync_login(shared, mirror, agent) == "to-local":
+                    pushed[agent.name] = mirror.read_text(encoding="utf-8")
+            finally:
+                mirror.unlink(missing_ok=True)  # a staging copy only: the shared one holds the better
             expiry = login_expiry(shared, agent)
             if expiry:
                 expiries.append(expiry)
-        if pushed:
+        if pushed and push:
             result = self.send({"action": "login", "files": pushed}, timeout=60)
             if not result.get("ok"):
                 print(f"remote {self.state.id}: the login could not be sent: {result.get('error')}")
         record_sync(self.layout, self.state.id, min(expiries) if expiries else None)
-        return list(pushed)
+        return list(pushed) if push else []
+
+
+def take_back_logins(layout: Any, remote_id: str, connection: Any, state: Any,
+                     say: Callable[[str], None] = print) -> None:
+    """
+    Bring back and Continue, once the session on the instance has ended: the
+    login its end kept for this computer (or, with its process gone, the
+    one it left) compared with this computer's, the better kept here, then
+    deleted there. A token the instance refreshed while this computer was
+    off is the only good one left: this computer's copy has a spent refresh
+    token, which would sign every later session out.
+    """
+    from .remote import REMOTE_ROOT
+
+    try:
+        link = RemoteLink(layout, remote_id, connection=connection, state=state)
+        logins = link._call("live").get("logins")
+        if isinstance(logins, dict) and logins:
+            link.sync_logins(logins, push=False)
+    except Exception as e:  # the work matters more: said, and it goes on
+        say(f"The agent's login was not compared with the instance's ({e}).")
+    finally:
+        try:
+            connection.ssh(f"rm -rf {REMOTE_ROOT}/{remote_id}/{RETURN_DIR}", check=False)
+        except Exception as e:  # unreachable now: its disk goes with Terminate, and the next start deletes it
+            say(f"The login kept on the instance was not deleted ({e}).")
 
 
 def login_expiry(path: Path, agent: Any) -> Optional[int]:
@@ -614,7 +658,7 @@ def keep_logins(layout: Any, say: Callable[[str], None] = print, now: Optional[f
     logins exchanged with each that is due (sync_due). Returns the ids
     looked at. A failure is said once and retried at the next fallback.
     """
-    from .remote import STATUS_LAUNCHED, list_states
+    from .remote import STATUS_LAUNCHED, InstanceUnreachable, list_states
 
     looked = []
     for state in list_states(layout):
@@ -623,7 +667,9 @@ def keep_logins(layout: Any, say: Callable[[str], None] = print, now: Optional[f
         looked.append(state.id)
         try:
             RemoteLink(layout, state.id, state=state).snapshot()
-        except Exception as e:  # an instance still booting, stopped, or a signed-out profile: next time
+        except InstanceUnreachable:  # stopped, its run over: Bring back or Continue takes its login back
+            record_sync(layout, state.id, None, now)
+        except Exception as e:  # an instance still booting, or a signed-out profile: next time
             record_sync(layout, state.id, None, now)
             say(f"remote {state.id}: the agent's login was not compared ({e})")
     return looked

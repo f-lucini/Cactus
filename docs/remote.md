@@ -187,7 +187,7 @@ Each session has its own chat, with a [session bot](telegram.md#session-bots-mad
 
 Only a session with a chat has requests to answer: without one they are refused at once. Each look is one SSH exchange, so your computer must be signed in to `remote.profile`, and the panel refreshes every 20 seconds.
 
-**The agent's login** stays usable on both sides. A login token can be refreshed only once, and Claude Code refreshes it on its own five minutes before it expires, so the instance and your computer would otherwise sign each other out. While `cactus-ui` (or `cactus schedule run`) runs, your computer compares the two copies when either may have refreshed, and keeps the newer on both; *Stop and bring back* compares them once more. With your computer off, the side that refreshes first wins, and the other may ask you to sign in again.
+**The agent's login** stays usable on both sides. A login token can be refreshed only once, and Claude Code refreshes it on its own five minutes before it expires, so the instance and your computer would otherwise sign each other out. While `cactus-ui` (or `cactus schedule run`) runs, your computer compares the two copies when either may have refreshed, and keeps the newer on both. With your computer off, the session's end keeps its newest login on the instance's encrypted disk, and *Bring back* or *Continue* takes it back first, so a token refreshed there comes home. Only if your computer refreshed the same login meanwhile (a local session past the token's expiry) does one side ask you to sign in again.
 
 ## When the agent reaches its usage limit
 
@@ -206,7 +206,7 @@ A session ends:
 - **`remote.idle_minutes` (15) after the agent's last unanswered turn**, when it stopped without the line (to ask you something, or with work left).
 - **At `remote.max_hours` (8)**, or with `/stop`.
 
-The instance commits the work, deletes every secret, tells you why and stops. That last message says the chat no longer reads your messages: to go on, use *Continue* from your computer (below). The work and conversation wait on the stopped instance, which costs only its disk.
+The instance commits the work, deletes every secret (the agent's newest login is kept on its encrypted disk for your computer to take back), tells you why and stops. That last message says the chat no longer reads your messages: to go on, use *Continue* from your computer (below). The work and conversation wait on the stopped instance, which costs only its disk.
 
 ### Continuing a session on its instance
 
@@ -242,7 +242,7 @@ On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there)
 | Where | What | Until |
 |---|---|---|
 | Memory | Your temporary credentials or mobile sign-in, git tokens, an editor CLI's API key, the session bot's token (never your cactus bot's), the pairing, the authenticator seed | The session's end; the bot's token dies once the work is back |
-| Disk, encrypted with your key | The agent's login | The session's end |
+| Disk, encrypted with your key | The agent's login | Taken back by *Bring back* or *Continue* (kept after the session's end for that), or *Terminate* |
 | Disk, encrypted with your key | Your folder (with `remote.git_history`, its branch's history), the copies of the read-only folders, the session's records | Terminate |
 | User data, readable by whoever may describe the instance | The session's public SSH key, the setup script | Terminate |
 

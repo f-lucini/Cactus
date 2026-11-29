@@ -1,6 +1,7 @@
 """A running remote session from the computer (remotelive.py): the host's view and commands, the link, the logins."""
 
 import json
+import shutil
 import subprocess
 import threading
 import time
@@ -127,7 +128,7 @@ class TestTheHostsView:
         assert not live_host.control({"action": "format-disk"})["ok"]
 
     def test_commands_go_through_the_control_directory(self, live_host):
-        directory = live_host.root / remotelive.CONTROL_DIR
+        directory = live_host.secrets / remotelive.CONTROL_DIR  # memory only: credentials and tokens go through it
         directory.mkdir()
         nonce = "a" * 32
         (directory / f"cmd-{nonce}.json").write_text(json.dumps({"action": "revoke"}))
@@ -149,7 +150,10 @@ class TestTheHostsView:
         assert result == {"ok": True, "warnings": ["revoked"]}
         assert relay(live_host, b"[1]")["error"] == "not a command"
         late = relay(live_host, json.dumps({"action": "revoke"}).encode(), timeout=0.05, sleep=lambda s: None)
-        assert "did not take" in late["error"] and not list((live_host.root / remotelive.CONTROL_DIR).glob("cmd-*"))
+        assert "did not take" in late["error"] and not list((live_host.secrets / remotelive.CONTROL_DIR).glob("cmd-*"))
+        assert not (live_host.root / remotelive.CONTROL_DIR).exists()
+        shutil.rmtree(live_host.secrets)  # the session ended
+        assert relay(live_host, json.dumps({"action": "revoke"}).encode())["error"] == "the session has ended"
 
     def test_the_envelope_carries_the_view_and_the_login(self, live_host):
         live_host.write_live(force=True)
@@ -158,6 +162,20 @@ class TestTheHostsView:
         shared.write_text(login(3600))
         found = envelope(live_host)
         assert found["live"]["pending"] and json.loads(found["logins"]["claude-code"])["claudeAiOauth"]
+
+    def test_the_end_keeps_the_newest_login_for_the_computer(self, live_host):
+        from cactus.devcontainer import workspace_hash
+
+        shared = live_host.layout.agent_auth(CLAUDE_CODE) / CLAUDE_CODE.login_file
+        copy = live_host.layout.agent_data_dir(workspace_hash(str(live_host.workspace)), CLAUDE_CODE) / CLAUDE_CODE.login_file
+        for path, text in ((shared, login(60, "sent")), (copy, login(8 * 3600, "refreshed"))):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        live_host.wipe_secrets()
+        assert not shared.exists() and not copy.exists()  # the session's own copies go, as before
+        kept = live_host.root / remotelive.RETURN_DIR / CLAUDE_CODE.auth_dir / CLAUDE_CODE.login_file
+        assert "refreshed" in kept.read_text() and oct(kept.stat().st_mode & 0o777) == "0o600"
+        assert "refreshed" in envelope(live_host)["logins"]["claude-code"]  # what Bring back reads
 
     def test_a_better_login_from_the_computer_is_taken(self, live_host):
         shared = live_host.layout.agent_auth(CLAUDE_CODE) / CLAUDE_CODE.login_file
@@ -210,6 +228,23 @@ class TestTheLink:
         link.snapshot()
         script, stdin = link.connection.calls[1]
         assert "remotehost control" in script and "here2" in json.loads(stdin)["files"]["claude-code"]
+
+    def test_bring_back_takes_the_kept_login_and_deletes_it(self, layout):
+        shared = layout.agent_auth(CLAUDE_CODE) / CLAUDE_CODE.login_file
+        layout.ensure_dirs(shared.parent)
+        shared.write_text(login(60, "spent-here"))
+        link = a_link(layout, [(0, json.dumps({"live": None, "logins": {"claude-code": login(8 * 3600, "there")}}), ""),
+                               (0, "", "")])
+        said = []
+        remotelive.take_back_logins(layout, link.state.id, link.connection, link.state, say=said.append)
+        assert "there" in shared.read_text() and not said
+        scripts = [script for script, _ in link.connection.calls]
+        assert "remotehost live" in scripts[0] and scripts[1].startswith("rm -rf ") and "login-return" in scripts[1]
+        assert len(scripts) == 2  # nothing pushed to a session that ended
+        # An older instance without the command: said, and its copy deleted all the same.
+        link = a_link(layout, [(1, "", "No module named cactus.remotelive"), (0, "", "")])
+        remotelive.take_back_logins(layout, link.state.id, link.connection, link.state, say=said.append)
+        assert "not compared" in said[0] and link.connection.calls[1][0].startswith("rm -rf ")
 
     def test_when_the_logins_are_due(self, layout):
         remote_id = "r20300101-000000-abcdef"
