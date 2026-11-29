@@ -1367,8 +1367,11 @@ class TestOriginAndHost:
         assert body["path"] == str(tmp_path) and body["parent"] == str(tmp_path.parent)
         assert [e["name"] for e in body["entries"]] == ["a-dir", "b-dir"]
         r = client.get("/api/fs/list", params={"path": str(tmp_path), "files": "true", "hidden": "true"})
-        assert [(e["name"], e["type"]) for e in r.json()["entries"]] == [
-            (".hidden", "dir"), ("a-dir", "dir"), ("b-dir", "dir"), ("file.json", "file")]
+        assert [(e["name"], e["type"]) for e in r.json()["entries"]] == [  # dotfiles never, whatever is asked
+            ("a-dir", "dir"), ("b-dir", "dir"), ("file.json", "file")]
+        r = client.get("/api/fs/list", params={"path": f"{tmp_path}/a-dir/../b-dir/."})
+        assert r.json()["path"] == str(tmp_path / "b-dir")  # taken as its normal form
+        assert client.get("/api/fs/stat", params={"path": "b-dir/../.."}).status_code == 400
         assert client.get("/api/fs/list", params={"path": "relative"}).status_code == 400
         assert client.get("/api/fs/list", params={"path": f"{tmp_path}/a\0b"}).status_code == 400
         assert client.get("/api/fs/list", params={"path": str(tmp_path / "file.json")}).status_code == 400
