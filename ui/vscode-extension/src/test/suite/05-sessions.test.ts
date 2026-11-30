@@ -138,12 +138,14 @@ describe('Sessions view: a real -p none session', function () {
   it('starts it again with "Edit & Start Session Again", the options kept', async function () {
     const last = sessions[sessions.length - 1];
     assert.ok(last, 'no stopped session');
-    // Keep every option; the last step asks about the editor window: none.
-    for (let step = 0; step < 7; step++) {
-      ui.pickWith((items, options) => options?.title === 'Edit session: the editor window'
-        ? items.find((i) => i.label.includes('Do not open the editor'))
-        : items.find((i) => i.label.startsWith('$(check) Keep current')));
-    }
+    // Every option on one list: change the editor window to none, keep the rest, start.
+    ui.pickWith((items) => items.find((i) => i.label.includes('Editor window')));
+    ui.pickWith((items) => items.find((i) => i.label.includes('Do not open the editor')));
+    ui.pickWith((items, options) => {
+      assert.strictEqual(options?.title, 'Edit & Start again');
+      assert.ok(items.find((i) => i.label.includes('Editor window'))?.description?.includes('--ide none'));
+      return items.find((i) => i.label.includes('Start with these options'));
+    });
     await vscode.commands.executeCommand('cactus.editAndRestartSession', last.sessionId);
     const started = await ui.waitForMessage(/^Session \S+ starting: cactus start -p none .*--ide none/, 'info');
     const id = /^Session (\S+) starting/.exec(started.text)?.[1] as string;

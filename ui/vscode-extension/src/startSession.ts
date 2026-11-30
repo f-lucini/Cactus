@@ -252,14 +252,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   options.workspace = workspace;
 
   // Where the agent works: the workspace itself, or a copy (git.clone)
-  const clonePick = await vscode.window.showQuickPick(
-    // The config's choice once, as "(config default)": picking it keeps the config's (null).
-    [
-      { label: 'In the workspace', description: 'the container edits the folder itself', value: false },
-      { label: 'On a copy (clone mode)', description: 'a copy of the repository; its branches come back only when you approve them', value: true },
-    ].map((o) => (o.value === (config?.git?.clone ?? false) ? { ...o, label: `${o.label} (config default)`, value: null } : o)),
-    { title: 'Customize (2/7): where the agent works (--git clone=)' }
-  );
+  const clonePick = await pickClone(config, 'Customize (2/7): where the agent works (--git clone=)');
   if (!clonePick) {
     return undefined;
   }
@@ -277,14 +270,7 @@ export async function startSessionWizard(api: ApiClient): Promise<StartSessionOp
   options.region = region.trim() || null;
 
   // Permission requests
-  const askPick = await vscode.window.showQuickPick(
-    // The config's choice once, as "(config default)": picking it keeps the config's (null).
-    [
-      { label: 'On', description: "the agent's managed instructions and cactus-perm: it can ask for extra AWS access", value: true },
-      { label: 'Off', description: 'neither is mounted', value: false },
-    ].map((o) => (o.value === (config?.ask_access ?? true) ? { ...o, label: `${o.label} (config default)`, value: null } : o)),
-    { title: 'Customize (4/7): permission requests (-a)' }
-  );
+  const askPick = await pickAsk(config, 'Customize (4/7): permission requests (-a)');
   if (!askPick) {
     return undefined;
   }
@@ -443,9 +429,15 @@ export function describeOptions(o: StartSessionOptions): string {
   return parts.join(' ');
 }
 
+type EditStep = 'start' | 'workspace' | 'aws' | 'region' | 'clone' | 'ask' | 'agents' | 'window' | 'policyFile' | 'configFile';
+interface EditItem extends vscode.QuickPickItem {
+  step: EditStep;
+}
+
 /**
- * Edit session options wizard: shows the current options and allows editing each field.
- * Used for "Edit & Start again" on recent sessions.
+ * "Edit & Start again": every main option at once, each with its value; picking one changes it and comes back
+ * here, so nothing is hidden behind steps and a change is never lost to an Esc further on. Start runs it.
+ * Options this list does not show (a task, the Web UI's own) are kept as the session recorded them.
  */
 export async function editSessionOptions(
   api: ApiClient,
@@ -457,117 +449,210 @@ export async function editSessionOptions(
     api.checkHealth().catch(() => undefined),
   ]);
   const serverPath = (p: string) => toServerPath(p, health?.platform);
-
   const options: StartSessionOptions = { ...initialOptions };
-
-  // Edit workspace
-  const workspaceItems: vscode.QuickPickItem[] = [
-    { label: `$(check) Keep current: ${options.workspace}`, description: options.workspace },
-    { label: '$(folder-opened) Choose a different folder…', description: 'file dialog' },
-    { label: '$(edit) Type a path…', description: 'an absolute path' },
+  const fromConfig = (what: string) => `${what} (config default)`;
+  const onOff = (value: boolean | null | undefined, configured: boolean) =>
+    value == null ? fromConfig(configured ? 'on' : 'off') : value ? 'on' : 'off';
+  const configAgents = config?.agents?.length ? config.agents : [config?.agent || 'claude-code'];
+  const describe = (step: EditStep): string => {
+    switch (step) {
+      case 'workspace': return `${options.workspace || '<choose one>'}${options.create_workspace ? ' (made if missing)' : ''}`;
+      case 'aws': return options.no_aws ? 'none (-p none)' : (options.permissions || []).join(', ') || fromConfig((config?.profiles || []).join(', ') || 'default');
+      case 'region': return options.region || fromConfig(config?.region || "the profile's");
+      case 'clone': return options.git_clone == null ? fromConfig(config?.git?.clone ? 'on a copy' : 'in the workspace')
+        : options.git_clone ? 'on a copy (clone mode)' : 'in the workspace';
+      case 'ask': return onOff(options.ask_access, config?.ask_access ?? true);
+      case 'agents': return `${agentList(options.agent).join(', ') || fromConfig(configAgents.join(', '))} · editor ${options.ide || fromConfig(config?.ide || 'vscode')}${options.attach ? ` (${options.attach})` : ''}`;
+      case 'window': return options.launch_ide === false ? 'not opened (--ide none)' : 'opened on the container';
+      case 'policyFile': return (options.policy_files || []).join(', ') || 'none';
+      case 'configFile': return options.config_path || fromConfig('~/.cactus/cactus.yaml');
+      default: return '';
+    }
+  };
+  const rows: [EditStep, string][] = [
+    ['workspace', '$(folder) Workspace'],
+    ['aws', '$(cloud) AWS profiles and policies'],
+    ['region', '$(globe) Region'],
+    ['clone', '$(repo-clone) Where the agent works'],
+    ['ask', '$(shield) Permission requests'],
+    ['agents', '$(hubot) Agents and editor'],
+    ['window', '$(window) Editor window'],
+    ['policyFile', '$(file-code) Inline policy file'],
+    ['configFile', '$(gear) Config file (-c)'],
   ];
-  const wsPick = await vscode.window.showQuickPick(workspaceItems, { title: 'Edit session: Workspace', placeHolder: 'Workspace directory' });
-  if (!wsPick) {
-    return undefined;
-  }
-  if (wsPick.label.includes('Choose a different folder')) {
-    const picked = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'Use as workspace' });
-    if (picked?.[0]) {
-      options.workspace = serverPath(picked[0].fsPath);
-    }
-  } else if (wsPick.label.includes('Type a path')) {
-    const newPath = await vscode.window.showInputBox({ title: 'Workspace path', prompt: 'Absolute path of the workspace directory', value: options.workspace });
-    if (newPath) {
-      options.workspace = newPath;
-      options.create_workspace = true;
-    }
-  }
 
-  // Edit profiles/permissions
-  const permissionsDesc = (options.permissions || []).join(', ') || 'from config';
-  const permPick = await vscode.window.showQuickPick([
-    { label: `$(check) Keep current: ${permissionsDesc}`, value: 'keep' },
-    { label: '$(edit) Change profiles and policies…', value: 'edit' },
-  ], { title: 'Edit session: Profiles and policies' });
-  if (!permPick) {
-    return undefined;
-  }
-  if (permPick.value === 'edit') {
-    const profiles = await pickProfiles(hostProfiles, config);
-    if (profiles === undefined) {
-      return undefined;
-    }
-    const permissions = await pickPermissions(profiles);
-    if (permissions === undefined) {
-      return undefined;
-    }
-    options.permissions = permissions;
-  }
-
-  // Edit region
-  const regionDesc = options.region || config?.region || 'from profile';
-  const regionPick = await vscode.window.showQuickPick([
-    { label: `$(check) Keep current: ${regionDesc}`, value: 'keep' },
-    { label: '$(edit) Change region…', value: 'edit' },
-  ], { title: 'Edit session: Region' });
-  if (!regionPick) {
-    return undefined;
-  }
-  if (regionPick.value === 'edit') {
-    const region = await vscode.window.showInputBox({
-      title: 'Region (--region)',
-      prompt: "Empty keeps the config's or the profile's own region",
-      placeHolder: config?.region || 'from profile',
-      value: options.region || '',
+  for (;;) {
+    const items: EditItem[] = [
+      { step: 'start', label: '$(play) Start with these options', detail: describeOptions(options) },
+      { step: 'start', label: '', kind: vscode.QuickPickItemKind.Separator },
+      ...rows.map(([step, label]) => ({ step, label, description: describe(step) })),
+    ];
+    const pick = await vscode.window.showQuickPick(items, {
+      title: 'Edit & Start again', placeHolder: 'Pick an option to change it; Start when ready', matchOnDescription: true,
     });
-    if (region === undefined) {
+    if (!pick) {
       return undefined;
     }
-    options.region = region.trim() || null;
-  }
-
-  // Edit ask_access
-  const askDesc = options.ask_access != null ? String(options.ask_access) : `from config (${config ? String(config.ask_access) : 'true'})`;
-  const askPick = await vscode.window.showQuickPick([
-    { label: `$(check) Keep current: ${askDesc}`, value: null as boolean | null },
-    { label: 'On', description: "the agent's managed instructions and cactus-perm", value: true as boolean | null },
-    { label: 'Off', description: 'neither is mounted', value: false as boolean | null },
-  ], { title: 'Edit session: Permission requests' });
-  if (!askPick) {
-    return undefined;
-  }
-  if (!askPick.label.includes('Keep current')) {
-    options.ask_access = askPick.value;
-  }
-
-  // Edit the agents and the editor
-  const agentsDesc = agentList(options.agent).join(', ') || `from config (${(config?.agents?.length ? config.agents : [config?.agent || 'claude-code']).join(', ')})`;
-  const agentPick = await vscode.window.showQuickPick([
-    { label: `$(check) Keep current: ${agentsDesc}, editor ${options.ide || `from config (${config?.ide || 'vscode'})`}${options.attach ? ` (${options.attach})` : ''}`, value: 'keep' },
-    { label: '$(edit) Change the agents or the editor…', value: 'edit' },
-  ], { title: 'Edit session: Agents and editor' });
-  if (!agentPick) {
-    return undefined;
-  }
-  if (agentPick.value === 'edit') {
-    const choice = await pickAgentAndEditor(config, 'Edit session', 'Edit session', options);
-    if (!choice) {
-      return undefined;
+    if (pick.step === 'start' && options.workspace) {
+      return options;
     }
-    options.agent = choice.agent;
-    options.ide = choice.ide;
-    options.attach = choice.attach;
+    await editStep(pick.step === 'start' ? 'workspace' : pick.step, options, { config, hostProfiles, serverPath });
   }
+}
 
-  // Edit launch_ide
-  const idePick = await vscode.window.showQuickPick([
-    { label: '$(play) Open the editor on the container', value: true },
-    { label: '$(terminal) Do not open the editor (--ide none)', value: false },
-  ], { title: 'Edit session: the editor window', placeHolder: options.launch_ide !== false ? 'Currently: open the editor' : 'Currently: no editor' });
-  if (!idePick) {
-    return undefined;
+/** One option of "Edit & Start again" changed; cancelling a step leaves the option as it was. */
+async function editStep(step: EditStep, options: StartSessionOptions, ctx: {
+  config: ConfigInfo | undefined;
+  hostProfiles: Array<{ name: string; region?: string | null }>;
+  serverPath: (p: string) => string;
+}): Promise<void> {
+  const { config, serverPath } = ctx;
+  switch (step) {
+    case 'workspace': {
+      const pick = await vscode.window.showQuickPick([
+        { label: '$(folder-opened) Choose a folder…', description: 'file dialog', value: 'dialog' },
+        { label: '$(edit) Type a path…', description: 'an absolute path; a missing directory is created', value: 'type' },
+      ], { title: 'Workspace', placeHolder: `Now: ${options.workspace || 'none'}` });
+      if (pick?.value === 'dialog') {
+        const picked = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: 'Use as workspace' });
+        if (picked?.[0]) {
+          options.workspace = serverPath(picked[0].fsPath);
+          options.create_workspace = false;
+        }
+      } else if (pick?.value === 'type') {
+        const typed = await vscode.window.showInputBox({ title: 'Workspace path', prompt: 'Absolute path of the workspace directory', value: options.workspace });
+        if (typed?.trim()) {
+          options.workspace = typed.trim();
+          options.create_workspace = true;
+        }
+      }
+      return;
+    }
+    case 'aws': {
+      const profiles = await pickProfiles(ctx.hostProfiles, config);
+      if (profiles === undefined) {
+        return;
+      }
+      if (profiles.length === 1 && profiles[0] === NO_AWS) {
+        options.no_aws = true;
+        options.permissions = [];
+        return;
+      }
+      const permissions = await pickPermissions(profiles);
+      if (permissions !== undefined) {
+        options.no_aws = false;
+        options.permissions = permissions;
+      }
+      return;
+    }
+    case 'region': {
+      const region = await vscode.window.showInputBox({
+        title: 'Region (--region)', prompt: "Empty keeps the config's or the profile's own region",
+        placeHolder: config?.region || 'from profile', value: options.region || '',
+      });
+      if (region !== undefined) {
+        options.region = region.trim() || null;
+      }
+      return;
+    }
+    case 'clone': {
+      const pick = await pickClone(config, 'Where the agent works (--git clone=)');
+      if (pick) {
+        options.git_clone = pick.value;
+      }
+      return;
+    }
+    case 'ask': {
+      const pick = await pickAsk(config, 'Permission requests (-a)');
+      if (pick) {
+        options.ask_access = pick.value;
+      }
+      return;
+    }
+    case 'agents': {
+      const choice = await pickAgentAndEditor(config, 'Agents', 'Editor', options);
+      if (choice) {
+        options.agent = choice.agent;
+        options.ide = choice.ide;
+        options.attach = choice.attach;
+      }
+      return;
+    }
+    case 'window': {
+      const pick = await vscode.window.showQuickPick([
+        { label: '$(play) Open the editor on the container', value: true },
+        { label: '$(terminal) Do not open the editor (--ide none)', value: false },
+      ], { title: 'The editor window' });
+      if (pick) {
+        options.launch_ide = pick.value;
+      }
+      return;
+    }
+    case 'policyFile': {
+      const pick = await vscode.window.showQuickPick([
+        { label: '$(file) Choose a JSON file…', value: 'choose' },
+        { label: '$(close) None', value: 'none' },
+      ], { title: 'Inline policy file (--policy-file)', placeHolder: `Now: ${(options.policy_files || []).join(', ') || 'none'}` });
+      if (pick?.value === 'none') {
+        options.policy_files = [];
+      } else if (pick?.value === 'choose') {
+        const inline = await vscode.window.showOpenDialog({ canSelectFiles: true, canSelectMany: false, openLabel: 'Use as inline policy', filters: { JSON: ['json'] } });
+        if (!inline?.[0]) {
+          return;
+        }
+        const profiles = (options.permissions || []).map((p) => p.split('=')[0]).filter((p, i, all) => p && all.indexOf(p) === i);
+        const scope = profiles.length
+          ? await vscode.window.showQuickPick([{ label: 'Every profile' }, ...profiles.map((p) => ({ label: p }))], { title: 'Apply the inline policy to' })
+          : { label: 'Every profile' };
+        if (scope) {
+          const path = serverPath(inline[0].fsPath);
+          options.policy_files = [scope.label === 'Every profile' ? path : `${scope.label}=${path}`];
+        }
+      }
+      return;
+    }
+    case 'configFile': {
+      const pick = await vscode.window.showQuickPick([
+        { label: '$(file) Choose a YAML file…', value: 'choose' },
+        { label: fromDefault('The default'), value: 'default' },
+      ], { title: 'Config file (-c)', placeHolder: `Now: ${options.config_path || 'the default'}` });
+      if (pick?.value === 'default') {
+        options.config_path = null;
+      } else if (pick?.value === 'choose') {
+        const cfg = await vscode.window.showOpenDialog({ canSelectFiles: true, canSelectMany: false, openLabel: 'Use as config (-c)', filters: { YAML: ['yaml', 'yml'] } });
+        if (cfg?.[0]) {
+          options.config_path = serverPath(cfg[0].fsPath);
+        }
+      }
+      return;
+    }
+    default:
+      return;
   }
-  options.launch_ide = idePick.value;
+}
 
-  return options;
+function fromDefault(label: string): string {
+  return `${label} (~/.cactus/cactus.yaml)`;
+}
+
+/** --git clone=: the config's choice once, as "(config default)", which keeps the config's (null). */
+function pickClone(config: ConfigInfo | undefined, title: string) {
+  return vscode.window.showQuickPick(
+    [
+      { label: 'In the workspace', description: 'the container edits the folder itself', value: false as boolean | null },
+      { label: 'On a copy (clone mode)', description: 'a copy of the repository; its branches come back only when you approve them', value: true as boolean | null },
+    ].map((o) => (o.value === (config?.git?.clone ?? false) ? { ...o, label: `${o.label} (config default)`, value: null } : o)),
+    { title }
+  );
+}
+
+/** -a: the config's choice once, as "(config default)", which keeps the config's (null). */
+function pickAsk(config: ConfigInfo | undefined, title: string) {
+  return vscode.window.showQuickPick(
+    [
+      { label: 'On', description: "the agent's managed instructions and cactus-perm: it can ask for extra AWS access", value: true as boolean | null },
+      { label: 'Off', description: 'neither is mounted', value: false as boolean | null },
+    ].map((o) => (o.value === (config?.ask_access ?? true) ? { ...o, label: `${o.label} (config default)`, value: null } : o)),
+    { title }
+  );
 }
