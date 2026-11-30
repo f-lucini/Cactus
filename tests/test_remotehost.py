@@ -1106,6 +1106,31 @@ class TestAskOnTheMobileDevice:
                       write("/workspaces/proj/src/x/../../docs/y")):
             assert h.tool_gate("1-1-2", asked) == ("hold", "")
 
+    def test_claude_codes_memory_notes_are_written_unasked(self, host):
+        """Its project memory is Markdown it reads, as the folder's CLAUDE.md: written as the folder is. The rest
+        of its home, and a note reached through a link, are still asked about."""
+        from cactus.devcontainer import workspace_hash
+        from cactus.agents import CLAUDE_CODE
+
+        h = self.asking(host)
+        assert h.agent == "claude-code"
+
+        def write(path):
+            return {"event": "PreToolUse", "tool_name": "Write", "tool_input": json.dumps({"file_path": path})}
+
+        memory = "/home/vscode/.claude/projects/-workspaces-proj/memory"
+        assert h.tool_gate("1-1-1", write(f"{memory}/MEMORY.md")) is None
+        assert h.tool_gate("1-1-1", write(f"{memory}/user_role.md")) is None
+        for asked in (f"{memory}/../../../settings.json", f"{memory}/hook.sh", f"{memory}/sub/x.md",
+                      "/home/vscode/.claude/settings.json", "/home/vscode/.claude/commands/x.md",
+                      "/home/vscode/.claude/projects/-workspaces-proj/session.jsonl", f"{memory}/./x.md",
+                      "/home/vscode/.claude/projects/../memory/x.md"):
+            assert h.tool_gate("1-1-2", write(asked)) == ("hold", ""), asked
+        home = h.layout.agent_data_dir(workspace_hash(str(h.workspace)), CLAUDE_CODE)
+        (home / "projects" / "-workspaces-proj" / "memory").mkdir(parents=True)
+        (home / "projects" / "-workspaces-proj" / "memory" / "linked.md").symlink_to(home / "settings.json")
+        assert h.tool_gate("1-1-3", write(f"{memory}/linked.md")) == ("hold", "")
+
     def test_no_always_for_a_file_write(self, host):
         """S3: an Always Write for one file would let the next write the agent's settings unasked."""
         h = self.asking(host)

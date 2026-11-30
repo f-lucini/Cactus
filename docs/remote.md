@@ -104,7 +104,7 @@ cactus start --remote -s remote.git_history=true --task "Merge upstream and fix 
 | `all` | Allowed | Allowed |
 
 - ***Always* allows the tool, not the call**: one *Always* on a shell command allows every shell command for the rest of the session.
-- **Risky edits are always asked** (*Allow* or *Deny*): outside the folder, into `.claude`, `.codex`, `.git`, `.mcp.json`, `.vscode`, `.devcontainer`, through a link or `..`, or to a target that cannot be told.
+- **Risky edits are always asked** (*Allow* or *Deny*): outside the folder, into `.claude`, `.codex`, `.git`, `.mcp.json`, `.vscode`, `.devcontainer`, through a link or `..`, or to a target that cannot be told. Claude Code's project memory (the `.md` notes in `~/.claude/projects/<project>/memory/`) is the exception: text it reads, as the folder's `CLAUDE.md`, so it is written unasked.
 - **`ask` needs Claude Code or Codex.** Never asked: reads and `cactus-perm`. The container, session policy, allowlist and `allowed_tools` still apply.
 - **Long calls** are shown whole over up to five messages, the buttons on the last. Longer ones (about 14,000 characters), and calls with something that looks like a credential, are refused at once: the agent is told to split them, and its instructions say so from the start.
 

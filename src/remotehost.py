@@ -58,7 +58,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .agents import CLAUDE_EFFORTS, CODEX_EFFORTS, KIRO_EFFORTS
+from .agents import CLAUDE_CODE, CLAUDE_EFFORTS, CODEX_EFFORTS, KIRO_EFFORTS
 from .channel import (CHAT_RULES, MAX_PARTS, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
                       looks_like_signin_secret, masked, message, part_messages, untrusted, untrusted_parts)
 from .companion import REPLY_PREFIX
@@ -385,6 +385,19 @@ def writes_beyond(path: str, folder: str) -> bool:
     if not full.startswith(folder.rstrip("/") + "/"):
         return True
     return any(part in SETTINGS_NAMES for part in full[len(folder.rstrip("/")) + 1:].split("/"))
+
+
+# Claude Code's memory of the project (its auto memory: MEMORY.md and the notes it links), kept in its home for
+# the next conversations here. Markdown the agent reads, as it reads the folder's own files (CLAUDE.md among
+# them), and no setting: nothing in it runs or changes what the agent may do. So it is written without asking,
+# as the folder is; the rest of the home (settings, hooks, commands, skills, transcripts) is still asked about.
+CLAUDE_MEMORY = re.compile(r"^" + re.escape(CLAUDE_CODE.home)
+                           + r"/projects/[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}/memory/[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}\.md$")
+
+
+def claude_memory_file(path: str) -> bool:
+    """Whether a file a tool writes is one of Claude Code's memory notes, as its path reads (no `.`, `..`, `//`)."""
+    return bool(CLAUDE_MEMORY.match(path)) and posixpath.normpath(path) == path
 
 
 def through_link(path: str, folder: str, host_folder: Path) -> bool:
@@ -1182,6 +1195,14 @@ class RemoteHost(LiveControl, RequestAnswers):
     def allow_text(self) -> str:
         return CLAUDE_ALLOW if self.agent == "claude-code" else ""
 
+    def write_asked(self, path: str) -> bool:
+        """Whether a file a tool writes is asked about: outside the folder or its settings, unless a memory note."""
+        if self.agent == CLAUDE_CODE.name and claude_memory_file(path):
+            from .devcontainer import workspace_hash
+            home = self.layout.agent_data_dir(workspace_hash(str(self.workspace)), CLAUDE_CODE)
+            return through_link(path, CLAUDE_CODE.home, home)
+        return writes_beyond(path, self.container_folder) or through_link(path, self.container_folder, self.workspace)
+
     def tool_gate(self, record_id: str, event: dict[str, Any]) -> Optional[tuple[str, str]]:
         """
         The journal's gate (its own thread): a call that needs no asking runs
@@ -1192,9 +1213,7 @@ class RemoteHost(LiveControl, RequestAnswers):
         shown, always = tool_detail(event)
         if tool in EDIT_TOOLS:
             targets = edit_targets(event)
-            if targets is not None and not any(writes_beyond(t, self.container_folder) or
-                                               through_link(t, self.container_folder, self.workspace)
-                                               for t in targets):
+            if targets is not None and not any(self.write_asked(t) for t in targets):
                 return None
             shown = (f"Writes {', '.join(targets)}" if targets else "Writes files cactus cannot tell") + \
                 f" (outside the folder, the agent's settings, or through a link):\n{shown}"
