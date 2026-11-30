@@ -1362,6 +1362,9 @@ class FakeConnection:
     def prepare(self):
         pass
 
+    def forget_running(self):
+        pass
+
     def ssh(self, command, stdin=None, timeout=600, check=True):
         FakeConnection.commands.append(command)
         for start, (code, out) in FakeConnection.answers.items():
@@ -1420,6 +1423,35 @@ class TestBringingBack:
         FakeConnection.answers = {"head -c": (0, b'{"status": "ended"}')}
         remote_module.retrieve(layout, state.id, stop_running=True, say=lambda _: None)
         assert calls[0] == "start"
+
+    def test_an_instance_that_stops_while_it_is_reached_is_started_again(self, monkeypatch, layout):
+        """A Bring back right after a run's end (ended from the phone): the instance stops a minute later, on the
+        way. It is waited for and started again, once, rather than failing on "another way in"."""
+        states = iter(["running", "stopping", "stopping", "stopped", "running"])
+        instance = {"State": {"Name": "running"}}
+        state, calls = self.world(monkeypatch, layout, instance)
+
+        def describe(**kw):
+            instance["State"] = {"Name": next(states, "running")}
+            return {"Reservations": [{"Instances": [instance]}]}
+        ec2 = SimpleNamespace(describe_instances=describe, start_instances=lambda **kw: calls.append("start"))
+        monkeypatch.setattr(remote_module, "aws_session", lambda profile, region: SimpleNamespace(client=lambda n: ec2))
+        monkeypatch.setattr(remote_module, "wait_for", lambda *a, **kw: None)
+        checks = iter([["the check did not run"]])
+        monkeypatch.setattr(remote_module, "other_ways_in", lambda connection: next(checks, []))
+        FakeConnection.answers = {"head -c": (0, b'{"status": "ended"}')}
+        said = []
+        remote_module.retrieve(layout, state.id, stop_running=False, say=said.append)
+        assert calls == ["start"]
+        assert any("began to stop" in line for line in said), said
+
+    def test_another_way_in_on_a_running_instance_is_not_retried(self, monkeypatch, layout):
+        state, calls = self.world(monkeypatch, layout, {"State": {"Name": "running"}})
+        monkeypatch.setattr(remote_module, "wait_for", lambda *a, **kw: None)
+        monkeypatch.setattr(remote_module, "other_ways_in", lambda connection: ["other-keys"])
+        with pytest.raises(RemoteError, match="another way in"):
+            remote_module.retrieve(layout, state.id, stop_running=True, say=lambda _: None)
+        assert calls == []
 
     def test_the_bot_is_released_before_the_state_says_fetched(self, monkeypatch, layout):
         """CHAN-5: until the release is done, no other start takes the bot (its state is still open)."""

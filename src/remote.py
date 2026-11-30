@@ -1001,6 +1001,10 @@ class Connection:
             raise InstanceUnreachable(f"{self.instance_id} cannot be reached: it is {current}")
         self._seen_running = time.monotonic()
 
+    def forget_running(self) -> None:
+        """The next command asks EC2 again whether the instance runs (it may be going down)."""
+        self._seen_running = 0.0
+
     def ssh(self, command: str, stdin: Optional[bytes] = None, timeout: float = 600,
             check: bool = True) -> subprocess.CompletedProcess:
         self._check_running()
@@ -2574,48 +2578,28 @@ def continue_session(config: Config, layout: Layout, remote_id: str, task: str =
     try:
         session = aws_session(state.profile, state.region)
         ec2 = session.client("ec2")
-        current = instance_state(ec2, state.instance_id)
-        if current in ("terminated", "shutting-down"):
-            destroy(layout, remote_id, session, say=say)
-            raise RemoteError(f"{state.instance_id} was terminated: its work is gone")
-        if current in ("stopping", "stopped"):
-            wait_for(lambda: instance_state(ec2, state.instance_id) == "stopped", STOP_TIMEOUT, "the instance's stop")
-            reason = ((describe_instance(ec2, state.instance_id) or {}).get("StateReason") or {}).get("Code")
-            if reason == "Server.SpotInstanceShutdown":
-                raise RemoteError(f"{state.instance_id} was stopped by EC2 (a spot interruption): EC2 starts it "
-                                  f"again when capacity returns; continue it then")
-            check_user_data(ec2, state)
-            if not state.endpoint:
-                raise RemoteError(f"remote session {remote_id} has no EC2 Instance Connect Endpoint in its state")
+
+        def before_start() -> None:
             from .remotesetup import cactus_network, load_record, nat_up
             network = cactus_network(config.remote, load_record(layout, state.profile, state.region))
             if network and network.get("kind") == "private" and not state.nat:
                 state.nat = True
                 state.save(layout)
                 nat_up(ec2, network, say, keep=bool(network.get("nat_kept")))
-            say(f"Starting {state.instance_id} again...")
-            ec2.start_instances(InstanceIds=[state.instance_id])
-        else:
-            check_user_data(ec2, state)
-        wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
-        connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session,
-                                state.endpoint or "")
-        connection.prepare()
-        wait_for(lambda: connection.ssh("true", check=False, timeout=120).returncode == 0, BOOT_TIMEOUT,
-                 "SSH to the instance")
-        open_ways = other_ways_in(connection)
-        if open_ways:
-            raise RemoteError(f"the instance has another way in now ({', '.join(open_ways)}): someone may have "
-                              f"changed it, so nothing is sent. Terminate it: cactus stop --discard {remote_id}")
-        status = remote_status(connection, remote_id)
-        ended = status.get("status") in ("ended", "failed")
-        alive = not ended and host_alive(connection, remote_id)
-        if not alive:
-            # Its own time limit at once, as a start sets it (kept at every boot: cactus-boot reads the file): a
-            # deadline left from the run before would stop it within minutes, in the middle of what follows.
-            minutes = config.remote.max_hours * 60
-            deadline = int((datetime.now(timezone.utc) + timedelta(minutes=minutes)).timestamp())
-            connection.ssh(set_deadline_command(deadline, minutes))
+
+        def hold(link: Connection, _status: dict[str, Any], alive: bool) -> None:
+            if not alive:
+                # Its own time limit at once, as a start sets it (kept at every boot: cactus-boot reads the file):
+                # a deadline left from the run before (or the minute a run's end gives it) would stop it in the
+                # middle of what follows.
+                minutes = config.remote.max_hours * 60
+                deadline = int((datetime.now(timezone.utc) + timedelta(minutes=minutes)).timestamp())
+                link.ssh(set_deadline_command(deadline, minutes))
+
+        connection = connect_to(layout, state, session)
+        status, ended, alive = reach_instance(ec2, connection, state, "nothing is sent", hold, say,
+                                              spot_hint="continue it then", before_start=before_start,
+                                              terminated=lambda: destroy(layout, remote_id, session, say=say))
         if alive:
             raise RemoteError("the session is still running on its instance: answer it in its chat")
         if not ended:
@@ -2835,6 +2819,90 @@ def wait_remote_status(connection: Connection, remote_id: str, statuses: tuple[s
     return found
 
 
+def connect_to(layout: Layout, state: RemoteState, session: Any) -> Connection:
+    """The SSH link to a session's instance (nothing reached yet)."""
+    if not state.endpoint:
+        raise RemoteError(f"remote session {state.id} has no EC2 Instance Connect Endpoint in its state")
+    connection = Connection(layout.remote_dir(state.id), state.instance_id or "", state.profile, state.region,
+                            session, state.endpoint)
+    connection.prepare()
+    return connection
+
+
+# The instance's states in which it is going down: what a run's end does to it a minute after the end.
+_GOING_DOWN = ("stopping", "stopped")
+
+
+def reach_instance(ec2: Any, connection: Connection, state: RemoteState, refusal: str,
+                   hold: Callable[[Connection, dict[str, Any], bool], None], say: Say, spot_hint: str,
+                   before_start: Optional[Callable[[], None]] = None,
+                   terminated: Optional[Callable[[], None]] = None) -> tuple[dict[str, Any], bool, bool]:
+    """
+    A session's instance running and reached, as Bring back and Continue
+    need it: started again if it stopped (checked first: the user data it
+    was launched with), no other way in, the session's state read on it, then
+    `hold(connection, status, alive)`, which keeps it up for what follows (or
+    refuses). Returns that state, whether the session ended, and whether a
+    run of it is still alive.
+
+    A run's end stops the instance a minute later (remotehost's shutdown), so
+    a Bring back or a Continue right after it (a session ended from the
+    phone) can find it running and lose it on the way: an SSH that fails, a
+    check that did not run. When the instance turns out to be going down, it
+    waits for the stop and starts it again, once, rather than fail on a click
+    the user then repeats.
+    """
+    for attempt in (1, 2):
+        current = instance_state(ec2, state.instance_id)
+        if current in ("terminated", "shutting-down"):
+            if terminated:
+                terminated()
+            raise RemoteError(f"{state.instance_id} was terminated: its work is gone")
+        if current in _GOING_DOWN:
+            if current == "stopping":
+                say(f"{state.instance_id} is stopping (its run has just ended): waiting for it to stop...")
+            wait_for(lambda: instance_state(ec2, state.instance_id) == "stopped", STOP_TIMEOUT, "the instance's stop")
+            reason = ((describe_instance(ec2, state.instance_id) or {}).get("StateReason") or {}).get("Code")
+            if reason == "Server.SpotInstanceShutdown":
+                # Only EC2 starts an interrupted spot instance again, once it has the capacity.
+                raise RemoteError(f"{state.instance_id} was stopped by EC2 (a spot interruption): EC2 starts it "
+                                  f"again when capacity returns. {spot_hint}")
+            check_user_data(ec2, state)
+            if before_start:
+                before_start()
+            say(f"Starting {state.instance_id} again (it stopped when the session's run ended)...")
+            ec2.start_instances(InstanceIds=[state.instance_id])
+        else:
+            check_user_data(ec2, state)
+        wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
+        try:
+            wait_for(lambda: connection.ssh("true", check=False, timeout=120).returncode == 0, BOOT_TIMEOUT,
+                     "SSH to the instance")
+            open_ways = other_ways_in(connection)
+            if open_ways:
+                raise RemoteError(f"the instance has another way in now ({', '.join(open_ways)}): someone may have "
+                                  f"changed it, so {refusal}. Terminate it: cactus stop --discard {state.id}")
+            status = remote_status(connection, state.id)
+            ended = status.get("status") in ("ended", "failed")
+            alive = not ended and host_alive(connection, state.id)
+            hold(connection, status, alive)
+            # What was read counts only if the instance was still up after `hold`: a read that failed on an
+            # instance going down looks like a session whose process died.
+            connection.forget_running()
+            if connection.ssh("true", check=False, timeout=120).returncode != 0:
+                raise InstanceUnreachable(f"{state.instance_id} stopped answering")
+            return status, ended, alive
+        except StillRunning:
+            raise
+        except RemoteError:
+            if attempt == 2 or instance_state(ec2, state.instance_id) not in _GOING_DOWN:
+                raise
+            say(f"{state.instance_id} began to stop while it was being reached (its run had just ended): it is "
+                f"started again once it has stopped.")
+            connection.forget_running()
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 class StillRunning(RemoteError):
     """The session is still running on the instance and was not asked to stop."""
 
@@ -2897,43 +2965,21 @@ def _retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = pri
     check_tools()
     session = aws_session(state.profile, state.region)
     ec2 = session.client("ec2")
-    current = instance_state(ec2, state.instance_id)
-    if current in ("terminated", "shutting-down"):
-        # What it held goes with it: its spot request, the endpoint's rule, its disk key, its bot, the NAT.
-        destroy(layout, remote_id, session, say=say)
-        raise RemoteError(f"{state.instance_id} was terminated: its work is gone")
-    if current in ("stopping", "stopped"):
-        wait_for(lambda: instance_state(ec2, state.instance_id) == "stopped", STOP_TIMEOUT, "the instance's stop")
-        reason = ((describe_instance(ec2, state.instance_id) or {}).get("StateReason") or {}).get("Code")
-        if reason == "Server.SpotInstanceShutdown":
-            # Only EC2 starts an interrupted spot instance again, once it has the capacity.
-            raise RemoteError(f"{state.instance_id} was stopped by EC2 (a spot interruption): EC2 starts it again "
-                              f"when capacity returns. Bring it back then, or terminate it and lose its work "
-                              f"(cactus stop --discard {remote_id}).")
-        say(f"Starting {state.instance_id} again (it stopped when the session ended)...")
-        check_user_data(ec2, state)
-        ec2.start_instances(InstanceIds=[state.instance_id])
-    else:
-        check_user_data(ec2, state)
-    wait_for(lambda: instance_state(ec2, state.instance_id) == "running", BOOT_TIMEOUT, "the instance's start")
-    if not state.endpoint:
-        raise RemoteError(f"remote session {remote_id} has no EC2 Instance Connect Endpoint in its state")
-    connection = Connection(layout.remote_dir(remote_id), state.instance_id, state.profile, state.region, session,
-                            state.endpoint)
-    connection.prepare()
-    wait_for(lambda: connection.ssh("true", check=False, timeout=120).returncode == 0, BOOT_TIMEOUT,
-             "SSH to the instance")
-    open_ways = other_ways_in(connection)
-    if open_ways:
-        raise RemoteError(f"the instance has another way in now ({', '.join(open_ways)}): someone may have changed "
-                          f"it, so nothing is read from it. Terminate it: cactus stop --discard {remote_id}")
-    status = remote_status(connection, remote_id)
-    ended = status.get("status") in ("ended", "failed")
-    alive = not ended and host_alive(connection, remote_id)
-    if alive and not stop_running:
-        # Left as it is: a fetch's time limit now would stop the running session within the hour.
-        raise StillRunning(f"the session is still {status.get('status', 'starting')} on the instance")
-    connection.ssh("sudo -n shutdown -h +60 'cactus: fetch time limit'", check=False)
+
+    def hold(link: Connection, status: dict[str, Any], alive: bool) -> None:
+        if alive and not stop_running:
+            # Left as it is: a fetch's time limit now would stop the running session within the hour.
+            raise StillRunning(f"the session is still {status.get('status', 'starting')} on the instance")
+        # Also replaces the minute a run's end gives the instance before it stops.
+        link.ssh("sudo -n shutdown -h +60 'cactus: fetch time limit'", check=False)
+
+    connection = connect_to(layout, state, session)
+    # What it held goes with it when it was terminated: its spot request, the endpoint's rule, its disk key, its
+    # bot, the NAT.
+    status, ended, alive = reach_instance(
+        ec2, connection, state, "nothing is read from it", hold, say,
+        spot_hint=f"Bring it back then, or terminate it and lose its work (cactus stop --discard {remote_id}).",
+        terminated=lambda: destroy(layout, remote_id, session, say=say))
     if not ended:
         if not alive:
             # Its process is gone (a reboot, a spot interruption, a crash): its end is made now.
