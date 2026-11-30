@@ -57,9 +57,11 @@ function stateOf(row: RemoteRow): { label: string; tone: Tone; live?: boolean; l
   if (row.status === 'launching') return { label: 'starting', tone: 'info', live: true, line: 'The instance is starting.' };
   if (row.status === 'failed') return { label: 'failed', tone: 'danger', line: row.error || 'The start failed.' };
   if (open && live === 'running') return { label: 'running', tone: 'success', live: true, line: 'The agent works on its instance; answer it in its chat, or here with Manage.' };
+  if (open && live === 'pending') return { label: 'starting', tone: 'info', live: true, line: 'Its instance is starting.' };
   if (open && row.scheduled) return { label: `continues ${shortTime(row.scheduled.at)}`, tone: 'info', line: 'Its run ended; it is scheduled to carry on.' };
-  if (open && (live === 'stopped' || live === 'stopping')) return { label: 'stopped', tone: 'warning', line: 'Its run ended: its work and the conversation wait on the stopped instance (only its disk is billed).' };
-  if (open) return { label: 'on its instance', tone: 'warning', line: 'Its work is on its instance (its state is unknown: sign in to AWS to see it).' };
+  if (open && live === 'stopping') return { label: 'stopping', tone: 'info', live: true, line: 'Its run has just ended and its instance is stopping: Continue and Bring back wait for the stop, then start it again.' };
+  if (open && live === 'stopped') return { label: 'stopped', tone: 'warning', line: 'Its run ended: its work and the conversation wait on the stopped instance (only its disk is billed).' };
+  if (open) return { label: 'on its instance', tone: 'warning', line: 'Its work is on its instance, but its state cannot be read now (sign in to AWS with its profile): Bring back says whether it is still running, and offers to stop it.' };
   if (row.status === 'destroyed') {
     return { label: 'terminated', tone: 'neutral', line: row.session_id
       ? 'Its instance is gone; its records came back first: analyse them in Analysis.'
@@ -139,7 +141,7 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
   if (shown.length === 0 && ended.length === 0 && !error) return <>{empty}</>;
   const counts = {
     running: shown.filter((r) => stateOf(r).label === 'running').length,
-    waiting: shown.filter((r) => ['stopped', 'on its instance'].includes(stateOf(r).label) || r.scheduled).length,
+    waiting: shown.filter((r) => ['stopped', 'stopping', 'on its instance'].includes(stateOf(r).label) || r.scheduled).length,
   };
   const scheduled = jobs.filter((j) => j.status === 'scheduled');
   // The last outcome of a session's scheduled continuation, when it did not run: worth a line on its card.
@@ -239,9 +241,16 @@ export function RemoteSessions({ refreshKey, empty = null, onEdit }: {
                       </Button>
                     </>
                   )}
-                  {open && row.instance_id && live !== 'running' && (
+                  {open && row.instance_id && !live && (
+                    <Button kind="outline" small disabled={job?.running} onClick={() => setManaging(row)}
+                      title="If it is running: its requests, tool calls and grants; revoke or change its AWS access">
+                      Manage…
+                    </Button>
+                  )}
+                  {open && row.instance_id && live !== 'running' && live !== 'pending' && (
                     <>
-                      <Button kind="primary" small disabled={job?.running} onClick={() => setContinuing(row)}
+                      {/* Its state unknown, it may still be running: Continue is not the step to suggest. */}
+                      <Button kind={live ? 'primary' : 'outline'} small disabled={job?.running} onClick={() => setContinuing(row)}
                         title="Start its instance again and carry the agent's conversation on, now or at a time">Continue…</Button>
                       <Button small disabled={job?.running} onClick={() => act(() => api.fetchRemote(row.id))}>Bring back</Button>
                     </>
