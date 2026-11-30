@@ -231,6 +231,8 @@ In *Sessions › Remote*:
 | Running | *Stop and bring back* | The agent stops, the work comes back, the instance stops |
 | Ended (*stopped*) | *Continue…* | [Continued](#continuing-a-session-on-its-instance), now or at a time |
 | Ended (*stopped*) | *Bring back* | The instance starts, the work comes back, it stops |
+| Just ended (*stopping*) | *Continue…*, *Bring back* | As above, once the instance has stopped: they wait for it |
+| State unknown (*on its instance*, its profile signed out) | *Manage…*, *Bring back* | Sign in to see it; *Bring back* says if it still runs and offers to stop it |
 | Brought back | *Apply* (*Make … here* for a new folder), *Terminate* | The changes go into your folder; instance and disk are deleted |
 
 On a terminal, `cactus stop <id>` (or `~/proj` when no local session runs there) does it all, asking first; `--discard` drops the work. If you changed the same files meanwhile, or the result would put a directory where a file was never sent (`.env`, a link), the changes go to `proj.cactus-<id>` instead. A [new folder](#on-a-new-folder) is made then, under `remote.folders` (`<name>.cactus-<id>` if the name was taken meanwhile). The records come back too, listed in *Reports* under your folder; with `analysis.auto_minutes` (`--scan after=`) the [report](reports.md) is made on your computer once they are back. Until the work is back, Cactus reminds you, and *Terminate* asks first and offers to bring it back.
@@ -313,6 +315,7 @@ Prices: AWS pricing pages. **If you lose access to the account**, someone else t
 | Bring back, Continue or a start: *has no credentials (aws sso login?)*, *SSO session has expired* | Sign in again: `aws sso login --profile <remote.profile>`. Cactus uses the credentials the `aws` CLI cached while they last, so this comes only once `aws` itself would ask |
 | Bring back or Continue: *stopped by EC2 (a spot interruption)* | Only EC2 starts it again, when capacity returns: bring it back or continue it then, or *Terminate* and lose the work |
 | Continue: *the session is still running on its instance* | Answer it in its chat, or *Stop and bring back* |
+| Bring back or Continue says the instance *began to stop while it was being reached* | Its run had just ended (from the chat, say): it is started again once stopped, nothing to do |
 | Continue: *… was terminated: its work is gone* | Nothing to continue |
 | *No cactus process runs the schedule now* (*Remote*), *No runner* (*Local*'s *Scheduled*) | Start `cactus-ui` or `cactus schedule run` |
 | A scheduled continuation *was missed* | Nothing ran it within 24 hours: continue it now, or schedule it again |
