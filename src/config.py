@@ -650,6 +650,9 @@ class ChannelConfig:
     # Voice messages to a remote session, transcribed on its instance (transcribe.py)
     # and sent to the agent once the user confirms the text.
     voice: bool = False
+    # The languages the user speaks in them (ISO codes: it, en): the transcription chooses among these only, which
+    # keeps English spoken with an accent from being written as another language. Empty: any language.
+    voice_languages: list[str] = field(default_factory=list)
     # The cactus chat takes commands (phone.py): resume a session waiting for its agent's limit, continue a
     # stopped remote session, start one on a new folder. Read by this computer only, while the Web UI's server
     # (`cactus-ui`) or `cactus schedule run` is running.
@@ -2663,7 +2666,7 @@ def parse_channel(value: Any) -> ChannelConfig:
         return ChannelConfig()
     if not isinstance(value, dict):
         raise ValueError("channel must be a mapping")
-    unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp", "voice", "commands"})
+    unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp", "voice", "voice_languages", "commands"})
     if unknown:
         raise ValueError(f"channel: unknown keys {', '.join(unknown)} (the bot's token and the pairing are kept "
                          f"in ~/.cactus/channel/: Settings, or cactus setup channel)")
@@ -2676,8 +2679,27 @@ def parse_channel(value: Any) -> ChannelConfig:
     channel.agent_replies = _bool_key(value, "agent_replies", "channel", True)
     channel.totp = _bool_key(value, "totp", "channel", False) if value.get("totp") is not None else None
     channel.voice = _bool_key(value, "voice", "channel", False)
+    channel.voice_languages = _voice_languages(value.get("voice_languages"))
     channel.commands = _bool_key(value, "commands", "channel", False)
     return channel
+
+
+VOICE_LANGUAGE = re.compile(r"^[a-z]{2,3}$")
+MAX_VOICE_LANGUAGES = 5
+
+
+def _voice_languages(value: Any) -> list[str]:
+    """`channel.voice_languages` - a list of language codes, or one string of them (`it, en`, as the Web UI writes)."""
+    if value is None or value == "":
+        return []
+    items = re.split(r"[\s,]+", value.strip()) if isinstance(value, str) else value
+    if not isinstance(items, list) or not all(isinstance(i, str) and VOICE_LANGUAGE.match(i.strip().lower())
+                                              for i in items if i):
+        raise ValueError("channel.voice_languages must list language codes (it, en)")
+    found = list(dict.fromkeys(i.strip().lower() for i in items if i))
+    if len(found) > MAX_VOICE_LANGUAGES:
+        raise ValueError(f"channel.voice_languages: at most {MAX_VOICE_LANGUAGES} languages")
+    return found
 
 
 def _parse_escalation(value: Any) -> EscalationConfig:

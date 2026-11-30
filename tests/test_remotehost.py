@@ -648,9 +648,10 @@ class TestVoice:
         started = []
         h.start_turn = started.append
         h.on_event(Event(kind="text", text="/y"))
-        assert started == ["run the tests"]
+        # The agent is told it was dictated, so that a misheard word reads as one.
+        assert started == [f"{remotehost.VOICE_NOTE}\n\nrun the tests"]
         h.on_event(Event(kind="text", text="/y"))
-        assert "Nothing to confirm" in h.client.sent[-1][0] and started == ["run the tests"]
+        assert "Nothing to confirm" in h.client.sent[-1][0] and len(started) == 1
 
     def test_typed_text_replaces_a_voice_message_not_confirmed(self, host):
         h = host(channel={"voice": True})

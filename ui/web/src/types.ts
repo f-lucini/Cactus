@@ -332,6 +332,8 @@ export interface ChannelConfig {
   /** null: on when an authenticator app is set up. */
   totp: boolean | null;
   voice: boolean;
+  /** The languages voice messages are in (it, en): the transcription chooses among these. Empty: any. */
+  voice_languages?: string[];
   /** The cactus chat takes commands (src/phone.py), read while the Web UI's server (cactus-ui) runs. */
   commands?: boolean;
   /** `cactus setup channel` was run here (never the token itself). */

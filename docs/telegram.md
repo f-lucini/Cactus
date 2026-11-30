@@ -27,6 +27,7 @@ The token and pairing stay in `~/.cactus/channel/` (0600), never in the config f
 | `channel.agent_replies` | `true` | The agent's reply at each turn's end; `false`: only that it ended |
 | `channel.totp` | on once an authenticator is set up | High-risk requests need an authenticator code; off, or without an authenticator, they cannot be approved from the phone at all |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
+| `channel.voice_languages` | any | The languages you speak in them (`[it, en]`): set it if you mix languages or speak one with an accent, so that English spoken with an Italian accent is not written as Italian |
 | `channel.commands` | `false` | Your cactus chat takes [commands](#commands-in-your-cactus-chat) |
 
 ![Mobile › Status: pairing Telegram, the authenticator and the companion; the bar above holds what reaches the phone](images/mobile-status.png)

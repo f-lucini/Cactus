@@ -174,6 +174,7 @@ models:
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests need an authenticator code. `false` does not relax that: they then cannot be approved from the phone |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
+| `channel.voice_languages` | any | The languages you speak in voice messages (`[it, en]`): the transcription chooses among them |
 | `channel.commands` | `false` | Your cactus chat takes [commands](telegram.md#commands-in-your-cactus-chat): resume, continue, start on a new folder (starting an instance needs a code from the authenticator's entry for starts, `cactus setup channel --totp-starts`). Read only while `cactus-ui` or `cactus schedule run` runs |
 
 The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts it in the account of `remote.profile`.

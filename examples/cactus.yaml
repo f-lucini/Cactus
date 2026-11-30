@@ -359,6 +359,8 @@ budget:
 #   agent_replies: true          # remote sessions: the agent's reply at each turn's end
 #   totp: false                  # high-risk approvals need an authenticator code (unset: on once one is set up)
 #   voice: false                 # voice messages, transcribed on the instance, sent after /y
+#   voice_languages: [it, en]    # the languages you speak in them (unset: any): an accent is then not
+#                                # taken for another language
 #   commands: false              # your cactus chat resumes, continues and starts sessions (starting an
 #                                # instance needs an authenticator code); read while cactus-ui or
 #                                # `cactus schedule run` runs

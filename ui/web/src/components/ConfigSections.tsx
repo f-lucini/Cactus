@@ -116,7 +116,7 @@ export const KEY_TITLES: Record<string, string> = {
   'remote.end_with_credentials': 'End with the credentials', 'remote.disk_key': 'Disk key', 'remote.folders': 'Folders brought back',
   'remote.git_history': 'Git history',
   'channel.type': 'Service', 'channel.notify': 'Local sessions\' chat', 'channel.commands': 'Commands from the chat', 'channel.totp': 'Ask for a code',
-  'channel.agent_replies': "Agent's replies", 'channel.voice': 'Voice messages',
+  'channel.agent_replies': "Agent's replies", 'channel.voice': 'Voice messages', 'channel.voice_languages': 'Voice languages',
   'resume.local': 'At the usage limit', 'resume.remote': 'At the usage limit', 'resume.permissions': 'Resumed alone, the agent may',
   'resume.message': 'Message when resuming',
 };
@@ -730,6 +730,9 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
             </KeyField>
             <KeyField label="channel.voice">
               {bool(['channel', 'voice'], config.channel.voice)}
+            </KeyField>
+            <KeyField label="channel.voice_languages" hint="The languages you speak (it, en). Empty: any.">
+              {text(['channel', 'voice_languages'], 'it, en', { mono: true })}
             </KeyField>
           </>}
         </div>

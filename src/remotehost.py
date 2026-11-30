@@ -117,6 +117,9 @@ CLAUDE_ALLOW = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
 # (context.phone_ask_lines), and a longer call is refused at once with how to split it.
 ASK_SHOWN_CHARS = 14_000
 ASK_ID = re.compile(r"^t(\d{1,6})$")
+# Before a voice message's text, once the user confirmed it.
+VOICE_NOTE = ("(Dictated by voice and transcribed automatically: a word may be misheard, a name or a technical term "
+              "above all. Read it for what was meant; if a step depends on a word that looks wrong, ask first.)")
 
 HELP = ("Text: the agent's next instruction.\n"
         "/status, /stop (end it), /revoke (its AWS access, for good), /signin\n"
@@ -1133,11 +1136,12 @@ class RemoteHost(LiveControl, RequestAnswers):
             return
         self.send("Transcribing your voice message...")
         messenger = self.messenger
+        languages = list(self.config.channel.voice_languages)
 
         def work() -> None:
             from .transcribe import transcribe
             try:
-                text = transcribe(messenger.download(event))
+                text = transcribe(messenger.download(event), languages=languages)
             except Exception as e:  # said on the mobile device; the session goes on
                 self.events.put(("heard", f"!{type(e).__name__}: {str(e)[:200]}"))
                 return
@@ -1160,7 +1164,10 @@ class RemoteHost(LiveControl, RequestAnswers):
             self.send("Nothing to confirm: send a voice message, or text.")
             return
         self.log_decision(action="voice-confirmed", channel_user=self.channel_user)
-        self.give_input(heard[0])
+        # The agent is told it was dictated: a misheard word then reads as one, and its meaning is taken from the
+        # rest, as a person reading a dictation would, at no cost (another model correcting it would cost a call,
+        # and time, for what the agent does anyway).
+        self.give_input(f"{VOICE_NOTE}\n\n{heard[0]}")
 
     def on_button(self, event: Event) -> None:
         meaning = self.buttons.redeem(event.data)
