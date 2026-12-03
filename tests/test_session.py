@@ -1279,6 +1279,138 @@ class TestPermissionChecks:
             session.stop()
 
 
+class TestAccessTroubleshooter:
+    """A request carrying the authorization ID of its AccessDenied: read on the host, kept from the container."""
+
+    SCP = "arn:aws:organizations::111122223333:policy/o-exampleorgid/service_control_policy/p-examplepolicyid111"
+    OBJECT = "arn:aws:s3:::bucket/reports/report.json"
+
+    class Toolbox:
+        def __init__(self, evaluations):
+            self.evaluations = evaluations
+            self.calls = []
+
+        def get_request_authorization_details(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"evaluations": self.evaluations}
+
+    def evaluation(self, scp=False):
+        session_check = {"checkType": "SESSION", "evaluatedEffect": "IMPLICIT_DENY", "matchedPolicies": []}
+        checks = [session_check] if not scp else [
+            {"checkType": "SERVICE_CONTROL_POLICY", "evaluatedEffect": "EXPLICIT_DENY",
+             "matchedPolicies": [{"uri": self.SCP, "matchedStatements": [{"sid": "DenyS3", "evaluatedEffect": "DENY"}]}]},
+            session_check]
+        return {"action": "s3:PutObject", "resource": self.OBJECT,
+                "evaluatedEffect": "EXPLICIT_DENY" if scp else "IMPLICIT_DENY", "checks": checks}
+
+    def start(self, monkeypatch, layout, workspace, toolbox, issues=1):
+        sts, stubber = stubbed_sts(issues=issues)
+        regions = []
+
+        def clients(profile):
+            return {"sts": sts, "iam-toolbox": toolbox}
+
+        use_aws(monkeypatch, clients)
+        real = session_module.troubleshooter_client
+        monkeypatch.setattr(session_module, "troubleshooter_client",
+                            lambda profile, region: regions.append((profile, region)) or real(profile, region))
+        session = make_session(perm_config(), workspace, layout)
+        session.start()
+        return session, stubber, regions
+
+    def test_statements_built_from_the_denial_are_granted_and_returned(self, monkeypatch, quiet_host, layout,
+                                                                        workspace, capsys):
+        toolbox = self.Toolbox([self.evaluation()])
+        session, stubber, regions = self.start(monkeypatch, layout, workspace, toolbox, issues=2)
+        try:
+            drop_request(session, "950", {"reason": "Task: upload the report", "authorization_id": "a0b1c2d3",
+                                          "region": "eu-west-1", "expected_calls": ["aws s3 cp report.json s3://bucket/reports/"]})
+            session.handle_requests(prompt_input=answers("y"))
+            out = capsys.readouterr().out
+            assert toolbox.calls == [{"authorizationId": "a0b1c2d3"}] and regions == [("default", "eu-west-1")]
+            assert "statements built by the host from the denied call" in out
+            assert f"denied s3:PutObject on {self.OBJECT}: not allowed in this session's policy" in out
+            [grant] = session._states[0].policy.grants
+            assert grant["Action"] == ["s3:PutObject"] and grant["Resource"] == [self.OBJECT]
+            answer = read_response(session, "950")
+            assert answer["status"] == "approved" and answer["statements"] == [grant]
+            assert "built from the denied call" in answer["message"]
+            [entry] = read_log(layout.permission_log(session.session_id))
+            assert entry["request"]["from_denial"] is True and entry["request"]["authorization_id"] == "a0b1c2d3"
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_an_scp_deny_is_told_to_the_user_never_to_the_agent(self, monkeypatch, quiet_host, layout, workspace,
+                                                                 capsys):
+        session, _, _ = self.start(monkeypatch, layout, workspace, self.Toolbox([self.evaluation(scp=True)]))
+        try:
+            drop_request(session, "951", {**REQUEST, "authorization_id": "a0b1c2d3"})
+            session.handle_requests(prompt_input=answers("n"))
+            out = capsys.readouterr().out
+            assert "service control policy (SCP)" in out and self.SCP in out
+            assert "approving changes nothing for s3:PutObject" in out
+            response = (layout.responses_dir(session.session_id) / "req-951.json").read_text()
+            assert self.SCP not in response and "service control" not in response
+        finally:
+            session.stop()
+
+    def test_nothing_to_build_returns_the_request_without_details(self, monkeypatch, quiet_host, layout, workspace):
+        session, _, _ = self.start(monkeypatch, layout, workspace, self.Toolbox([self.evaluation(scp=True)]))
+        try:
+            drop_request(session, "952", {"reason": "x", "authorization_id": "a0b1c2d3"})
+
+            def never(_prompt):
+                raise AssertionError("the user must not be asked")
+
+            session.handle_requests(prompt_input=never)
+            response = read_response(session, "952")
+            assert response["status"] == "rejected" and "send the statements, or ask the user" in response["message"]
+            assert self.SCP not in json.dumps(response)
+        finally:
+            session.stop()
+
+    def test_a_global_services_denial_is_looked_for_in_us_east_1(self, monkeypatch, quiet_host, layout, workspace,
+                                                                  capsys):
+        from botocore.exceptions import ClientError
+
+        toolbox = self.Toolbox([self.evaluation()])
+        answer = toolbox.get_request_authorization_details
+        calls = iter([ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "x"}}, "Get"), None])
+
+        def first_missing(**kwargs):
+            error = next(calls)
+            if error:
+                raise error
+            return answer(**kwargs)
+
+        toolbox.get_request_authorization_details = first_missing
+        session, _, regions = self.start(monkeypatch, layout, workspace, toolbox)
+        try:
+            drop_request(session, "955", {**REQUEST, "authorization_id": "a0b1c2d3", "region": "eu-west-1"})
+            session.handle_requests(prompt_input=answers("n"))
+            assert regions == [("default", "eu-west-1"), ("default", "us-east-1")]
+            assert "not allowed in this session's policy" in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    def test_read_once_per_request_and_a_bad_id_is_ignored(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        toolbox = self.Toolbox([self.evaluation()])
+        session, _, _ = self.start(monkeypatch, layout, workspace, toolbox)
+        try:
+            drop_request(session, "953", {**REQUEST, "authorization_id": "a0b1c2d3"})
+            from cactus.permissions import Incoming
+            incoming = session._channel.pending()[0]
+            session.prepare_request(incoming)
+            session.prepare_request(Incoming(incoming.id, incoming.path, data=incoming.data))
+            assert len(toolbox.calls) == 1
+            drop_request(session, "954", {**REQUEST, "authorization_id": "../etc/passwd"})
+            session.handle_requests(prompt_input=answers("n", "n"))
+            assert "authorization_id ignored" in capsys.readouterr().out and len(toolbox.calls) == 1
+        finally:
+            session.stop()
+
+
 class TestWithoutAws:
     """`-p none` / `profiles: []`: the container and the git review, no AWS."""
 

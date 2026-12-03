@@ -11,8 +11,10 @@ from cactus.policycheck import (
     apply_fixes,
     check_access_not_granted,
     parse_findings,
+    parse_troubleshooting,
     policy_document,
     run_checks,
+    troubleshoot,
     validate_policy,
 )
 
@@ -234,3 +236,143 @@ class TestRunChecks:
         lines = outcome.describe()
         assert lines[0].startswith("ERROR") and lines[1].startswith("SUGGESTION")
         assert "CheckAccessNotGranted" in lines[2]
+
+
+# --- Access Troubleshooter ----------------------------------------------------
+
+SCP = "arn:aws:organizations::111122223333:policy/o-exampleorgid/service_control_policy/p-examplepolicyid111"
+BUCKET = "arn:aws:s3:::bucket/reports/report.json"
+
+
+def evaluation(action="s3:PutObject", resource=BUCKET, effect="IMPLICIT_DENY", checks=None):
+    """One evaluation as GetRequestAuthorizationDetails returns it (its own example's shape)."""
+    return {"action": action, "resource": resource, "evaluatedEffect": effect, "context": {}, "matchedPolicies": [],
+            "checks": checks if checks is not None else [
+                {"checkType": "PRINCIPAL", "evaluatedEffect": "ALLOW", "relevantPolicyTypes": ["IDENTITY_BASED_POLICY"],
+                 "matchedPolicies": [{"uri": "arn:aws:iam::aws:policy/AdministratorAccess", "matchedStatements": []}]},
+                {"checkType": "SESSION", "evaluatedEffect": "IMPLICIT_DENY", "relevantPolicyTypes": ["SESSION_POLICY"],
+                 "matchedPolicies": []}]}
+
+
+def scp_denied(action="s3:PutObject", resource=BUCKET):
+    return evaluation(action, resource, "EXPLICIT_DENY", [
+        {"checkType": "SERVICE_CONTROL_POLICY", "evaluatedEffect": "EXPLICIT_DENY", "targetArn": "r-examp",
+         "relevantPolicyTypes": ["SERVICE_CONTROL_POLICY"],
+         "matchedPolicies": [{"uri": SCP, "matchedStatements": [{"sid": "DenyS3", "evaluatedEffect": "DENY"}]}]},
+        {"checkType": "SESSION", "evaluatedEffect": "IMPLICIT_DENY", "relevantPolicyTypes": ["SESSION_POLICY"],
+         "matchedPolicies": []}])
+
+
+class FakeToolbox:
+    def __init__(self, pages=None, error=None):
+        self.pages = list(pages or [])
+        self.error = error
+        self.calls = []
+
+    def get_request_authorization_details(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.error:
+            raise self.error
+        return self.pages.pop(0)
+
+
+class TestAccessTroubleshooter:
+    def test_a_session_deny_gives_the_exact_statement(self):
+        found = troubleshoot(FakeToolbox([{"evaluations": [evaluation()]}]), "abc123")
+        assert found.grantable
+        assert found.statements() == [{"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": [BUCKET]}]
+        assert found.notes([])[0] == (f"Access Troubleshooter: denied s3:PutObject on {BUCKET}: "
+                                      "not allowed in this session's policy")
+
+    def test_an_scp_deny_says_that_approving_changes_nothing(self):
+        found = troubleshoot(FakeToolbox([{"evaluations": [scp_denied()]}]), "abc123")
+        assert not found.grantable and found.statements() == []
+        notes = found.notes([statement(actions=["s3:PutObject"], resources=[BUCKET])])
+        assert "explicit deny in a service control policy (SCP) of the organization" in notes[0] and SCP in notes[0]
+        assert "approving changes nothing for s3:PutObject" in notes[1]
+
+    def test_without_checks_the_layer_is_read_from_the_policies(self):
+        """The shape the API returned live for a scoped session: no `checks`, matched policies and their types."""
+        allow = [{"sid": "<Statement1>", "evaluatedEffect": "ALLOW"}]
+        page = {"evaluations": [{
+            "action": "iam:ListRoles", "resource": "arn:aws:iam::111122223333:role/", "context": {},
+            "evaluatedEffect": "IMPLICIT_DENY", "matchedPolicies": [
+                {"uri": "arn:aws:iam::aws:policy/AdministratorAccess", "matchedStatements": allow},
+                {"uri": "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess",
+                 "matchedStatements": allow},
+                {"uri": "inline:b7b11afe86da679d", "matchedStatements": allow}]}],
+            "policies": [
+                {"type": "IDENTITY_BASED_POLICY", "inline": False, "uri": "arn:aws:iam::aws:policy/AdministratorAccess"},
+                {"type": "SERVICE_CONTROL_POLICY", "inline": False, "uri": SCP},
+                {"type": "SERVICE_CONTROL_POLICY", "inline": False,
+                 "uri": "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess"},
+                {"type": "SESSION_POLICY", "inline": True, "uri": "inline:b7b11afe86da679d"},
+                {"type": "SESSION_POLICY", "inline": True, "uri": "inline:c507f1811505fab9"}]}
+        found = parse_troubleshooting("abc", [page])
+        assert found.denials[0].causes == [("SESSION", "IMPLICIT_DENY", [])] and found.grantable
+        assert found.statements() == [{"Effect": "Allow", "Action": ["iam:ListRoles"],
+                                       "Resource": ["arn:aws:iam::111122223333:role/"]}]
+        # A matched Deny names its policy, by type.
+        page["evaluations"][0]["evaluatedEffect"] = "EXPLICIT_DENY"
+        page["evaluations"][0]["matchedPolicies"].append(
+            {"uri": SCP, "matchedStatements": [{"sid": "DenyIam", "evaluatedEffect": "DENY"}]})
+        found = parse_troubleshooting("abc", [page])
+        assert found.denials[0].causes == [("SERVICE_CONTROL_POLICY", "EXPLICIT_DENY", [SCP])] and not found.grantable
+
+    def test_the_users_own_permissions_are_named(self):
+        own = evaluation(checks=[{"checkType": "PRINCIPAL", "evaluatedEffect": "IMPLICIT_DENY", "matchedPolicies": []},
+                                 {"checkType": "SESSION", "evaluatedEffect": "IMPLICIT_DENY", "matchedPolicies": []}])
+        found = parse_troubleshooting("abc", [{"evaluations": [own]}])
+        assert "not allowed in your own permissions" in found.notes([])[0] and not found.grantable
+
+    def test_statements_wider_than_the_denial_or_missing_it_are_flagged(self):
+        found = parse_troubleshooting("abc", [{"evaluations": [evaluation()]}])
+        wide = found.notes([statement(actions=["s3:*"], resources=["*"])])
+        assert any("wider than the denied call" in n and '"Resource":["' + BUCKET in n for n in wide)
+        other = found.notes([statement(actions=["s3:GetObject"], resources=["*"])])
+        assert any("do not cover the denied call" in n for n in other)
+        exact = found.notes([statement(actions=["s3:PutObject"], resources=[BUCKET])])
+        assert len(exact) == 1  # what was denied, nothing to correct
+
+    def test_actions_on_one_resource_go_together_and_allowed_ones_are_left_out(self):
+        pages = [{"evaluations": [evaluation("s3:PutObject"), evaluation("s3:PutObjectTagging"),
+                                  evaluation("s3:GetObject", effect="ALLOW", checks=[])], "nextToken": "t"},
+                 {"evaluations": [evaluation("kms:GenerateDataKey", "arn:aws:kms:eu-west-1:111122223333:key/k")]}]
+        client = FakeToolbox(pages)
+        found = troubleshoot(client, "abc")
+        assert client.calls == [{"authorizationId": "abc"}, {"authorizationId": "abc", "nextToken": "t"}]
+        assert found.statements() == [
+            {"Effect": "Allow", "Action": ["s3:PutObject", "s3:PutObjectTagging"], "Resource": [BUCKET]},
+            {"Effect": "Allow", "Action": ["kms:GenerateDataKey"],
+             "Resource": ["arn:aws:kms:eu-west-1:111122223333:key/k"]}]
+
+    def test_text_from_the_answer_is_cleaned_and_bounded(self):
+        found = parse_troubleshooting("abc", [{"evaluations": [evaluation("s3:Put\x1b[31mObject", "x" * 5000)] * 30}])
+        assert len(found.denials) == 20
+        assert "\x1b" not in found.denials[0].action and len(found.denials[0].resource) == 2000
+
+    def test_details_not_found_are_explained_and_never_raise(self):
+        from botocore.exceptions import ClientError
+
+        missing = ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "expired"}},
+                              "GetRequestAuthorizationDetails")
+        found = troubleshoot(FakeToolbox(error=missing), "abc")
+        assert found.statements() == [] and "no details for this ID in this region" in found.notes([])[0]
+        denied = troubleshoot(FakeToolbox(error=RuntimeError("AccessDeniedException")), "abc")
+        assert denied.notes([]) == ["Access Troubleshooter (abc) could not run: AccessDeniedException"]
+
+    def test_with_the_real_client_and_stubber(self):
+        """The calls and answers match the iam-toolbox model (validated by Stubber)."""
+        import boto3
+        from botocore.stub import Stubber
+
+        client = boto3.client("iam-toolbox", region_name="eu-west-1", aws_access_key_id="x", aws_secret_access_key="y")
+        with Stubber(client) as stubber:
+            stubber.add_response("get_request_authorization_details",
+                                 {"evaluations": [scp_denied()], "requestContext": {}, "policies": [
+                                     {"type": "SERVICE_CONTROL_POLICY", "uri": SCP, "inline": False,
+                                      "attachedTo": [{"arn": "arn:aws:organizations::111122223333:root/o-exampleorgid/r-examp"}]}]},
+                                 {"authorizationId": "a0b1c2d3e4f5"})
+            found = troubleshoot(client, "a0b1c2d3e4f5")
+            stubber.assert_no_pending_responses()
+        assert found.denials[0].causes[0] == ("SERVICE_CONTROL_POLICY", "EXPLICIT_DENY", [SCP])

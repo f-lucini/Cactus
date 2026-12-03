@@ -144,7 +144,13 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "smaller ones, or try another way. `rejected` is not a decision: the request could not be read or "
         "applied as sent (for example the inline policy would be too large); fix what the message says and "
         "send it again.",
-        "5. Give back what you no longer need: add `\"remove\": [\"<request id>\", ...]` to your next request "
+        "5. When the `AccessDenied` message gives an authorization ID (`...call the GetRequestAuthorizationDetails "
+        "API with the following authorization id: <id>`), add `\"authorization_id\": \"<id>\"` to the request, and "
+        "`\"region\"` when the denied call was not in the profile's region. The host reads the denial with the "
+        "user's credentials and shows the user what denied it; you will not see those details, and do not try to "
+        "read them yourself. With an authorization ID you may leave out `statements`: the host then asks for "
+        "exactly the action and resource that were denied, and an approved answer carries them in `statements`.",
+        "6. Give back what you no longer need: add `\"remove\": [\"<request id>\", ...]` to your next request "
         "with the ids of permissions granted earlier (listed below). With new statements, they are taken away "
         "when the user approves the request; a request with only `remove` and no `statements` is applied at "
         "once, without asking. New credentials without them replace the file, and the ones issued before stay "

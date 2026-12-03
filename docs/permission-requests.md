@@ -5,7 +5,7 @@ When the agent needs an AWS permission or a host the [allowlist](egress.md) refu
 <!-- cards -->
 - 🙋 [Just-in-time access](#answering-a-request): the agent asks for exact statements and says why; you approve, edit or deny.
 - 🎯 [Least privilege](#least-privilege-drafts-with-iam-policy-autopilot): the agent drafts its request from code with IAM Policy Autopilot.
-- 🔍 [Automatic checks](#checks-before-you-answer): IAM Access Analyzer and an AI review advise.
+- 🔍 [Automatic checks](#checks-before-you-answer): Access Troubleshooter, IAM Access Analyzer and an AI review advise.
 - ⏱️ [Take it back](#taking-permissions-back): remove a grant or revoke the session, effective at once.
 
 **In short:** requests appear where you started the session (terminal, Web UI or VS Code). Take grants back under *Permissions* in the Web UI.
@@ -22,6 +22,8 @@ A request names the profile, the reason, up to 10 `Allow` statements (`Action`, 
 echo '{"reason": "test", "statements": [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}], "expected_calls": ["aws s3 ls"]}' | cactus-perm request
 cactus-perm wait <id>          # repeat while "pending"
 ```
+
+When the `AccessDenied` gives an authorization ID, the agent adds it (`"authorization_id"`, and `"region"` of the denied call) and may leave the statements out: see [Access Troubleshooter](#checks-before-you-answer).
 
 ## Least-privilege drafts with IAM Policy Autopilot
 
@@ -72,7 +74,15 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 
 ## Checks before you answer
 
-With `analysis.auto_minutes` set (off by default: it sends session data to a model), two checks advise; if one fails or times out, you answer anyway.
+**Access Troubleshooter**, whenever the request carries the authorization ID of the `AccessDenied` behind it (no setting: it is a free, read-only IAM call). Cactus calls `GetRequestAuthorizationDetails` with your own credentials (it needs `iam:GetRequestAuthorizationDetails`) and adds to the warnings:
+
+- what was denied, exactly: the action and the resource, and by what (this session's policy, your own permissions or boundary, an SCP or RCP, the resource's policy), with the policies' ARNs;
+- **approving changes nothing** when what denied the call is not this session's policy: a grant widens only that, never an SCP or your permission set;
+- whether the statements cover the denied call, or are wider than it; with no statements, the request asks for exactly what was denied (`statements built by the host from the denied call`).
+
+The details stay on your computer: the agent sees only your answer (and, when Cactus built them, the statements granted). If the details are not found (recorded a few seconds after the denial, kept 24 hours, read in the denied call's region), the warning says so and you answer anyway.
+
+With `analysis.auto_minutes` set (off by default: it sends session data to a model), two more checks advise; if one fails or times out, you answer anyway.
 
 - **AI review**: does the request follow from your task, could it be narrower? In depth only for broad or risky permissions; on the [analysis engine](reports.md#which-model-runs-the-analyses), three minutes at most.
 - **IAM Access Analyzer** (`policy_validation`, on with the analysis): `ValidatePolicy` finds unknown actions, ARNs that cannot match and conditions that never apply, and offers corrected statements when deleting what it flags is enough. `CheckAccessNotGranted` (critical actions) is billed per call: `policy_validation.check_access_not_granted: true`.
@@ -89,7 +99,7 @@ In [clone mode](git.md#clone-mode), the agent asks with the same command to push
 
 ## What the agent receives
 
-`approved`, `denied`, `rejected` (fix and resend) or `pending`; after an edit, what you granted and the diff. Every request and answer is kept in `permission-requests.jsonl`, on the [timeline](ui.md#session-timeline) and in the [report](reports.md).
+`approved`, `denied`, `rejected` (fix and resend) or `pending`; after an edit, what you granted and the diff; for statements Cactus built from a denial, the statements. Never what Access Troubleshooter found. Every request and answer is kept in `permission-requests.jsonl`, on the [timeline](ui.md#session-timeline) and in the [report](reports.md).
 
 ## Taking permissions back
 

@@ -137,6 +137,23 @@ class TestParseRequest:
         with pytest.raises(RequestError, match="'profile' must be one of the session profiles: dev, prod"):
             parse_request("1", data, ["dev", "prod"])
 
+    def test_an_authorization_id_may_stand_for_the_statements(self):
+        data = request_data(authorization_id="a0b1c2d3", region="eu-west-1")
+        del data["statements"]
+        request = parse_request("7", data, ["default"])
+        assert (request.authorization_id, request.region, request.statements) == ("a0b1c2d3", "eu-west-1", [])
+        assert request.to_dict()["authorization_id"] == "a0b1c2d3" and not request.notes
+
+    def test_a_malformed_authorization_id_or_region_is_ignored_with_a_warning(self):
+        request = parse_request("7", request_data(authorization_id="A B;rm", region="mars"), ["default"])
+        assert request.authorization_id is None and request.region is None
+        assert any("authorization_id ignored" in n for n in request.notes)
+        assert any("region ignored" in n for n in request.notes)
+        data = request_data(authorization_id="UPPER")
+        del data["statements"]
+        with pytest.raises(RequestError, match="non-empty list"):
+            parse_request("7", data, ["default"])
+
     def test_condition_is_kept(self):
         data = request_data(statements=[statement(Condition={"StringEquals": {"aws:RequestedRegion": "eu-west-1"}})])
         assert parse_request("1", data, ["default"]).statements[0]["Condition"] == {"StringEquals": {"aws:RequestedRegion": "eu-west-1"}}

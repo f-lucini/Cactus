@@ -154,6 +154,7 @@ from .permissions import (
     ask_push,
     check_network_request,
     check_request,
+    clean_line,
     clean_text,
     edit_statements,
     format_network_request,
@@ -167,7 +168,8 @@ from .permissions import (
     run_editor,
     statements_diff,
 )
-from .policycheck import CheckOutcome, client_for_profile, run_checks
+from .policycheck import (CheckOutcome, Troubleshooting, client_for_profile, run_checks, troubleshoot,
+                          troubleshooter_client)
 from .ssologin import LoginWatch, profile_session, sso_profile, sso_region
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
@@ -790,6 +792,8 @@ class Session:
         # One Access Analyzer client per profile, built on first use: the
         # checks run on every request and must not pay for a new session each time.
         self._analyzer_clients: dict[str, Any] = {}
+        # Access Troubleshooter's answers, per (request, authorization ID, region): read once per request.
+        self._troubleshooting: dict[tuple[str, str, str], Troubleshooting] = {}
         self.git = GitSetup()
         self.egress: Optional[EgressSetup] = None
         # Live monitoring (analysis.monitor_minutes): its thread, and the alerts
@@ -2530,6 +2534,8 @@ class Session:
             raise RequestError("the user revoked this session's AWS credentials; nothing can be granted")
         request = parse_request(incoming.id, incoming.data, [s.name for s in self._states])
         state = next(s for s in self._states if s.name == request.profile)
+        if request.authorization_id:
+            self._troubleshoot(state, request)
         mine = {g.id: g for g in self.grants if g.profile == state.name}
         removed = [mine[i] for i in request.remove if i in mine]
         unknown = [i for i in request.remove if i not in mine]
@@ -2551,6 +2557,42 @@ class Session:
             raise PolicyError(f"{e}. Send a smaller request (fewer or narrower statements), or give back "
                               f"permissions you no longer need with \"remove\": [<request id>]") from e
         return request, state, removed, candidate
+
+    def _troubleshoot(self, state: ProfileState, request: Any) -> None:
+        """
+        Read the denial behind a request (its `authorization_id`) with the user's own credentials, on the host:
+        what it says goes to the user as warnings (request.notes), never to the container. A request without
+        statements gets exactly what the session policy denied, when that is what denied it.
+
+        The answer is kept per request: the Web UI and the phone prepare a request again when it is answered.
+
+        Raises:
+            RequestError: no statements were sent and none can be built from the denial.
+        """
+        region = request.region or state.region
+        key = (request.id, request.authorization_id, region)
+        found = self._troubleshooting.get(key)
+        if found is None:
+            # A global service's denials (IAM's) are recorded in us-east-1, whatever the profile's region.
+            for where in dict.fromkeys([region, "us-east-1"]):
+                try:
+                    found = troubleshoot(troubleshooter_client(state.name, where), request.authorization_id)
+                except Exception as e:  # advisory: the client could not even be built (no region, no profile)
+                    found = Troubleshooting(request.authorization_id, error=clean_line(str(e))[:300])
+                if not found.missing:
+                    break
+            self._troubleshooting[key] = found
+        if not request.statements:
+            precise = found.statements()
+            if precise:
+                request.statements = parse_statements(precise, request.id, request.notes)
+                request.from_denial = True
+                request.notes.append("statements built by the host from the denied call (Access Troubleshooter)")
+            elif not request.remove:
+                raise RequestError("no permission to grant could be worked out from this authorization ID (what "
+                                   "denied the call may be outside this session's policy, or its details are not "
+                                   "recorded yet): send the statements, or ask the user")
+        request.notes += found.notes(request.statements)
 
     def prepare_network_request(self, incoming: Incoming) -> NetworkRequest:
         """
@@ -2767,6 +2809,9 @@ class Session:
                 f"answer, not the request you sent; use only that. Diff, requested -> granted:\n{diff}\n{propagation}"
                 f"{gave_back}"
             )
+        elif original.from_denial:
+            message = (f"approved for {scope} (profile {state.name}): the statements were built from the denied "
+                       f"call; the permission granted is the 'statements' field of this answer. {propagation}{gave_back}")
         else:
             message = f"approved for {scope} (profile {state.name}). {propagation}{gave_back}"
         how = f", changed by {changed_by}" if edited else ""
@@ -2774,9 +2819,10 @@ class Session:
         channel.log(request.id, STATUS_APPROVED, message, original, original_warnings, answer,
                     extra={**edit_record, "inline_policy_chars": len(candidate.inline_document),
                            **({"removal_warnings": removal_notes} if removal_notes else {})})
+        granted = ({"statements": request.statements, "diff": diff} if edited
+                   else {"statements": request.statements} if original.from_denial else {})
         channel.respond(request.id, STATUS_APPROVED, message,
-                        extra={"edited": edited, **({"statements": request.statements, "diff": diff} if edited else {}),
-                               **({"removed": [g.id for g in removed]} if removed else {})})
+                        extra={"edited": edited, **granted, **({"removed": [g.id for g in removed]} if removed else {})})
 
     def _give_back(self, request: Any, state: ProfileState, removed: list[Grant], candidate: ResolvedPolicy) -> None:
         """

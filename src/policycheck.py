@@ -24,7 +24,11 @@ Two checks, with very different costs:
                        (`policy_validation.check_access_not_granted`), meant for
                        the grants that matter rather than for every request.
 
-Both are advisory: they add to what the user is told, and they never approve or
+A third source, Access Troubleshooter (GetRequestAuthorizationDetails, free),
+runs whatever the checks' settings when the request carries the authorization
+ID of the AccessDenied behind it: see the section at the end.
+
+All are advisory: they add to what the user is told, and they never approve or
 deny anything on their own. A check that cannot run (no network, no permission,
 an unavailable region) is reported as such and the request is shown anyway -
 failing to reach Access Analyzer must not become a way to stall the session.
@@ -431,3 +435,241 @@ def client_for_profile(profile: Optional[str], region: Optional[str] = None) -> 
     import boto3
 
     return boto3.Session(profile_name=profile, region_name=region).client("accessanalyzer")
+
+
+# --- Access Troubleshooter ----------------------------------------------------
+#
+# An AccessDenied of a supported service carries an authorization ID; the agent
+# forwards it with its request (`authorization_id`), and the host asks IAM what
+# was evaluated (iam:GetRequestAuthorizationDetails, free, read-only, with the
+# user's own credentials, not the session's). Two things come out of
+# it, for the user only: the exact action and resource that were denied, so the
+# grant can be that and no wider, and which layer said no. A grant widens the
+# session policy and nothing else, so when an SCP, an RCP, a resource policy or
+# the user's own permissions denied the call, approving changes nothing, and the
+# user is told so. The details (policy ARNs, the request context) stay on the
+# host: they are shown to the user and logged, never written to the container.
+
+AUTHORIZATION_ID_PATTERN = r"^[0-9a-z]{1,256}$"
+MAX_EVALUATIONS = 20
+MAX_TROUBLESHOOT_PAGES = 3
+
+# checkType -> what the user is told denied the call. Only SESSION, as an
+# implicit deny, is something a grant can change.
+CHECK_LAYERS = {
+    "SESSION": "this session's policy",
+    "PRINCIPAL": "your own permissions (identity policies)",
+    "PERMISSIONS_BOUNDARY": "your permissions boundary",
+    "SERVICE_CONTROL_POLICY": "a service control policy (SCP) of the organization",
+    "RESOURCE_CONTROL_POLICY": "a resource control policy (RCP) of the organization",
+    "RESOURCE": "the resource's own policy",
+    "VPC_ENDPOINT": "a VPC endpoint policy",
+}
+DENY_EFFECTS = ("IMPLICIT_DENY", "EXPLICIT_DENY")
+
+
+@dataclass
+class Denial:
+    """One denied (action, resource) pair, and the layers that denied it."""
+
+    action: str
+    resource: str
+    effect: str
+    # (checkType, effect, policy URIs that matched) for each check that did not allow.
+    causes: list[tuple[str, str, list[str]]] = field(default_factory=list)
+
+    @property
+    def grantable(self) -> bool:
+        """Only the session policy's implicit deny stood in the way: a grant fixes it."""
+        return bool(self.causes) and all(c == "SESSION" and e == "IMPLICIT_DENY" for c, e, _ in self.causes)
+
+    def describe(self) -> str:
+        layers = "; ".join(
+            f"{'explicit deny' if e == 'EXPLICIT_DENY' else 'not allowed'} in {CHECK_LAYERS.get(c, c.lower())}"
+            + (f" ({', '.join(uris[:3])})" if uris else "") for c, e, uris in self.causes) or "no layer named"
+        return f"{self.action} on {self.resource or '*'}: {layers}"
+
+
+@dataclass
+class Troubleshooting:
+    """What GetRequestAuthorizationDetails said about one denial, or why it could not say."""
+
+    authorization_id: str
+    denials: list[Denial] = field(default_factory=list)
+    error: Optional[str] = None
+    # The details were not found (not recorded yet, expired, or another region).
+    missing: bool = False
+
+    @property
+    def grantable(self) -> bool:
+        return bool(self.denials) and all(d.grantable for d in self.denials)
+
+    def statements(self) -> list[dict[str, Any]]:
+        """Allow statements for exactly what the session policy denied: one per resource, its actions together."""
+        by_resource: dict[str, list[str]] = {}
+        for denial in self.denials:
+            if denial.grantable and denial.action:
+                actions = by_resource.setdefault(denial.resource or "*", [])
+                if denial.action not in actions:
+                    actions.append(denial.action)
+        return [{"Effect": "Allow", "Action": actions, "Resource": [resource]} for resource, actions in by_resource.items()]
+
+    def notes(self, statements: list[dict[str, Any]]) -> list[str]:
+        """Warnings for the user: what was denied, by what, and how the request compares with it."""
+        if self.error:
+            return [f"Access Troubleshooter ({self.authorization_id}) could not run: {self.error}"]
+        if not self.denials:
+            return [f"Access Troubleshooter ({self.authorization_id}): no denied call in the details"]
+        notes = [f"Access Troubleshooter: denied {d.describe()}" for d in self.denials]
+        blocked = [d for d in self.denials if not d.grantable]
+        if blocked:
+            notes.append("Access Troubleshooter: approving changes nothing for "
+                         + ", ".join(d.action for d in blocked) + ": what denied it is outside this session's policy "
+                         "(only that policy is widened by a grant)")
+        precise = self.statements()
+        if precise and statements and not _covers(statements, precise):
+            notes.append("Access Troubleshooter: the statements do not cover the denied call; it needs "
+                         + json.dumps(precise, separators=(",", ":")))
+        elif precise and statements and _wider(statements, precise):
+            notes.append("Access Troubleshooter: the statements are wider than the denied call; it needs only "
+                         + json.dumps(precise, separators=(",", ":")))
+        return notes
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"authorization_id": self.authorization_id, "error": self.error,
+                "denials": [{"action": d.action, "resource": d.resource, "effect": d.effect,
+                             "causes": [{"check": c, "effect": e, "policies": u} for c, e, u in d.causes]}
+                            for d in self.denials]}
+
+
+def _as_list(value: Any) -> list[str]:
+    return [value] if isinstance(value, str) else [v for v in value or [] if isinstance(v, str)]
+
+
+def _covers(statements: list[dict[str, Any]], precise: list[dict[str, Any]]) -> bool:
+    """Whether some Allow statement matches each precise action and resource (wildcards read as IAM does)."""
+    import fnmatch
+
+    def matched(action: str, resource: str) -> bool:
+        return any(st.get("Effect") == "Allow" and "Condition" not in st
+                   and any(fnmatch.fnmatchcase(action.lower(), a.lower()) for a in _as_list(st.get("Action")))
+                   and any(fnmatch.fnmatchcase(resource, r) for r in _as_list(st.get("Resource")))
+                   for st in statements)
+
+    return all(matched(a, r) for p in precise for a in p["Action"] for r in p["Resource"])
+
+
+def _wider(statements: list[dict[str, Any]], precise: list[dict[str, Any]]) -> bool:
+    """Whether the request asks for more than the precise statements (another action or resource, or a wildcard)."""
+    wanted_actions = {a.lower() for p in precise for a in p["Action"]}
+    wanted_resources = {r for p in precise for r in p["Resource"]}
+    for st in statements:
+        if st.get("Effect") != "Allow":
+            continue
+        if "NotAction" in st or "NotResource" in st:
+            return True
+        if any(a.lower() not in wanted_actions for a in _as_list(st.get("Action"))):
+            return True
+        if any(r not in wanted_resources for r in _as_list(st.get("Resource"))):
+            return True
+    return False
+
+
+# The `policies` list's types, as the checks name the layer they belong to.
+POLICY_TYPE_CHECKS = {
+    "SESSION_POLICY": "SESSION", "IDENTITY_BASED_POLICY": "PRINCIPAL", "PERMISSIONS_BOUNDARY": "PERMISSIONS_BOUNDARY",
+    "SERVICE_CONTROL_POLICY": "SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY": "RESOURCE_CONTROL_POLICY",
+    "RESOURCE_BASED_POLICY": "RESOURCE", "VPC_ENDPOINT_POLICY": "VPC_ENDPOINT",
+}
+
+
+def _checked_causes(evaluation: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
+    """The causes the evaluation's `checks` name: every check that did not allow."""
+    causes = []
+    for check in evaluation.get("checks") or []:
+        if not isinstance(check, dict) or check.get("evaluatedEffect") not in DENY_EFFECTS:
+            continue
+        uris = [_clean(p.get("uri"), 200) for p in check.get("matchedPolicies") or [] if isinstance(p, dict) and p.get("uri")]
+        causes.append((_clean(check.get("checkType"), 40), str(check["evaluatedEffect"]), uris[:5]))
+    return causes
+
+
+def _inferred_causes(evaluation: dict[str, Any], types: dict[str, str]) -> list[tuple[str, str, list[str]]]:
+    """
+    The causes, when the evaluation has no `checks` (what the API returns for a scoped session, seen live):
+    read from the policies its statements matched. A policy with a matching Deny denies explicitly. Without
+    one, a layer denies implicitly when none of its policies allowed (identity policies, a boundary, SCPs,
+    RCPs), or, for session policies, which all have to allow, when one did not.
+    """
+    allowed: set[str] = set()
+    causes = []
+    for matched in evaluation.get("matchedPolicies") or []:
+        if not isinstance(matched, dict) or not isinstance(matched.get("uri"), str):
+            continue
+        effects = {s.get("evaluatedEffect") for s in matched.get("matchedStatements") or [] if isinstance(s, dict)}
+        check = POLICY_TYPE_CHECKS.get(types.get(matched["uri"], ""), "")
+        if "DENY" in effects and check:
+            causes.append((check, "EXPLICIT_DENY", [_clean(matched["uri"], 200)]))
+        elif "ALLOW" in effects:
+            allowed.add(matched["uri"])
+    if causes or evaluation.get("evaluatedEffect") != "IMPLICIT_DENY":
+        return causes
+    for policy_type, check in POLICY_TYPE_CHECKS.items():
+        uris = [u for u, t in types.items() if t == policy_type]
+        if not uris or check in ("RESOURCE", "VPC_ENDPOINT"):  # a resource's own policy need not allow, same account
+            continue
+        if (check == "SESSION" and any(u not in allowed for u in uris)) or not any(u in allowed for u in uris):
+            causes.append((check, "IMPLICIT_DENY", []))
+    return causes
+
+
+def parse_troubleshooting(authorization_id: str, pages: list[dict[str, Any]]) -> Troubleshooting:
+    """GetRequestAuthorizationDetails pages -> the denied pairs, bounded and stripped of control characters."""
+    result = Troubleshooting(authorization_id)
+    types = {p["uri"]: str(p.get("type")) for page in pages for p in page.get("policies") or []
+             if isinstance(p, dict) and isinstance(p.get("uri"), str)}
+    for page in pages:
+        for evaluation in page.get("evaluations") or []:
+            if not isinstance(evaluation, dict) or evaluation.get("evaluatedEffect") not in DENY_EFFECTS:
+                continue
+            if len(result.denials) >= MAX_EVALUATIONS:
+                return result
+            causes = _checked_causes(evaluation) if evaluation.get("checks") else _inferred_causes(evaluation, types)
+            result.denials.append(Denial(action=_clean(evaluation.get("action"), 200),
+                                         resource=_clean(evaluation.get("resource"), 2000),
+                                         effect=str(evaluation["evaluatedEffect"]), causes=causes))
+    return result
+
+
+def troubleshoot(client: Any, authorization_id: str) -> Troubleshooting:
+    """
+    Ask IAM why the call behind `authorization_id` was denied. Never raises: a
+    call that fails (no permission, details not recorded yet or expired, another
+    region) is reported in `error`, and the request is shown anyway.
+    """
+    pages: list[dict[str, Any]] = []
+    token = None
+    try:
+        for _ in range(MAX_TROUBLESHOOT_PAGES):
+            kwargs = {"authorizationId": authorization_id, **({"nextToken": token} if token else {})}
+            response = client.get_request_authorization_details(**kwargs)
+            pages.append(response if isinstance(response, dict) else {})
+            token = pages[-1].get("nextToken")
+            if not token:
+                break
+    except Exception as e:
+        from botocore.exceptions import ClientError
+
+        if isinstance(e, ClientError) and e.response.get("Error", {}).get("Code") == "ResourceNotFoundException":
+            return Troubleshooting(authorization_id, missing=True, error=(
+                "no details for this ID in this region (recorded a few seconds after the denial, kept 24 hours): "
+                "the agent can send the request again, with the denied call's \"region\""))
+        return Troubleshooting(authorization_id, error=_clean(str(e), 300))
+    return parse_troubleshooting(authorization_id, pages)
+
+
+def troubleshooter_client(profile: Optional[str], region: Optional[str] = None) -> Any:
+    """An `iam-toolbox` client on a host profile, in the region where the call was denied."""
+    import boto3
+
+    return boto3.Session(profile_name=profile, region_name=region).client("iam-toolbox")
