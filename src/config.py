@@ -315,11 +315,28 @@ EGRESS_UPSTREAM_PATTERN = re.compile(
 # out to anyone's endpoint, so only when the user says so). S3 buckets cannot
 # be told apart from S3 itself by name, hence the note on data perimeters in
 # the docs.
-AWS_DENY = (
+OWNED_DENY = (
     "*.compute.amazonaws.com", "*.compute-1.amazonaws.com", "*.compute.internal",
     "*.elb.amazonaws.com", "*.elb.*.amazonaws.com", "*.execute-api.*.amazonaws.com",
     "*.appsync-api.*.amazonaws.com", "*.es.amazonaws.com",
 )
+# Where a sign-in becomes AWS credentials the host did not issue, which the
+# session would hold beyond its scope, its renewals and its revocation: AWS
+# Sign-In's API (`aws login`, `aws signup`, their refresh, and OAuth for the AWS
+# MCP Server and enterprise-managed authorization at <region>.oauth.signin.aws),
+# IAM Identity Center's token and role-credentials APIs (`aws sso login`), and the
+# console's sign-in and sign-up pages. The first ones sit under the allowed AWS
+# families; the others are listed so that a `network` request for them is
+# returned to the agent instead of asked. With `egress: open` the regional ones
+# are blocked by name in the container (egress.signin_blocklist). Kiro refreshes
+# its IAM Identity Center login on oidc.<region>: an editor's or agent's own host
+# is never denied.
+SIGNIN_DENY = (
+    "signin.*.amazonaws.com", "signin-fips.*.amazonaws.com", "signin.*.api.aws", "signin-fips.*.api.aws",
+    "portal.sso.*.amazonaws.com", "portal.sso.*.api.aws", "oidc.*.amazonaws.com", "oidc.*.api.aws",
+    "*.signin.aws", "signin.aws.amazon.com", "*.signin.aws.amazon.com", "*.awsapps.com", "portal.aws.amazon.com",
+)
+AWS_DENY = OWNED_DENY + SIGNIN_DENY
 
 MAX_MANAGED_POLICIES = 10  # named policies per profile (their statements share the session layer's 2,048 characters)
 MAX_EXTENSIONS = 30

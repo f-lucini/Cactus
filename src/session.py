@@ -104,6 +104,7 @@ from .egress import (
     save_hosts,
     saved_hosts,
     session_policy as egress_policy,
+    signin_blocklist,
     start_proxy,
     stop_proxy,
 )
@@ -1127,6 +1128,7 @@ class Session:
             lock_installs=self.config.lock_installs,
             image=self._image,
             read_only=self._read_only,
+            blocked_hosts=signin_blocklist(self.config),
         )
         written = self._devcontainer_file()
         where = written if self.editor.attach == ATTACH_SSH else ".devcontainer/devcontainer.json"
@@ -2612,8 +2614,8 @@ class Session:
         denied = [h for h in request.hosts if egress_matches(h, self.egress.policy.get("deny", []))]
         if denied:
             raise RequestError(f"{', '.join(denied)}: on the deny list (a host name anyone can own under an "
-                               "allowed domain), which comes before the allowlist; only the user's configuration "
-                               "can lift it (egress.undeny)")
+                               "allowed domain, or AWS sign-in, whose credentials only the host issues), which "
+                               "comes before the allowlist; only the user's configuration can lift it (egress.undeny)")
         allowed = self.egress.policy.get("allow", [])
         if all(egress_matches(h, allowed) for h in request.hosts):
             raise RequestError(f"{', '.join(request.hosts)}: already on the allowlist; the proxy's 403 says why "

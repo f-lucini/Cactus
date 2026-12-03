@@ -84,7 +84,7 @@ models:
 | `egress.mode` | `open` | `open` or `allowlist`. CLI: `--egress` |
 | `egress.allow` | `[]` | Extra hosts for allowlist sessions: `example.com` or `*.example.com`. CLI: `--egress allow=` |
 | `egress.deny` | `[]` | Hosts never reachable, even if a built-in group or `allow` covers them. CLI: `--egress deny=` |
-| `egress.undeny` | `[]` | Built-in deny entries to lift, exactly as [AWS names refused by default](egress.md#aws-names-refused-by-default) lists them; anything else is an error. CLI: `--egress undeny=` |
+| `egress.undeny` | `[]` | Built-in deny entries to lift, exactly as [AWS names refused by default](egress.md#aws-names-refused-by-default) and [AWS sign-in blocked by default](egress.md#aws-sign-in-blocked-by-default) list them (the sign-in ones with `open` too); anything else is an error. CLI: `--egress undeny=` |
 | `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry. CLI: `--egress packages=` |
 | `egress.analysis` | `false` | Limit the analysis sandbox to the model's API; always on with `auth: bedrock` |
 | `egress.upstream` | none | Your network's proxy, `http://HOST:PORT`, for allowlist sessions ([Behind a company proxy](egress.md#behind-a-company-proxy)). CLI: `--egress upstream=` |

@@ -184,7 +184,7 @@ KIRO = Editor(
     # its service (runtime.<region>.kiro.dev) and the social sign-in's token
     # service (an IAM Identity Center one refreshes on oidc.<region>.amazonaws.com).
     hosts=("prod.download.desktop.kiro.dev", "open-vsx.org", "openvsxorg.blob.core.windows.net",
-           "runtime.*.kiro.dev", "prod.us-east-1.auth.desktop.kiro.dev"),
+           "runtime.*.kiro.dev", "prod.us-east-1.auth.desktop.kiro.dev", "oidc.*.amazonaws.com"),
     server_download="https://prod.download.desktop.kiro.dev/releases/remotes/${commit}/kiro-reh-${os}-${arch}.tar.gz",
     server_path="bin/${commit}",
     server_command="kiro-server",

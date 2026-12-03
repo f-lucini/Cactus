@@ -107,6 +107,9 @@ IMAGE_BUILD_TIMEOUT = 20 * 60
 # RFC 5737) leads nowhere from any network: never a loopback address, which
 # the engines that leak would query on the host itself.
 NO_DNS = "192.0.2.1"
+# Where a name blocked with `--add-host` leads (egress.signin_blocklist): nowhere, at once. A connection to
+# 0.0.0.0 is one to the container itself, refused, where TEST-NET-1 would make the client wait out a timeout.
+BLOCKED_ADDRESS = "0.0.0.0"  # nosec B104  # not a listener: the address /etc/hosts gives blocked names
 
 # The image carries the digest of the build context it was built from (the
 # Dockerfile and the files it copies), so a tool upgrade that changes either
@@ -296,6 +299,7 @@ def generate_devcontainer_json(
     lock_installs: bool = False,
     image: Optional[str] = None,
     read_only: Sequence[tuple[Path, str]] = (),
+    blocked_hosts: Sequence[str] = (),
 ) -> dict:
     """
     Build the devcontainer configuration for one session on a workspace.
@@ -332,6 +336,8 @@ def generate_devcontainer_json(
             extensions installed (sshremote.ensure_editor_image).
         read_only: `read_only_folders`, checked (read_only_mounts): each
             mounted read-only where the container sees it.
+        blocked_hosts: names the container resolves to nowhere (egress.signin_blocklist: AWS sign-in with
+            `egress: open`).
 
     VS Code's gpg-agent and X11 forwarding is always blocked (see
     FORWARDED_SOCKETS): both are container-to-host bridges a session never
@@ -443,6 +449,8 @@ def generate_devcontainer_json(
     if proxy_env:
         # On the internal network no name outside it resolves (see NO_DNS).
         run_args.append(f"--dns={NO_DNS}")
+    # In /etc/hosts, ahead of any DNS answer.
+    run_args += [f"--add-host={name}:{BLOCKED_ADDRESS}" for name in blocked_hosts]
 
     container_env = {
         "AWS_SDK_LOAD_CONFIG": "1",
@@ -579,6 +587,7 @@ def write_devcontainer_json(
     lock_installs: bool = False,
     image: Optional[str] = None,
     read_only: Sequence[tuple[Path, str]] = (),
+    blocked_hosts: Sequence[str] = (),
 ) -> list[str]:
     """
     Write the session's devcontainer.json where devcontainer_file says.
@@ -599,6 +608,7 @@ def write_devcontainer_json(
     config = generate_devcontainer_json(
         workspace_path, ws_hash, session_id, network, ask_access, agent_cli, extensions, tools,
         aws_credentials, bedrock, proxy_env, cactus_home, agents, editor, record, lock_installs, image, read_only,
+        blocked_hosts,
     )
     target.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 

@@ -514,6 +514,50 @@ class TestAgentAndEditorHosts:
         assert "chatgpt.com" not in policy["allow"] and "*.api.aws" in policy["allow"]  # the Mantle endpoint
 
 
+class TestAwsSignIn:
+    """Where a sign-in in the container would become credentials the host did not issue."""
+
+    # The endpoints botocore resolves for them (signin, sso-oidc, sso), and the OAuth server of the AWS MCP Server.
+    SIGN_IN = ("signin.eu-west-1.amazonaws.com", "signin.eu-west-1.api.aws", "signin-fips.us-east-1.amazonaws.com",
+               "us-west-2.oauth.signin.aws", "portal.sso.eu-west-1.amazonaws.com", "portal.sso.eu-west-1.api.aws",
+               "oidc.eu-west-1.amazonaws.com", "signin.aws.amazon.com", "eu-west-1.signin.aws.amazon.com",
+               "d-1234567890.awsapps.com", "portal.aws.amazon.com")
+
+    def test_the_proxy_refuses_them_although_the_aws_families_are_allowed(self):
+        policy = egress.session_policy(Config(egress=EgressConfig(mode="allowlist")))
+        checked = proxy.Policy(policy["allow"], deny=tuple(policy["deny"]), ports=(443,))
+        for host in self.SIGN_IN:
+            assert "deny list" in checked.check(host, 443), host  # a network request for them is returned too
+        # The APIs the session works with stay reachable, the AWS MCP Server's included.
+        for host in ("sts.eu-west-1.amazonaws.com", "aws-mcp.us-east-1.api.aws", "bedrock-mantle.eu-west-1.api.aws"):
+            assert checked.check(host, 443) is None, host
+
+    def test_kiros_own_sign_in_is_never_denied(self):
+        policy = egress.session_policy(Config(egress=EgressConfig(mode="allowlist"), ide="kiro"))
+        assert "oidc.*.amazonaws.com" not in policy["deny"] and "portal.sso.*.amazonaws.com" in policy["deny"]
+
+    def test_an_open_network_blocks_the_regional_names_by_default(self):
+        names = egress.signin_blocklist(Config())
+        for host in ("eu-west-1.signin.aws.amazon.com", "signin.eu-west-1.amazonaws.com", "signin.eu-south-1.api.aws",
+                     "us-east-1.oauth.signin.aws", "portal.sso.eu-west-1.amazonaws.com",
+                     "portal.sso.ap-southeast-2.api.aws"):
+            assert host in names
+        assert len(names) == len(set(names)) and len(names) >= 6 * 30
+        assert egress.signin_blocklist(Config(egress=EgressConfig(mode="allowlist"))) == []  # the proxy's job then
+
+    def test_undeny_lifts_them_in_both_modes(self):
+        config = Config(egress=EgressConfig(undeny=["portal.sso.*.amazonaws.com"]))
+        names = egress.signin_blocklist(config)
+        assert "portal.sso.eu-west-1.amazonaws.com" not in names and "signin.eu-west-1.amazonaws.com" in names
+        assert "portal.sso.*.amazonaws.com" not in egress.session_policy(config)["deny"]
+        assert Config._from_dict({"egress": {"undeny": ["*.signin.aws"]}}).egress.undeny == ["*.signin.aws"]
+
+    def test_the_container_resolves_them_to_nowhere(self, tmp_path):
+        config = generate_devcontainer_json(tmp_path, "abc", "s1", blocked_hosts=["signin.eu-west-1.amazonaws.com"])
+        assert "--add-host=signin.eu-west-1.amazonaws.com:0.0.0.0" in config["runArgs"]
+        assert not [a for a in generate_devcontainer_json(tmp_path, "abc", "s1")["runArgs"] if "add-host" in a]
+
+
 def _write(path, data):
     path.write_text(json.dumps(data))
     return path
