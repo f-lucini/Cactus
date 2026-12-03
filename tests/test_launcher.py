@@ -221,13 +221,15 @@ class TestEditors:
         assert "cursor --folder-uri" in message and "anysphere.remote-ssh" in message
 
     def test_editor_version_reads_the_commit(self, monkeypatch):
+        monkeypatch.setattr(launcher, "detect_platform", lambda: host.LINUX)
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/kiro")
         monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
             a[0], 0, stdout="1.1.14\nf694ef1b025756b1ae27ae7c3d9ed4215b0160fe\nx64\n", stderr=""))
         assert launcher.editor_version(launcher.KIRO) == ("1.1.14", "f694ef1b025756b1ae27ae7c3d9ed4215b0160fe")  # a commit hash  # pragma: allowlist secret
 
     def test_editor_version_after_the_wsl_server_install(self, monkeypatch):
-        """On WSL, right after an update, the `code` script installs the WSL server first and says so."""
+        """Through a WSL `code` script cactus does not recognise, right after an update, it installs the WSL server first."""
+        monkeypatch.setattr(launcher, "detect_platform", lambda: host.LINUX)
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
         monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
             a[0], 0, stdout=("Updating VS Code Server to version " + "b" * 40 + "\nRemoving previous installation...\n"
@@ -238,6 +240,7 @@ class TestEditors:
     def test_editor_version_without_commit_is_not_kept(self, monkeypatch):
         """A garbled answer is asked again at the next step: the server install may have finished since."""
         outputs = iter(["Updating VS Code Server\nRemoving previous installation...\n", "1.148.0\n" + "b" * 40 + "\nx64\n"])
+        monkeypatch.setattr(launcher, "detect_platform", lambda: host.LINUX)
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
         monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
             a[0], 0, stdout=next(outputs), stderr=""))
@@ -247,6 +250,7 @@ class TestEditors:
     def test_editor_version_is_asked_once_per_start(self, monkeypatch):
         """Three steps of a start ask it, each a Windows program on WSL: kept a few minutes, then asked again."""
         runs = []
+        monkeypatch.setattr(launcher, "detect_platform", lambda: host.LINUX)
         monkeypatch.setattr(launcher.shutil, "which", lambda _, path=None: "/usr/bin/code")
         monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: runs.append(a[0]) or subprocess.CompletedProcess(
             a[0], 0, stdout="1.100.0\n" + "a" * 40 + "\nx64\n", stderr=""))
@@ -257,6 +261,49 @@ class TestEditors:
         now[0] += launcher.VERSION_CACHE_SECONDS + 1  # an editor updated since: seen at the next start
         launcher.editor_version(launcher.VSCODE)
         assert len(runs) == 2
+
+    @staticmethod
+    def _windows_vscode(tmp_path, product: str) -> Path:
+        """A Windows VS Code install as WSL sees it; returns its `code` script."""
+        root = tmp_path / "Microsoft VS Code"
+        app = root / "abc123" / "resources" / "app"
+        (app / "out").mkdir(parents=True)
+        (app / "out" / "cli.js").write_text("")
+        (app / "product.json").write_text(product)
+        (root / "Code.exe").write_text("")
+        (root / "bin").mkdir()
+        script = root / "bin" / "code"
+        script.write_text('#!/usr/bin/env sh\nNAME="Code"\nVERSIONFOLDER="abc123"\n')
+        script.chmod(0o755)
+        return script
+
+    def test_editor_version_on_wsl_runs_nothing(self, monkeypatch, tmp_path):
+        """
+        Right after an update the WSL `code` script installs its WSL server before it answers (minutes):
+        the version and commit are read from the Windows install's product.json instead.
+        """
+        script = self._windows_vscode(tmp_path, json.dumps({"version": "1.149.0", "commit": "f" * 40}))
+        monkeypatch.setattr(launcher, "detect_platform", lambda: launcher.WSL)
+        monkeypatch.setattr(launcher, "editor_cli_env", lambda: {"PATH": str(script.parent)})
+        monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: pytest.fail(f"ran {a[0]}"))
+        assert launcher.editor_version(launcher.VSCODE) == ("1.149.0", "f" * 40)
+
+    def test_editor_version_on_wsl_asks_the_windows_executable(self, monkeypatch, tmp_path):
+        """No usable product.json: the Windows executable's own CLI, never the `code` script that installs the server."""
+        script = self._windows_vscode(tmp_path, "{}")
+        monkeypatch.setattr(launcher, "detect_platform", lambda: launcher.WSL)
+        monkeypatch.setattr(launcher, "editor_cli_env", lambda: {"PATH": str(script.parent)})
+        runs = []
+
+        def run(cmd, **kwargs):
+            runs.append(cmd)
+            if cmd[0] == "wslpath":
+                return subprocess.CompletedProcess(cmd, 0, stdout="C:/x/cli.js\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="1.149.0\n" + "e" * 40 + "\nx64\n", stderr="")
+
+        monkeypatch.setattr(launcher.subprocess, "run", run)
+        assert launcher.editor_version(launcher.VSCODE) == ("1.149.0", "e" * 40)
+        assert runs[-1] == [str(script.parent.parent / "Code.exe"), "C:/x/cli.js", "--version"]
 
     def test_editor_named(self):
         assert launcher.editor_named(None) is launcher.VSCODE and launcher.editor_named("kiro") is launcher.KIRO
