@@ -130,7 +130,7 @@ from .host import detached, process_alive
 from .monitor import Monitor
 from .budget import BudgetWatch, context_lines as budget_context
 from .limits import LimitWatch
-from .notify import Notification, desktop_hint, publish
+from .notify import Notification, desktop_hint, publish, resolve_signins
 from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
 from .launcher import (ATTACH_DEV_CONTAINER, ATTACH_SSH, close_editor_window, editor_named, editor_version, install_extension_command,
                        open_in_devcontainer, ssh_host)
@@ -168,7 +168,7 @@ from .permissions import (
     statements_diff,
 )
 from .policycheck import CheckOutcome, client_for_profile, run_checks
-from .ssologin import LoginWatch, profile_session, sso_region
+from .ssologin import LoginWatch, profile_session, sso_profile, sso_region
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
     MCP_ONLY_DENY,
@@ -1829,9 +1829,19 @@ class Session:
                 self.layout.notifications)
 
     def _login_renewed(self, profiles: list[str]) -> None:
-        """LoginWatch: the user signed in again; renew these profiles' credentials now, not at the next rotation."""
+        """
+        LoginWatch: the user signed in again; renew these profiles' credentials
+        now, not at the next rotation. The reminders to sign in go from the
+        banners whatever the renewal does: what they asked for is done.
+        """
         renewed: list[str] = []
         self._expired_warned.difference_update(profiles)
+        try:
+            full_config = botocore.session.get_session().full_config
+        except Exception:  # a config botocore cannot read: the profiles' own names still match
+            full_config = {}
+        names = set(profiles) | {sso_profile(p, full_config) or p for p in profiles}
+        resolve_signins(self.layout.notifications, self.session_id, names)
         with self._lock:
             if self._stopped:
                 return
@@ -1854,8 +1864,8 @@ class Session:
         print(f"\nAWS SSO login renewed for {', '.join(renewed)}: the session's credentials were rotated.")
         publish(Notification(session_id=self.session_id, severity="info", kind="login",
                              title=f"AWS SSO login renewed for {', '.join(renewed)}",
-                             reasons=["The session's credentials were rotated."], workspace=self.workspace_path),
-                self.layout.notifications)
+                             reasons=["The session's credentials were rotated."], workspace=self.workspace_path,
+                             read=True), self.layout.notifications)
 
     def _start_agent_profile(self) -> None:
         """

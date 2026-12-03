@@ -20,6 +20,13 @@ import { Button, colors, formatDate, s } from '../ui';
 import { isLimitNotice } from './LimitBanner';
 
 const POLL_MS = 30_000;
+// While an AWS sign-in started here waits for its approval: the session takes its reminder down within
+// half a minute of the new login, and the banner should follow soon after, not up to 30 s later.
+const SIGNIN_POLL_MS = 5_000;
+// The device code `aws sso login` prints lasts about ten minutes: no quick polling beyond.
+const SIGNIN_WAIT_MS = 15 * 60_000;
+
+const hasSignin = (n: NotificationRecord) => n.kind === 'login' && !!n.actions?.includes('signin');
 
 const SEVERITY_COLOR: Record<string, string> = {
   critical: colors.danger,
@@ -37,13 +44,17 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0, open = false
 }) {
   const [unread, setUnread] = useState<NotificationRecord[]>([]);
   const [expanded, setExpanded] = useState(open);
-  const [revoked, setRevoked] = useState<Record<string, string>>({});
+  const [revoked, setRevoked] = useState<Record<string, ReactNode>>({});
+  // A sign-in started here and not seen through yet: looked at more often (SIGNIN_POLL_MS).
+  const [waiting, setWaiting] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const list = await api.getNotifications(true);
       // An agent's usage limit and what was scheduled are LimitBanner's: a decision, not a review.
-      setUnread(list.notifications.filter((n) => !isLimitNotice(n)));
+      const shown = list.notifications.filter((n) => !isLimitNotice(n));
+      setUnread(shown);
+      if (!shown.some(hasSignin)) setWaiting(false);
     } catch {
       // The banner is a convenience; a backend hiccup must not break the page.
     }
@@ -51,9 +62,26 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0, open = false
 
   useEffect(() => {
     void load();
-    const interval = setInterval(() => void load(), POLL_MS);
+    const interval = setInterval(() => void load(), waiting ? SIGNIN_POLL_MS : POLL_MS);
     return () => clearInterval(interval);
-  }, [load, refreshKey]);
+  }, [load, refreshKey, waiting]);
+
+  useEffect(() => {
+    if (!waiting) return;
+    const timeout = setTimeout(() => setWaiting(false), SIGNIN_WAIT_MS);
+    return () => clearTimeout(timeout);
+  }, [waiting]);
+
+  // Back from the sign-in tab: looked at again at once.
+  useEffect(() => {
+    const back = () => { if (document.visibilityState === 'visible') void load(); };
+    window.addEventListener('focus', back);
+    document.addEventListener('visibilitychange', back);
+    return () => {
+      window.removeEventListener('focus', back);
+      document.removeEventListener('visibilitychange', back);
+    };
+  }, [load]);
 
   if (unread.length === 0) return <>{empty}</>;
 
@@ -89,14 +117,29 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0, open = false
     }
   };
 
-  // An SSO login ending: `aws sso login` on the host, approved in a new tab; the session renews on its own.
+  // An SSO login ending: `aws sso login` on the host, approved in a new tab; the session renews on its
+  // own and takes the reminder down, which then leaves this banner (looked at often until then).
   const signin = async (n: NotificationRecord) => {
     const profile = n.details?.profile;
     if (!profile) return;
     try {
       const started = await api.startSignin(profile);
       if (started.url.startsWith('https://')) window.open(started.url, '_blank', 'noopener,noreferrer');
-      setRevoked({ ...revoked, [n.id]: `Approve the sign-in in the new tab${started.code ? ` (code ${started.code})` : ''}: the session renews within a minute.` });
+      setWaiting(true);
+      setRevoked({
+        ...revoked,
+        [n.id]: (
+          <span data-testid="signin-pending" style={s.muted}>
+            {started.code ? 'Approve the sign-in in the new tab with the code ' : 'Approve the sign-in in the new tab'}
+            {started.code && (
+              <strong data-testid="signin-code" style={{ ...s.mono, fontSize: 18, color: colors.text, letterSpacing: 1 }}>
+                {started.code}
+              </strong>
+            )}
+            : this goes once you have signed in.
+          </span>
+        ),
+      });
     } catch (e) {
       setRevoked({ ...revoked, [n.id]: `Not started: ${(e as Error).message}` });
     }
@@ -146,9 +189,9 @@ export function NotificationBanner({ onOpenReports, refreshKey = 0, open = false
                   </ul>
                 </div>
                 <div style={s.row}>
-                  {n.kind === 'login' && n.actions?.includes('signin') ? (
+                  {hasSignin(n) ? (
                     revoked[n.id]
-                      ? <span style={s.muted}>{revoked[n.id]}</span>
+                      ? (typeof revoked[n.id] === 'string' ? <span style={s.muted}>{revoked[n.id]}</span> : revoked[n.id])
                       : <Button kind="primary" onClick={() => void signin(n)}>Sign in</Button>
                   ) : n.kind === 'budget' ? (
                     revoked[n.session_id]

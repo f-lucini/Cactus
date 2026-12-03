@@ -37,7 +37,7 @@ from cactus.devcontainer import (
 )
 from cactus.gitguard import snapshot_git_state
 from cactus.login import CREDENTIALS_FILE
-from cactus.notify import read_notifications
+from cactus.notify import Notification, publish, read_notifications
 from cactus.permissions import EditorError, read_log
 from cactus.policies import ASSUME_ROLE_DENY_SID
 from cactus.session import (
@@ -739,6 +739,24 @@ class TestLifecycle:
             session._login_renewed(["dev-b", "dev-a"])  # dev-b first: its failure must not stop dev-a's write
             assert json.loads((session.aws_dir / "dev-a.json").read_text())["AccessKeyId"] == "ASIAOK00000000001"
             assert "Cannot renew credentials for dev-b" in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    def test_a_renewed_login_takes_its_sign_in_reminders_down(self, monkeypatch, quiet_host, layout, workspace):
+        """Signed in again: the reminders' Sign in leaves the banners, and the renewal is said without one."""
+        sts, stubber = stubbed_sts()
+        add_scoped_issue(stubber, "ASIARENEWED000000")
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        try:
+            session._login_ending(["default"], "aws sso login --profile default", datetime.now(timezone.utc))
+            publish(Notification(session_id="other", severity="medium", kind="login", title="another session's",
+                                 actions=["signin"], details={"profile": "default"}), layout.notifications)
+            session._login_renewed(["default"])
+            records = {r["title"]: r for r in read_notifications(layout.notifications)}
+            assert [r["session_id"] for r in records.values() if not r["read"]] == ["other"]
+            assert records["AWS SSO login renewed for default"]["read"] is True
         finally:
             session.stop()
 

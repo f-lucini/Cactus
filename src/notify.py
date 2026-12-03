@@ -69,6 +69,9 @@ class Notification:
     # Set once, so the copy in the file and the one broadcast to the UI agree.
     # Readers treat it as an opaque string.
     id: str = ""
+    # Published as already read: kept in the history, never in the banners
+    # (a login renewed: what it answers is gone, and nothing is left to do).
+    read: bool = False
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -87,7 +90,7 @@ class Notification:
             "kind": self.kind,
             "actions": list(self.actions),
             "details": dict(self.details),
-            "read": False,
+            "read": self.read,
         }
 
 
@@ -266,6 +269,20 @@ def mark_read(path: Path, notification_ids: Optional[list[str]] = None) -> int:
         except OSError:
             return 0
     return changed
+
+
+def resolve_signins(path: Path, session_id: str, profiles: set[str]) -> int:
+    """
+    Mark read a session's sign-in reminders (kind `login` with the `signin`
+    action) for these profiles: the user signed in again, so the Sign in
+    they offer has nothing left to do, and they leave the Web UI's banner
+    and the extension's on their own. Returns how many were marked.
+    """
+    ids = [str(r.get("id")) for r in read_notifications(path)
+           if r.get("session_id") == session_id and r.get("kind") == "login" and not r.get("read")
+           and "signin" in (r.get("actions") or [])
+           and isinstance(r.get("details"), dict) and r["details"].get("profile") in profiles]
+    return mark_read(path, ids) if ids else 0
 
 
 def notify_if_needed(

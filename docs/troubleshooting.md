@@ -13,7 +13,7 @@ First, `docker version` must show a client and a server ([Checking the engine](p
 
 ## Starting a session
 
-- **"your AWS SSO session has expired"** or **"AWS SSO login for ... ends in N min"**: run the `aws sso login --profile <name>` it names. A running session renews within 30 seconds. Cactus resolves a profile as the `aws` CLI does, the role credentials it cached in `~/.aws/cli/cache` included: while `aws` still works, so does Cactus.
+- **"your AWS SSO session has expired"** or **"AWS SSO login for ... ends in N min"**: run the `aws sso login --profile <name>` it names, or **Sign in** in the Web UI's banner: it opens the approval page and shows the code to confirm there. A running session renews within 30 seconds, and the reminder leaves the banner on its own. Cactus resolves a profile as the `aws` CLI does, the role credentials it cached in `~/.aws/cli/cache` included: while `aws` still works, so does Cactus.
 - **"sts:GetScopedCredentials was refused"**: your permission set, or an SCP, does not allow it ([Setting up AWS](aws-setup.md)).
 - **"it resolves to long-term or non-expiring credentials"**: `auth.agent_profile` or `analysis.profile` holds access keys, or a profile gives a session token with no expiration; use an SSO, role (`role_arn`) or `credential_process` profile whose credentials expire. A *session* profile with an IAM user's keys works ([Your permissions](aws-setup.md#your-permissions)).
 - **"the host profile's credentials expire in N s"**: run the `aws sso login` for that profile; scoped credentials never outlive yours.
