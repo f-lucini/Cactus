@@ -30,8 +30,47 @@ class TestInlineDenyStatements:
         """Off: only the role-assumption deny, whatever the level says."""
         for level in ("low", "medium", "high"):
             assert inline_deny_statements(level, enabled=False) == [ASSUME_ROLE_DENY]
-        # AssumeRole, WithSAML, WithWebIdentity, and AssumeRoot: new role credentials carry none of the layers.
-        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRo*"]
+        # AssumeRole, WithSAML, WithWebIdentity, and AssumeRoot: new role credentials carry none of the layers;
+        # Sign-In's tokens made from the session's credentials outlive it.
+        assert ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRo*", "signin:Create*"]
+        assert ASSUME_ROLE_DENY_SID == "DenyNewCredentials"
+
+    def test_the_always_on_deny_takes_the_service_authorization_references_names(self):
+        """Every name exists (checked against the Service Reference, December 2026) and nothing else is caught."""
+        import fnmatch
+        signin = ["Authenticate", "AuthorizeOAuth2Access", "BatchRevokeSessions", "CreateAccount", "CreateBearerToken",
+                  "CreateOAuth2PublicClient", "CreateOAuth2Token", "CreateTrustedIdentityPropagationApplicationForConsole",
+                  "GetSession", "IntrospectOAuth2Token", "ListSessions", "PutResourcePermissionStatement",
+                  "RevokeOAuth2Token"]
+        denied = [a for a in signin if fnmatch.fnmatchcase(f"signin:{a}", "signin:Create*")]
+        assert denied == ["CreateAccount", "CreateBearerToken", "CreateOAuth2PublicClient", "CreateOAuth2Token",
+                          "CreateTrustedIdentityPropagationApplicationForConsole"]
+        # CodeArtifact's login needs a service bearer token: never denied, at any level.
+        assert not [a for a in actions("high") if fnmatch.fnmatchcase("sts:GetServiceBearerToken", a)]
+
+    def test_tokens_and_keys_are_low_passing_a_workload_identity_is_medium(self):
+        import fnmatch
+
+        from cactus.config import DEFAULT_CRITICAL_ACTIONS
+
+        def denied(action, level):
+            return any(fnmatch.fnmatchcase(action.lower(), a.lower()) for a in actions(level))
+
+        # Credential Broker's tokens and keys; API keys of Bedrock and Claude Platform on AWS
+        # (iam:CreateServiceSpecificCredential); a workload identity provider.
+        for action in ("credentialbroker:GetOAuthToken", "credentialbroker:GetApiKey",
+                       "iam:CreateServiceSpecificCredential", "iam:CreateWorkloadIdentityProvider"):
+            assert denied(action, "low"), action
+        for action in ("iam:PassWorkloadIdentityTemplate", "iam:CreateWorkloadIdentityTemplate",
+                       "iam:AssociateWorkloadIdentityTemplate"):
+            assert denied(action, "medium") and not denied(action, "low"), action
+        # Claude Platform's inference and Credential Broker's setup stay: building with them is work.
+        for action in ("aws-external-anthropic:CreateInference", "credentialbroker:CreateCredentialProvider"):
+            assert not denied(action, "high"), action
+        # The rarer ones, without room in the guard layers, are critical actions (flagged in a request).
+        for action in ("sts:GetDelegatedAccessToken", "iam:AcceptDelegationRequest", "sts:GetWebIdentityToken",
+                       "aws-external-anthropic:CreateUserProfileEnrollmentUrl", "signin:PutResourcePermissionStatement"):
+            assert not denied(action, "high") and action in DEFAULT_CRITICAL_ACTIONS, action
 
     def test_each_level_is_one_statement_that_includes_assume_role(self):
         for level in ("low", "medium", "high"):

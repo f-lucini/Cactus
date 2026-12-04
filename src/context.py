@@ -90,9 +90,11 @@ def render_context(session_id: str, states: list[Any], default_profile: Optional
         "",
         selection,
         "- Effective permissions = the user's own permissions in that account, intersected with the session "
-        "policies above, minus explicit denies: role assumption always, plus the escalation guard shown in the "
-        "Inline column (low: standalone credentials and identities; medium: also iam:PassRole, role creation and "
-        "IAM policy edits; high: also running code as existing roles). An explicit deny cannot be granted back.",
+        "policies above, minus explicit denies: credentials of another kind always (role assumption, AWS Sign-In's "
+        "OAuth and bearer tokens), plus the escalation guard shown in the Inline column (low: standalone "
+        "credentials, identities, API keys and Credential Broker tokens; medium: also iam:PassRole and its workload "
+        "identity counterpart, role creation and IAM policy edits; high: also running code as existing roles). An "
+        "explicit deny cannot be granted back.",
         *(aws_rules or []),
     ] + (aws_mcp_lines([s.name for s in states]) if aws_mcp else [
         "- The AWS CLI (`aws`) and every AWS SDK pick the credentials up from `~/.aws/config` automatically; "

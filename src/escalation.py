@@ -16,13 +16,18 @@ credentials, and a deny beats an allow, so nothing here can be granted back
 during the session. The levels are graded by whether an action is *ever*
 legitimately needed:
 
-- **off**: only `sts:AssumeRo*` - the session cannot leave its scope behind
-  by assuming a role (or a member account's root): new role credentials would
-  carry none of its layers.
+- **off**: only the always-on deny - the session cannot leave its scope
+  behind with credentials of another kind: assuming a role (or a member
+  account's root), or AWS Sign-In's tokens made from its credentials. They
+  would carry none of its layers, or outlive its renewals and its revocation.
 - **low**: identities or credentials that outlive the session (IAM users,
-  access keys, login profiles, service credentials, uploaded keys, new or
-  rewired SAML/OIDC providers), plus stopping or deleting a trail.
-- **medium**: also `iam:PassRole`, creating roles, rewriting identity policies
+  access keys, login profiles, service credentials - Bedrock's and Claude
+  Platform on AWS's API keys among them -, uploaded keys, new or rewired
+  SAML/OIDC/workload identity providers), IAM Credential Broker's OAuth tokens
+  and API keys for systems outside AWS, plus stopping or deleting a trail.
+- **medium**: also `iam:PassRole` and its workload identity counterpart
+  (`iam:PassWorkloadIdentityTemplate`, and creating or associating templates),
+  creating roles, rewriting identity policies
   (attach/put/detach/delete, policy versions, trust policies, boundaries, group
   membership) and Identity Center assignments. Blocks
   IaC that creates or passes roles. Applied automatically when a session's
@@ -39,7 +44,20 @@ meant to be denied (`iam:*AccessKey` is Create/Update/DeleteAccessKey,
 also catches a read (`iam:*LoginProfile` includes GetLoginProfile) is accepted
 when the read is of no use to a build session. `sts:GetFederationToken` and
 `sts:GetSessionToken` are not listed: they cannot be called with a role
-session's credentials, which is what scoped credentials are.
+session's credentials, which is what scoped credentials are. Nor is
+`sts:GetServiceBearerToken`: CodeArtifact needs it for `aws codeartifact
+login`, and its token is that service's alone. A short-term API key minted
+locally from the credentials (Bedrock's, Claude Platform's token generators)
+is a signed request, not an API call: it ends with them and carries their
+policy. Other new ways to tokens and delegations are rarer, or need the account
+set up for them first, and room in the guard layers is finite (a cactus role's
+worst case keeps 300 characters free): `sts:GetDelegatedAccessToken` (a partner's
+trade-in token), IAM delegation requests, `sts:GetWebIdentityToken` (outbound
+federation, off until enabled), Claude Platform on AWS's user profiles and the
+account's sign-in settings are among the critical actions
+(policy_validation.critical_actions) and flagged in a request, not denied.
+Workload identities' credentials (sts:GetCertificate,
+IssueWorkloadIdentityContext) go only to a workload its service has attested.
 
 Sources: hackingthe.cloud IAM privilege-escalation notes, Rhino Security Labs'
 21 methods, and Datadog's pathfinding.cloud.
@@ -72,12 +90,17 @@ def _deny(sid: str, actions: list[str]) -> dict[str, Any]:
 
 
 # Always present, at every level and even when the guard is off: the agent must
-# not leave its scope behind by assuming a role, whose credentials would carry
-# none of the session's layers. The wildcard covers AssumeRole,
-# AssumeRoleWithSAML/WebIdentity and AssumeRoot (a member account's root, for
-# a principal of an organization's management or delegated account).
-ASSUME_ROLE_ACTIONS = ["sts:AssumeRo*"]
-ASSUME_ROLE_DENY_SID = f"{DENY_SID_PREFIX}AssumeRole"
+# not leave its scope behind with credentials of another kind, which would carry
+# none of the session's layers or outlive its renewals and its revocation. The
+# wildcard covers AssumeRole, AssumeRoleWithSAML/WebIdentity and AssumeRoot (a
+# member account's root, for a principal of an organization's management or
+# delegated account); signin:Create* is AWS Sign-In's OAuth and bearer tokens
+# made from these credentials (CreateOAuth2Token, CreateBearerToken, 12 hours by
+# default), its client registration and the console's account sign-up. None is
+# ever needed by a build session; the room they take is the guard layer's, and
+# only where the session policy allows them (policies.fit_denies).
+ASSUME_ROLE_ACTIONS = ["sts:AssumeRo*", "signin:Create*"]
+ASSUME_ROLE_DENY_SID = f"{DENY_SID_PREFIX}NewCredentials"
 ASSUME_ROLE_DENY = _deny(ASSUME_ROLE_DENY_SID, ASSUME_ROLE_ACTIONS)
 
 
@@ -90,7 +113,8 @@ LOW_ACTIONS = ASSUME_ROLE_ACTIONS + [
     "iam:*LoginProfile",         # Create/Update/DeleteLoginProfile
     "iam:*Credential",           # Create/Update/Delete/ResetServiceSpecificCredential
     "iam:Upload*",               # UploadSSHPublicKey, UploadSigningCertificate, UploadServerCertificate
-    "iam:*Provider*",            # create/update/rewire SAML and OIDC providers (their reads too)
+    "iam:*Provider*",            # create/update/rewire SAML, OIDC and workload identity providers (their reads too)
+    "credentialbroker:Get*",     # IAM Credential Broker: GetOAuthToken, GetApiKey (and its two config reads)
     "cloudtrail:StopLogging",
     "cloudtrail:DeleteTrail",
 ]
@@ -100,6 +124,7 @@ LOW_ACTIONS = ASSUME_ROLE_ACTIONS + [
 # and rewriting identity/permission policy. IaC needs these, so not in low.
 MEDIUM_ACTIONS = LOW_ACTIONS + [
     "iam:PassRole",
+    "iam:*WorkloadIdentityTemplate",  # PassWorkloadIdentityTemplate (PassRole's kin), Create/Associate: who gets one
     "iam:CreateRole",
     "iam:UpdateAssumeRolePolicy",
     "iam:Attach*",               # AttachRole/User/GroupPolicy

@@ -29,13 +29,13 @@ What Cactus promises, whatever the agent, editor or platform. Breaking one is a 
 - **The container cannot change its own confinement.** Its configuration is out of its reach (on the host over SSH, the read-only `.devcontainer/` with Dev Containers), `.git/config` and `.git/hooks` are read-only; `commondir` and `config.worktree`, which git also reads, are reviewed at stop and at every live check. `.git` is a mount point, so it cannot be moved aside. No Docker socket, gpg-agent or display (`DISPLAY`, `WAYLAND_DISPLAY` lead nowhere). Git uses only the tokens you name, never your credentials or a forwarded SSH agent (other programs can reach what Dev Containers forwards). Nested workspaces never run together, so no other session's container can change it.
 - **The agent's credentials are never Cactus's.** Revocation, pricing and the analyses use your profiles or the analysis profile.
 - **Model calls on session data only in the sandbox, only when enabled.** The report, the request review and live monitoring run in the analysis sandbox or as one tool-less Bedrock call, only once you turned them on. The help assistant runs the same way, with no session data.
-- **No hopping.** The guard layers (on a cactus role, the session policy) always deny `sts:AssumeRo*` (AssumeRole, AssumeRoleWith*, AssumeRoot), and no holder of the credentials can remove a layer or a session policy. A session policy that allows IAM escalation gets the `medium` guard offered.
+- **No hopping.** The guard layers (on a cactus role, the session policy) always deny credentials of another kind: `sts:AssumeRo*` (AssumeRole, AssumeRoleWith*, AssumeRoot), and AWS Sign-In's tokens made from the session's credentials, which would outlive its renewals and revocation. Signing in from the container is refused on the network as well. No holder of the credentials can remove a layer or a session policy. A session policy that allows IAM escalation gets the `medium` guard offered.
 
 ## AWS access
 
 ```
 your own permissions in the account (your permission set)  ∩  SCPs, resource policies
-  └─ guard layer(s): Allow * minus Cactus's denies (escalation, exfiltration, deleting, mcp_only, AssumeRo*)
+  └─ guard layer(s): Allow * minus Cactus's denies (escalation, exfiltration, deleting, mcp_only, new credentials)
        └─ session layer: the named policies, the inline file, the grants you approved (+ denies, when room is short)
 ```
 

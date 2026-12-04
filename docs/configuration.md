@@ -42,7 +42,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `policy_validation.validate` | `true` | Check requests with IAM Access Analyzer `ValidatePolicy` (when `analysis.auto_minutes` is set) |
 | `policy_validation.auto_fix` | `true` | Offer Access Analyzer's corrected statements first |
 | `policy_validation.check_access_not_granted` | `false` | Also check requests against `critical_actions` (billed per call) |
-| `policy_validation.critical_actions` | IAM, STS, audit, KMS actions | Checked by the above |
+| `policy_validation.critical_actions` | IAM, STS, audit, KMS actions, and those that make tokens, API keys or delegations | Checked by the above |
 
 ## 4. Agent, editor and the container
 

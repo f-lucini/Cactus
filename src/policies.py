@@ -1168,7 +1168,7 @@ def describe_inline(policy: ResolvedPolicy) -> str:
     if parts:
         return " + ".join(parts)
     if any(s.get("Sid") == ASSUME_ROLE_DENY_SID for s in policy.deny_statements):
-        return "(deny sts:AssumeRo* only)"
+        return "(always-on denies only)"
     return "-"
 
 

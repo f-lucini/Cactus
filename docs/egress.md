@@ -97,7 +97,7 @@ Those outside `*.amazonaws.com` and `*.api.aws` are not on the allowlist anyway;
 - **With `open`** the container resolves the regional API names (Sign-In's, its OAuth server's and `portal.sso`'s, for every commercial region) to nowhere, so `aws login` and its kind fail at once. A brake, not a wall: with an open network, a client that finds the address another way still gets through. Use the allowlist when it matters.
 - **To lift one**, list it in `egress.undeny`, as above (in both modes). Cactus never needs them: its own sign-ins run on your computer.
 
-The agent is also told never to sign in to AWS on its own.
+The agent is also told never to sign in to AWS on its own, and the session's credentials are always [denied](session-policies.md#how-permissions-are-decided) the APIs that turn them into tokens of another kind.
 
 ## Exfiltration guard
 

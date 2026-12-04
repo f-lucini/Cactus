@@ -74,7 +74,7 @@ policies:
 - **Session layer**: the named policies compacted, the inline file, the grants saved for the workspace, any guard deny that did not fit the guards' own layers, and what is left for the session's requests (or why it would not start).
 - **Guards**: their two layers of their own, which take nothing from the requests. A guard's level changes the session layer only once these are full, and never for what the session policy cannot allow anyway (with `readonly`, IAM's writes need no deny). The [deletion guard](#deletion-guard) fills their free room with more services.
 
-On a role the first bar counts `AssumeRole`'s inline policy (the guards, the inline file and the grants) and the named policies against the ten it takes by ARN; the second, the guards' share of it (with `readonly`, about 120 characters with the guards off, 1,000 at `high`). When the grants leave the guards no room, they move to extra layers on the role's session, scoped credentials which MemoryDB, AWS Quick and CloudSearch do not accept, and the bar says so.
+On a role the first bar counts `AssumeRole`'s inline policy (the guards, the inline file and the grants) and the named policies against the ten it takes by ARN; the second, the guards' share of it (with `readonly`, about 140 characters with the guards off, 1,100 at `high`). When the grants leave the guards no room, they move to extra layers on the role's session, scoped credentials which MemoryDB, AWS Quick and CloudSearch do not accept, and the bar says so.
 
 AWS's `ReadOnlyAccess` (about 100,000 characters), `ViewOnlyAccess` and `SecurityAudit` never fit: hence [Cactus's own](#cactuss-own-policies). AWS's job functions (`NetworkAdministrator`, `DatabaseAdministrator`, `SystemAdministrator`, 2,400 to 7,900 characters) do not fit even compacted: `netadmin`, `dbadmin` and `sysadmin` are the parts that do. Anything else the agent [asks for](permission-requests.md).
 
@@ -130,9 +130,9 @@ Denies against privilege escalation, in the session's guard layer. A deny always
 
 | Level | Also denies | Use it when |
 |---|---|---|
-| `off` (default) | Role assumption only | The session policy is already narrow |
-| `low` | Users, keys, certificates and identity providers that outlive the session; `cloudtrail:StopLogging`, `DeleteTrail` | Building and deploying (`iam:PassRole` and IAM policy edits stay) |
-| `medium` | `iam:PassRole`, creating roles, changing IAM policies, trust policies, boundaries, Identity Center assignments | No IAM changes (blocks code that creates or passes roles) |
+| `off` (default) | Only the always-on denies ([below](#how-permissions-are-decided)) | The session policy is already narrow |
+| `low` | Users, keys, certificates and identity providers that outlive the session, API keys (Bedrock's, Claude Platform on AWS's), IAM Credential Broker's OAuth tokens and API keys; `cloudtrail:StopLogging`, `DeleteTrail` | Building and deploying (`iam:PassRole` and IAM policy edits stay) |
+| `medium` | `iam:PassRole` and `iam:PassWorkloadIdentityTemplate`, creating roles and workload identity templates, changing IAM policies, trust policies, boundaries, Identity Center assignments | No IAM changes (blocks code that creates or passes roles) |
 | `high` | Running code as an existing role: Lambda, Glue, SSM and ECS exec, EC2 Instance Connect, CodeBuild, CloudFormation, EC2 user data and launch templates, SageMaker presigned URLs | Reviewing or operating, not building |
 
 Set it with `escalation_guard:`, `-g`, or *Options › AWS* in the Web UI.
@@ -218,13 +218,15 @@ Also denied: changing or deleting a stack not named with the marker, importing e
 | Layer | Set by | Example |
 |---|---|---|
 | Your own permissions (the ceiling) | Your permission set or role, SCPs, resource policies | An SSO permission set |
-| Guard layers | Cactus: `Allow *` minus role assumption, the guards, `mcp_only`; one or two, as the denies need | `sts:AssumeRo*` |
+| Guard layers | Cactus: `Allow *` minus credentials of another kind, the guards, `mcp_only`; one or two, as the denies need | `sts:AssumeRo*` |
 | Session layer | You: up to 10 named policies and one inline file, copied into one policy | `readonly` (default) |
 | Grants | [Requests](permission-requests.md) you approve, in the session layer | `s3:PutObject` on a prefix |
 
 AWS allows a request only when every layer and your own permissions allow it, and an explicit deny in any of them wins. On a [cactus role](aws-setup.md#a-cactus-role) the role's own permissions are the ceiling, and the guards, your policies and the grants are one `AssumeRole` session policy (the named ones by ARN); guards that do not fit there are scoped onto the role's session. Why: [AWS access](design/overview.md#aws-access).
 
-**Role assumption is always denied** (`sts:AssumeRole*`, `sts:AssumeRoot`): a role's credentials would carry none of the layers.
+**Credentials of another kind are always denied** (statement `DenyNewCredentials`): role assumption (`sts:AssumeRole*`, `sts:AssumeRoot`), whose credentials would carry none of the layers, and AWS Sign-In's tokens made from the session's credentials (`signin:Create*`: OAuth and bearer tokens, 12 hours by default, client registration, account sign-up), which would outlive its renewals and revocation. A session layer that cannot allow them (`readonly`) carries no deny for them: it costs nothing there. Signing in to AWS from the container is [blocked on the network](egress.md#aws-sign-in-blocked-by-default) too.
+
+Not denied, for room or because they are needed: `sts:GetServiceBearerToken` (CodeArtifact's `aws codeartifact login`), and rarer ways to tokens or delegations that need the account set up for them first: `sts:GetDelegatedAccessToken`, IAM delegation requests, `sts:GetWebIdentityToken` (outbound federation), Claude Platform on AWS's user profiles, the account's sign-in settings. A request for them is flagged, and they are [critical actions](permission-requests.md#checks-before-you-answer) for `CheckAccessNotGranted`.
 
 ### Size limits
 

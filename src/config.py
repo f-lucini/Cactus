@@ -187,7 +187,7 @@ CHANNEL_TYPES = tuple(CHANNEL_TITLES)
 DEFAULT_UPDATE_CHECK = True
 
 # Privilege-escalation guard (Optional O2): the deny set in every session's
-# guard layer. `off` (the default) adds only the always-on sts:AssumeRo* deny;
+# guard layer. `off` (the default) adds only the always-on deny (escalation.ASSUME_ROLE_DENY);
 # `low`/`medium`/`high` add that level's compact deny set (see escalation.py).
 DEFAULT_ESCALATION_LEVEL = "low"
 ESCALATION_LEVELS = ("low", "medium", "high")
@@ -216,6 +216,12 @@ DEFAULT_CRITICAL_ACTIONS = (
     "iam:AttachUserPolicy", "iam:AttachRolePolicy", "iam:PutUserPolicy", "iam:PutRolePolicy",
     "iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:UpdateAssumeRolePolicy",
     "iam:PassRole", "sts:AssumeRole",
+    # Credentials and tokens of another kind, which outlive the session or leave its policy behind
+    # (escalation.py): delegations, Sign-In's tokens, API keys, tokens for outside AWS.
+    "sts:GetDelegatedAccessToken", "sts:GetWebIdentityToken", "signin:CreateOAuth2Token", "signin:CreateBearerToken",
+    "iam:CreateServiceSpecificCredential", "iam:AcceptDelegationRequest", "iam:PassWorkloadIdentityTemplate",
+    "credentialbroker:GetOAuthToken", "credentialbroker:GetApiKey", "aws-external-anthropic:CreateUserProfileEnrollmentUrl",
+    "signin:PutResourcePermissionStatement",
     "cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "cloudtrail:UpdateTrail",
     "config:StopConfigurationRecorder", "config:DeleteConfigurationRecorder",
     "guardduty:DeleteDetector", "guardduty:UpdateDetector", "securityhub:DisableSecurityHub",
@@ -898,7 +904,7 @@ class EscalationConfig:
     `escalation_guard:` (Optional O2): the deny set carried by every session's
     guard layer, `off` | `low` | `medium` | `high`.
 
-    `inline` false is `off`: only the always-on sts:AssumeRo* deny. With
+    `inline` false is `off`: only the always-on deny (sts:AssumeRo* and other credentials). With
     `inline` true the `level`'s compact deny set (see escalation.py) is added
     too.
     """

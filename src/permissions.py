@@ -57,7 +57,10 @@ REGION_PATTERN = re.compile(r"^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$")
 
 # (pattern on "service:Action", warning). Warnings inform the user; they never decide.
 SENSITIVE_ACTIONS: list[tuple[re.Pattern, str]] = [
-    (re.compile(r"^(iam|sts|organizations|sso|sso-admin|identitystore):", re.I), "identity action (IAM/STS/Identity Center)"),
+    (re.compile(r"^(iam|sts|organizations|sso|sso-admin|identitystore|signin|credentialbroker):", re.I),
+     "identity action (IAM/STS/Identity Center, sign-in, credentials)"),
+    (re.compile(r"^aws-external-anthropic:(.*Profile|AssumeConsole|.*Key)", re.I),
+     "access to Claude Platform on AWS for people or keys"),
     (re.compile(r"^(cloudtrail|config|guardduty|securityhub|access-analyzer):", re.I), "audit or security service"),
     (re.compile(r"^kms:", re.I), "KMS action"),
     (re.compile(r":(Delete|Terminate|Purge|Remove|Revoke|Disable|Stop|Deregister|Disassociate|Detach|Release|"

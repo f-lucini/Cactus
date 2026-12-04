@@ -263,7 +263,7 @@ class TestCheckRequest:
         assert warnings == [
             "statement 1: wildcard action without a condition",
             "statement 1: Resource * without a condition",
-            "statement 2: iam:PassRole: identity action (IAM/STS/Identity Center)",
+            "statement 2: iam:PassRole: identity action (IAM/STS/Identity Center, sign-in, credentials)",
             "statement 3: partial wildcard in an action",
             "statement 3: ec2:TerminateInstances: destructive or disruptive action",
             "statement 4: lambda:UpdateFunctionCode: code execution",

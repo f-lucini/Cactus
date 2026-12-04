@@ -252,7 +252,7 @@ class TestLifecycle:
         session.start()
         try:
             inline = session._states[0].policy.deny_statements
-            assert [s.get("Sid") for s in inline] == ["DenyAssumeRole", "DenyExfilWrite", None, None]
+            assert [s.get("Sid") for s in inline] == ["DenyNewCredentials", "DenyExfilWrite", None, None]
             assert inline[1]["Condition"] == {"StringNotEquals": {"aws:ResourceAccount": "123456789012",
                                                                   "aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
             meta = load_metadata(session.session_dir)
@@ -449,7 +449,7 @@ class TestLifecycle:
             assert "iam:PassRole" not in layers_text(session._states[0])
             assert load_metadata(session.session_dir).guard_raised == {}
             inline = session._states[0].policy.deny_statements
-            assert [s["Sid"] for s in inline] == ["DenyAssumeRole"]
+            assert [s["Sid"] for s in inline] == ["DenyNewCredentials"]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000004")
             session.stop()
@@ -462,7 +462,7 @@ class TestLifecycle:
         session.start()
         try:
             inline = session._states[0].policy.deny_statements
-            assert [s["Sid"] for s in inline] == ["DenyAssumeRole"]
+            assert [s["Sid"] for s in inline] == ["DenyNewCredentials"]
             assert "iam:PassRole" not in layers_text(session._states[0])
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000002")
@@ -2796,7 +2796,7 @@ class TestCactusRole:
             assert state.role.source_identity == "jane.doe"
             # readonly is AWS's ReadOnlyAccess there, by ARN; the inline part holds the denies alone.
             assert state.role.policy_arns == ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
-            assert "DenyAssumeRole" in state.role.inline_policy and "s3:Get*" not in state.role.inline_policy
+            assert "DenyNewCredentials" in state.role.inline_policy and "s3:Get*" not in state.role.inline_policy
             assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAROLE00000000"
             meta = load_metadata(session.session_dir)
             assert meta.roles == {"default": state.role.role_arn} and meta.source_identities == {"default": "jane.doe"}
@@ -3094,7 +3094,7 @@ def test_format_policy_table():
     assert lines[0].split() == ["Profile", "Account", "Credentials", "Session", "policies", "(named)", "Inline"]
     assert "scoped: AWSReservedSSO_Dev_abc/jane" in lines[2]
     assert "readonly (cactus), arn:aws:iam::111111111111:policy/Mine" in lines[2] and "/x/extra.json" in lines[2]
-    assert "AWSReservedSSO_Ro_abc/jane" in lines[3] and "(deny sts:AssumeRo* only)" in lines[3]
+    assert "AWSReservedSSO_Ro_abc/jane" in lines[3] and "(always-on denies only)" in lines[3]
     assert "role CactusAgentRole (from AWSReservedSSO_Ops_abc/jane)" in lines[4] and "ReadOnlyAccess" in lines[4]
 
 

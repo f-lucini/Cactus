@@ -404,7 +404,7 @@ class TestGuardLayers:
         [layer] = guard_layers([ASSUME_ROLE_DENY])
         statements = json.loads(layer)["Statement"]
         assert statements[0] == {"Effect": "Allow", "Action": "*", "Resource": "*"}
-        assert statements[1] == ASSUME_ROLE_DENY and ASSUME_ROLE_DENY["Action"] == ["sts:AssumeRo*"]
+        assert statements[1] == ASSUME_ROLE_DENY and ASSUME_ROLE_DENY["Action"][0] == "sts:AssumeRo*"
 
     def test_denies_that_do_not_fit_one_layer_take_a_second(self):
         denies = [{"Sid": f"DenyX{i}", "Effect": "Deny", "Action": [f"svc:Action{j:04d}" for j in range(40)],
