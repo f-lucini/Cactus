@@ -154,7 +154,7 @@ For one session: `-n` (every profile with a `role_arn` its own role, the others 
 
 ## AWS Credential Daemon
 
-[AWS Credential Daemon](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-credsd-install.html) (credsd, in preview) keeps your sign-in sealed on your computer and serves short sessions to whatever asks. A profile whose `credential_process` runs `creds get` works with Cactus like any other:
+[AWS Credential Daemon](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-credsd-install.html) (credsd, in preview) keeps your sign-in sealed on your computer and serves short sessions to whatever asks. Cactus supports it but does not install it, and without it nothing changes: install it with its guide if you want it. A profile whose `credential_process` runs `creds get` works with Cactus like any other:
 
 ```ini
 [profile work]
@@ -175,6 +175,6 @@ At the start Cactus reads the credential's boundary (`creds boundary show`) and 
 
 The daemon's socket gives whoever reaches it every credential it holds, so no workspace or [read-only folder](container.md) may be, hold or sit in its directories (`/run/credsd`, `/var/lib/credsd`, `~/.local/share/credsd`, `~/.credsd`, macOS's `Application Support/credsd`, `CREDSD_DATA_DIR`, `CREDSD_CONFIG_DIR`), or hold the socket that `CREDSD_SOCKET` names: the start stops. The container never gets `creds` or a credsd profile: its AWS config is the session's own.
 
-On Linux, install the daemon as the system service its guide describes (`sudo credsd install`): it then runs as an account of its own, and the key that seals your credentials is not readable by your user. Without a TPM (WSL) the only backend is `file`.
+On Linux, install the daemon as the system service its guide describes (`sudo credsd install`): it then runs as an account of its own, and the key that seals your credentials is not readable by your user. WSL gives Linux no TPM, so there the backend is `file`: the key is protected by file permissions only, which makes the system service's own account all the more worth having.
 
 *How it works and why:* [AWS access](design/overview.md#aws-access).
