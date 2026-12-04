@@ -1003,9 +1003,9 @@ class Session:
             with_rules, without = editor_ai_files(self.editor.key, ""), editor_ai_files(self.editor.key, None)
             names = [a.instructions_file for a in self.agents] + [
                 name for path, (name, _) in with_rules.items() if path not in without]
-            files = ", ".join(str(self.layout.context_dir(self.session_id) / n) for n in names)
+            files = "".join(f", {self.layout.context_dir(self.session_id) / n}" for n in names)
             print(f"{PERM_COMMAND}: enabled ({self.ai_title} {'get' if len(self.agents) > 1 else 'gets'} "
-                  f"the session's rules as managed instructions, {files}, and can ask for extra "
+                  f"the session's rules as managed instructions{files}, and can ask for extra "
                   f"AWS permissions; you answer on this terminal)")
         else:
             print(f"{PERM_COMMAND}: disabled (no managed instructions, no permission requests)")
