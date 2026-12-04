@@ -712,6 +712,10 @@ class TestLifecycle:
         session = make_session(Config(profiles=["dev-a", "dev-b"]), workspace, layout)
         session.start()
         try:
+            # Half an hour's credentials issued 25 minutes ago: near their end. (Fresh 5-minute ones would be
+            # short ones, renewed halfway through: credentials.renewal_threshold.)
+            near_state = next(s for s in session._states if s.name == "dev-a")
+            near_state.credentials.issued_at = near_state.credentials.expiration - timedelta(minutes=30)
             assert session._renew_credentials() is not None
             assert json.loads((session.aws_dir / "dev-a.json").read_text())["AccessKeyId"] == "ASIANEAR000000001"
             assert json.loads((session.aws_dir / "dev-b.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"

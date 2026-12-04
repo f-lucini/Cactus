@@ -28,11 +28,13 @@ import boto3
 import botocore.session
 from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
 
+from . import credsd
 from .config import OWN_ROLE, PROFILE_PATTERN, Config, GitConfig, Layout, added, builtin_extensions, session_extensions
 from .context import aws_mcp_lines, read_only_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
     LIFETIME_MARGIN,
+    MAX_SCOPE_LAYERS,
     SCOPED_DURATION,
     AssumeRoleParams,
     CredentialRotator,
@@ -46,6 +48,7 @@ from .credentials import (
     is_source_identity_denied,
     model_credentials,
     profile_credentials,
+    renewal_threshold,
     role_session_name,
     scoped_credentials,
     scoped_duration,
@@ -557,6 +560,9 @@ class ProfileState:
     # On a role whose guards are scoped onto its session: what AssumeRole itself returned (the
     # container gets `credentials`, the last layer). Their issue time is the layers' too.
     role_credentials: Optional[SessionCredentials] = None
+    # Served by AWS Credential Daemon (credsd.py): its credential, whose sign-in the rotator watches.
+    credsd: Optional[Any] = None
+    credsd_status: Optional[str] = None
 
 
 @dataclass
@@ -782,6 +788,7 @@ class Session:
         self._host_login_checked = 0.0
         self._host_login_said: list[str] = []
         self._expired_warned: set[str] = set()  # the profiles whose expired SSO login was notified, once
+        self._daemons_checked = float("-inf")  # the last look at AWS Credential Daemon's sign-ins (_watch_daemons)
         # Permissions granted on top of the configured policies (the workspace's
         # saved ones, then this session's approvals), and whether the user has
         # revoked the session's AWS credentials altogether.
@@ -962,7 +969,8 @@ class Session:
             try:
                 self._scope(state)
             except ScopeError as e:
-                raise SessionError(f"profile {state.name!r}: {e}. Run: aws sso login --profile {state.name}") from e
+                login = state.credsd.login_command() if state.credsd else f"aws sso login --profile {state.name}"
+                raise SessionError(f"profile {state.name!r}: {e}. Run: {login}") from e
             except ValueError as e:  # profile_credentials: no credentials, or a session token with no expiration
                 raise SessionError(f"profile {state.name!r}: {e}") from e
             except ClientError as e:
@@ -1515,6 +1523,11 @@ class Session:
             if _sso_expired(e):
                 who = secondary.source if secondary else profile
                 raise SessionError(f"your AWS SSO session for profile {who!r} has expired. Run: aws sso login") from e
+            daemon = None if secondary else credsd.source_of(profile, self._profile_config(profile))
+            if daemon is not None:
+                raise SessionError(f"profile {profile!r}: AWS Credential Daemon did not serve credential "
+                                   f"{daemon.credential!r} ({credsd.without_log(str(e))}). Sign in with: "
+                                   f"{daemon.login_command()}") from e
             raise
         account_id = secondary.role_arn.split(":")[4] if secondary else identity["Account"]
         role_name = (secondary.role_arn.rsplit("/", 1)[-1] if secondary else choice) or None
@@ -1539,6 +1552,9 @@ class Session:
             raise SessionError(f"profile {profile!r}: {e}") from e
         if role_name and config.ceiling_for(profile):
             policy.warnings.append("ceiling: not applied on a cactus role, whose own policy is the ceiling")
+        daemon = None if secondary else self._credential_daemon(profile, policy, bool(role_name))
+        if daemon is not None:
+            policy = daemon[1]
 
         role = None
         if role_name:
@@ -1553,13 +1569,67 @@ class Session:
                 external_id=secondary.external_id if secondary else None, host_source=secondary is not None)
         state = ProfileState(name=profile, boto_session=boto_session, account_id=account_id,
                              caller_arn=identity["Arn"], region=region, policy=policy,
-                             iam_user=not role and has_long_term_keys(boto_session), role=role)
+                             iam_user=not role and has_long_term_keys(boto_session), role=role,
+                             credsd=daemon[0] if daemon else None)
         if state.iam_user:
             print(f"[{profile}] long-term keys: a session token of them (sts:GetSessionToken, 12 hours) is scoped "
                   f"down; the keys stay here. Without MFA that token cannot call IAM, so neither can the agent.")
         if record:
             self._record_profile(state)
         return state
+
+    def _credential_daemon(self, profile: str, policy: ResolvedPolicy,
+                           role: bool) -> Optional[tuple["credsd.CredsdSource", ResolvedPolicy]]:
+        """
+        A profile served by AWS Credential Daemon (credsd.py): its credential, and the policy with the guard
+        layers its scoped layers leave (none of them count on a cactus role, whose session is a new one).
+        None for any other profile.
+
+        Raises:
+            SessionError: the daemon cannot be asked, its policies refuse the call Cactus makes on what it
+                serves (GetScopedCredentials, or AssumeRole on a role), or its layers leave Cactus too few.
+        """
+        source = credsd.source_of(profile, self._profile_config(profile))
+        if source is None:
+            return None
+        try:
+            boundary = credsd.boundary(source)
+        except credsd.CredsdError as e:
+            raise SessionError(f"profile {profile!r} comes from AWS Credential Daemon, which could not be asked: "
+                               f"{e}") from e
+        action = "sts:AssumeRole" if role else "sts:GetScopedCredentials"
+        refused = credsd.refusals(source, boundary, action)
+        if refused:
+            raise SessionError(f"profile {profile!r} (AWS Credential Daemon credential {source.credential!r}): "
+                               f"{'; '.join(refused)}, which Cactus calls on the credentials it serves. Add it to the "
+                               f"boundary (creds boundary set), or give Cactus a credential without one.")
+        taken = credsd.layers(source, boundary)
+        what = ", ".join(w for w, on in (("a boundary", boundary is not None), ("a --policy", source.narrowed)) if on)
+        if not role and taken:
+            try:
+                policy = replace(policy, guard_room=MAX_SCOPE_LAYERS - 1 - taken)
+                if policy.guard_room < 0:
+                    raise PolicyError("no layer is left for the session's own")
+                cactus = len(policy.layers())
+            except PolicyError as e:
+                raise SessionError(f"profile {profile!r}: AWS Credential Daemon adds {taken} scoped layer(s) "
+                                   f"({what}) of the {MAX_SCOPE_LAYERS} STS allows, and the session's do not fit "
+                                   f"the rest: {e}") from e
+            print(f"[{profile}] AWS Credential Daemon credential {source.credential} ({what}): "
+                  f"{taken} + {cactus} of {MAX_SCOPE_LAYERS} scoped layers")
+        else:
+            print(f"[{profile}] AWS Credential Daemon credential {source.credential}"
+                  + (f" ({what}; a role's session is a new one)" if what else ""))
+        return source, policy
+
+    @staticmethod
+    def _profile_config(profile: str) -> dict[str, Any]:
+        """A host profile's settings in the AWS config; {} when botocore cannot read it (its own calls say why)."""
+        try:
+            found = botocore.session.get_session().full_config.get("profiles", {}).get(profile, {})
+        except Exception:
+            return {}
+        return found if isinstance(found, dict) else {}
 
     def _record_profile(self, state: ProfileState) -> None:
         """A profile in meta.json: once in the list (a change while running keeps the earlier ones, for the report)."""
@@ -1796,13 +1866,82 @@ class Session:
                            warn=self._login_ending, renewed=self._login_renewed,
                            botocore_session=lambda name: botocore.session.Session(profile=name))
         self._login_watch = watch  # its profiles follow a change while the session runs (reconfigure)
+        def on_tick() -> None:
+            watch.check()
+            self._watch_daemons()
+
         self._rotator = CredentialRotator(
             renew=self._renew_credentials,
             expiration=min(self._expirations()),
             renewal_threshold=self.config.debug_renewal_seconds or DEFAULT_RENEWAL_THRESHOLD,
-            on_tick=watch.check,
+            on_tick=on_tick,
+            threshold_for=self._renewal_threshold,
         )
         self._rotator.start()
+
+    def _renewal_threshold(self, credentials: Optional[SessionCredentials] = None) -> float:
+        """
+        How long before expiring credentials are renewed: `debug_renewal_seconds` as set, else the default
+        threshold or half their life when that is shorter (renewal_threshold), for `credentials` or the
+        soonest of the session's.
+        """
+        if self.config.debug_renewal_seconds:
+            return self.config.debug_renewal_seconds
+        if credentials is not None:
+            return renewal_threshold(credentials)
+        held = [s.credentials for s in ([] if self.credentials_revoked else self._states) if s.credentials]
+        if self._agent_profile:
+            held.append(self._agent_profile.credentials)
+        return min((renewal_threshold(c) for c in held), default=DEFAULT_RENEWAL_THRESHOLD)
+
+    # How often the rotator asks AWS Credential Daemon how its sign-ins stand (`creds list`: no AWS call).
+    DAEMON_CHECK_SECONDS = 300
+
+    def _watch_daemons(self) -> None:
+        """
+        The rotator's tick, for profiles served by AWS Credential Daemon: only the daemon knows when its sign-in
+        can no longer renew itself, and says so in `creds list`. Told once per change: an ended or broken sign-in
+        at once, `expiring` when it still is at the next check (the daemon renews a session on use, so a short
+        `expiring` is no news), an unreachable daemon, and the sign-in back.
+        """
+        states = [s for s in ([] if self.credentials_revoked or self._stopped else self._states) if s.credsd]
+        now = time.monotonic()
+        if not states or now - self._daemons_checked < self.DAEMON_CHECK_SECONDS:
+            return
+        self._daemons_checked = now
+        for state in states:
+            source, why = state.credsd, ""
+            try:
+                status = credsd.status(source) or "not listed"
+            except credsd.CredsdError as e:
+                status, why = "unreachable", str(e)
+            previous, state.credsd_status = state.credsd_status, status
+            if previous == "expiring-told" and status == "expiring":
+                state.credsd_status = previous  # told already, while it lasts
+                continue
+            if status == previous and status != "expiring":
+                continue
+            login = source.login_command()
+            if status == "unreachable":
+                title, severity = f"AWS Credential Daemon is not answering for {state.name}", "high"
+                reasons = [why, "The session's credentials stop renewing until it answers again."]
+            elif status in credsd.ENDED or status in credsd.BROKEN or status == "not listed":
+                title, severity = f"AWS sign-in for {state.name} has ended (AWS Credential Daemon: {status})", "high"
+                reasons = [f"Run: {login}", "The session's credentials are renewed as soon as you do."]
+            elif status == "expiring" and previous == "expiring":
+                title, severity = f"AWS sign-in for {state.name} ends within 15 minutes (AWS Credential Daemon)", "medium"
+                reasons = [f"Run: {login}", "Otherwise the session's credentials stop renewing when it ends."]
+            elif previous in (None, "expiring") or status == "expiring":
+                continue  # fine from the start, a short `expiring` that renewed, or one to look at again
+            else:
+                print(f"\nAWS Credential Daemon: the sign-in for {state.name} is {status} again.")
+                continue
+            if status == "expiring":
+                state.credsd_status = "expiring-told"  # told once; a later change is news again
+            print(f"\n{title}. {' '.join(reasons)}")
+            publish(Notification(session_id=self.session_id, severity=severity, kind="login", title=title,
+                                 reasons=reasons, workspace=self.workspace_path, details={"profile": state.name}),
+                    self.layout.notifications)
 
     def _login_ending(self, profiles: list[str], command: str, expires_at: datetime) -> None:
         """LoginWatch: the SSO login behind these profiles ends within half an hour."""
@@ -1959,7 +2098,7 @@ class Session:
         renewed = False
         with self._lock:
             due = [s for s in ([] if self.credentials_revoked else self._states)
-                   if now >= s.credentials.expiration.timestamp() - threshold]
+                   if now >= s.credentials.expiration.timestamp() - self._renewal_threshold(s.credentials)]
             if self._agent_profile and now >= self._agent_profile.credentials.expiration.timestamp() - threshold:
                 due.append(self._agent_profile)
             for item in due:

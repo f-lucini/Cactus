@@ -20,6 +20,7 @@ from typing import Optional, Sequence, Union
 from .agents import (
     CLAUDE_CODE, CLAUDE_SHIM, CLAUDE_WRAPPER, RECORD_COMMAND, Agent, agents_title, as_agents, editor_ai_files,
 )
+from . import credsd
 from .config import BASE_DIR_NAME, added, removed, session_extensions
 from .credentials import AWS_MOUNT
 from .gitaccess import GIT_MOUNT, GITCONFIG_FILE
@@ -225,6 +226,11 @@ def check_workspace_location(workspace: Path, home: Path, what: str = "the works
         raise WorkspaceSafetyError(
             f"{workspace} is inside one of {', '.join(PROTECTED_HOME_DIRS)}, which must not be mounted into the "
             f"container. Pick a project directory.")
+    daemon = credsd.exposed_by(workspace, home)
+    if daemon is not None:
+        raise WorkspaceSafetyError(
+            f"{workspace} is, holds or sits in {daemon}, where the AWS Credential Daemon keeps its socket or its "
+            f"credentials: through it the agent could ask for every credential it holds. Pick a project directory.")
 
 
 READ_ONLY_ROOT = "/read-only"

@@ -12,7 +12,7 @@ Read this first; it saves reading the whole repository. The details are in the c
 |---|---|
 | CLI (`start`, `stop`, `schedule`, `scan`, `setup`, `settings`; update: `./install.sh --update`) — package `cactus` = directory `src/` | `src/cli.py` |
 | Config file, host layout under `~/.cactus` | `src/config.py`, `examples/cactus.yaml` |
-| Session lifecycle: scope (sts:GetScopedCredentials) or, on the optional cactus role (`role_name`, `roles`), assume; deliver, rotate, requests, take back (a role's: revoked in IAM), stop | `src/session.py` (the centre), `credentials.py`, `revoke.py` |
+| Session lifecycle: scope (sts:GetScopedCredentials) or, on the optional cactus role (`role_name`, `roles`), assume; deliver, rotate, requests, take back (a role's: revoked in IAM), stop | `src/session.py` (the centre), `credentials.py`, `revoke.py`; a profile served by AWS Credential Daemon: `credsd.py` |
 | Session policies, escalation and exfiltration guards | `policies.py`, `escalation.py`, `exfiltration.py` |
 | Permission requests (`cactus-perm`) and their checks | `permissions.py`, `container-bin/cactus-perm`, `policycheck.py` (Access Analyzer, Access Troubleshooter), `review.py` (AI review) |
 | What the container sees | `devcontainer.py` (+ the user's own layer, `dockerfile:`), `devcontainer-image/Dockerfile` (+ `ssh/sshd_config`), `context.py` (the managed instructions); the work images' cleanup (`cactus sweep`, `cleanup:`): `cleanup.py` |

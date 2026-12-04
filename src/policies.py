@@ -357,6 +357,9 @@ class ResolvedPolicy:
     ceiling: list[dict[str, Any]] = field(default_factory=list)
     # On a cactus role: the denies that did not fit its inline policy, as scoped layers on its session.
     role_layers: list[str] = field(default_factory=list)
+    # How many guard layers the session may have: fewer when the host's credentials come with scoped layers
+    # of their own (AWS Credential Daemon's boundary, credsd.layers), STS taking three in all.
+    guard_room: int = MAX_GUARD_LAYERS
 
     def to_dict(self) -> dict[str, Any]:
         """For meta.json."""
@@ -396,7 +399,7 @@ class ResolvedPolicy:
         if self.role:
             return list(self.role_layers)
         session = [*self.managed_statements, *(_statements(self.custom) if self.custom else []), *self.grants]
-        return pack_layers(fit_denies(self.deny_statements, session), self.ceiling, session)
+        return pack_layers(fit_denies(self.deny_statements, session), self.ceiling, session, guards=self.guard_room)
 
     def guard_denied(self, actions: list[str]) -> list[str]:
         """
@@ -964,6 +967,9 @@ def pack_layers(deny_statements: list[dict[str, Any]], ceiling: Optional[list[di
             adds the next layer.
     """
     first = [*ceiling, CEILING_SCOPE_ALLOW] if ceiling else [GUARD_ALLOW]
+    if ceiling and guards < 1:
+        raise PolicyError("the ceiling needs a layer of its own, and the host's credentials leave none (an AWS "
+                          "Credential Daemon boundary takes one of STS's three): drop the ceiling, or the boundary")
     if ceiling and _size(first) > INLINE_POLICY_MAX_CHARS:
         raise PolicyError(f"the ceiling is {_size(first)} characters; a guard layer takes "
                           f"{INLINE_POLICY_MAX_CHARS}: name a smaller policy, or write a compact one as a file")

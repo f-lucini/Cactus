@@ -313,6 +313,8 @@ def quiet_host(monkeypatch, fake_docker, tmp_path):
     monkeypatch.setattr(session_module, "open_in_devcontainer", lambda *_: (True, "opened"))
     monkeypatch.setattr(session_module, "close_editor_window", lambda *_: False)
     monkeypatch.setattr(session_module.Session, "_available_profiles", staticmethod(lambda: ["default", "dev-a", "dev-b", "prod-x"]))
+    # Nor the host's AWS config for a profile's settings (an AWS Credential Daemon source, credsd.py).
+    monkeypatch.setattr(session_module.Session, "_profile_config", staticmethod(lambda profile: {}))
     # Renewal is driven by hand in these tests; the thread must not race them.
     monkeypatch.setattr(session_module.CredentialRotator, "start", lambda self: None)
     # The automatic analysis (analysis.auto_minutes) would otherwise spawn a real detached
