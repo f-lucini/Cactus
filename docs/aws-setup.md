@@ -168,6 +168,7 @@ At the start Cactus reads the credential's boundary (`creds boundary show`) and 
 [work] AWS Credential Daemon credential work (a boundary): 1 + 1 of 3 scoped layers
 ```
 
+- **Sources.** Any of its AWS ones: IAM Identity Center (`aws-idc-sso`), `aws login`, an IAM user's keys (`aws-iam-user`, served as `sts:GetSessionToken` sessions), IAM Roles Anywhere, web identity. It helps most where a secret would otherwise sit in a file in clear: an IAM user's keys in `~/.aws/credentials`, a Roles Anywhere private key on disk, an IAM Identity Center refresh token in `~/.aws/sso/cache`. Only `creds import aws-profiles` is limited to access-key profiles; the others are created with `creds bootstrap`.
 - **Layers.** STS takes three scoped layers per session. A credsd boundary is one, a `--policy` in the command another; Cactus keeps its guards to what is left, and the start stops if they cannot fit (lower a guard, or drop the `--policy`). On a [cactus role](#a-cactus-role) none of the daemon's layers count: the role's session is a new one.
 - **The boundary must allow what Cactus calls**: `sts:GetScopedCredentials`, or `sts:AssumeRole` for a cactus role. Otherwise the start stops and says so; add it with `creds boundary set`.
 - **Short sessions.** An `aws login` credential is served 15 minutes at a time: the session's credentials end with it and are renewed halfway through their life, not every few seconds.
