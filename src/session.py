@@ -1600,9 +1600,13 @@ class Session:
         action = "sts:AssumeRole" if role else "sts:GetScopedCredentials"
         refused = credsd.refusals(source, boundary, action)
         if refused:
+            # The fix is where the refusal is: the daemon's boundary, or the profile's own command.
+            fixes = [fix for where, fix in (("its boundary", "the boundary (creds boundary set)"),
+                                            ("the --policy", "the --policy in the profile's credential_process"))
+                     if any(r.startswith(where) for r in refused)]
             raise SessionError(f"profile {profile!r} (AWS Credential Daemon credential {source.credential!r}): "
-                               f"{'; '.join(refused)}, which Cactus calls on the credentials it serves. Add it to the "
-                               f"boundary (creds boundary set), or give Cactus a credential without one.")
+                               f"{'; '.join(refused)}, which Cactus calls on the credentials it serves. Add it to "
+                               f"{' and to '.join(fixes)}.")
         taken = credsd.layers(source, boundary)
         what = ", ".join(w for w, on in (("a boundary", boundary is not None), ("a --policy", source.narrowed)) if on)
         if not role and taken:

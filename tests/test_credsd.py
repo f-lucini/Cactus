@@ -181,7 +181,22 @@ class TestSession:
         sts, _ = stubbed_sts(issues=0)
         use_sts(monkeypatch, sts)
         session = make_session(Config(), workspace, layout)
-        with pytest.raises(SessionError, match="its boundary does not allow sts:GetScopedCredentials"):
+        with pytest.raises(SessionError, match=r"its boundary does not allow sts:GetScopedCredentials.*Add it to "
+                                               r"the boundary \(creds boundary set\)\.$"):
+            session.start()
+
+    def test_a_policy_refusing_the_scope_points_at_the_command(self, monkeypatch, quiet_host, layout, workspace):
+        """The --policy is the profile's, not the daemon's: the fix named is the command, not the boundary."""
+        no_scope = {"Statement": [{"Effect": "Allow", "Action": "s3:*", "Resource": "*"}]}
+        command = f"{CREDS} get --credential w --policy '{json.dumps(no_scope)}'"
+        monkeypatch.setattr(credsd.subprocess, "run", FakeCreds(None))
+        monkeypatch.setattr(Session, "_profile_config", staticmethod(lambda name: profile(command)))
+        sts, _ = stubbed_sts(issues=0)
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        with pytest.raises(SessionError, match=r"the --policy of its command does not allow "
+                                               r"sts:GetScopedCredentials.*Add it to the --policy in the profile's "
+                                               r"credential_process\.$"):
             session.start()
 
     def test_too_many_layers_stop_the_start(self, monkeypatch, quiet_host, layout, workspace):
