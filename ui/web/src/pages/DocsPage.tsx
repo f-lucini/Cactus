@@ -136,12 +136,17 @@ const HERO_LINKS: { href: string; label: string; icon: ReactNode }[] = [
   {
     href: 'https://medium.com/@f.lucini_6695/your-coding-agent-has-your-aws-keys-8a49fb5a065c',
     label: 'The article on Medium: Your Coding Agent Has Your AWS Keys',
-    // Medium's mark: a circle and two narrowing ellipses.
+    // Medium's monogram: a serif M cut out of a rounded square (the mask keeps it the link's colour on any background).
     icon: (
-      <svg width={22} height={22} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        <circle cx="6.75" cy="12" r="5.75" />
-        <ellipse cx="16.25" cy="12" rx="2.9" ry="5.4" />
-        <ellipse cx="21.6" cy="12" rx="1.1" ry="5" />
+      <svg width={20} height={20} viewBox="0 0 24 24" aria-hidden="true">
+        <defs>
+          <mask id="docs-medium-m">
+            <rect width="24" height="24" rx="5" fill="white" />
+            <text x="12" y="18" textAnchor="middle" fontFamily="Georgia, 'Times New Roman', serif" fontWeight={700}
+              fontSize={17} fill="black">M</text>
+          </mask>
+        </defs>
+        <rect width="24" height="24" rx="5" fill="currentColor" mask="url(#docs-medium-m)" />
       </svg>
     ),
   },
@@ -354,12 +359,14 @@ export function DocsPage({ source = apiSource, wide = false, toolbar }: { source
                 <p style={styles.heroLead}><InlineMarkdown text={shown.hero.lead} resolver={resolver} /></p>
                 <div style={styles.heroActions}>
                   {page.next && <a href={`#/docs/${page.next}`} style={styles.heroButton}>{titleOf(pages, page.next)} →</a>}
-                  {HERO_LINKS.map((link) => (
-                    <a key={link.href} className="docs-hero-link" href={link.href} target="_blank" rel="noopener noreferrer"
-                      aria-label={link.label} title={link.label} style={styles.heroLink}>
-                      {link.icon}
-                    </a>
-                  ))}
+                  <div style={styles.heroLinks}>
+                    {HERO_LINKS.map((link) => (
+                      <a key={link.href} className="docs-hero-link" href={link.href} target="_blank" rel="noopener noreferrer"
+                        aria-label={link.label} title={link.label} style={styles.heroLink}>
+                        {link.icon}
+                      </a>
+                    ))}
+                  </div>
                 </div>
               </section>
             ) : (
@@ -439,6 +446,8 @@ const styles: Record<string, CSSProperties> = {
   heroSubtitle: { fontSize: 11, letterSpacing: 1.2, textTransform: 'uppercase', color: colors.muted, marginTop: 8 },
   heroLead: { fontSize: 16, lineHeight: 1.6, color: colors.text, margin: 0 },
   heroActions: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
+  // Pushed to the right of the row; on a narrow screen they wrap under the button.
+  heroLinks: { display: 'flex', alignItems: 'center', gap: 10, marginLeft: 'auto' },
   heroLink: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 40, height: 40, borderRadius: 8, border: `1px solid ${colors.borderStrong}`, color: colors.muted, textDecoration: 'none' },
   heroButton: { display: 'inline-block', padding: '10px 18px', borderRadius: 8, backgroundColor: colors.primary, color: colors.onPrimary, fontWeight: 650, fontSize: 14, textDecoration: 'none' },
   pager: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12, marginTop: 40, paddingTop: 20, borderTop: `1px solid ${colors.border}` },
