@@ -1596,38 +1596,8 @@ class Session:
         source = credsd.source_of(profile, self._profile_config(profile))
         if source is None:
             return None
-        try:
-            boundary = credsd.boundary(source)
-        except credsd.CredsdError as e:
-            raise SessionError(f"profile {profile!r} comes from AWS Credential Daemon, which could not be asked: "
-                               f"{e}") from e
-        action = "sts:AssumeRole" if role else "sts:GetScopedCredentials"
-        refused = credsd.refusals(source, boundary, action)
-        if refused:
-            # The fix is where the refusal is: the daemon's boundary, or the profile's own command.
-            fixes = [fix for where, fix in (("its boundary", "the boundary (creds boundary set)"),
-                                            ("the --policy", "the --policy in the profile's credential_process"))
-                     if any(r.startswith(where) for r in refused)]
-            raise SessionError(f"profile {profile!r} (AWS Credential Daemon credential {source.credential!r}): "
-                               f"{'; '.join(refused)}, which Cactus calls on the credentials it serves. Add it to "
-                               f"{' and to '.join(fixes)}.")
-        taken = credsd.layers(source, boundary)
-        what = ", ".join(w for w, on in (("a boundary", boundary is not None), ("a --policy", source.narrowed)) if on)
-        if not role and taken:
-            try:
-                policy = replace(policy, guard_room=MAX_SCOPE_LAYERS - 1 - taken)
-                if policy.guard_room < 0:
-                    raise PolicyError("no layer is left for the session's own")
-                cactus = len(policy.layers())
-            except PolicyError as e:
-                raise SessionError(f"profile {profile!r}: AWS Credential Daemon adds {taken} scoped layer(s) "
-                                   f"({what}) of the {MAX_SCOPE_LAYERS} STS allows, and the session's do not fit "
-                                   f"the rest: {e}") from e
-            print(f"[{profile}] AWS Credential Daemon credential {source.credential} ({what}): "
-                  f"{taken} + {cactus} of {MAX_SCOPE_LAYERS} scoped layers")
-        else:
-            print(f"[{profile}] AWS Credential Daemon credential {source.credential}"
-                  + (f" ({what}; a role's session is a new one)" if what else ""))
+        policy, said = _daemon_policy(profile, source, _daemon_boundary(profile, source), policy, role)
+        print(f"[{profile}] {said}")
         return source, policy
 
     @staticmethod
@@ -4188,6 +4158,73 @@ def _measure_clients(profile: str, region: Optional[str], cache: dict[Any, tuple
 MEASURE_MAX_PROFILES = 20
 
 
+def _daemon_boundary(profile: str, source: "credsd.CredsdSource") -> Optional[dict[str, Any]]:
+    """The daemon's boundary for a profile's credential (credsd.boundary). Raises SessionError when it cannot be asked."""
+    try:
+        return credsd.boundary(source)
+    except credsd.CredsdError as e:
+        raise SessionError(f"profile {profile!r} comes from AWS Credential Daemon, which could not be asked: "
+                           f"{e}") from e
+
+
+def _daemon_policy(profile: str, source: "credsd.CredsdSource", boundary: Optional[dict[str, Any]],
+                   policy: ResolvedPolicy, role: bool) -> tuple[ResolvedPolicy, str]:
+    """
+    A profile served by AWS Credential Daemon: `policy` with the guard layers the daemon's scoped layers leave
+    (none of them count on a cactus role, whose session is a new one), and what to tell the user. Shared by
+    a start (Session._credential_daemon) and the start form's meter (measure_layers), so both count alike.
+
+    Raises:
+        SessionError: the daemon's policies refuse the call Cactus makes on what it serves (GetScopedCredentials,
+            or AssumeRole on a role), or its layers leave Cactus too few.
+    """
+    action = "sts:AssumeRole" if role else "sts:GetScopedCredentials"
+    refused = credsd.refusals(source, boundary, action)
+    if refused:
+        # The fix is where the refusal is: the daemon's boundary, or the profile's own command.
+        fixes = [fix for where, fix in (("its boundary", "the boundary (creds boundary set)"),
+                                        ("the --policy", "the --policy in the profile's credential_process"))
+                 if any(r.startswith(where) for r in refused)]
+        raise SessionError(f"profile {profile!r} (AWS Credential Daemon credential {source.credential!r}): "
+                           f"{'; '.join(refused)}, which Cactus calls on the credentials it serves. Add it to "
+                           f"{' and to '.join(fixes)}.")
+    taken = credsd.layers(source, boundary)
+    what = ", ".join(w for w, on in (("a boundary", boundary is not None), ("a --policy", source.narrowed)) if on)
+    if role or not taken:
+        return policy, (f"AWS Credential Daemon credential {source.credential}"
+                        + (f" ({what}; a role's session is a new one)" if what else ""))
+    try:
+        policy = replace(policy, guard_room=MAX_SCOPE_LAYERS - 1 - taken)
+        if policy.guard_room < 0:
+            raise PolicyError("no layer is left for the session's own")
+        cactus = len(policy.layers())
+    except PolicyError as e:
+        raise SessionError(f"profile {profile!r}: AWS Credential Daemon adds {taken} scoped layer(s) "
+                           f"({what}) of the {MAX_SCOPE_LAYERS} STS allows, and the session's do not fit "
+                           f"the rest: {e}") from e
+    return policy, (f"AWS Credential Daemon credential {source.credential} ({what}): "
+                    f"{taken} + {cactus} of {MAX_SCOPE_LAYERS} scoped layers")
+
+
+def _measured_daemon_policy(profile: str, policy: ResolvedPolicy, role: bool,
+                            cache: dict[Any, tuple[float, Any]]) -> ResolvedPolicy:
+    """
+    measure_layers: `policy` as a start would scope it when AWS Credential Daemon serves the profile (its
+    boundary read once in a while: the form measures at every change). Raises SessionError as a start would.
+    """
+    source = credsd.source_of(profile, Session._profile_config(profile))
+    if source is None:
+        return policy
+    key = ("credsd-boundary", tuple(source.command()))
+    hit = cache.get(key)
+    if hit and time.monotonic() - hit[0] < MEASURE_CACHE_SECONDS:
+        boundary = hit[1]
+    else:
+        boundary = _daemon_boundary(profile, source)
+        cache[key] = (time.monotonic(), boundary)
+    return _daemon_policy(profile, source, boundary, policy, role)[0]
+
+
 def measure_layers(config: Config, workspace: Optional[str], layout: Optional[Layout] = None,
                    guard_chosen: bool = False) -> list[dict[str, Any]]:
     """
@@ -4245,6 +4282,8 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
                     and ESCALATION_LEVELS_ORDER.index(level) < ESCALATION_LEVELS_ORDER.index("medium")):
                 policy = policy.with_denies(session_denies(inline_deny_statements("medium", enabled=True),
                                                            account_id, config, extra, ws_hash, role, ceiling))
+            # The daemon's own scoped layers leave fewer to the guards, as at a start.
+            policy = _measured_daemon_policy(profile, policy, role, cache)
             if role:
                 # AssumeRole's inline policy: the guards' denies, the inline file and the grants (the named
                 # policies go by ARN). Past it the denies move to scoped layers on the role's session.
@@ -4259,7 +4298,7 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
                 used = len(layers[-1])
                 entry.update(used=used, room=INLINE_POLICY_MAX_CHARS - used, guard_layers=len(layers) - 1,
                              guard_used=sum(len(layer) for layer in layers[:-1]), named=len(policy.managed_arns))
-        except PolicyError as e:
+        except (PolicyError, SessionError) as e:  # SessionError: AWS Credential Daemon (_measured_daemon_policy)
             entry["error"] = str(e)
         except (ClientError, BotoCoreError) as e:
             entry["error"] = ("the AWS SSO session has expired: aws sso login" if _sso_expired(e)
