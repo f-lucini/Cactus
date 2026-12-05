@@ -172,6 +172,10 @@ const CARD_ICONS: Record<string, ReactNode> = {
   '📱': <><rect x="7" y="2" width="10" height="20" rx="2" /><path d="M11 18h2" /></>,
   '🖥': <><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8" /><path d="M12 17v4" /></>,
   '⌨': <><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M6 9l3 3-3 3" /><path d="M12 15h5" /></>,
+  // A star: the repository on GitHub.
+  '⭐': <><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z" /></>,
+  // A page with a headline and lines: an article.
+  '📰': <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M7 8h10" /><path d="M7 12h4" /><path d="M7 16h4" /><path d="M14 12h3v4h-3z" /></>,
   '⚙': <><path d="M4 21v-7" /><path d="M4 10V3" /><path d="M12 21v-9" /><path d="M12 8V3" /><path d="M20 21v-5" /><path d="M20 12V3" /><path d="M1 14h6" /><path d="M9 8h6" /><path d="M17 16h6" /></>,
 };
 
