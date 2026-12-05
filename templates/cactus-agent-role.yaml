@@ -198,14 +198,15 @@ Resources:
   # The denies fixed on the role, whatever RolePolicyArn is: a session cannot
   # hop to another role and leave its session policy behind (PowerUserAccess
   # does not exclude STS, so without it any role trusting the account would be
-  # reachable), nor change this role or its managed policies: rewriting them
+  # reachable), nor trade its credentials for AWS Sign-In's tokens, which would
+  # outlive the session and its revocation, nor change this role or its managed policies: rewriting them
   # would drop these denies or the revocation entries (RevokedSessions),
   # or widen the ceiling, and a ceiling that allows IAM would otherwise allow
   # that. The users' own revocations run with their credentials, not the
   # role's, so they are not affected. Everything else about privilege
   # escalation is decided per session (the escalation_guard levels in
   # src/escalation.py, added to the inline session policy, beside the
-  # session's own AssumeRole deny), so a role deny never gets in the way of a
+  # session's own always-on deny), so a role deny never gets in the way of a
   # session that legitimately needs iam:PassRole. A managed policy rather than
   # an inline one: the users' iam:PutRolePolicy on this role (see above)
   # cannot replace it.
@@ -224,6 +225,7 @@ Resources:
               - sts:AssumeRole*          # AssumeRole, WithSAML, WithWebIdentity (not AssumeRoot)
               - sts:AssumeRoot           # a member account's root (management or delegated account); here only
               - sts:GetFederationToken
+              - signin:Create*           # Sign-In's OAuth and bearer tokens from these credentials, client registration, sign-up
             Resource: '*'
           - Sid: DenyChangingThisRole
             Effect: Deny

@@ -111,4 +111,6 @@ class TestCactusRoleTemplate:
         assert properties["PermissionsBoundary"] == properties["ManagedPolicyArns"][0]
         statements = {s["Sid"]: s for s in resources["DenyPrivilegeEscalationPolicy"]["Properties"]["PolicyDocument"]["Statement"]}
         assert "sts:AssumeRole*" in statements["DenyAssumeRole"]["Action"]
+        # As escalation.ASSUME_ROLE_ACTIONS: Sign-In's tokens would outlive the session and its revocation.
+        assert "signin:Create*" in statements["DenyAssumeRole"]["Action"]
         assert "iam:*RolePolicy" in statements["DenyChangingThisRole"]["Action"]
