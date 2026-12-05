@@ -444,7 +444,8 @@ const styles: Record<string, CSSProperties> = {
   hero: { display: 'flex', flexDirection: 'column', gap: 16, padding: '28px 30px 26px', marginBottom: 28, border: `1px solid ${colors.border}`, borderRadius: 16, backgroundColor: colors.surface },
   heroTitle: { fontSize: 38, lineHeight: 1, fontWeight: 750, letterSpacing: -0.5, margin: 0, scrollMarginTop: 16 },
   heroSubtitle: { fontSize: 11, letterSpacing: 1.2, textTransform: 'uppercase', color: colors.muted, marginTop: 8 },
-  heroLead: { fontSize: 16, lineHeight: 1.6, color: colors.text, margin: 0 },
+  // Justified: its lines end at the hero's right edge, where the links below end too, whatever the width.
+  heroLead: { fontSize: 16, lineHeight: 1.6, color: colors.text, margin: 0, textAlign: 'justify' },
   heroActions: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
   // Pushed to the right of the row; on a narrow screen they wrap under the button.
   heroLinks: { display: 'flex', alignItems: 'center', gap: 10, marginLeft: 'auto' },
