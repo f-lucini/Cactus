@@ -475,7 +475,8 @@ class Denial:
     action: str
     resource: str
     effect: str
-    # (checkType, effect, policy URIs that matched) for each check that did not allow.
+    # (checkType, effect, policy URIs that matched) for each check that did not allow; for an SCP or RCP
+    # check that nothing allowed, the organization target (root, OU, account) it stands for, when known.
     causes: list[tuple[str, str, list[str]]] = field(default_factory=list)
 
     @property
@@ -581,6 +582,10 @@ POLICY_TYPE_CHECKS = {
     "SERVICE_CONTROL_POLICY": "SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY": "RESOURCE_CONTROL_POLICY",
     "RESOURCE_BASED_POLICY": "RESOURCE", "VPC_ENDPOINT_POLICY": "VPC_ENDPOINT",
 }
+# The checks IAM makes once per organization target (root, OU, account) the policies are attached to.
+ORGANIZATION_CHECKS = ("SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY")
+# attachedTo entries read per policy: an organization is at most a root, five levels of OUs and an account.
+MAX_TARGETS = 10
 
 
 def _checked_causes(evaluation: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
@@ -590,17 +595,26 @@ def _checked_causes(evaluation: dict[str, Any]) -> list[tuple[str, str, list[str
         if not isinstance(check, dict) or check.get("evaluatedEffect") not in DENY_EFFECTS:
             continue
         uris = [_clean(p.get("uri"), 200) for p in check.get("matchedPolicies") or [] if isinstance(p, dict) and p.get("uri")]
+        # Nothing matched (an implicit deny): the SCP or RCP target the check stands for says which level.
+        target = check.get("targetArn")
+        if not uris and isinstance(target, str) and target:
+            uris = [_clean(target, 200)]
         causes.append((_clean(check.get("checkType"), 40), str(check["evaluatedEffect"]), uris[:5]))
     return causes
 
 
-def _inferred_causes(evaluation: dict[str, Any], types: dict[str, str]) -> list[tuple[str, str, list[str]]]:
+def _inferred_causes(evaluation: dict[str, Any], types: dict[str, str],
+                     targets: Optional[dict[str, list[str]]] = None) -> list[tuple[str, str, list[str]]]:
     """
     The causes, when the evaluation has no `checks` (what the API returns for a scoped session, seen live):
     read from the policies its statements matched. A policy with a matching Deny denies explicitly. Without
-    one, a layer denies implicitly when none of its policies allowed (identity policies, a boundary, SCPs,
-    RCPs), or, for session policies, which all have to allow, when one did not.
+    one, a layer denies implicitly when none of its policies allowed (identity policies, a boundary), or,
+    for session policies, which all have to allow, when one did not. SCPs and RCPs are one check per
+    organization target, as IAM evaluates them: each root, OU and account they are attached to (`targets`,
+    from the policies' `attachedTo`) needs an allow of its own, so FullAWSAccess on the root does not make
+    up for an OU whose own SCPs do not allow the call. Policies with no target known count as one target.
     """
+    targets = targets or {}
     allowed: set[str] = set()
     causes = []
     for matched in evaluation.get("matchedPolicies") or []:
@@ -618,7 +632,14 @@ def _inferred_causes(evaluation: dict[str, Any], types: dict[str, str]) -> list[
         uris = [u for u, t in types.items() if t == policy_type]
         if not uris or check in ("RESOURCE", "VPC_ENDPOINT"):  # a resource's own policy need not allow, same account
             continue
-        if (check == "SESSION" and any(u not in allowed for u in uris)) or not any(u in allowed for u in uris):
+        if check in ORGANIZATION_CHECKS:
+            by_target: dict[str, list[str]] = {}
+            for uri in uris:
+                for target in targets.get(uri) or [""]:
+                    by_target.setdefault(target, []).append(uri)
+            causes += [(check, "IMPLICIT_DENY", [target] if target else []) for target, attached in by_target.items()
+                       if not any(u in allowed for u in attached)]
+        elif (check == "SESSION" and any(u not in allowed for u in uris)) or not any(u in allowed for u in uris):
             causes.append((check, "IMPLICIT_DENY", []))
     return causes
 
@@ -626,15 +647,25 @@ def _inferred_causes(evaluation: dict[str, Any], types: dict[str, str]) -> list[
 def parse_troubleshooting(authorization_id: str, pages: list[dict[str, Any]]) -> Troubleshooting:
     """GetRequestAuthorizationDetails pages -> the denied pairs, bounded and stripped of control characters."""
     result = Troubleshooting(authorization_id)
-    types = {p["uri"]: str(p.get("type")) for page in pages for p in page.get("policies") or []
-             if isinstance(p, dict) and isinstance(p.get("uri"), str)}
+    policies = [p for page in pages for p in page.get("policies") or []
+                if isinstance(p, dict) and isinstance(p.get("uri"), str)]
+    types = {p["uri"]: str(p.get("type")) for p in policies}
+    # Where SCPs and RCPs are attached (root, OUs, account): each of those is a check of its own.
+    targets: dict[str, list[str]] = {}
+    for p in policies:
+        for attached in (p.get("attachedTo") or [])[:MAX_TARGETS]:
+            if isinstance(attached, dict) and isinstance(attached.get("arn"), str) and attached["arn"]:
+                arn = _clean(attached["arn"], 200)
+                if arn not in targets.setdefault(p["uri"], []):
+                    targets[p["uri"]].append(arn)
     for page in pages:
         for evaluation in page.get("evaluations") or []:
             if not isinstance(evaluation, dict) or evaluation.get("evaluatedEffect") not in DENY_EFFECTS:
                 continue
             if len(result.denials) >= MAX_EVALUATIONS:
                 return result
-            causes = _checked_causes(evaluation) if evaluation.get("checks") else _inferred_causes(evaluation, types)
+            causes = (_checked_causes(evaluation) if evaluation.get("checks")
+                      else _inferred_causes(evaluation, types, targets))
             result.denials.append(Denial(action=_clean(evaluation.get("action"), 200),
                                          resource=_clean(evaluation.get("resource"), 2000),
                                          effect=str(evaluation["evaluatedEffect"]), causes=causes))

@@ -76,7 +76,7 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 
 **Access Troubleshooter**, whenever the request carries the authorization ID of the `AccessDenied` behind it (no setting: it is a free, read-only IAM call). Cactus calls `GetRequestAuthorizationDetails` with your own credentials (it needs `iam:GetRequestAuthorizationDetails`) and adds to the warnings:
 
-- what was denied, exactly: the action and the resource, and by what (this session's policy, your own permissions or boundary, an SCP or RCP, the resource's policy), with the policies' ARNs;
+- what was denied, exactly: the action and the resource, and by what (this session's policy, your own permissions or boundary, an SCP or RCP, the resource's policy), with the policies' ARNs; an SCP or RCP is read level by level, as AWS does: a root, organizational unit or account whose own policies do not allow the call is named, even when another level allows it;
 - **approving changes nothing** when what denied the call is not this session's policy: a grant widens only that, never an SCP or your permission set;
 - whether the statements cover the denied call, or are wider than it; with no statements, the request asks for exactly what was denied (`statements built by the host from the denied call`).
 

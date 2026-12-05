@@ -319,6 +319,47 @@ class TestAccessTroubleshooter:
         found = parse_troubleshooting("abc", [page])
         assert found.denials[0].causes == [("SERVICE_CONTROL_POLICY", "EXPLICIT_DENY", [SCP])] and not found.grantable
 
+    def test_without_checks_each_organization_target_needs_an_allow_of_its_own(self):
+        """
+        The shape seen live for a scoped session: SCPs listed with `attachedTo` (root, OUs, account). FullAWSAccess
+        on the root and the account does not make up for an OU whose own SCP does not allow the call.
+        """
+        org = "arn:aws:organizations::111122223333"
+        root, ou, account = f"{org}:root/o-x/r-ab12", f"{org}:ou/o-x/ou-ab12-11111111", f"{org}:account/o-x/111122223333"
+        full = "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess"
+        allow = [{"sid": "FullAWSAccess", "evaluatedEffect": "ALLOW"}]
+
+        def page(full_on, ou_scp_matches=False):
+            matched = [{"uri": full, "matchedStatements": allow}, {"uri": "inline:s1", "matchedStatements": allow}]
+            if ou_scp_matches:
+                matched.append({"uri": SCP, "matchedStatements": allow})
+            return {"evaluations": [{"action": "s3:PutObject", "resource": BUCKET, "evaluatedEffect": "IMPLICIT_DENY",
+                                     "context": {}, "matchedPolicies": matched}],
+                    "policies": [
+                        {"type": "SERVICE_CONTROL_POLICY", "inline": False, "uri": full,
+                         "attachedTo": [{"arn": a} for a in full_on]},
+                        {"type": "SERVICE_CONTROL_POLICY", "inline": False, "uri": SCP, "attachedTo": [{"arn": ou}]},
+                        {"type": "SESSION_POLICY", "inline": True, "uri": "inline:s1"},
+                        {"type": "SESSION_POLICY", "inline": True, "uri": "inline:s2"}]}
+
+        # The OU has only an allow-list SCP that does not name s3:PutObject: the SCP at that level denies.
+        found = parse_troubleshooting("abc", [page([root, account])])
+        assert found.denials[0].causes == [("SESSION", "IMPLICIT_DENY", []),
+                                           ("SERVICE_CONTROL_POLICY", "IMPLICIT_DENY", [ou])]
+        assert not found.grantable and found.statements() == []
+        assert ou in found.notes([])[0] and "approving changes nothing for s3:PutObject" in found.notes([])[1]
+        # FullAWSAccess on every level (the default), or the OU's own SCP allowing it: only the session denies.
+        for allowed in (parse_troubleshooting("abc", [page([root, ou, account])]),
+                        parse_troubleshooting("abc", [page([root, account], ou_scp_matches=True)])):
+            assert allowed.denials[0].causes == [("SESSION", "IMPLICIT_DENY", [])] and allowed.grantable
+
+    def test_an_scp_check_with_nothing_matched_names_its_target(self):
+        target = "arn:aws:organizations::111122223333:ou/o-x/ou-ab12-11111111"
+        denied = evaluation(checks=[{"checkType": "SERVICE_CONTROL_POLICY", "evaluatedEffect": "IMPLICIT_DENY",
+                                     "targetArn": target, "matchedPolicies": []}])
+        found = parse_troubleshooting("abc", [{"evaluations": [denied]}])
+        assert found.denials[0].causes == [("SERVICE_CONTROL_POLICY", "IMPLICIT_DENY", [target])]
+
     def test_the_users_own_permissions_are_named(self):
         own = evaluation(checks=[{"checkType": "PRINCIPAL", "evaluatedEffect": "IMPLICIT_DENY", "matchedPolicies": []},
                                  {"checkType": "SESSION", "evaluatedEffect": "IMPLICIT_DENY", "matchedPolicies": []}])
