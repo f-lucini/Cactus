@@ -269,6 +269,7 @@ def cancel_schedule(job_id: str) -> dict[str, Any]:
 # What the instances are doing (running, stopped...), looked up at most once a minute each: the list is
 # polled, and the buttons follow the instance's state.
 LIVE_SECONDS = 60
+UNKNOWN_SECONDS = 15
 _live: dict[str, tuple[float, Optional[str]]] = {}
 
 
@@ -278,14 +279,17 @@ def _instance_state(state: Any) -> Optional[str]:
         return None
     with _lock:
         cached = _live.get(state.id)
-    if cached and time.monotonic() - cached[0] < LIVE_SECONDS:
+    # Unknown is asked again sooner: a login renewed in the meantime shows at the next poll or two.
+    if cached and time.monotonic() - cached[0] < (LIVE_SECONDS if cached[1] else UNKNOWN_SECONDS):
         return cached[1]
     found: Optional[str] = None
     try:
-        import boto3
         from botocore.config import Config as BotoConfig
 
-        client = boto3.Session(profile_name=state.profile, region_name=state.region).client(
+        # The profile's credentials as the jobs (and the AWS CLI) resolve them, its CLI cache included: a plain
+        # boto3 session saw an SSO profile as signed out once its sign-in token ended, while its cached role
+        # credentials still worked, and a running instance showed as "on its instance", with Continue.
+        client = aws_session(state.profile, state.region).client(
             "ec2", config=BotoConfig(connect_timeout=5, read_timeout=10, retries={"max_attempts": 1}))
         reservations = client.describe_instances(InstanceIds=[state.instance_id]).get("Reservations", [])
         found = reservations[0]["Instances"][0]["State"]["Name"] if reservations else "terminated"

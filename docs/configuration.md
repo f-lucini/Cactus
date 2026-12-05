@@ -42,7 +42,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `policy_validation.validate` | `true` | Check requests with IAM Access Analyzer `ValidatePolicy` (when `analysis.auto_minutes` is set) |
 | `policy_validation.auto_fix` | `true` | Offer Access Analyzer's corrected statements first |
 | `policy_validation.check_access_not_granted` | `false` | Also check requests against `critical_actions` (billed per call) |
-| `policy_validation.critical_actions` | IAM, STS, audit, KMS actions | Checked by the above |
+| `policy_validation.critical_actions` | IAM, STS, audit, KMS actions, and those that make tokens, API keys or delegations | Checked by the above |
 
 ## 4. Agent, editor and the container
 
@@ -84,7 +84,7 @@ models:
 | `egress.mode` | `open` | `open` or `allowlist`. CLI: `--egress` |
 | `egress.allow` | `[]` | Extra hosts for allowlist sessions: `example.com` or `*.example.com`. CLI: `--egress allow=` |
 | `egress.deny` | `[]` | Hosts never reachable, even if a built-in group or `allow` covers them. CLI: `--egress deny=` |
-| `egress.undeny` | `[]` | Built-in deny entries to lift, exactly as [AWS names refused by default](egress.md#aws-names-refused-by-default) lists them; anything else is an error. CLI: `--egress undeny=` |
+| `egress.undeny` | `[]` | Built-in deny entries to lift, exactly as [AWS names refused by default](egress.md#aws-names-refused-by-default) and [AWS sign-in blocked by default](egress.md#aws-sign-in-blocked-by-default) list them (the sign-in ones with `open` too); anything else is an error. CLI: `--egress undeny=` |
 | `egress.packages` | `true` | Allowlist sessions also reach PyPI, npm and the Terraform registry. CLI: `--egress packages=` |
 | `egress.analysis` | `false` | Limit the analysis sandbox to the model's API; always on with `auth: bedrock` |
 | `egress.upstream` | none | Your network's proxy, `http://HOST:PORT`, for allowlist sessions ([Behind a company proxy](egress.md#behind-a-company-proxy)). CLI: `--egress upstream=` |
@@ -174,6 +174,7 @@ models:
 | `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests need an authenticator code. `false` does not relax that: they then cannot be approved from the phone |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
+| `channel.voice_languages` | any | The languages you speak in voice messages (`[it, en]`): the transcription chooses among them |
 | `channel.commands` | `false` | Your cactus chat takes [commands](telegram.md#commands-in-your-cactus-chat): resume, continue, start on a new folder (starting an instance needs a code from the authenticator's entry for starts, `cactus setup channel --totp-starts`). Read only while `cactus-ui` or `cactus schedule run` runs |
 
 The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts it in the account of `remote.profile`.

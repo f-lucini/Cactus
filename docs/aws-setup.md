@@ -9,10 +9,11 @@ Nothing has to be deployed for a session. The agent gets **your own credentials,
 - 🔍 [The Athena table](#the-athena-table): reports over the organization trail, every account and region.
 - 🧭 [Scoped or a role](#scoped-or-a-role): where they differ, and when a role is the answer.
 - 🎭 [A cactus role](#a-cactus-role): deploying it and naming it in the configuration.
+- 🔐 [AWS Credential Daemon](#aws-credential-daemon): your profiles' credentials sealed by credsd, served to Cactus.
 
 ## Your permissions
 
-Use your usual profiles: an IAM Identity Center permission set (`aws sso login`), a profile with a `role_arn`, or any profile whose credentials expire. An IAM user's access keys never reach the container: Cactus scopes a session token of them instead (`sts:GetSessionToken`, 12 hours, renewed). A session token obtained without MFA cannot call IAM, so neither can the agent (a [remote session](remote.md)'s named policies are read on your computer, with the keys).
+Use your usual profiles: an IAM Identity Center permission set (`aws sso login`), a profile with a `role_arn`, one served by [AWS Credential Daemon](#aws-credential-daemon), or any profile whose credentials expire. An IAM user's access keys never reach the container: Cactus scopes a session token of them instead (`sts:GetSessionToken`, 12 hours, renewed). A session token obtained without MFA cannot call IAM, so neither can the agent (a [remote session](remote.md)'s named policies are read on your computer, with the keys).
 
 Your permission set needs, in every account a session works in, the actions of [cactus-user-policy.json](../examples/identity-center/cactus-user-policy.json). `AdministratorAccess` has them all; `PowerUserAccess` has no IAM actions, so with it only `readonly` and inline files work as session policies (a named policy needs the IAM reads below):
 
@@ -150,5 +151,31 @@ roles:
 ```
 
 For one session: `-n` (every profile with a `role_arn` its own role, the others scoped), `-p PROFILE/n` (that profile's own role), `-p PROFILE:ROLE/n@SOURCE` (`ROLE` of the profile's account, from `SOURCE`); `-p PROFILE:ROLE` alone names a cactus role for that profile. Named policies are best given by ARN there (a name is looked up with the source profile's IAM). Revocation works when the role may change its own inline policies (as `OrganizationAccountAccessRole` can): Cactus assumes it without the session policy, under another session name, to write the deny.
+
+## AWS Credential Daemon
+
+[AWS Credential Daemon](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-credsd-install.html) (credsd, in preview) keeps your sign-in sealed on your computer and serves short sessions to whatever asks. Cactus supports it but does not install it, and without it nothing changes: install it with its guide if you want it. A profile whose `credential_process` runs `creds get` works with Cactus like any other:
+
+```ini
+[profile work]
+credential_process = /usr/local/bin/creds get --credential work --format credential-process
+region = eu-west-1
+```
+
+At the start Cactus reads the credential's boundary (`creds boundary show`) and says how many layers it uses:
+
+```
+[work] AWS Credential Daemon credential work (a boundary): 1 + 1 of 3 scoped layers
+```
+
+- **Sources.** Any of its AWS ones: IAM Identity Center (`aws-idc-sso`), `aws login`, an IAM user's keys (`aws-iam-user`, served as `sts:GetSessionToken` sessions), IAM Roles Anywhere, web identity. It helps most where a secret would otherwise sit in a file in clear: an IAM user's keys in `~/.aws/credentials`, a Roles Anywhere private key on disk, an IAM Identity Center refresh token in `~/.aws/sso/cache`. Only `creds import aws-profiles` is limited to access-key profiles; the others are created with `creds bootstrap`.
+- **Layers.** STS takes three scoped layers per session. A credsd boundary is one, a `--policy` in the command another; Cactus keeps its guards to what is left, and the start stops if they cannot fit (lower a guard, or drop the `--policy`). On a [cactus role](#a-cactus-role) none of the daemon's layers count: the role's session is a new one.
+- **The boundary and a `--policy` must allow what Cactus calls**: `sts:GetScopedCredentials`, or `sts:AssumeRole` for a cactus role. Otherwise the start stops and says which refuses it: add the action with `creds boundary set`, or to the command's `--policy`.
+- **Short sessions.** An `aws login` credential is served 15 minutes at a time: the session's credentials end with it and are renewed halfway through their life, not every few seconds.
+- **The sign-in.** While a session runs, Cactus asks the daemon how each sign-in stands (`creds list`, every five minutes) and tells you, in the terminal and as a notification, when it has ended or is about to, with the command to run: `creds login --credential work`. The Web UI's *Sign in* button is for IAM Identity Center profiles only.
+
+The daemon's socket gives whoever reaches it every credential it holds, so no workspace or [read-only folder](container.md) may be, hold or sit in its directories (`/run/credsd`, `/var/lib/credsd`, `~/.local/share/credsd`, `~/.credsd`, macOS's `Application Support/credsd`, `CREDSD_DATA_DIR`, `CREDSD_CONFIG_DIR`), or hold the socket that `CREDSD_SOCKET` names: the start stops. The container never gets `creds` or a credsd profile: its AWS config is the session's own.
+
+On Linux, install the daemon as the system service its guide describes (`sudo credsd install`): it then runs as an account of its own, and the key that seals your credentials is not readable by your user. WSL gives Linux no TPM, so there the backend is `file`: the key is protected by file permissions only, which makes the system service's own account all the more worth having.
 
 *How it works and why:* [AWS access](design/overview.md#aws-access).

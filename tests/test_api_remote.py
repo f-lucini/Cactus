@@ -185,20 +185,40 @@ def test_the_list_says_what_the_instance_is_doing(client, monkeypatch, layout):
 
 
 def test_the_instance_state_is_looked_up_once_a_minute(monkeypatch, layout):
-    import sys
     from types import SimpleNamespace
 
     from cactus.remote import load_state
 
     monkeypatch.setattr(routes, "_live", {})
-    looked = []
-    fake = SimpleNamespace(Session=lambda **kw: SimpleNamespace(client=lambda name, config=None: SimpleNamespace(
-        describe_instances=lambda **kw: looked.append(kw) or {"Reservations": [{"Instances": [
-            {"State": {"Name": "stopped"}}]}]})))
-    monkeypatch.setitem(sys.modules, "boto3", fake)
+    looked, profiles = [], []
+
+    def session(profile, region):
+        # The jobs' session (the AWS CLI's cache of an SSO profile's credentials), not a plain boto3 one.
+        profiles.append(profile)
+        return SimpleNamespace(client=lambda name, config=None: SimpleNamespace(
+            describe_instances=lambda **kw: looked.append(kw) or {"Reservations": [{"Instances": [
+                {"State": {"Name": "stopped"}}]}]}))
+    monkeypatch.setattr(routes, "aws_session", session)
     state = load_state(layout, saved_state(layout))
     assert routes._instance_state(state) == "stopped" and routes._instance_state(state) == "stopped"
-    assert len(looked) == 1
+    assert len(looked) == 1 and profiles == [state.profile]
+
+
+def test_an_unknown_instance_state_is_asked_again_sooner(monkeypatch, layout):
+    from cactus.remote import load_state
+
+    monkeypatch.setattr(routes, "_live", {})
+    calls = []
+
+    def signed_out(profile, region):
+        calls.append(profile)
+        raise routes.RemoteError("signed out")
+    monkeypatch.setattr(routes, "aws_session", signed_out)
+    state = load_state(layout, saved_state(layout))
+    assert routes._instance_state(state) is None and routes._instance_state(state) is None
+    assert len(calls) == 1
+    routes._live[state.id] = (routes.time.monotonic() - routes.UNKNOWN_SECONDS - 1, None)
+    assert routes._instance_state(state) is None and len(calls) == 2
 
 
 def test_clean_up_lists_then_removes(client, monkeypatch):

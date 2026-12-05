@@ -22,9 +22,9 @@ export const LEVEL_COLORS: Record<EscalationLevel, string> = {
 };
 
 const DESCRIPTIONS: Record<EscalationLevel, string> = {
-  off: 'Only the always-on deny on assuming roles (sts:AssumeRo*): the session cannot step out of its scoped credentials.',
-  low: 'Also denies minting IAM users, access keys, login profiles, service credentials and MFA changes, and stopping or deleting CloudTrail / the GuardDuty detector.',
-  medium: 'Also denies iam:PassRole, creating roles, rewriting policies, trust and boundaries, group membership and reconfiguring CloudTrail: blocks IaC that creates or passes roles.',
+  off: 'Only the always-on deny on credentials of another kind (sts:AssumeRo*, AWS Sign-In tokens): the session cannot step out of its scoped credentials.',
+  low: 'Also denies minting IAM users, access keys, login profiles, service credentials and API keys, IAM Credential Broker tokens and MFA changes, and stopping or deleting CloudTrail / the GuardDuty detector.',
+  medium: 'Also denies iam:PassRole and iam:PassWorkloadIdentityTemplate, creating roles, rewriting policies, trust and boundaries, group membership and reconfiguring CloudTrail: blocks IaC that creates or passes roles.',
   high: 'Also denies running code as an existing role (Lambda, Glue, SSM/ECS exec, CodeBuild, CloudFormation stacks, EC2 user data) and the detection knobs (CloudTrail selectors, Config, Security Hub, GuardDuty filters, EventBridge rules).',
 };
 

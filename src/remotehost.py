@@ -58,7 +58,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .agents import CLAUDE_EFFORTS, CODEX_EFFORTS, KIRO_EFFORTS
+from .agents import CLAUDE_CODE, CLAUDE_EFFORTS, CODEX_EFFORTS, KIRO_EFFORTS
 from .channel import (CHAT_RULES, MAX_PARTS, Buttons, ChannelError, ChannelStore, Event, Messenger, connect,
                       looks_like_signin_secret, masked, message, part_messages, untrusted, untrusted_parts)
 from .companion import REPLY_PREFIX
@@ -117,6 +117,9 @@ CLAUDE_ALLOW = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
 # (context.phone_ask_lines), and a longer call is refused at once with how to split it.
 ASK_SHOWN_CHARS = 14_000
 ASK_ID = re.compile(r"^t(\d{1,6})$")
+# Before a voice message's text, once the user confirmed it.
+VOICE_NOTE = ("(Dictated by voice and transcribed automatically: a word may be misheard, a name or a technical term "
+              "above all. Read it for what was meant; if a step depends on a word that looks wrong, ask first.)")
 
 HELP = ("Text: the agent's next instruction.\n"
         "/status, /stop (end it), /revoke (its AWS access, for good), /signin\n"
@@ -385,6 +388,19 @@ def writes_beyond(path: str, folder: str) -> bool:
     if not full.startswith(folder.rstrip("/") + "/"):
         return True
     return any(part in SETTINGS_NAMES for part in full[len(folder.rstrip("/")) + 1:].split("/"))
+
+
+# Claude Code's memory of the project (its auto memory: MEMORY.md and the notes it links), kept in its home for
+# the next conversations here. Markdown the agent reads, as it reads the folder's own files (CLAUDE.md among
+# them), and no setting: nothing in it runs or changes what the agent may do. So it is written without asking,
+# as the folder is; the rest of the home (settings, hooks, commands, skills, transcripts) is still asked about.
+CLAUDE_MEMORY = re.compile(r"^" + re.escape(CLAUDE_CODE.home)
+                           + r"/projects/[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}/memory/[A-Za-z0-9_-][A-Za-z0-9._-]{0,119}\.md$")
+
+
+def claude_memory_file(path: str) -> bool:
+    """Whether a file a tool writes is one of Claude Code's memory notes, as its path reads (no `.`, `..`, `//`)."""
+    return bool(CLAUDE_MEMORY.match(path)) and posixpath.normpath(path) == path
 
 
 def through_link(path: str, folder: str, host_folder: Path) -> bool:
@@ -1120,11 +1136,12 @@ class RemoteHost(LiveControl, RequestAnswers):
             return
         self.send("Transcribing your voice message...")
         messenger = self.messenger
+        languages = list(self.config.channel.voice_languages)
 
         def work() -> None:
             from .transcribe import transcribe
             try:
-                text = transcribe(messenger.download(event))
+                text = transcribe(messenger.download(event), languages=languages)
             except Exception as e:  # said on the mobile device; the session goes on
                 self.events.put(("heard", f"!{type(e).__name__}: {str(e)[:200]}"))
                 return
@@ -1147,7 +1164,10 @@ class RemoteHost(LiveControl, RequestAnswers):
             self.send("Nothing to confirm: send a voice message, or text.")
             return
         self.log_decision(action="voice-confirmed", channel_user=self.channel_user)
-        self.give_input(heard[0])
+        # The agent is told it was dictated: a misheard word then reads as one, and its meaning is taken from the
+        # rest, as a person reading a dictation would, at no cost (another model correcting it would cost a call,
+        # and time, for what the agent does anyway).
+        self.give_input(f"{VOICE_NOTE}\n\n{heard[0]}")
 
     def on_button(self, event: Event) -> None:
         meaning = self.buttons.redeem(event.data)
@@ -1182,6 +1202,14 @@ class RemoteHost(LiveControl, RequestAnswers):
     def allow_text(self) -> str:
         return CLAUDE_ALLOW if self.agent == "claude-code" else ""
 
+    def write_asked(self, path: str) -> bool:
+        """Whether a file a tool writes is asked about: outside the folder or its settings, unless a memory note."""
+        if self.agent == CLAUDE_CODE.name and claude_memory_file(path):
+            from .devcontainer import workspace_hash
+            home = self.layout.agent_data_dir(workspace_hash(str(self.workspace)), CLAUDE_CODE)
+            return through_link(path, CLAUDE_CODE.home, home)
+        return writes_beyond(path, self.container_folder) or through_link(path, self.container_folder, self.workspace)
+
     def tool_gate(self, record_id: str, event: dict[str, Any]) -> Optional[tuple[str, str]]:
         """
         The journal's gate (its own thread): a call that needs no asking runs
@@ -1192,9 +1220,7 @@ class RemoteHost(LiveControl, RequestAnswers):
         shown, always = tool_detail(event)
         if tool in EDIT_TOOLS:
             targets = edit_targets(event)
-            if targets is not None and not any(writes_beyond(t, self.container_folder) or
-                                               through_link(t, self.container_folder, self.workspace)
-                                               for t in targets):
+            if targets is not None and not any(self.write_asked(t) for t in targets):
                 return None
             shown = (f"Writes {', '.join(targets)}" if targets else "Writes files cactus cannot tell") + \
                 f" (outside the folder, the agent's settings, or through a link):\n{shown}"

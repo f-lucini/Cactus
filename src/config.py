@@ -187,7 +187,7 @@ CHANNEL_TYPES = tuple(CHANNEL_TITLES)
 DEFAULT_UPDATE_CHECK = True
 
 # Privilege-escalation guard (Optional O2): the deny set in every session's
-# guard layer. `off` (the default) adds only the always-on sts:AssumeRo* deny;
+# guard layer. `off` (the default) adds only the always-on deny (escalation.ASSUME_ROLE_DENY);
 # `low`/`medium`/`high` add that level's compact deny set (see escalation.py).
 DEFAULT_ESCALATION_LEVEL = "low"
 ESCALATION_LEVELS = ("low", "medium", "high")
@@ -216,6 +216,12 @@ DEFAULT_CRITICAL_ACTIONS = (
     "iam:AttachUserPolicy", "iam:AttachRolePolicy", "iam:PutUserPolicy", "iam:PutRolePolicy",
     "iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:UpdateAssumeRolePolicy",
     "iam:PassRole", "sts:AssumeRole",
+    # Credentials and tokens of another kind, which outlive the session or leave its policy behind
+    # (escalation.py): delegations, Sign-In's tokens, API keys, tokens for outside AWS.
+    "sts:GetDelegatedAccessToken", "sts:GetWebIdentityToken", "signin:CreateOAuth2Token", "signin:CreateBearerToken",
+    "iam:CreateServiceSpecificCredential", "iam:AcceptDelegationRequest", "iam:PassWorkloadIdentityTemplate",
+    "credentialbroker:GetOAuthToken", "credentialbroker:GetApiKey", "aws-external-anthropic:CreateUserProfileEnrollmentUrl",
+    "signin:PutResourcePermissionStatement",
     "cloudtrail:StopLogging", "cloudtrail:DeleteTrail", "cloudtrail:UpdateTrail",
     "config:StopConfigurationRecorder", "config:DeleteConfigurationRecorder",
     "guardduty:DeleteDetector", "guardduty:UpdateDetector", "securityhub:DisableSecurityHub",
@@ -315,11 +321,28 @@ EGRESS_UPSTREAM_PATTERN = re.compile(
 # out to anyone's endpoint, so only when the user says so). S3 buckets cannot
 # be told apart from S3 itself by name, hence the note on data perimeters in
 # the docs.
-AWS_DENY = (
+OWNED_DENY = (
     "*.compute.amazonaws.com", "*.compute-1.amazonaws.com", "*.compute.internal",
     "*.elb.amazonaws.com", "*.elb.*.amazonaws.com", "*.execute-api.*.amazonaws.com",
     "*.appsync-api.*.amazonaws.com", "*.es.amazonaws.com",
 )
+# Where a sign-in becomes AWS credentials the host did not issue, which the
+# session would hold beyond its scope, its renewals and its revocation: AWS
+# Sign-In's API (`aws login`, `aws signup`, their refresh, and OAuth for the AWS
+# MCP Server and enterprise-managed authorization at <region>.oauth.signin.aws),
+# IAM Identity Center's token and role-credentials APIs (`aws sso login`), and the
+# console's sign-in and sign-up pages. The first ones sit under the allowed AWS
+# families; the others are listed so that a `network` request for them is
+# returned to the agent instead of asked. With `egress: open` the regional ones
+# are blocked by name in the container (egress.signin_blocklist). Kiro refreshes
+# its IAM Identity Center login on oidc.<region>: an editor's or agent's own host
+# is never denied.
+SIGNIN_DENY = (
+    "signin.*.amazonaws.com", "signin-fips.*.amazonaws.com", "signin.*.api.aws", "signin-fips.*.api.aws",
+    "portal.sso.*.amazonaws.com", "portal.sso.*.api.aws", "oidc.*.amazonaws.com", "oidc.*.api.aws",
+    "*.signin.aws", "signin.aws.amazon.com", "*.signin.aws.amazon.com", "*.awsapps.com", "portal.aws.amazon.com",
+)
+AWS_DENY = OWNED_DENY + SIGNIN_DENY
 
 MAX_MANAGED_POLICIES = 10  # named policies per profile (their statements share the session layer's 2,048 characters)
 MAX_EXTENSIONS = 30
@@ -650,6 +673,9 @@ class ChannelConfig:
     # Voice messages to a remote session, transcribed on its instance (transcribe.py)
     # and sent to the agent once the user confirms the text.
     voice: bool = False
+    # The languages the user speaks in them (ISO codes: it, en): the transcription chooses among these only, which
+    # keeps English spoken with an accent from being written as another language. Empty: any language.
+    voice_languages: list[str] = field(default_factory=list)
     # The cactus chat takes commands (phone.py): resume a session waiting for its agent's limit, continue a
     # stopped remote session, start one on a new folder. Read by this computer only, while the Web UI's server
     # (`cactus-ui`) or `cactus schedule run` is running.
@@ -878,7 +904,7 @@ class EscalationConfig:
     `escalation_guard:` (Optional O2): the deny set carried by every session's
     guard layer, `off` | `low` | `medium` | `high`.
 
-    `inline` false is `off`: only the always-on sts:AssumeRo* deny. With
+    `inline` false is `off`: only the always-on deny (sts:AssumeRo* and other credentials). With
     `inline` true the `level`'s compact deny set (see escalation.py) is added
     too.
     """
@@ -2663,7 +2689,7 @@ def parse_channel(value: Any) -> ChannelConfig:
         return ChannelConfig()
     if not isinstance(value, dict):
         raise ValueError("channel must be a mapping")
-    unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp", "voice", "commands"})
+    unknown = sorted(set(value) - {"type", "notify", "agent_replies", "totp", "voice", "voice_languages", "commands"})
     if unknown:
         raise ValueError(f"channel: unknown keys {', '.join(unknown)} (the bot's token and the pairing are kept "
                          f"in ~/.cactus/channel/: Settings, or cactus setup channel)")
@@ -2676,8 +2702,27 @@ def parse_channel(value: Any) -> ChannelConfig:
     channel.agent_replies = _bool_key(value, "agent_replies", "channel", True)
     channel.totp = _bool_key(value, "totp", "channel", False) if value.get("totp") is not None else None
     channel.voice = _bool_key(value, "voice", "channel", False)
+    channel.voice_languages = _voice_languages(value.get("voice_languages"))
     channel.commands = _bool_key(value, "commands", "channel", False)
     return channel
+
+
+VOICE_LANGUAGE = re.compile(r"^[a-z]{2,3}$")
+MAX_VOICE_LANGUAGES = 5
+
+
+def _voice_languages(value: Any) -> list[str]:
+    """`channel.voice_languages` - a list of language codes, or one string of them (`it, en`, as the Web UI writes)."""
+    if value is None or value == "":
+        return []
+    items = re.split(r"[\s,]+", value.strip()) if isinstance(value, str) else value
+    if not isinstance(items, list) or not all(isinstance(i, str) and VOICE_LANGUAGE.match(i.strip().lower())
+                                              for i in items if i):
+        raise ValueError("channel.voice_languages must list language codes (it, en)")
+    found = list(dict.fromkeys(i.strip().lower() for i in items if i))
+    if len(found) > MAX_VOICE_LANGUAGES:
+        raise ValueError(f"channel.voice_languages: at most {MAX_VOICE_LANGUAGES} languages")
+    return found
 
 
 def _parse_escalation(value: Any) -> EscalationConfig:

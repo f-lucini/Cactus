@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from cactus import credsd
 from cactus import session as session_module
 from cactus.config import Config, EscalationConfig, Layout, PoliciesConfig, PolicySpec
 from cactus.devcontainer import workspace_hash
@@ -32,6 +33,8 @@ def aws(monkeypatch):
     monkeypatch.setattr(session_module, "profile_session",
                         lambda profile, region=None: SimpleNamespace(region_name="eu-west-1", client=client))
     monkeypatch.setattr(session_module, "sts_client", lambda boto_session, region: sts)
+    # Not the host's AWS config (an AWS Credential Daemon source): a test names one when it wants it.
+    monkeypatch.setattr(session_module.Session, "_profile_config", staticmethod(lambda profile: {}))
     return calls
 
 
@@ -124,6 +127,48 @@ def test_what_does_not_fit_says_why(aws, tmp_path):
                                                                                    inline_file=inline)))
     [found] = _measure(config, tmp_path)
     assert found["error"] and found["used"] is None
+
+
+def _daemon(monkeypatch, boundary, command_tail=""):
+    """The profile served by AWS Credential Daemon (tests/test_credsd.py's fake `creds`)."""
+    from tests.test_credsd import CREDS, FakeCreds, profile
+
+    fake = FakeCreds(boundary)
+    monkeypatch.setattr(credsd.subprocess, "run", fake)
+    monkeypatch.setattr(session_module.Session, "_profile_config",
+                        staticmethod(lambda name: profile(f"{CREDS} get --credential w{command_tail}")))
+    return fake
+
+
+def test_a_daemon_boundary_leaves_the_guards_one_layer(aws, tmp_path, monkeypatch):
+    """As at a start (Session._credential_daemon): the boundary takes one of STS's three layers."""
+    from tests.test_credsd import BOUNDARY
+
+    config = _at("high", ["unrestricted"], destructive_guard="on")
+    [plain] = _measure(config, tmp_path, guard_chosen=True)
+    fake = _daemon(monkeypatch, BOUNDARY)
+    [served] = _measure(config, tmp_path, guard_chosen=True)
+    assert plain["error"] is None and served["error"] is None
+    assert plain["guard_layers"] == 2 and served["guard_layers"] == 1
+    assert served["used"] > plain["used"]  # what the second guard layer held spills into the session layer
+    _measure(config, tmp_path, guard_chosen=True)
+    assert len(fake.calls) == 1  # the boundary is read once in a while, not at every change of the form
+
+
+def test_a_daemon_leaving_too_few_layers_is_the_error(aws, tmp_path, monkeypatch):
+    from tests.test_credsd import BOUNDARY
+
+    _daemon(monkeypatch, BOUNDARY, f" --policy '{json.dumps(BOUNDARY)}'")
+    [found] = _measure(_at("high", ["unrestricted"], destructive_guard="on"), tmp_path, guard_chosen=True)
+    assert "AWS Credential Daemon adds 2 scoped layer" in found["error"] and found["used"] is None
+
+
+def test_a_role_ignores_the_daemon_layers_but_not_its_refusal(aws, tmp_path, monkeypatch):
+    from tests.test_credsd import BOUNDARY  # allows sts:GetScopedCredentials, not sts:AssumeRole
+
+    _daemon(monkeypatch, BOUNDARY)
+    [found] = _measure(Config(profiles=["dev-a"], role_name="CactusAgentRole"), tmp_path)
+    assert "its boundary does not allow sts:AssumeRole" in found["error"]
 
 
 def test_an_escalating_policy_counts_the_raised_guard(aws, tmp_path):

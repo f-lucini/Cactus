@@ -210,6 +210,23 @@ class TestCredentialRotator:
         assert "network down" in capsys.readouterr().out
         assert not rotator._thread.is_alive()
 
+    def test_a_failing_threshold_falls_back_to_the_fixed_one(self, capsys):
+        """threshold_for raising must not end the thread: renewals then go by the fixed threshold."""
+        calls = []
+
+        def threshold_for():
+            raise RuntimeError("no credentials yet")
+
+        rotator = CredentialRotator(lambda: calls.append(1) or None, datetime.now(timezone.utc) + timedelta(seconds=5),
+                                    10, threshold_for=threshold_for)
+        rotator.SLEEP_INTERVAL = 0.05
+        rotator.start()
+        time.sleep(0.2)
+        alive = rotator._thread.is_alive()
+        rotator.stop()
+        assert alive and calls
+        assert "no credentials yet" in capsys.readouterr().out
+
     def test_stop_before_start(self):
         CredentialRotator(lambda: None, datetime.now(timezone.utc), 10).stop()
 

@@ -36,6 +36,9 @@ class Shell:
     def prepare(self):
         pass
 
+    def forget_running(self):
+        pass
+
     def ssh(self, command, stdin=None, timeout=600, check=True):
         Shell.commands.append(command)
         for start, (code, out) in Shell.answers.items():

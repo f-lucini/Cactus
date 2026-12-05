@@ -63,9 +63,10 @@ policies:
   #     inline: ~/.cactus/policies/dev-extra.json
 
 # Privilege-escalation guard, a deny set in every session's guard layer:
-#   off     only the deny on sts:AssumeRo* (AssumeRole, AssumeRoot)
-#   low     also credentials that outlive the session (users, access keys...)
-#           and turning off CloudTrail
+#   off     only the always-on deny on credentials of another kind (AssumeRole,
+#           AssumeRoot, AWS Sign-In tokens)
+#   low     also credentials that outlive the session (users, access keys, API
+#           keys, Credential Broker tokens...) and turning off CloudTrail
 #   medium  also iam:PassRole, new roles and IAM policy changes (offered on its
 #           own when a profile's session policy allows IAM escalation)
 #   high    also running code as an existing role (Lambda, SSM, CodeBuild...)
@@ -359,6 +360,8 @@ budget:
 #   agent_replies: true          # remote sessions: the agent's reply at each turn's end
 #   totp: false                  # high-risk approvals need an authenticator code (unset: on once one is set up)
 #   voice: false                 # voice messages, transcribed on the instance, sent after /y
+#   voice_languages: [it, en]    # the languages you speak in them (unset: any): an accent is then not
+#                                # taken for another language
 #   commands: false              # your cactus chat resumes, continues and starts sessions (starting an
 #                                # instance needs an authenticator code); read while cactus-ui or
 #                                # `cactus schedule run` runs

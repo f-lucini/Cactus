@@ -1847,7 +1847,9 @@ class TestSessionManager:
             drop_request(session, "77", {**REQUEST, "statements": [{
                 "Effect": "Allow", "Action": ["s3:PutObject", "s3:NoSuchAction"], "Resource": "arn:aws:s3:::bucket/reports/*"}]})
             manager._poll_sessions()
-            assert events[-1].type == WSEventType.PERMISSION_REQUEST and events[-1].data["analysis"]["status"] == "running"
+            # The analysis thread may already have reported (the fake analyzer answers at once): look for the request.
+            shown = next(e for e in events if e.type == WSEventType.PERMISSION_REQUEST)
+            assert shown.data["analysis"]["status"] == "running"
             assert wait_for(lambda: manager.get_session(sid).pending_permissions[0].analysis.get("status") == "done")
             analysis = manager.get_session(sid).pending_permissions[0].analysis
             assert analysis["fixed_statements"][0]["Action"] == ["s3:PutObject"] and analysis["lines"]

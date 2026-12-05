@@ -28,6 +28,10 @@ Request document:
    "expected_calls": ["aws s3 cp ./out.json s3://bucket/prefix/out.json"],
    "remove": ["<id of a permission granted earlier that is no longer needed>"]}
   "remove" is optional; a request may carry it alone, without "statements".
+  "authorization_id" (and "region", of the denied call): the ID an AccessDenied message gives
+  ("...call the GetRequestAuthorizationDetails API with the following authorization id: ...").
+  The host reads that denial for the user (you do not see the details); with it, "statements"
+  may be left out and the host asks for exactly the action and resource that were denied.
 
 A host the egress allowlist refuses (403 from the proxy):
   {"type": "network", "reason": "why the task needs it", "hosts": ["registry.example.com"],

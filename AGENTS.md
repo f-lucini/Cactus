@@ -12,9 +12,9 @@ Read this first; it saves reading the whole repository. The details are in the c
 |---|---|
 | CLI (`start`, `stop`, `schedule`, `scan`, `setup`, `settings`; update: `./install.sh --update`) — package `cactus` = directory `src/` | `src/cli.py` |
 | Config file, host layout under `~/.cactus` | `src/config.py`, `examples/cactus.yaml` |
-| Session lifecycle: scope (sts:GetScopedCredentials) or, on the optional cactus role (`role_name`, `roles`), assume; deliver, rotate, requests, take back (a role's: revoked in IAM), stop | `src/session.py` (the centre), `credentials.py`, `revoke.py` |
+| Session lifecycle: scope (sts:GetScopedCredentials) or, on the optional cactus role (`role_name`, `roles`), assume; deliver, rotate, requests, take back (a role's: revoked in IAM), stop | `src/session.py` (the centre), `credentials.py`, `revoke.py`; a profile served by AWS Credential Daemon: `credsd.py` |
 | Session policies, escalation and exfiltration guards | `policies.py`, `escalation.py`, `exfiltration.py` |
-| Permission requests (`cactus-perm`) and their checks | `permissions.py`, `container-bin/cactus-perm`, `policycheck.py` (Access Analyzer), `review.py` (AI review) |
+| Permission requests (`cactus-perm`) and their checks | `permissions.py`, `container-bin/cactus-perm`, `policycheck.py` (Access Analyzer, Access Troubleshooter), `review.py` (AI review) |
 | What the container sees | `devcontainer.py` (+ the user's own layer, `dockerfile:`), `devcontainer-image/Dockerfile` (+ `ssh/sshd_config`), `context.py` (the managed instructions); the work images' cleanup (`cactus sweep`, `cleanup:`): `cleanup.py` |
 | Agents (Claude Code, Codex: extension, state, managed files, sign-in), editors (VS Code, Cursor, Kiro), platform | `agents.py`, `login.py`, `launcher.py`, `sshremote.py` (Kiro over SSH through `docker exec`), `host.py` |
 | Chat journal: the host's copy of the transcripts, the hooks' records, tamper checks | `journal.py`, `container-bin/cactus-record`; read by `report.py` (`collect_chat`, `journal_findings`), `review.py`, `monitor.py` |

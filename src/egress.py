@@ -171,13 +171,53 @@ def session_policy(config: Config, approved: Sequence[str] = ()) -> dict[str, An
         # The proxy checks the deny list first, so `egress.deny` takes back a
         # built-in entry as well as one of the user's own; `egress.undeny`
         # lifts a built-in deny entry, never one of the user's.
-        "deny": list(dict.fromkeys([h for h in AWS_DENY if h not in config.egress.undeny] + config.egress.deny)),
+        "deny": list(dict.fromkeys(builtin_deny(config) + config.egress.deny)),
         # Only what the user named may resolve to a private address.
         "allow_private": user,
         "ports": [443],
         "upstream": upstream_target(config),
         **upstream_credentials(config),
     }
+
+
+def builtin_deny(config: Config) -> list[str]:
+    """
+    The built-in deny list as this session applies it: without what `egress.undeny` lifts, and without an
+    entry the editor or an agent names among its own hosts (Kiro refreshes its sign-in on oidc.<region>).
+    """
+    own = set(config.editor_record.hosts) | {h for agent in config.agent_records for h in agent.login_hosts}
+    return [h for h in AWS_DENY if h not in config.egress.undeny and h not in own]
+
+
+# The regional names of SIGNIN_DENY a client in the container calls to turn a sign-in into credentials:
+# AWS Sign-In's API (`aws login`, `aws signup` and their refresh), the OAuth server of the AWS MCP Server and
+# of enterprise-managed authorization, and IAM Identity Center's role credentials (`aws sso login`). The
+# AWS CLI 2.42 calls Sign-In at <region>.signin.aws.amazon.com, botocore 1.44 at signin.<region>.amazonaws.com.
+SIGNIN_HOST_TEMPLATES = (
+    "{region}.signin.aws.amazon.com", "signin.{region}.amazonaws.com", "signin.{region}.api.aws",
+    "{region}.oauth.signin.aws",
+    "portal.sso.{region}.amazonaws.com", "portal.sso.{region}.api.aws",
+)
+
+
+def signin_blocklist(config: Config) -> list[str]:
+    """
+    With `egress: open`, the sign-in names the container resolves to nowhere (`--add-host`), in every region
+    of AWS's commercial partition, minus what `egress.undeny` lifts. Without a proxy, nothing stops a client
+    that resolves them some other way (its own DNS, an address): it keeps the ordinary path, the one an agent
+    following AWS's own instructions takes, from handing the session credentials the host did not issue. The
+    allowlist closes them for good (builtin_deny).
+    """
+    if config.egress.allowlist:
+        return []
+    import botocore.session
+
+    endpoints = botocore.session.get_session().get_data("endpoints")
+    regions = sorted({r for p in endpoints.get("partitions", []) if p.get("partition") == "aws"
+                      for r in p.get("regions", {})})
+    denied = builtin_deny(config)
+    names = [t.format(region=r) for t in SIGNIN_HOST_TEMPLATES for r in regions]
+    return [n for n in names if matches(n, denied)]
 
 
 def analysis_policy(config: Config) -> Optional[dict[str, Any]]:

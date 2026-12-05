@@ -184,7 +184,7 @@ KIRO = Editor(
     # its service (runtime.<region>.kiro.dev) and the social sign-in's token
     # service (an IAM Identity Center one refreshes on oidc.<region>.amazonaws.com).
     hosts=("prod.download.desktop.kiro.dev", "open-vsx.org", "openvsxorg.blob.core.windows.net",
-           "runtime.*.kiro.dev", "prod.us-east-1.auth.desktop.kiro.dev"),
+           "runtime.*.kiro.dev", "prod.us-east-1.auth.desktop.kiro.dev", "oidc.*.amazonaws.com"),
     server_download="https://prod.download.desktop.kiro.dev/releases/remotes/${commit}/kiro-reh-${os}-${arch}.tar.gz",
     server_path="bin/${commit}",
     server_command="kiro-server",
@@ -337,24 +337,44 @@ def host_editor_cli(editor: Editor, env: dict[str, str]) -> Optional[tuple[list[
     if command is None:
         return None
     if detect_platform() == WSL:
-        # Not a window's remote `code` either (it talks to that window's server): the Windows one.
-        host_path = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if not _is_remote_cli(p))
-        command = shutil.which(editor.command, path=host_path) or command
-        try:
-            script = Path(command).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            script = ""
-        fields = dict(line.split("=", 1) for line in script.splitlines() if line.startswith(("NAME=", "VERSIONFOLDER=")))
-        name, folder = fields.get("NAME", "").strip('"'), fields.get("VERSIONFOLDER", "").strip('"')
-        root = Path(command).resolve().parent
-        while root != root.parent and not (root / f"{name}.exe").is_file():
-            root = root.parent
-        cli = root / folder / "resources" / "app" / "out" / "cli.js" if folder else root / "resources" / "app" / "out" / "cli.js"
-        if name and (root / f"{name}.exe").is_file() and cli.is_file():
-            windows_cli = subprocess.run(["wslpath", "-m", str(cli)], capture_output=True, text=True).stdout.strip()
+        command = _wsl_host_command(editor, env) or command
+        install = windows_install(command)
+        if install:
+            executable, app = install
+            windows_cli = subprocess.run(["wslpath", "-m", str(app / "out" / "cli.js")],
+                                         capture_output=True, text=True).stdout.strip()
             wslenv = ":".join(["ELECTRON_RUN_AS_NODE/w", *(p for p in env.get("WSLENV", "").split(":") if p)])
-            return [str(root / f"{name}.exe"), windows_cli], {**env, "ELECTRON_RUN_AS_NODE": "1", "WSLENV": wslenv}
+            return [str(executable), windows_cli], {**env, "ELECTRON_RUN_AS_NODE": "1", "WSLENV": wslenv}
     return [command], env
+
+
+def _wsl_host_command(editor: Editor, env: dict[str, str]) -> Optional[str]:
+    """The editor's command on WSL, never a window's remote `code` (it talks to that window's server): the Windows one."""
+    host_path = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if not _is_remote_cli(p))
+    return shutil.which(editor.command, path=host_path)
+
+
+def windows_install(command: str) -> Optional[tuple[Path, Path]]:
+    """
+    On WSL, the Windows editor behind its `code` script (`command`): (its
+    executable, its resources/app folder), read from the script's NAME and
+    VERSIONFOLDER as the script itself does; None when it is not one.
+    """
+    try:
+        script = Path(command).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    fields = dict(line.split("=", 1) for line in script.splitlines() if line.startswith(("NAME=", "VERSIONFOLDER=")))
+    name, folder = fields.get("NAME", "").strip('"'), fields.get("VERSIONFOLDER", "").strip('"')
+    if not name:
+        return None
+    root = Path(command).resolve().parent
+    while root != root.parent and not (root / f"{name}.exe").is_file():
+        root = root.parent
+    app = (root / folder if folder else root) / "resources" / "app"
+    if (root / f"{name}.exe").is_file() and (app / "out" / "cli.js").is_file():
+        return root / f"{name}.exe", app
+    return None
 
 
 def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE, ws_hash: Optional[str] = None) -> tuple[bool, str]:
@@ -390,10 +410,22 @@ def open_in_devcontainer(workspace_path: str, editor: Editor = VSCODE, ws_hash: 
 # Kept short so an editor updated between two starts of a long-running Web UI is seen at the next one.
 _VERSION_CACHE: dict[str, tuple[float, tuple[Optional[str], Optional[str]]]] = {}
 VERSION_CACHE_SECONDS = 300
+# `--version` can take minutes where it is still asked through a `code` script cactus does not
+# recognise (it may first install the editor's WSL server): long enough for that, never forever.
+VERSION_TIMEOUT = 300
 
 
 def editor_version(editor: Editor) -> tuple[Optional[str], Optional[str]]:
-    """(version, commit) of the editor on the host, from `<command> --version`; (None, None) if it cannot run."""
+    """
+    (version, commit) of the editor on the host; (None, None) if it cannot
+    be told. On WSL, read from the Windows install's product.json, which
+    holds what `--version` prints: right after an update the editor's `code`
+    script installs its own WSL server before it answers (minutes, past any
+    timeout, and again at each start since the interrupted install starts
+    over), and a session needs no such server. Elsewhere, or when that file
+    cannot be read, `--version` of the editor's CLI (on WSL the Windows
+    executable's, which installs nothing).
+    """
     env = editor_cli_env()
     command = editor_command(editor, env)
     if command is None:
@@ -401,23 +433,49 @@ def editor_version(editor: Editor) -> tuple[Optional[str], Optional[str]]:
     cached = _VERSION_CACHE.get(command)
     if cached and time.monotonic() - cached[0] < VERSION_CACHE_SECONDS:
         return cached[1]
+    if detect_platform() == WSL:
+        install = windows_install(_wsl_host_command(editor, env) or command)
+        known = _product_version(install[1]) if install else None
+        if known:
+            _VERSION_CACHE[command] = (time.monotonic(), known)
+            return known
+    found = host_editor_cli(editor, env)
+    argv, cli_env = found if found else ([command], env)
     try:
-        result = subprocess.run([command, "--version"], capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", timeout=60, env=env)
+        result = subprocess.run([*argv, "--version"], capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=VERSION_TIMEOUT, env=cli_env)
     except (subprocess.TimeoutExpired, OSError):
         return None, None
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if result.returncode != 0 or len(lines) < 2:
         return None, None
-    # The answer is "<version>\n<commit>\n<arch>", but on WSL, right after the editor updated, its `code`
-    # script first installs the matching WSL server and prints that ("Updating VS Code Server to
-    # version ...") before it: the commit is the first line that is one, the version the line above it.
+    # The answer is "<version>\n<commit>\n<arch>", but through a WSL `code` script, right after the editor
+    # updated, the script first installs the matching WSL server and prints that ("Updating VS Code Server
+    # to version ...") before it: the commit is the first line that is one, the version the line above it.
     for previous, line in zip(lines, lines[1:], strict=False):  # one shorter on purpose: each line and the next
-        if len(line) == 40 and all(c in "0123456789abcdef" for c in line):
+        if _is_commit(line):
             _VERSION_CACHE[command] = (time.monotonic(), (previous, line))
             return previous, line
     # Not kept: an answer without the commit is asked again at the next step, not for minutes.
     return lines[0], None
+
+
+def _product_version(app: Path) -> Optional[tuple[str, str]]:
+    """(version, commit) from an editor's resources/app/product.json; None when it does not hold both."""
+    try:
+        product = json.loads((app / "product.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(product, dict):
+        return None
+    version, commit = product.get("version"), product.get("commit")
+    if isinstance(version, str) and version.strip() and isinstance(commit, str) and _is_commit(commit):
+        return version.strip(), commit
+    return None
+
+
+def _is_commit(text: str) -> bool:
+    return len(text) == 40 and all(c in "0123456789abcdef" for c in text)
 
 
 def install_extension_command(editor: Editor) -> str:

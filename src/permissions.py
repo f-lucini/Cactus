@@ -35,6 +35,7 @@ from typing import Any, Callable, Optional
 
 from .config import EGRESS_HOST_PATTERN
 from .credentials import atomic_write, same_file
+from .policycheck import AUTHORIZATION_ID_PATTERN
 
 
 REQUEST_NAME = re.compile(r"^req-(\d{1,20})\.json$")
@@ -50,10 +51,16 @@ ACTION_PATTERN = re.compile(r"^(\*|[a-zA-Z0-9-]{1,64}:[a-zA-Z0-9*]{1,128})$")
 # IAM accepts wildcards in every segment of a resource ARN, region and account
 # included (arn:aws:cloudformation:*:123456789012:stackset/name-*:*).
 RESOURCE_PATTERN = re.compile(r"^(\*|arn:[a-zA-Z0-9*?-]*:[a-zA-Z0-9*?-]*:[a-zA-Z0-9*?-]*:[0-9*?]*:[^\s]{1,2000})$")
+# What an AccessDenied message gives to call GetRequestAuthorizationDetails with (its API's own pattern).
+AUTHORIZATION_ID = re.compile(AUTHORIZATION_ID_PATTERN)
+REGION_PATTERN = re.compile(r"^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$")
 
 # (pattern on "service:Action", warning). Warnings inform the user; they never decide.
 SENSITIVE_ACTIONS: list[tuple[re.Pattern, str]] = [
-    (re.compile(r"^(iam|sts|organizations|sso|sso-admin|identitystore):", re.I), "identity action (IAM/STS/Identity Center)"),
+    (re.compile(r"^(iam|sts|organizations|sso|sso-admin|identitystore|signin|credentialbroker):", re.I),
+     "identity action (IAM/STS/Identity Center, sign-in, credentials)"),
+    (re.compile(r"^aws-external-anthropic:(.*Profile|AssumeConsole|.*Key)", re.I),
+     "access to Claude Platform on AWS for people or keys"),
     (re.compile(r"^(cloudtrail|config|guardduty|securityhub|access-analyzer):", re.I), "audit or security service"),
     (re.compile(r"^kms:", re.I), "KMS action"),
     (re.compile(r":(Delete|Terminate|Purge|Remove|Revoke|Disable|Stop|Deregister|Disassociate|Detach|Release|"
@@ -102,11 +109,21 @@ class PermissionRequest:
     remove: list[str] = field(default_factory=list)
     # What was unusual in the request as sent: shown to the user as warnings.
     notes: list[str] = field(default_factory=list)
+    # The authorization ID of the AccessDenied behind the request, and the region
+    # of the denied call (None: the profile's): read on the host with
+    # GetRequestAuthorizationDetails (policycheck.troubleshoot).
+    authorization_id: Optional[str] = None
+    region: Optional[str] = None
+    # True when the host built the statements from that denial (the agent sent none).
+    from_denial: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "profile": self.profile, "reason": self.reason,
                 "statements": self.statements, "expected_calls": self.expected_calls,
-                **({"remove": self.remove} if self.remove else {})}
+                **({"remove": self.remove} if self.remove else {}),
+                **({"authorization_id": self.authorization_id} if self.authorization_id else {}),
+                **({"region": self.region} if self.region else {}),
+                **({"from_denial": True} if self.from_denial else {})}
 
 
 @dataclass
@@ -296,7 +313,8 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
         raise RequestError("the request must be a JSON object")
     _check_depth(data, 0)
     notes: list[str] = []
-    unknown = sorted(set(data) - {"profile", "reason", "statements", "expected_calls", "type", "remove"})
+    unknown = sorted(set(data) - {"profile", "reason", "statements", "expected_calls", "type", "remove",
+                                  "authorization_id", "region"})
     if unknown:
         notes.append(f"fields ignored: {_named(unknown)}")
     if data.get("type", TYPE_AWS) != TYPE_AWS:
@@ -324,7 +342,18 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
         raise RequestError("'remove' must list the ids of permissions granted earlier (request ids)")
     remove = list(dict.fromkeys(str(r) for r in remove))
 
-    clean = parse_statements(data.get("statements"), request_id, notes, allow_empty=bool(remove))
+    authorization_id = data.get("authorization_id")
+    if authorization_id is not None and not (isinstance(authorization_id, str)
+                                             and AUTHORIZATION_ID.fullmatch(authorization_id)):
+        notes.append("authorization_id ignored: not the ID an AccessDenied message gives (lower-case letters and digits)")
+        authorization_id = None
+    region = data.get("region")
+    if region is not None and not (isinstance(region, str) and REGION_PATTERN.fullmatch(region)):
+        notes.append("region ignored: not an AWS region name")
+        region = None
+
+    clean = parse_statements(data.get("statements"), request_id, notes,
+                             allow_empty=bool(remove) or authorization_id is not None)
 
     calls = data.get("expected_calls", [])
     if isinstance(calls, str):
@@ -344,6 +373,8 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
         expected_calls=[clean_text(c) for c in calls],
         remove=remove,
         notes=notes,
+        authorization_id=authorization_id,
+        region=region,
     )
 
 

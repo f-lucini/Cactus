@@ -76,6 +76,8 @@ class SessionCredentials:
     token_utilization: Optional[int] = None
     # A role's: the source identity STS stamped on the session (None: none).
     source_identity: Optional[str] = None
+    # When the host was given them (scoped ones), for their lifetime (renewal_threshold); None: unknown.
+    issued_at: Optional[datetime] = None
 
     def to_credential_process_json(self) -> dict[str, Any]:
         return {
@@ -109,6 +111,19 @@ def scoped_duration(parent: SessionCredentials, wanted: int = SCOPED_DURATION,
     return min(wanted, remaining)
 
 
+def renewal_threshold(credentials: Optional["SessionCredentials"], threshold: int = DEFAULT_RENEWAL_THRESHOLD) -> float:
+    """
+    How long before their expiration credentials are renewed: `threshold`, or half their lifetime when
+    that is shorter. Credentials scoped from a short parent (AWS Credential Daemon serves an `aws login`
+    credential in 15-minute sessions) cannot live past it: with the fixed threshold they would be due as
+    soon as issued, and scoped again at every tick of the rotator.
+    """
+    if credentials is None or credentials.issued_at is None:
+        return threshold
+    lifetime = (credentials.expiration - credentials.issued_at).total_seconds()
+    return min(threshold, max(lifetime / 2, 0))
+
+
 def scoped_credentials(sts_client: Any, layers: list[str], duration: Optional[int], description: str,
                        next_client: Callable[["SessionCredentials"], Any]) -> SessionCredentials:
     """
@@ -131,6 +146,7 @@ def scoped_credentials(sts_client: Any, layers: list[str], duration: Optional[in
     if not layers or len(layers) > MAX_SCOPE_LAYERS:
         raise ValueError(f"scoped credentials take 1 to {MAX_SCOPE_LAYERS} policy layers, not {len(layers)}")
     client, credentials = sts_client, None
+    issued_at = datetime.now(timezone.utc)
     for index, layer in enumerate(layers):
         kwargs: dict[str, Any] = {"Policy": layer, "ScopedSessionDescription": description}
         if index == 0 and duration is not None:
@@ -140,7 +156,7 @@ def scoped_credentials(sts_client: Any, layers: list[str], duration: Optional[in
         credentials = SessionCredentials(
             access_key_id=issued["AccessKeyId"], secret_access_key=issued["SecretAccessKey"],
             session_token=issued["SessionToken"], expiration=issued["Expiration"],
-            token_utilization=response.get("SessionTokenUtilization"),
+            token_utilization=response.get("SessionTokenUtilization"), issued_at=issued_at,
         )
         if index + 1 < len(layers):
             client = next_client(credentials)
@@ -459,11 +475,15 @@ class CredentialRotator:
         expiration: datetime,
         renewal_threshold: int = DEFAULT_RENEWAL_THRESHOLD,
         on_tick: Optional[Callable[[], None]] = None,
+        threshold_for: Optional[Callable[[], float]] = None,
     ):
         self._renew = renew
         self._on_tick = on_tick
         self._expiration = expiration
         self._renewal_threshold = renewal_threshold
+        # The threshold for the credentials in hand (renewal_threshold: half the life of short ones), when
+        # the caller knows them; `renewal_threshold` otherwise.
+        self._threshold_for = threshold_for
         self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -481,7 +501,13 @@ class CredentialRotator:
 
     def _run(self) -> None:
         while not self._stop_event.is_set():
-            if time.time() >= self._expiration.timestamp() - self._renewal_threshold:
+            threshold: float = self._renewal_threshold
+            if self._threshold_for:
+                try:
+                    threshold = self._threshold_for()
+                except Exception as e:  # the fixed threshold then: an error here must not end the renewals
+                    print(f"\nRotation threshold error: {e}")
+            if time.time() >= self._expiration.timestamp() - threshold:
                 try:
                     new_expiration = self._renew()
                 except Exception as e:  # keep the loop alive whatever happens

@@ -74,8 +74,8 @@ export function deniedBy(host: string, deny: string[]): boolean {
 }
 
 // What ✕ on a built-in deny entry does, and what a lifted one means (the session form and Settings).
-export const LIFT_TITLE = 'lifts it (egress.undeny): the session can then reach such endpoints, which anyone can own, so data can leave through them';
-export const LIFTED_TITLE = 'Lifted by egress.undeny: reachable, although anyone can own such an endpoint';
+export const LIFT_TITLE = 'lifts it (egress.undeny): the session can then reach it, an endpoint anyone can own (data can leave through it) or AWS sign-in (the agent can get credentials of its own)';
+export const LIFTED_TITLE = 'Lifted by egress.undeny: reachable, although anyone can own such an endpoint, or it signs in to AWS';
 
 /** `-<id>` in `extensions` or `tools` leaves a removable built-in one out (config.py, REMOVABLE_EXTENSIONS and _TOOLS). */
 export function leftOut(list: string[]): string[] {

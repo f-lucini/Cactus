@@ -205,7 +205,7 @@ Resources:
   # role's, so they are not affected. Everything else about privilege
   # escalation is decided per session (the escalation_guard levels in
   # src/escalation.py, added to the inline session policy, beside the
-  # session's own AssumeRole deny), so a role deny never gets in the way of a
+  # session's own always-on deny), so a role deny never gets in the way of a
   # session that legitimately needs iam:PassRole. A managed policy rather than
   # an inline one: the users' iam:PutRolePolicy on this role (see above)
   # cannot replace it.

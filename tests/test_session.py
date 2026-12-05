@@ -37,7 +37,7 @@ from cactus.devcontainer import (
 )
 from cactus.gitguard import snapshot_git_state
 from cactus.login import CREDENTIALS_FILE
-from cactus.notify import read_notifications
+from cactus.notify import Notification, publish, read_notifications
 from cactus.permissions import EditorError, read_log
 from cactus.policies import ASSUME_ROLE_DENY_SID
 from cactus.session import (
@@ -252,7 +252,7 @@ class TestLifecycle:
         session.start()
         try:
             inline = session._states[0].policy.deny_statements
-            assert [s.get("Sid") for s in inline] == ["DenyAssumeRole", "DenyExfilWrite", None, None]
+            assert [s.get("Sid") for s in inline] == ["DenyNewCredentials", "DenyExfilWrite", None, None]
             assert inline[1]["Condition"] == {"StringNotEquals": {"aws:ResourceAccount": "123456789012",
                                                                   "aws:ResourceOrgID": "${aws:PrincipalOrgID}"}}
             meta = load_metadata(session.session_dir)
@@ -449,7 +449,7 @@ class TestLifecycle:
             assert "iam:PassRole" not in layers_text(session._states[0])
             assert load_metadata(session.session_dir).guard_raised == {}
             inline = session._states[0].policy.deny_statements
-            assert [s["Sid"] for s in inline] == ["DenyAssumeRole"]
+            assert [s["Sid"] for s in inline] == ["DenyNewCredentials"]
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000004")
             session.stop()
@@ -462,7 +462,7 @@ class TestLifecycle:
         session.start()
         try:
             inline = session._states[0].policy.deny_statements
-            assert [s["Sid"] for s in inline] == ["DenyAssumeRole"]
+            assert [s["Sid"] for s in inline] == ["DenyNewCredentials"]
             assert "iam:PassRole" not in layers_text(session._states[0])
         finally:
             quiet_host.container_for(str(workspace), "c0ffee000002")
@@ -712,6 +712,10 @@ class TestLifecycle:
         session = make_session(Config(profiles=["dev-a", "dev-b"]), workspace, layout)
         session.start()
         try:
+            # Half an hour's credentials issued 25 minutes ago: near their end. (Fresh 5-minute ones would be
+            # short ones, renewed halfway through: credentials.renewal_threshold.)
+            near_state = next(s for s in session._states if s.name == "dev-a")
+            near_state.credentials.issued_at = near_state.credentials.expiration - timedelta(minutes=30)
             assert session._renew_credentials() is not None
             assert json.loads((session.aws_dir / "dev-a.json").read_text())["AccessKeyId"] == "ASIANEAR000000001"
             assert json.loads((session.aws_dir / "dev-b.json").read_text())["AccessKeyId"] == "ASIAEXAMPLE000000"
@@ -739,6 +743,24 @@ class TestLifecycle:
             session._login_renewed(["dev-b", "dev-a"])  # dev-b first: its failure must not stop dev-a's write
             assert json.loads((session.aws_dir / "dev-a.json").read_text())["AccessKeyId"] == "ASIAOK00000000001"
             assert "Cannot renew credentials for dev-b" in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    def test_a_renewed_login_takes_its_sign_in_reminders_down(self, monkeypatch, quiet_host, layout, workspace):
+        """Signed in again: the reminders' Sign in leaves the banners, and the renewal is said without one."""
+        sts, stubber = stubbed_sts()
+        add_scoped_issue(stubber, "ASIARENEWED000000")
+        use_sts(monkeypatch, sts)
+        session = make_session(Config(), workspace, layout)
+        session.start()
+        try:
+            session._login_ending(["default"], "aws sso login --profile default", datetime.now(timezone.utc))
+            publish(Notification(session_id="other", severity="medium", kind="login", title="another session's",
+                                 actions=["signin"], details={"profile": "default"}), layout.notifications)
+            session._login_renewed(["default"])
+            records = {r["title"]: r for r in read_notifications(layout.notifications)}
+            assert [r["session_id"] for r in records.values() if not r["read"]] == ["other"]
+            assert records["AWS SSO login renewed for default"]["read"] is True
         finally:
             session.stop()
 
@@ -1257,6 +1279,138 @@ class TestPermissionChecks:
             assert "Apply the fix" not in capsys.readouterr().out
             granted = session._states[0].policy.grants[0]
             assert granted["Action"] == ["s3:PutObject"]
+        finally:
+            session.stop()
+
+
+class TestAccessTroubleshooter:
+    """A request carrying the authorization ID of its AccessDenied: read on the host, kept from the container."""
+
+    SCP = "arn:aws:organizations::111122223333:policy/o-exampleorgid/service_control_policy/p-examplepolicyid111"
+    OBJECT = "arn:aws:s3:::bucket/reports/report.json"
+
+    class Toolbox:
+        def __init__(self, evaluations):
+            self.evaluations = evaluations
+            self.calls = []
+
+        def get_request_authorization_details(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"evaluations": self.evaluations}
+
+    def evaluation(self, scp=False):
+        session_check = {"checkType": "SESSION", "evaluatedEffect": "IMPLICIT_DENY", "matchedPolicies": []}
+        checks = [session_check] if not scp else [
+            {"checkType": "SERVICE_CONTROL_POLICY", "evaluatedEffect": "EXPLICIT_DENY",
+             "matchedPolicies": [{"uri": self.SCP, "matchedStatements": [{"sid": "DenyS3", "evaluatedEffect": "DENY"}]}]},
+            session_check]
+        return {"action": "s3:PutObject", "resource": self.OBJECT,
+                "evaluatedEffect": "EXPLICIT_DENY" if scp else "IMPLICIT_DENY", "checks": checks}
+
+    def start(self, monkeypatch, layout, workspace, toolbox, issues=1):
+        sts, stubber = stubbed_sts(issues=issues)
+        regions = []
+
+        def clients(profile):
+            return {"sts": sts, "iam-toolbox": toolbox}
+
+        use_aws(monkeypatch, clients)
+        real = session_module.troubleshooter_client
+        monkeypatch.setattr(session_module, "troubleshooter_client",
+                            lambda profile, region: regions.append((profile, region)) or real(profile, region))
+        session = make_session(perm_config(), workspace, layout)
+        session.start()
+        return session, stubber, regions
+
+    def test_statements_built_from_the_denial_are_granted_and_returned(self, monkeypatch, quiet_host, layout,
+                                                                        workspace, capsys):
+        toolbox = self.Toolbox([self.evaluation()])
+        session, stubber, regions = self.start(monkeypatch, layout, workspace, toolbox, issues=2)
+        try:
+            drop_request(session, "950", {"reason": "Task: upload the report", "authorization_id": "a0b1c2d3",
+                                          "region": "eu-west-1", "expected_calls": ["aws s3 cp report.json s3://bucket/reports/"]})
+            session.handle_requests(prompt_input=answers("y"))
+            out = capsys.readouterr().out
+            assert toolbox.calls == [{"authorizationId": "a0b1c2d3"}] and regions == [("default", "eu-west-1")]
+            assert "statements built by the host from the denied call" in out
+            assert f"denied s3:PutObject on {self.OBJECT}: not allowed in this session's policy" in out
+            [grant] = session._states[0].policy.grants
+            assert grant["Action"] == ["s3:PutObject"] and grant["Resource"] == [self.OBJECT]
+            answer = read_response(session, "950")
+            assert answer["status"] == "approved" and answer["statements"] == [grant]
+            assert "built from the denied call" in answer["message"]
+            [entry] = read_log(layout.permission_log(session.session_id))
+            assert entry["request"]["from_denial"] is True and entry["request"]["authorization_id"] == "a0b1c2d3"
+            stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    def test_an_scp_deny_is_told_to_the_user_never_to_the_agent(self, monkeypatch, quiet_host, layout, workspace,
+                                                                 capsys):
+        session, _, _ = self.start(monkeypatch, layout, workspace, self.Toolbox([self.evaluation(scp=True)]))
+        try:
+            drop_request(session, "951", {**REQUEST, "authorization_id": "a0b1c2d3"})
+            session.handle_requests(prompt_input=answers("n"))
+            out = capsys.readouterr().out
+            assert "service control policy (SCP)" in out and self.SCP in out
+            assert "approving changes nothing for s3:PutObject" in out
+            response = (layout.responses_dir(session.session_id) / "req-951.json").read_text()
+            assert self.SCP not in response and "service control" not in response
+        finally:
+            session.stop()
+
+    def test_nothing_to_build_returns_the_request_without_details(self, monkeypatch, quiet_host, layout, workspace):
+        session, _, _ = self.start(monkeypatch, layout, workspace, self.Toolbox([self.evaluation(scp=True)]))
+        try:
+            drop_request(session, "952", {"reason": "x", "authorization_id": "a0b1c2d3"})
+
+            def never(_prompt):
+                raise AssertionError("the user must not be asked")
+
+            session.handle_requests(prompt_input=never)
+            response = read_response(session, "952")
+            assert response["status"] == "rejected" and "send the statements, or ask the user" in response["message"]
+            assert self.SCP not in json.dumps(response)
+        finally:
+            session.stop()
+
+    def test_a_global_services_denial_is_looked_for_in_us_east_1(self, monkeypatch, quiet_host, layout, workspace,
+                                                                  capsys):
+        from botocore.exceptions import ClientError
+
+        toolbox = self.Toolbox([self.evaluation()])
+        answer = toolbox.get_request_authorization_details
+        calls = iter([ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "x"}}, "Get"), None])
+
+        def first_missing(**kwargs):
+            error = next(calls)
+            if error:
+                raise error
+            return answer(**kwargs)
+
+        toolbox.get_request_authorization_details = first_missing
+        session, _, regions = self.start(monkeypatch, layout, workspace, toolbox)
+        try:
+            drop_request(session, "955", {**REQUEST, "authorization_id": "a0b1c2d3", "region": "eu-west-1"})
+            session.handle_requests(prompt_input=answers("n"))
+            assert regions == [("default", "eu-west-1"), ("default", "us-east-1")]
+            assert "not allowed in this session's policy" in capsys.readouterr().out
+        finally:
+            session.stop()
+
+    def test_read_once_per_request_and_a_bad_id_is_ignored(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        toolbox = self.Toolbox([self.evaluation()])
+        session, _, _ = self.start(monkeypatch, layout, workspace, toolbox)
+        try:
+            drop_request(session, "953", {**REQUEST, "authorization_id": "a0b1c2d3"})
+            from cactus.permissions import Incoming
+            incoming = session._channel.pending()[0]
+            session.prepare_request(incoming)
+            session.prepare_request(Incoming(incoming.id, incoming.path, data=incoming.data))
+            assert len(toolbox.calls) == 1
+            drop_request(session, "954", {**REQUEST, "authorization_id": "../etc/passwd"})
+            session.handle_requests(prompt_input=answers("n", "n"))
+            assert "authorization_id ignored" in capsys.readouterr().out and len(toolbox.calls) == 1
         finally:
             session.stop()
 
@@ -2646,7 +2800,7 @@ class TestCactusRole:
             assert state.role.source_identity == "jane.doe"
             # readonly is AWS's ReadOnlyAccess there, by ARN; the inline part holds the denies alone.
             assert state.role.policy_arns == ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
-            assert "DenyAssumeRole" in state.role.inline_policy and "s3:Get*" not in state.role.inline_policy
+            assert "DenyNewCredentials" in state.role.inline_policy and "s3:Get*" not in state.role.inline_policy
             assert json.loads((session.aws_dir / "default.json").read_text())["AccessKeyId"] == "ASIAROLE00000000"
             meta = load_metadata(session.session_dir)
             assert meta.roles == {"default": state.role.role_arn} and meta.source_identities == {"default": "jane.doe"}
@@ -2944,7 +3098,7 @@ def test_format_policy_table():
     assert lines[0].split() == ["Profile", "Account", "Credentials", "Session", "policies", "(named)", "Inline"]
     assert "scoped: AWSReservedSSO_Dev_abc/jane" in lines[2]
     assert "readonly (cactus), arn:aws:iam::111111111111:policy/Mine" in lines[2] and "/x/extra.json" in lines[2]
-    assert "AWSReservedSSO_Ro_abc/jane" in lines[3] and "(deny sts:AssumeRo* only)" in lines[3]
+    assert "AWSReservedSSO_Ro_abc/jane" in lines[3] and "(always-on denies only)" in lines[3]
     assert "role CactusAgentRole (from AWSReservedSSO_Ops_abc/jane)" in lines[4] and "ReadOnlyAccess" in lines[4]
 
 
