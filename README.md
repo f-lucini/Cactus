@@ -50,8 +50,6 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 
 <!-- cards -->
 - ⌨️ [Getting started](docs/getting-started.md): install and run a first session, in about 10 minutes.
-- ⭐ [GitHub](https://github.com/f-lucini/Cactus): the source code, issues and releases.
-- 📰 [The article](https://medium.com/@f.lucini_6695/your-coding-agent-has-your-aws-keys-8a49fb5a065c): *Your Coding Agent Has Your AWS Keys*, on Medium: the problem Cactus solves, and how.
 - 🪪 [Setting up AWS](docs/aws-setup.md): what your permissions need, profiles served by AWS Credential Daemon (supported, installed by you), the optional Athena table, scoped credentials and a role compared.
 - 🔐 [Session policies](docs/session-policies.md): what a session may do in AWS, how you choose it and how it widens.
 - ⚙️ [Configuration](docs/configuration.md): every setting of the configuration file, with its default value.
