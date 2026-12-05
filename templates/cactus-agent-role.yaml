@@ -198,8 +198,7 @@ Resources:
   # The denies fixed on the role, whatever RolePolicyArn is: a session cannot
   # hop to another role and leave its session policy behind (PowerUserAccess
   # does not exclude STS, so without it any role trusting the account would be
-  # reachable), nor trade its credentials for AWS Sign-In's tokens, which would
-  # outlive the session and its revocation, nor change this role or its managed policies: rewriting them
+  # reachable), nor change this role or its managed policies: rewriting them
   # would drop these denies or the revocation entries (RevokedSessions),
   # or widen the ceiling, and a ceiling that allows IAM would otherwise allow
   # that. The users' own revocations run with their credentials, not the
@@ -225,7 +224,6 @@ Resources:
               - sts:AssumeRole*          # AssumeRole, WithSAML, WithWebIdentity (not AssumeRoot)
               - sts:AssumeRoot           # a member account's root (management or delegated account); here only
               - sts:GetFederationToken
-              - signin:Create*           # Sign-In's OAuth and bearer tokens from these credentials, client registration, sign-up
             Resource: '*'
           - Sid: DenyChangingThisRole
             Effect: Deny
