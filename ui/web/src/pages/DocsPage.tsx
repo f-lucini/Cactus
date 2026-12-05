@@ -121,6 +121,9 @@ function layout(markdown: string, first: boolean): Layout {
   return { markdown: lines.join('\n'), headings, hero };
 }
 
+// The hero's button and the icons beside it: one height, so the row reads as one line.
+const HERO_ACTION_HEIGHT = 40;
+
 // The project's own pages, beside the hero's first button: the same for a fork's site, which is about this project.
 const HERO_LINKS: { href: string; label: string; icon: ReactNode }[] = [
   {
@@ -128,7 +131,7 @@ const HERO_LINKS: { href: string; label: string; icon: ReactNode }[] = [
     label: 'Cactus on GitHub',
     // GitHub's mark (Octicons, MIT).
     icon: (
-      <svg width={20} height={20} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <svg width={HERO_ACTION_HEIGHT} height={HERO_ACTION_HEIGHT} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
         <path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z" />
       </svg>
     ),
@@ -139,7 +142,7 @@ const HERO_LINKS: { href: string; label: string; icon: ReactNode }[] = [
     // Medium's icon, the M and a cut-off e in a rounded square: Simple Icons 16.39 (CC0), from Medium's own logos
     // and brand guidelines (https://medium.design/logos-and-brand-guidelines-f1a01a733592).
     icon: (
-      <svg width={20} height={20} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <svg width={HERO_ACTION_HEIGHT} height={HERO_ACTION_HEIGHT} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M4.21 0A4.201 4.201 0 0 0 0 4.21v15.58A4.201 4.201 0 0 0 4.21 24h15.58A4.201 4.201 0 0 0 24 19.79v-1.093c-.137.013-.278.02-.422.02-2.577 0-4.027-2.146-4.09-4.832a7.592 7.592 0 0 1 .022-.708c.093-1.186.475-2.241 1.105-3.022a3.885 3.885 0 0 1 1.395-1.1c.468-.237 1.127-.367 1.664-.367h.023c.101 0 .202.004.303.01V4.211A4.201 4.201 0 0 0 19.79 0Zm.198 5.583h4.165l3.588 8.435 3.59-8.435h3.864v.146l-.019.004c-.705.16-1.063.397-1.063 1.254h-.003l.003 10.274c.06.676.424.885 1.063 1.03l.02.004v.145h-4.923v-.145l.019-.005c.639-.144.994-.353 1.054-1.03V7.267l-4.745 11.15h-.261L6.15 7.569v9.445c0 .857.358 1.094 1.063 1.253l.02.004v.147H4.405v-.147l.019-.004c.705-.16 1.065-.397 1.065-1.253V6.987c0-.857-.358-1.094-1.064-1.254l-.018-.004zm19.25 3.668c-1.086.023-1.733 1.323-1.813 3.124H24V9.298a1.378 1.378 0 0 0-.342-.047Zm-1.862 3.632c-.1 1.756.86 3.239 2.204 3.634v-3.634z" />
       </svg>
     ),
@@ -442,9 +445,9 @@ const styles: Record<string, CSSProperties> = {
   heroLead: { fontSize: 16, lineHeight: 1.6, color: colors.text, margin: 0, textAlign: 'justify' },
   heroActions: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
   // Pushed to the right of the row; on a narrow screen they wrap under the button.
-  heroLinks: { display: 'flex', alignItems: 'center', gap: 10, marginLeft: 'auto' },
-  heroLink: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 40, height: 40, borderRadius: 8, border: `1px solid ${colors.borderStrong}`, color: colors.muted, textDecoration: 'none' },
-  heroButton: { display: 'inline-block', padding: '10px 18px', borderRadius: 8, backgroundColor: colors.primary, color: colors.onPrimary, fontWeight: 650, fontSize: 14, textDecoration: 'none' },
+  heroLinks: { display: 'flex', alignItems: 'center', gap: 16, marginLeft: 'auto' },
+  heroLink: { display: 'inline-flex', color: colors.muted, textDecoration: 'none', lineHeight: 0 },
+  heroButton: { display: 'inline-block', boxSizing: 'border-box', height: HERO_ACTION_HEIGHT, lineHeight: `${HERO_ACTION_HEIGHT - 20}px`, padding: '10px 18px', borderRadius: 8, backgroundColor: colors.primary, color: colors.onPrimary, fontWeight: 650, fontSize: 14, textDecoration: 'none' },
   pager: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12, marginTop: 40, paddingTop: 20, borderTop: `1px solid ${colors.border}` },
   pagerCard: { display: 'flex', flexDirection: 'column', gap: 2, padding: '12px 16px', border: `1px solid ${colors.border}`, borderRadius: 10, textDecoration: 'none', color: colors.text, backgroundColor: colors.surface },
   pagerLabel: { fontSize: 11.5, color: colors.faint },
