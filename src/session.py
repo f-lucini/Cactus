@@ -26,7 +26,8 @@ from typing import Any, Callable, Optional, Sequence
 
 import boto3
 import botocore.session
-from botocore.exceptions import BotoCoreError, ClientError, SSOTokenLoadError, UnauthorizedSSOTokenError
+from botocore.exceptions import (BotoCoreError, ClientError, CredentialRetrievalError, SSOTokenLoadError,
+                                 UnauthorizedSSOTokenError)
 
 from . import credsd
 from .config import OWN_ROLE, PROFILE_PATTERN, Config, GitConfig, Layout, added, builtin_extensions, session_extensions
@@ -1523,7 +1524,10 @@ class Session:
             if _sso_expired(e):
                 who = secondary.source if secondary else profile
                 raise SessionError(f"your AWS SSO session for profile {who!r} has expired. Run: aws sso login") from e
-            daemon = None if secondary else credsd.source_of(profile, self._profile_config(profile))
+            # Only the credential_process failing is the daemon's refusal: an AWS error (throttling, the
+            # network) came after it served, and a sign-in would not fix it.
+            daemon = (credsd.source_of(profile, self._profile_config(profile))
+                      if not secondary and isinstance(e, CredentialRetrievalError) else None)
             if daemon is not None:
                 raise SessionError(f"profile {profile!r}: AWS Credential Daemon did not serve credential "
                                    f"{daemon.credential!r} ({credsd.without_log(str(e))}). Sign in with: "
@@ -1871,8 +1875,10 @@ class Session:
                            botocore_session=lambda name: botocore.session.Session(profile=name))
         self._login_watch = watch  # its profiles follow a change while the session runs (reconfigure)
         def on_tick() -> None:
-            watch.check()
-            self._watch_daemons()
+            try:
+                watch.check()
+            finally:  # each watch on its own: an SSO check that fails must not silence the daemon's
+                self._watch_daemons()
 
         self._rotator = CredentialRotator(
             renew=self._renew_credentials,

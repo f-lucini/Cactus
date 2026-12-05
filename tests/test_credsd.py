@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
+from botocore.exceptions import ClientError, CredentialRetrievalError
 
 from cactus import credsd
 from cactus.config import Config, EscalationConfig, PoliciesConfig, PolicySpec
@@ -210,6 +211,25 @@ class TestSession:
         use_sts(monkeypatch, sts)
         with pytest.raises(SessionError, match="AWS Credential Daemon adds 2 scoped layer"):
             make_session(broad, workspace, layout).start()
+
+    @pytest.mark.parametrize("error, daemon", [
+        (CredentialRetrievalError(provider="custom-process", error_msg="error: sign in required"), True),
+        (ClientError({"Error": {"Code": "Throttling", "Message": "Rate exceeded"}}, "GetCallerIdentity"), False),
+    ])
+    def test_only_a_failed_fetch_asks_for_a_daemon_sign_in(self, monkeypatch, quiet_host, layout, workspace,
+                                                         error, daemon):
+        """An AWS error after the daemon served (throttling, the network) is not its refusal: no sign-in hint."""
+        def get_caller_identity():
+            raise error
+
+        monkeypatch.setattr(credsd.subprocess, "run", FakeCreds(None))
+        monkeypatch.setattr(Session, "_profile_config", staticmethod(lambda name: profile(f"{CREDS} get --credential w")))
+        use_sts(monkeypatch, SimpleNamespace(get_caller_identity=get_caller_identity))
+        session = make_session(Config(), workspace, layout)
+        with pytest.raises(Exception) as raised:
+            session.start()
+        said = str(raised.value)
+        assert ("did not serve credential 'w'" in said and f"{CREDS} login --credential w" in said) is daemon
 
     def test_the_sign_in_is_watched(self, monkeypatch, quiet_host, layout, workspace):
         fake = FakeCreds(None, [{"name": "work", "status": "active"}])

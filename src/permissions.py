@@ -344,11 +344,11 @@ def parse_request(request_id: str, data: Any, profiles: list[str]) -> Permission
 
     authorization_id = data.get("authorization_id")
     if authorization_id is not None and not (isinstance(authorization_id, str)
-                                             and AUTHORIZATION_ID.match(authorization_id)):
+                                             and AUTHORIZATION_ID.fullmatch(authorization_id)):
         notes.append("authorization_id ignored: not the ID an AccessDenied message gives (lower-case letters and digits)")
         authorization_id = None
     region = data.get("region")
-    if region is not None and not (isinstance(region, str) and REGION_PATTERN.match(region)):
+    if region is not None and not (isinstance(region, str) and REGION_PATTERN.fullmatch(region)):
         notes.append("region ignored: not an AWS region name")
         region = None
 

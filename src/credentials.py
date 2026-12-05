@@ -501,7 +501,12 @@ class CredentialRotator:
 
     def _run(self) -> None:
         while not self._stop_event.is_set():
-            threshold = self._threshold_for() if self._threshold_for else self._renewal_threshold
+            threshold: float = self._renewal_threshold
+            if self._threshold_for:
+                try:
+                    threshold = self._threshold_for()
+                except Exception as e:  # the fixed threshold then: an error here must not end the renewals
+                    print(f"\nRotation threshold error: {e}")
             if time.time() >= self._expiration.timestamp() - threshold:
                 try:
                     new_expiration = self._renew()

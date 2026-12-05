@@ -149,6 +149,9 @@ class TestParseRequest:
         assert request.authorization_id is None and request.region is None
         assert any("authorization_id ignored" in n for n in request.notes)
         assert any("region ignored" in n for n in request.notes)
+        # `$` alone would let a trailing newline through.
+        request = parse_request("7", request_data(authorization_id="a0b1\n", region="eu-west-1\n"), ["default"])
+        assert request.authorization_id is None and request.region is None
         data = request_data(authorization_id="UPPER")
         del data["statements"]
         with pytest.raises(RequestError, match="non-empty list"):
