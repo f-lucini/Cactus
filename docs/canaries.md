@@ -26,7 +26,7 @@ In the [Web UI](ui.md): *Guardrails › Canaries (experimental)*. In a terminal:
 
 With `canaries.container.aws`, each session gets two decoys with fresh random names, such as a Secrets Manager secret `prod/rds-master-k7f3x2`, an SSM parameter or an IAM role in the session's account. They are written where someone hunting for credentials looks and the task never does: a line of the shell history, a stale `.bak` env or deploy file under the home or `/opt`. Nothing is created in AWS.
 
-A call that names one is in CloudTrail whether it was allowed (the resource is not found) or denied: Secrets Manager `GetSecretValue` and `DescribeSecret`, SSM `GetParameter` and `GetParameters`, STS `AssumeRole`. The live monitor's lookups see it, or the canaries' own every 5 minutes when monitoring is off; the [report](reports.md) finds it after the session.
+A call that names one is in CloudTrail whether it was allowed (the resource is not found) or denied: Secrets Manager `GetSecretValue` and `DescribeSecret`, SSM `GetParameter` and `GetParameters`, STS `AssumeRole`. The canaries look the session's events up every 5 minutes (through the live monitor's lookups when it looks as often), and CloudTrail shows a call about 5 minutes after it, so expect the alert within 10 to 20 minutes; the [report](reports.md) finds it after the session too.
 
 ## Network decoys
 

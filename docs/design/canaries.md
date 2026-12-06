@@ -62,7 +62,7 @@ A remote session's instance never receives the token: its container's decoys go 
 
 A trigger is a deterministic finding (`canary_triggered`: the kind, the identifier shortened, where, when), so it reaches the report and the live monitor whatever the model concludes or whether it ran. The canaries' watcher raises a critical alert as soon as it sees one, through the session's usual alert path: the Web UI and VS Code (with Revoke), the terminal, the session's Telegram chat. Nothing is revoked automatically: [the tool warns, the user decides](overview.md#security-invariants).
 
-The watcher checks the local sources every 20 seconds. CloudTrail takes about 5 minutes (up to 15) to show a call: the live monitor's lookups feed the canaries when it runs on LookupEvents; otherwise the watcher looks the session's events up itself every 5 minutes.
+The watcher checks the local sources every 20 seconds. CloudTrail takes about 5 minutes (up to 15) to show a call: the watcher looks the session's events up itself every 5 minutes, unless the live monitor already does on LookupEvents at least as often (its windows may be hours apart). A lookup that fails is said once and tried again 5 minutes later, from where the last one that worked stopped.
 
 ## Why open source does not defeat it
 

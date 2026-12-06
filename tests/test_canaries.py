@@ -275,7 +275,7 @@ class TestWatch:
         watch = CanaryWatch(session, plan_with(HOST), alerts.append, find_container=lambda: None)
         session.egress_log.write_text(json.dumps({"time": "2026-12-06T10:03:00+00:00", "decision": "denied",
                                                   "host": HOST.value, "reason": "not listed", "port": 443}) + "\n")
-        watch.last_lookup = START  # no CloudTrail in this test
+        watch._next_lookup = START + timedelta(hours=1)  # no CloudTrail in this test
         found = watch.tick(START + timedelta(minutes=1))
         assert len(found) == 1 and len(alerts) == 1
         alert = alerts[0]
@@ -300,11 +300,32 @@ class TestWatch:
         assert planted == ["c1", "c2"]
         assert canaries.load_plan(session.session_dir).planted_in == "c2"
 
+    def test_a_failed_lookup_is_said_once_and_not_retried_at_every_pass(self, tmp_path, monkeypatch, capsys):
+        from cactus import report
+
+        session = FakeSession(tmp_path)
+        calls = []
+
+        def failing(meta, **kwargs):
+            calls.append(meta.start_time)
+            raise RuntimeError("the SSO session has expired")
+
+        monkeypatch.setattr(report, "collect_cloudtrail", failing)
+        watch = CanaryWatch(session, plan_with(SECRET), lambda a: None)
+        for seconds in (0, 20, 40, 299):
+            watch.tick(START + timedelta(seconds=seconds))
+        assert len(calls) == 1
+        watch.tick(START + timedelta(seconds=300))
+        assert len(calls) == 2 and watch.last_lookup is None
+        assert capsys.readouterr().out.count("SSO session has expired") == 1
+
     def test_cloudtrail_through_the_monitor_or_its_own_lookups(self, tmp_path):
         session = FakeSession(tmp_path)
         watch = CanaryWatch(session, plan_with(SECRET), lambda a: None)
         assert watch.own_lookups
-        session.monitor = object()
+        session.monitor = SimpleNamespace(interval=15 * 60)  # windows 15 minutes apart: too late for a canary
+        assert watch.own_lookups
+        session.monitor = SimpleNamespace(interval=5 * 60)
         assert not watch.own_lookups
         watch.see_raw(None, "on resource: prod/rds-master-k7f3x2", "secretsmanager.amazonaws.com", "GetSecretValue",
                       "eu-west-1", "AccessDenied", "t")

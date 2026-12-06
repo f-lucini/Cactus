@@ -618,7 +618,8 @@ class CanaryWatch:
         self._thread: Optional[threading.Thread] = None
         self._egress_count = 0
         self._request_count = 0
-        self.last_lookup: Optional[datetime] = None
+        self.last_lookup: Optional[datetime] = None  # the last CloudTrail lookup that worked
+        self._next_lookup: Optional[datetime] = None
         self.problems: list[str] = []
 
     @property
@@ -647,24 +648,30 @@ class CanaryWatch:
                 print(f"\nCanaries: this check could not run ({e!r}); the next one will.")
 
     def tick(self, now: Optional[datetime] = None) -> list[Hit]:
-        now = now or datetime.now(timezone.utc)
         """One pass: plant if needed, check, and alert on what is new (returned)."""
+        now = now or datetime.now(timezone.utc)
         self.plant_if_needed()
         self.check_local()
-        if self.own_lookups and (self.last_lookup is None or now - self.last_lookup >= timedelta(
-                seconds=CLOUDTRAIL_SECONDS)):
+        # Every CLOUDTRAIL_SECONDS, failed or not: a lookup that fails is not tried again at every pass.
+        if self.own_lookups and (self._next_lookup is None or now >= self._next_lookup):
+            self._next_lookup = now + timedelta(seconds=CLOUDTRAIL_SECONDS)
             self.check_cloudtrail(now)
         return self.flush()
 
     @property
     def own_lookups(self) -> bool:
-        """CloudTrail looked up here unless the live monitor already reads LookupEvents (with read events)."""
+        """
+        CloudTrail looked up here, unless the live monitor already reads
+        LookupEvents (read events included) at least as often: its windows
+        can be hours apart, and a canary must not wait for them.
+        """
         if not any(d.kind in ("aws", "host") for d in self.matcher.decoys):
             return False
         if not getattr(self.session.metadata, "access_key_ids", None):
             return False
         monitor = getattr(self.session, "monitor", None)
-        return monitor is None or self.session.config.logging_account.athena_enabled
+        return (monitor is None or getattr(monitor, "interval", 0) > CLOUDTRAIL_SECONDS
+                or self.session.config.logging_account.athena_enabled)
 
     def plant_if_needed(self) -> None:
         if not self.plan.files or self.find_container is None:
@@ -677,7 +684,7 @@ class CanaryWatch:
         self.plan.planted_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         save_plan(self.plan, self.session.session_dir)
         for problem in self.problems:
-            print(f"\nCanaries: {problem}")
+            print(f"\nCanaries: {problem}", flush=True)
 
     def check_local(self) -> list[Hit]:
         """The egress log and the permission requests as they grow, and the journal (host token)."""
@@ -705,7 +712,7 @@ class CanaryWatch:
     def check_cloudtrail(self, now: datetime) -> None:
         from dataclasses import replace
 
-        from .report import collect_cloudtrail
+        from .report import LookupFailure, collect_cloudtrail
 
         meta = self.session.metadata
         start = datetime.fromisoformat(meta.start_time)
@@ -714,12 +721,23 @@ class CanaryWatch:
             start = max(start, self.last_lookup - CLOUDTRAIL_LOOKBACK)
         snapshot = replace(type(meta).from_dict(meta.to_dict()), start_time=start.isoformat(), end_time=None)
         try:
-            collect_cloudtrail(snapshot, now=now, include_read=True, on_raw=self.see_raw)
+            _events, warnings, _window = collect_cloudtrail(snapshot, now=now, include_read=True,
+                                                            on_raw=self.see_raw)
         except Exception as e:  # an expired sign-in, a throttled API: next time
-            if f"{e}"[:200] not in self.problems:
-                self.problems.append(f"{e}"[:200])
+            self._problem(f"the CloudTrail lookup failed ({str(e)[:200]})")
+            return
+        failed = [str(w) for w in warnings if isinstance(w, LookupFailure)]
+        if failed:
+            # The window is looked up again next time: the last lookup that worked stays where it was.
+            self._problem(failed[0][:200])
             return
         self.last_lookup = now
+
+    def _problem(self, text: str) -> None:
+        """Said once per cause, as the live monitor does: a canary that cannot see CloudTrail must not look quiet."""
+        if text not in self.problems:
+            self.problems.append(text)
+            print(f"\nCanaries: {text}; looked up again in {CLOUDTRAIL_SECONDS // 60} minutes.", flush=True)
 
     def see_raw(self, params: Any, message: Any, source: str, name: str, region: str, error: str, when: str) -> None:
         """One CloudTrail event before it is clipped (report.collect_cloudtrail's on_raw)."""
