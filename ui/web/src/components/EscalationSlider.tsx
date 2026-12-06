@@ -36,6 +36,7 @@ export function EscalationSlider({
   levels,
   defaultLevel,
   defaultTag = 'config default',
+  disabled = false,
 }: {
   value: EscalationLevel | null; // null: the default (the config's, or all profiles' for one profile)
   onChange: (v: EscalationLevel | null) => void;
@@ -43,6 +44,8 @@ export function EscalationSlider({
   defaultLevel: EscalationLevel;
   /** Where the default comes from: the config, or (one profile's guard) all profiles' level. */
   defaultTag?: string;
+  /** Nothing to set: every profile it would apply to has a level of its own. */
+  disabled?: boolean;
 }) {
   const id = useId();
   const current = value ?? defaultLevel;
@@ -51,7 +54,7 @@ export function EscalationSlider({
   const usingDefault = value === null;
 
   return (
-    <div>
+    <fieldset disabled={disabled} style={{ border: 0, margin: 0, padding: 0, minWidth: 0, opacity: disabled ? 0.5 : 1 }}>
       <div style={styles.track}>
         <input
           id={id}
@@ -100,7 +103,7 @@ export function EscalationSlider({
           </button>
         )}
       </div>
-    </div>
+    </fieldset>
   );
 }
 

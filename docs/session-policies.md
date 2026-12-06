@@ -208,7 +208,7 @@ Also denied: changing or deleting a stack not named with the marker, importing e
 
 The escalation, deletion and exfiltration guards apply to every profile of the session, unless you give a profile levels of its own: production with deletions denied and the escalation guard at `high`, a sandbox account with both off, in the same session.
 
-- **Web UI**: with two profiles or more picked, *Options › AWS* starts with **Guards for**: *All profiles* (the session's levels, as before), then each profile. Pick one and move its slider or choose its levels: what you leave as it is follows *All profiles*, and a dot marks the profiles with levels of their own. *Give it all profiles' levels again* takes them back.
+- **Web UI**: with two profiles or more picked, *Options › AWS* starts with **Guards for**: *All profiles* (the session's levels, as before), then each profile. Pick one and move its slider or choose its levels: what you leave as it is follows *All profiles*, and a dot marks the profiles with levels of their own. *Give it all profiles' levels again* takes them back. A guard that every picked profile sets for itself (here or through the file's `profile_guards`) is greyed out under *All profiles*, since it would apply to none; once every profile sets all three, *All profiles* itself is greyed out.
 - **Configuration**: `profile_guards`, profile globs mapped to the levels they set, first match wins (as [`ceiling`](#the-ceiling) and `roles`):
 
 ```yaml
@@ -219,7 +219,7 @@ profile_guards:
 
 - **One session**: `-s profile_guards='{"prod":{"destructive_guard":"on"}}'` (replaces the file's mapping for that session).
 
-A level of a profile's own wins over `-g` and the session's level for that profile only; the automatic `medium` of the escalation guard leaves a profile alone when you set its level yourself. Each profile has its own guard layers anyway, so their room is measured per profile in the **Guards** bar.
+A level of a profile's own wins over `-g` and the session's level for that profile only; the automatic `medium` of the escalation guard leaves a profile alone when you set its level yourself. Each profile has its own guard layers anyway, so their room is measured per profile in the **Guards** bar, against the layers that profile really has (one fewer when AWS Credential Daemon's boundary takes one).
 
 
 ## Security

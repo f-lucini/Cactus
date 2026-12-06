@@ -471,6 +471,9 @@ class PolicyMeasure(BaseModel):
     # Their characters, the opening Allow included (a guard's level changes them); on a role with no scoped
     # layers, what the guards' denies take of the inline policy.
     guard_used: int = 0
+    # How many layers the guards may take: on scoped credentials their own (2, 1 when AWS Credential Daemon's
+    # boundary takes one); on a role, the scoped layers its session may carry.
+    guard_room: int = 2
     # The named policies (on a role, passed by ARN: at most max_named).
     named: int = 0
     max_named: int = MAX_MANAGED_POLICIES

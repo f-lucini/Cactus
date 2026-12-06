@@ -488,6 +488,11 @@ export interface PolicyMeasure {
   guard_layers: number;
   /** Their characters: a guard's level changes them, the session layer only once they are full. */
   guard_used: number;
+  /**
+   * How many layers the guards may take: on scoped credentials their own (2, or 1 when AWS Credential Daemon's
+   * boundary takes one); on a role, the scoped layers its session may carry.
+   */
+  guard_room: number;
   /** The named policies; on a role passed by ARN, at most `max_named`. */
   named: number;
   max_named: number;

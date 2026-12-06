@@ -246,12 +246,13 @@ export function SizeMeter({ found, max, stale }: { found: PolicyMeasure[]; max: 
   const color = room < 300 ? colors.warning : colors.primary;
   const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
   const grants = tight.grants > 0 ? `, with ${plural(tight.grants, 'saved grant')}` : '';
-  // The guards' own room: 2 layers of their own on scoped credentials; on a role, the inline policy they share
-  // with the grants, or up to 3 extra layers once they no longer fit it.
+  // The guards' own room: their layers on scoped credentials (2, 1 under AWS Credential Daemon's boundary); on a
+  // role, the inline policy they share with the grants, or up to 3 extra layers once they no longer fit it.
   const guardsOut = tight.role && tight.guard_layers > 0;
-  const guardMax = tight.role ? (guardsOut ? 3 * max : max) : 2 * max;
+  const guardLayersMax = Math.max(1, tight.guard_room ?? (tight.role ? 3 : 2));
+  const guardMax = tight.role ? (guardsOut ? guardLayersMax * max : max) : guardLayersMax * max;
   const guardText = !tight.role
-    ? `${tight.guard_used.toLocaleString()} of ${guardMax.toLocaleString()} characters in their own 2 layers, not shared with requests`
+    ? `${tight.guard_used.toLocaleString()} of ${guardMax.toLocaleString()} characters in their own ${plural(guardLayersMax, 'layer')}, not shared with requests`
     : guardsOut
       ? `${tight.guard_used.toLocaleString()} characters in ${plural(tight.guard_layers, 'extra layer')} on the role's session`
       : `${tight.guard_used.toLocaleString()} of the inline policy's ${max.toLocaleString()} characters`;

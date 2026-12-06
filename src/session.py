@@ -178,6 +178,7 @@ from .policycheck import (CheckOutcome, Troubleshooting, client_for_profile, run
 from .ssologin import LoginWatch, profile_session, sso_profile, sso_region
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
+    MAX_GUARD_LAYERS,
     MCP_ONLY_DENY,
     TOKEN_UTILIZATION_WARN_PERCENT,
     compose_role_inline,
@@ -4283,7 +4284,8 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
     for profile in profiles:
         role = bool(config.role_for(profile))
         entry: dict[str, Any] = {"profile": profile, "role": role, "used": None, "room": None, "grants": 0,
-                                 "escalates": [], "guard_layers": 0, "guard_used": 0, "named": 0, "error": None}
+                                 "escalates": [], "guard_layers": 0, "guard_used": 0, "guard_room": MAX_GUARD_LAYERS,
+                                 "named": 0, "error": None}
         results.append(entry)
         cache = _MEASURE_CACHE.setdefault(profile, {})
         try:
@@ -4316,12 +4318,14 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
                 guard_used = (sum(len(layer) for layer in policy.role_layers) if policy.role_layers
                               else used - len(compose_role_inline([], policy.custom, policy.grants).document))
                 entry.update(used=used, room=INLINE_POLICY_MAX_CHARS - used, guard_layers=len(policy.role_layers),
-                             guard_used=guard_used, named=len(policy.managed_arns))
+                             guard_used=guard_used, named=len(policy.managed_arns), guard_room=MAX_SCOPE_LAYERS)
             else:
                 layers = policy.layers()
                 used = len(layers[-1])
+                # guard_room: the guard layers the session may have (fewer under AWS Credential Daemon's own).
                 entry.update(used=used, room=INLINE_POLICY_MAX_CHARS - used, guard_layers=len(layers) - 1,
-                             guard_used=sum(len(layer) for layer in layers[:-1]), named=len(policy.managed_arns))
+                             guard_used=sum(len(layer) for layer in layers[:-1]), named=len(policy.managed_arns),
+                             guard_room=policy.guard_room)
         except (PolicyError, SessionError) as e:  # SessionError: AWS Credential Daemon (_measured_daemon_policy)
             entry["error"] = str(e)
         except (ClientError, BotoCoreError) as e:

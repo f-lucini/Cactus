@@ -662,8 +662,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       .filter((e) => (e.policy === CUSTOM ? e.custom.split(/[\s,]+/).some((ref) => broad.has(ref)) : broad.has(e.policy)))
       .map((e) => e.name);
     const byContent = (measures || []).filter((m) => m.escalates.length > 0).map((m) => m.profile);
-    return [...new Set([...byName, ...byContent])];
-  }, [entries, config, measures]);
+    // A profile with an escalation level of its own (picked here, or the config's glob for it) keeps it: the
+    // start raises none there, and all profiles' slider does not reach it.
+    const ownLevel = (name: string) => Boolean(profileGuards[name]?.escalation_guard || configGuardsFor(name, config).escalation_guard);
+    return [...new Set([...byName, ...byContent])].filter((name) => !ownLevel(name));
+  }, [entries, config, measures, profileGuards]);
 
   // Raised once, when such a policy is first chosen: the slider then shows
   // medium instead of off, and the AWS tab opens and scrolls to it, marked for
@@ -907,7 +910,15 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   // Likewise the tag of "Only what the agent creates", which the options leave out when it is not key=value.
   // The guards' scope bar: with two picked profiles or more, the guards shown are all profiles' ('') or one's own.
   const scopeNames = noAws ? [] : entries.map((e) => e.name).filter(isProfileName);
-  const scope = scopeNames.length > 1 && scopeNames.includes(guardScope) ? guardScope : '';
+  // All profiles' level of a guard reaches a picked profile unless the profile, or the config's glob for it, sets
+  // its own (a glob row always takes it). Once no profile takes any of them, All profiles has nothing to set.
+  const takesAll = (key: keyof ProfileGuards) => scopeNames.length < 2
+    || entries.some((e) => !isProfileName(e.name) || !(profileGuards[e.name]?.[key] || configGuardsFor(e.name, config)[key]));
+  const allTaken = { escalation_guard: takesAll('escalation_guard'), destructive_guard: takesAll('destructive_guard'),
+    exfiltration_guard: takesAll('exfiltration_guard') };
+  const allScopeOff = !allTaken.escalation_guard && !allTaken.destructive_guard && !allTaken.exfiltration_guard;
+  const scope = scopeNames.length > 1 && scopeNames.includes(guardScope) ? guardScope
+    : scopeNames.length > 1 && allScopeOff ? scopeNames[0] : '';
   const withOwnGuards = new Set(ownGuards(profileGuards, entries).map(([name]) => name));
   // What a profile gets when it sets nothing of its own: all profiles' levels, or the config's for its glob.
   const allGuards: Required<ProfileGuards> = {
@@ -1373,10 +1384,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   <span style={styles.scopeLabel}>Guards for</span>
                   {['', ...scopeNames].map((name) => {
                     const on = name === scope;
+                    const off = !name && allScopeOff;
                     return (
                       <button key={name || '(all)'} type="button" role="radio" aria-checked={on} onClick={() => setGuardScope(name)}
-                        style={{ ...styles.scopeChip, ...(on ? styles.scopeChipOn : {}) }}
-                        title={!name ? 'The levels of every profile without its own'
+                        disabled={off} style={{ ...styles.scopeChip, ...(on ? styles.scopeChipOn : {}), ...(off ? styles.scopeChipOff : {}) }}
+                        title={off ? 'Every picked profile has all its guards of its own: none takes all profiles\' levels'
+                          : !name ? 'The levels of every profile without its own'
                           : withOwnGuards.has(name) ? `${name} has guards of its own`
                             : `${name} has all profiles' levels: change one to give it its own`}>
                         {name || 'All profiles'}
@@ -1385,9 +1398,16 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                     );
                   })}
                 </div>
-                {!scope && withOwnGuards.size > 0 && (
+                {!scope && (withOwnGuards.size > 0 || !allTaken.escalation_guard || !allTaken.destructive_guard || !allTaken.exfiltration_guard) && (
                   <div style={{ ...s.hint, margin: '-6px 0 10px' }}>
-                    Every profile&apos;s but {[...withOwnGuards].join(', ')}, which {withOwnGuards.size > 1 ? 'have' : 'has'} guards of its own.
+                    {withOwnGuards.size > 0 && <>Every profile&apos;s but {[...withOwnGuards].join(', ')}, which {withOwnGuards.size > 1 ? 'have' : 'has'} guards of its own. </>}
+                    {(!allTaken.escalation_guard || !allTaken.destructive_guard || !allTaken.exfiltration_guard)
+                      && 'A guard every picked profile sets for itself is greyed out here: it would apply to none.'}
+                  </div>
+                )}
+                {allScopeOff && (
+                  <div style={{ ...s.hint, margin: '-6px 0 10px' }}>
+                    Every picked profile has all its guards of its own: <b>All profiles</b> has none left to set.
                   </div>
                 )}
               </>
@@ -1444,6 +1464,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 onChange={setEscalation}
                 levels={config?.defaults.escalation_levels || SESSION_LEVELS}
                 defaultLevel={config?.escalation_guard.level || 'off'}
+                disabled={!allTaken.escalation_guard}
               />
             </Field>
             </div>
@@ -1461,7 +1482,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               </Opt>}
               <Opt label="Deletion guard" flag="-s destructive_guard=">
                 {(id) => <DefaultSelect id={id} value={fieldSettings.destructive_guard || ''}
-                  onChange={(v) => setField('destructive_guard', v)}
+                  onChange={(v) => setField('destructive_guard', v)} disabled={!allTaken.destructive_guard}
                   configValue={config?.destructive_guard ?? 'off'}
                   options={DESTRUCTIVE_OPTIONS} />}
               </Opt>
@@ -1588,9 +1609,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 </Opt>
               )}
               <Opt label="Exfiltration guard" flag="--egress exfiltration="
-                hint={noAws ? 'A deny on the AWS profiles: none without AWS.' : exfiltrationHint(exfiltrationLevel)}>
+                hint={noAws ? 'A deny on the AWS profiles: none without AWS.'
+                  : !allTaken.exfiltration_guard ? 'Every picked profile has its own (AWS › Guards for): this level would apply to none.'
+                  : exfiltrationHint(exfiltrationLevel)}>
                 {(id) => (
-                  <DefaultSelect id={id} value={noAws ? '' : exfiltration} disabled={noAws} onChange={(v) => setExfiltration(v as '' | ExfiltrationGuard)}
+                  <DefaultSelect id={id} value={noAws ? '' : exfiltration} disabled={noAws || !allTaken.exfiltration_guard}
+                    onChange={(v) => setExfiltration(v as '' | ExfiltrationGuard)}
                     configValue={configExfiltration}
                     options={(config?.defaults.exfiltration_levels || ['off', 'org', 'account']).map((l) => ({ value: l, label: EXFILTRATION_LABELS[l] ?? l }))} />
                 )}
@@ -1969,6 +1993,7 @@ const styles: Record<string, CSSProperties> = {
     fontSize: 12.5, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap',
   },
   scopeChipOn: { border: `1px solid ${colors.primary}`, backgroundColor: colors.primaryBg, color: colors.primary },
+  scopeChipOff: { opacity: 0.45, cursor: 'not-allowed' },
   scopeDot: { width: 7, height: 7, borderRadius: '50%', backgroundColor: colors.primary, display: 'inline-block' },
   footer: {
     position: 'sticky', bottom: 0, zIndex: 3, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 16px',
