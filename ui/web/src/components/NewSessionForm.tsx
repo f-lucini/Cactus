@@ -77,7 +77,8 @@ const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWri
 const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine',
   'logging_account.athena.enabled', 'agent_cli',
   'lock_installs', 'mcp_only', 'allowed_tools', 'resume.local', 'resume.remote', 'models', 'remote.mobile_signin',
-  'read_only_folders', 'role_name', 'destructive_guard', 'destructive_tag', 'ceiling', 'remote.region', 'profile_guards'];
+  'read_only_folders', 'role_name', 'destructive_guard', 'destructive_tag', 'ceiling', 'remote.region', 'profile_guards',
+  'remote.git_history'];
 // An AWS region name (config.py REGION_PATTERN).
 const REGION = /^[a-z0-9-]{1,32}$/;
 // An IAM role name (config.py, ROLE_NAME_PATTERN); `none` for scoped credentials.
@@ -553,7 +554,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
             && ((fieldSettings.destructive_guard || config?.destructive_guard) === 'own'
               || guarded.some(([, levels]) => levels.destructive_guard === 'own')
               || Object.values(config?.profile_guards || {}).some((levels) => levels.destructive_guard === 'own'))))
-          && (k !== 'remote.mobile_signin' || remote) && (k !== 'agent_cli' || !remote) && (k !== 'models' || modelsShown))
+          && (k !== 'remote.mobile_signin' || remote) && (k !== 'agent_cli' || !remote) && (k !== 'remote.git_history' || remote) && (k !== 'models' || modelsShown))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
       egress_deny: allowlistOn ? egressDeny : [],
@@ -951,7 +952,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         fieldSettings.destructive_guard, ...allFields, ...ownGuards(profileGuards, entries)]).filter(Boolean).length,
     network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, !noAws && exfiltration,
       fieldSettings['egress.analysis']].filter(Boolean).length,
-    git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitSshKeyFile.trim(), gitClone, gitPushBranches.length].filter(Boolean).length,
+    git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitSshKeyFile.trim(),
+      !remote && gitClone, gitPushBranches.length, remote && fieldSettings['remote.git_history']].filter(Boolean).length,
     scans: [reportAfter, monitorEvery, tokenBudget, !noAws && awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'],
       fieldSettings['analysis.notify'], fieldSettings['analysis.engine'],
       !noAws && logArchive && fieldSettings['logging_account.athena.enabled']].filter(Boolean).length,
@@ -1645,7 +1647,16 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           {tab === 'git' && <>
             <div style={styles.gridSelects}>
               {/* The container's folder is set when it starts: not offered on a running session. */}
-              {!live && <Opt label="Where the agent works" flag="--git clone=">
+              {/* A remote session gets the folder's files, or with git_history its branch too; no clone mode there. */}
+              {!live && remote && <Opt label="Git history" flag="-s remote.git_history="
+                hint={(fieldSettings['remote.git_history'] || String(Boolean(config?.remote?.git_history))) === 'true'
+                  ? "The folder's current branch goes with its history; the agent's commits come back onto it."
+                  : 'Files only, uncommitted changes included: the work comes back uncommitted.'}>
+                {(id) => <DefaultSelect id={id} value={fieldSettings['remote.git_history'] || ''}
+                  onChange={(v) => setField('remote.git_history', v)} configValue={String(Boolean(config?.remote?.git_history))}
+                  options={[{ value: 'false', label: 'Files only' }, { value: 'true', label: "The branch's history too" }]} />}
+              </Opt>}
+              {!live && !remote && <Opt label="Where the agent works" flag="--git clone=">
                 {(id) => <DefaultSelect id={id} value={gitClone} onChange={(v) => setGitClone(v as '' | 'true' | 'false')}
                   configValue={String(Boolean(config?.git?.clone))}
                   options={[{ value: 'false', label: 'In the workspace' }, { value: 'true', label: 'On a copy (clone mode)' }]} />}

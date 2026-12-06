@@ -81,7 +81,7 @@ cactus start --remote --task "Fix the failing tests in api/" ~/proj -p dev=power
 
 ### With the git history
 
-By default the agent works on files and its work comes back uncommitted. With `remote.git_history: true` (*Remote › Configure › Each session › Git history*, or `-s remote.git_history=true`) the folder's current branch goes with its history:
+By default the agent works on files and its work comes back uncommitted. With `remote.git_history: true` (*Options › Git › Git history* in the start panel for one session, *Remote › Configure › Each session › Git history* for every one, or `-s remote.git_history=true`) the folder's current branch goes with its history:
 
 ```bash
 cactus start --remote -s remote.git_history=true --task "Merge upstream and fix the conflicts" ~/proj
@@ -204,9 +204,9 @@ A session ends:
 
 - **When the agent finishes the task.** It has no terminal and every reply ends its turn, so it is told to settle routine choices itself and to end its final message with the line `CACTUS: DONE` once the whole task is complete. The chat then says *Task done*, with the agent's reply, and the session ends after `remote.done_minutes` (5) unless you reply: your reply starts the next turn. With no chat it ends at once. A message already queued for the agent, or its usage limit, comes first.
 - **`remote.idle_minutes` (15) after the agent's last unanswered turn**, when it stopped without the line (to ask you something, or with work left).
-- **At `remote.max_hours` (8)**, or with `/stop`.
+- **At `remote.max_hours` (8)**, or with `/stop`. The limit stops the agent even in the middle of a turn: the chat says so ten minutes ahead.
 
-The instance commits the work, deletes every secret (the agent's newest login is kept on its encrypted disk for your computer to take back), tells you why and stops. That last message says the chat no longer reads your messages: to go on, use *Continue* from your computer (below). The work and conversation wait on the stopped instance, which costs only its disk.
+The instance commits the work, deletes every secret (the agent's newest login is kept on its encrypted disk for your computer to take back), tells you why and stops. That last message says the chat no longer reads your messages: to go on, use *Continue* from your computer (below). When the chat has not shown the agent's last reply (the session ended during a turn), that message carries what the agent said last, so you can pick up from it; `channel.agent_replies: false` leaves it out, with the replies. The work and conversation wait on the stopped instance, which costs only its disk.
 
 ### Continuing a session on its instance
 

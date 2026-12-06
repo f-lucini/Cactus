@@ -168,8 +168,10 @@ class SessionManager:
     POLL_INTERVAL = 1.0  # seconds between permission request polls
     # Credentials are renewed when their renewal threshold remains (15 minutes, or half the life of short ones),
     # checked every CredentialRotator.SLEEP_INTERVAL: below that threshold they are only news once a renewal is
-    # this late, i.e. failing (the host's own credentials or sign-in, usually). Before, every renewal warned.
+    # this late, i.e. failing (the host's own credentials or sign-in, usually), and never before EXPIRY_WARNING_SECONDS
+    # remain. Before, every renewal warned.
     RENEWAL_LATE_SECONDS = 3 * 60
+    EXPIRY_WARNING_SECONDS = 10 * 60
     SSO_EXPIRY_WARNING_SECONDS = 30 * 60  # 30 minutes: warn before SSO login expiration
 
     def __init__(self, layout: Optional[Layout] = None):
@@ -411,7 +413,8 @@ class SessionManager:
                 continue
             expires_ts = state.credentials.expiration.timestamp()
             remaining = expires_ts - now
-            if not 0 < remaining < session._renewal_threshold(state.credentials) - self.RENEWAL_LATE_SECONDS:
+            late = session._renewal_threshold(state.credentials) - self.RENEWAL_LATE_SECONDS
+            if not 0 < remaining < min(late, self.EXPIRY_WARNING_SECONDS):
                 continue
             if managed.expiry_warned.get(state.name) == expires_ts:
                 continue  # already warned about this expiration

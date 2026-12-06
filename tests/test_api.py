@@ -1895,9 +1895,11 @@ class TestSessionManager:
         try:
             state = self.session(manager, sid)._states[0]
             expires = state.credentials.expiration.timestamp()
-            # Just past the renewal threshold, before the rotator's next tick: an ordinary renewal, no news.
-            monkeypatch.setattr(sm_module.time, "time", lambda: expires - 14 * 60 - 30)
-            manager._poll_sessions()
+            # Just past the renewal threshold, before the rotator's next tick: an ordinary renewal, no news; nor
+            # before ten minutes remain.
+            for left in (14 * 60 + 30, 10 * 60 + 30):
+                monkeypatch.setattr(sm_module.time, "time", lambda left=left: expires - left)
+                manager._poll_sessions()
             assert not [e for e in events if e.type == WSEventType.CREDENTIALS_EXPIRING]
             monkeypatch.setattr(sm_module.time, "time", lambda: expires - 120)  # renewal failing: told once
             manager._poll_sessions()
