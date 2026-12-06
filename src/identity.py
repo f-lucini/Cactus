@@ -35,7 +35,10 @@ user is comes from what AWS itself recorded:
      the same person?": a session spanning accounts scopes each account's own
      principal, whose role names differ (IAM account access manager's roles are
      not AWSReservedSSO_*), so when every issue names the same person the
-     differing ARNs are no conflict, and two different people always are.
+     differing ARNs are no conflict, and two different people recorded by the
+     same identity store or issuer always are. Two organizations' Identity
+     Centers give one person two user ids: across them the callers decide, as
+     they did before onBehalfOf.
 
   2. The host's own record (`meta.json`), used only to cross-check 1. It is
      written by this tool outside the container, but it is not evidence from
@@ -148,11 +151,14 @@ class OriginIdentity:
     identity_store_arn: Optional[str] = None
 
     @property
+    def scope(self) -> str:
+        """Who keeps the identifiers: the identity store (user ids), else the issuer (subjects)."""
+        return (self.identity_store_arn or "") if self.user_id else (self.issuer or "")
+
+    @property
     def key(self) -> tuple:
         """What makes two of these the same person: the store's user id, else the issuer's subject."""
-        if self.user_id:
-            return ("identity-center", self.identity_store_arn or "", self.user_id)
-        return ("subject", self.issuer or "", self.subject or "")
+        return (self.scope, self.user_id or "", "" if self.user_id else (self.subject or ""))
 
     def describe(self) -> str:
         if self.subject:
@@ -353,10 +359,16 @@ def resolve_identity(records: list[IssueRecord], host_caller_arns: Optional[dict
     people = {r.on_behalf_of.key: r.on_behalf_of for r in issued if r.on_behalf_of}
     # AWS named the same person on every issue: callers that differ only by account and role are that person.
     one_person = len(people) == 1 and all(r.on_behalf_of for r in issued)
-    if len(people) > 1:
+    # Two people only within one identity store (or issuer): two organizations' Identity Centers give one
+    # person two user ids, which says nothing either way; there the callers decide, as without onBehalfOf.
+    scopes: dict[str, list[OriginIdentity]] = {}
+    for person in people.values():
+        scopes.setdefault(person.scope, []).append(person)
+    two_people = [p for same_scope in scopes.values() if len(same_scope) > 1 for p in same_scope]
+    if two_people:
         identity.conflicts.append(
             "the session's credentials were issued on behalf of more than one person, as AWS recorded it: "
-            + ", ".join(sorted(p.describe() for p in people.values())))
+            + ", ".join(sorted(p.describe() for p in two_people)))
     elif (len({caller_person(arn) for arn in callers}) > 1 and not one_person) or _two_callers_in_one_account(callers):
         identity.conflicts.append(
             f"the session's credentials were issued to more than one caller: {', '.join(sorted(callers))}")

@@ -158,6 +158,25 @@ class TestResolve:
         assert identity.conflicts and "more than one person" in identity.conflicts[0]
         assert identity.on_behalf_of is None and not identity.trusted
 
+    def test_two_organizations_identity_centers_are_not_two_people(self):
+        """
+        One person, two organizations, each with its own Identity Center: two user ids from two stores prove
+        nothing, so the callers decide as before onBehalfOf: the same user name is one person, another is not.
+        """
+        def org_event(key, account, store, user_id, user="jane.doe"):
+            event = issue_event(key=key, arn=f"arn:aws:sts::{account}:assumed-role/AWSReservedSSO_Admin_0/{user}")
+            event["userIdentity"]["onBehalfOf"] = {"userId": user_id,
+                                                   "identityStoreArn": f"arn:aws:identitystore::{account}:identitystore/{store}"}
+            return event
+        keys = {KEY, "ASIAKEY2"}
+        same_name = [read_issue(org_event(KEY, "123456789012", "d-1", "u-1"), keys, None),
+                     read_issue(org_event("ASIAKEY2", "210987654321", "d-2", "u-9"), keys, None)]
+        identity = resolve_identity(same_name)
+        assert identity.conflicts == [] and identity.on_behalf_of is None
+        other_name = [same_name[0], read_issue(org_event("ASIAKEY2", "210987654321", "d-2", "u-9", "john.roe"), keys, None)]
+        conflicts = resolve_identity(other_name).conflicts
+        assert conflicts and "more than one caller" in conflicts[0]
+
     def test_one_issue_without_a_person_keeps_the_caller_check(self):
         other = issue_event(key="ASIAKEY2", arn="arn:aws:sts::210987654321:assumed-role/Ops/jane.doe")
         del other["userIdentity"]["onBehalfOf"]
