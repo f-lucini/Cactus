@@ -201,6 +201,13 @@ class TelegramMessenger(Messenger):
     def send(self, text: str, buttons: Optional[list[tuple[str, str]]] = None) -> Optional[str]:
         return self.api.send(self.pairing.chat, text, buttons)
 
+    def ask(self, text: str, placeholder: str = "") -> Optional[str]:
+        # ForceReply: the app opens a reply to this message, the keyboard up, as if Reply had been pressed.
+        markup: dict[str, Any] = {"force_reply": True}
+        if placeholder:
+            markup["input_field_placeholder"] = placeholder[:64]
+        return self.api.send(self.pairing.chat, text, markup=markup)
+
     def receive(self, timeout: int = POLL_SECONDS) -> list[Event]:
         events = []
         for update in self.api.updates(self._offset, timeout):

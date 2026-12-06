@@ -147,9 +147,11 @@ class TestRequests:
         c.session.ask(6)
         c.tick()
         text, buttons = c.messenger.sent[-1]
-        assert "HIGH RISK" in text and [label for label, _ in buttons] == ["Deny"]
+        assert "HIGH RISK" in text and [label for label, _ in buttons] == ["Approve with code", "Deny"]
         c.on_event(Event(kind="text", text="/approve r1"))
-        assert c.answers == [] and "approve it with a code" in c.messenger.sent[-1][0]
+        assert c.answers == [] and "r1: type the 6-digit code" in c.messenger.sent[-1][0]
+        c.on_button(Event(kind="button", data=buttons[0][1], message_id="1", callback_id="cb"))  # asks again
+        assert c.answers == [] and len(c.sent["6"].prompt_ids) == 2
         c.on_event(Event(kind="text", text=code_now(), message_id="9", reply_to=c.sent["6"].message_id))
         assert c.answers[0][:2] == ("6", True) and "9" in c.messenger.deleted
 

@@ -89,11 +89,15 @@ class FakeMessenger(Messenger):
     def __init__(self, buttons=True):
         super().__init__(Pairing(chat="42", user="42"))
         self.supports_buttons = buttons
-        self.sent, self.deleted, self.dropped = [], [], []
+        self.sent, self.deleted, self.dropped, self.asked = [], [], [], []
 
     def send(self, text, buttons=None):
         self.sent.append((text, buttons or []))
         return str(len(self.sent))
+
+    def ask(self, text, placeholder=""):
+        self.asked.append(placeholder)
+        return self.send(text)
 
     def receive(self, timeout):
         return []
@@ -229,8 +233,8 @@ class TestRequests:
         h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*"))])
         h.scan_requests()
         text, buttons = h.client.sent[-1]
-        assert text.startswith("r1 · ") and "HIGH RISK" in text and "reply to this message with a code" in text
-        assert [label for label, _ in buttons] == ["Deny"]
+        assert text.startswith("r1 · ") and "HIGH RISK" in text and "press Approve with code" in text
+        assert [label for label, _ in buttons] == ["Approve with code", "Deny"]
         h.on_event(Event(kind="text", text="/approve req-2", message_id="7"))
         h.on_event(Event(kind="text", text="/approve req-2 000000", message_id="8"))
         assert h.session.handled == []
@@ -262,12 +266,28 @@ class TestRequests:
         h.on_event(Event(kind="text", text="hello", message_id="20", reply_to="999"))  # another message: the agent's
         assert h.inputs == [] and h.session.handled == []
         h.on_event(Event(kind="text", text="maybe", message_id="21", reply_to=second.message_id))
-        assert "r2: reply with a code" in h.client.sent[-1][0] and h.session.handled == []
+        assert "r2: that is not a 6-digit code" in h.client.sent[-1][0] and h.session.handled == []
         h.on_event(Event(kind="text", text=code, message_id="22", reply_to=second.message_id))
         assert h.session.handled == [("3", "y", h.session.checks)] and "22" in h.client.deleted
         assert "r2: approved" in h.client.sent[-1][0] and "2" in h.sent
         h.on_event(Event(kind="text", text="no", message_id="23", reply_to=first.message_id))
         assert h.session.handled[-1] == ("2", "n", h.session.checks)
+
+    def test_approve_with_code_asks_for_the_code_in_a_reply(self, host):
+        """The button approves nothing: it asks for the code in a message the app opens the reply to."""
+        h = host(channel={"totp": True})
+        h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*"))])
+        h.scan_requests()
+        _text, buttons = h.client.sent[-1]
+        h.on_button(Event(kind="button", data=buttons[0][1], message_id="1", callback_id="cb"))
+        assert h.session.handled == [] and h.client.asked == ["6-digit code"]
+        prompt = h.sent["2"].prompt_ids[-1]
+        assert "r1: type the 6-digit code" in h.client.sent[-1][0]
+        h.on_event(Event(kind="text", text="000001", message_id="30", reply_to=prompt))  # wrong: asked again
+        assert h.code_failures == 1 and len(h.sent["2"].prompt_ids) == 2 and "30" in h.client.deleted
+        code = totp.code_at(SEED, int(datetime.now().timestamp() // 30))
+        h.on_event(Event(kind="text", text=code, message_id="31", reply_to=h.sent["2"].prompt_ids[-1]))
+        assert h.session.handled == [("2", "y", h.session.checks)]
 
     def test_unset_totp_follows_the_authenticator(self, host):
         h = host()  # channel.totp unset; the computer sent a seed
@@ -324,7 +344,7 @@ class TestRequests:
         text, buttons = h.client.sent[-1]
         assert "Allow iam:PassRole on *" in text and "HIGH RISK: statement 2: " in text
         assert text.index("PassRole on") < text.index("Why:") and text.count("[... cut]") == 2
-        assert h.sent["9"].whole and [label for label, _ in buttons] == ["Deny"]
+        assert h.sent["9"].whole and [label for label, _ in buttons] == ["Approve with code", "Deny"]
 
     def test_a_long_request_is_shown_over_several_messages(self, host):
         """Too long for one message, it is shown whole over several: the buttons on the last, a code on any."""
@@ -926,7 +946,7 @@ class TestCodes:
         h.scan_requests()
         for _ in range(requestchat.MAX_CODE_FAILURES + 1):
             h.on_event(Event(kind="text", text="/approve r1"))
-        assert h.code_failures == 0 and "approve it with a code" in h.client.sent[-1][0]
+        assert h.code_failures == 0 and "needs a code from your authenticator app" in h.client.sent[-1][0]
         code = totp.code_at(SEED, int(time.time()) // totp.STEP_SECONDS)
         h.on_event(Event(kind="text", text=f"/approve r1 {code}"))
         h.on_event(Event(kind="text", text=f"/approve r2 {code}"))

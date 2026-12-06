@@ -329,6 +329,8 @@ class LocalChat(RequestAnswers):
         action, target = meaning
         if action in ("approve", "deny"):
             self.answer(target, approve=action == "approve", code=None)
+        elif action == "code":
+            self.ask_code(target)
         elif action == "revoke":
             self.revoke()
         elif action == "stop":

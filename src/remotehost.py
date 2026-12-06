@@ -1183,6 +1183,8 @@ class RemoteHost(LiveControl, RequestAnswers):
             self.answer(target, approve=True, code=None)
         elif action == "deny":
             self.answer(target, approve=False, code=None)
+        elif action == "code":
+            self.ask_code(target)
         elif action == "stop":
             self.finish("stopped from the channel")
         elif action == "revoke":

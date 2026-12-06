@@ -8,9 +8,11 @@ Each request is shown with what an answer applies to, by risk:
 - low (no deterministic warning, and, with the checks on, Access Analyzer
   and the AI review found nothing): Approve and Deny buttons;
 - high: denied by a button, approved only with a code from the authenticator
-  app (`channel.totp`), sent in reply to the request's message or as
-  `/approve r<n> <code>`; without an authenticator it cannot be approved from
-  the chat at all. Five wrong codes and the session takes none.
+  app (`channel.totp`): its "Approve with code" button asks for the code in a
+  message the app opens the reply to at once (Messenger.ask), or the code is
+  sent in reply to the request's message, or as `/approve r<n> <code>`; the
+  button itself approves nothing. Without an authenticator it cannot be
+  approved from the chat at all. Five wrong codes and the session takes none.
 
 A request whose statements (or hosts) and warnings do not fit one message
 is shown over several (channel.MAX_PARTS at most), the buttons on the last.
@@ -121,6 +123,7 @@ class Pending:
     explained: str = ""  # the agent's reason and calls, cut
     whole: bool = True  # the summary shown in full: otherwise it can only be denied here
     part_ids: list[str] = field(default_factory=list)  # the messages before the last, when it took several
+    prompt_ids: list[str] = field(default_factory=list)  # the messages asking for its code (ask_code)
     # The request as the Web UI's request card takes it (api/models.py PermissionRequestInfo): what a remote
     # session shows the computer, which answers it too (remotelive.py).
     info: dict[str, Any] = field(default_factory=dict)
@@ -278,8 +281,9 @@ class RequestAnswers:
             buttons = [("Approve", self.buttons.issue("approve", request_id)), ("Deny", deny)]
         elif self.totp_on:
             head = (f"{pending.alias} · {what}, HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
-                    f"To approve, reply to this message with a code from your authenticator app (cactus).")
-            buttons = [("Deny", deny)]
+                    f"To approve it you need the 6-digit code of your authenticator app (cactus): press "
+                    f"Approve with code, or reply to this message with the code.")
+            buttons = [("Approve with code", self.buttons.issue("code", request_id)), ("Deny", deny)]
         else:
             head = (f"{pending.alias} · {what}, HIGH RISK: {untrusted(pending.reason, 300)[2:]}\n"
                     "No authenticator app is set up, so it cannot be approved from here: deny it, or leave it waiting.")
@@ -368,7 +372,8 @@ class RequestAnswers:
         False when the reply is to another message.
         """
         request_id = next((rid for rid, p in self.sent.items()
-                           if event.reply_to and (p.message_id == event.reply_to or event.reply_to in p.part_ids)),
+                           if event.reply_to and (p.message_id == event.reply_to or event.reply_to in p.part_ids
+                                                  or event.reply_to in p.prompt_ids)),
                           None)
         if request_id is None:
             return False
@@ -380,9 +385,41 @@ class RequestAnswers:
         else:
             if answer.isdigit():
                 self.forget_code(event.message_id)  # a code mistyped is still most of one
-            self.send(f"{self.sent[request_id].alias}: reply with a code from your authenticator app to approve it, "
-                      f"or deny it.")
+            self.ask_code(request_id, f"{self.sent[request_id].alias}: that is not a 6-digit code.")
         return True
+
+    def ask_code(self, request_id: str, before: str = "") -> None:
+        """
+        The code of a high-risk request asked for in a message of its own, which the app opens the reply to at
+        once (the "Approve with code" button, or a code to type again): the reply approves that request alone.
+        A request that cannot be approved here says why instead.
+        """
+        pending = self.sent.get(request_id)
+        if pending is None:
+            self.send("That request is no longer waiting.")
+            return
+        if pending.tier != "high":
+            self.send(f"{pending.alias} needs no code: use its Approve button.")
+            return
+        if not pending.whole or not self.totp_on:
+            self.answer(request_id, approve=True, code=None)  # a high-risk one: says why it cannot be approved here
+            return
+        if self.code_failures >= MAX_CODE_FAILURES:
+            self.send(f"{pending.alias}: this session takes no more codes after {MAX_CODE_FAILURES} wrong ones: deny it, "
+                      f"or answer it at your computer.")
+            return
+        messenger = self.messenger
+        if messenger is None:
+            return
+        text = ((before + "\n") if before else "") + (
+            f"{pending.alias}: type the 6-digit code from your authenticator app (cactus) to approve it, or deny.")
+        sent = None
+        try:
+            sent = messenger.ask(text, "6-digit code")
+        except Exception:  # the service refused the reply markup: a plain message, replied to by hand
+            sent = self.send(text)
+        if sent:
+            pending.prompt_ids.append(sent)
 
     def answer_command(self, approve: bool, args: list[str], message_id: Optional[str]) -> None:
         """
@@ -441,24 +478,26 @@ class RequestAnswers:
                           f"{MAX_CODE_FAILURES} wrong ones: /deny it, or answer it at your computer.")
                 return
             if not code or not CODE.match(code):
-                # Not a try at a code: a slip, not counted against the session.
-                self.send(f"{pending.alias} is high risk: approve it with a code from your authenticator app, "
-                          f"in reply to its message (or /approve {pending.alias} <code>).")
+                # Not a try at a code: a slip, not counted against the session. The code is asked for.
+                self.ask_code(request_id, f"{pending.alias} is high risk: it needs a code from your authenticator app.")
                 return
             verdict = self.check_code(code)
             verified.append(code)
             if verdict == "used":
-                self.send("That code was already used: nothing was approved. Wait for the next one in your "
-                          "authenticator app (a new one every 30 seconds).")
+                self.ask_code(request_id, "That code was already used: nothing was approved. Wait for the next one "
+                                          "in your authenticator app (a new one every 30 seconds).")
                 return
             if verdict != "ok":
                 self.code_failures += 1
                 self.log_decision(action="wrong-code", request=request_id, channel_user=self.channel_user)
                 left = MAX_CODE_FAILURES - self.code_failures
-                self.send("That code is wrong or expired: nothing was approved."
-                          + (f" {left} more wrong codes and this session takes none." if left else
-                             " This session takes no more codes: if you did not type them, someone else holds "
-                             "this chat; /revoke takes the session's AWS access away."))
+                if left:
+                    self.ask_code(request_id, f"That code is wrong or expired: nothing was approved. {left} more wrong "
+                                              f"codes and this session takes none.")
+                else:
+                    self.send("That code is wrong or expired: nothing was approved. This session takes no more codes: "
+                              "if you did not type them, someone else holds this chat; /revoke takes the session's "
+                              "AWS access away.")
                 return
             used_code = True
         why = self.apply_answer(pending, approve)
