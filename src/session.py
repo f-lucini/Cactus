@@ -2822,9 +2822,10 @@ class Session:
                 if fixed is not None:
                     request, candidate = fixed
                     warnings = check_request(request)
-                    review = outcome.review  # the fix only deletes: the review of the request still stands
+                    # The fix only deletes: the review of the request, or its refusal, still stands.
+                    review, refused = outcome.review, outcome.review_refused
                     outcome = self._check_policy(state, request.statements)
-                    outcome.review = review
+                    outcome.review, outcome.review_refused = review, refused
                     analyzer_fixed = True
                     print("Access Analyzer's fix applied.")
 
@@ -2850,7 +2851,12 @@ class Session:
                 continue
             request = outcome_edit.request
             warnings = check_request(request)
-            analyzer_lines = self._check_policy(state, request.statements).describe() if rerun_checks else []
+            rechecked = self._check_policy(state, request.statements) if rerun_checks else None
+            if rechecked is not None:
+                # A refused review is about the request and its chat, which the edit does not change: still said.
+                rechecked.review_refused = outcome.review_refused
+            analyzer_lines = rechecked.describe() if rechecked is not None else [
+                line for line in outcome.describe() if line.startswith("AI REVIEW ")]
             print("Your changes:\n" + (statements_diff(original.statements, request.statements) or "  (back to the request as sent)"))
 
         # The statements may differ from the request for two reasons: the user

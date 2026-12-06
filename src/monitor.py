@@ -304,21 +304,18 @@ class Monitor:
 
         review, model, error = None, None, None
         try:
-            try:
-                review, model = self.review(prompt_for(evidence), self.index)
-            except AnalysisRefused as e:
-                # Session data blinded the reviewer: the parts that pass are reviewed, the rest is said (refusal.py).
+            review, model = self.review(prompt_for(evidence), self.index)
+        except AnalysisRefused as e:
+            # Session data blinded the reviewer: the parts that pass are reviewed, the rest is said (refusal.py).
+            found = localize(evidence, lambda part, left: self.review(prompt_for(part, left), self.index),
+                             MONITOR_EXTRA_CALLS)
+            findings["analysis_refused"] = found.finding(e)
+            if found.result is not None:
+                review, model = found.result
+            else:
                 error = str(e)[:500]
-                findings["analysis_refused"] = {"engine": e.engine, "detail": e.detail, "partial": False,
-                                                "extra_calls": 0, "reviewed": [], "not_reviewed": [],
-                                                "inconclusive": True}
-                found = localize(evidence, lambda part, left: self.review(prompt_for(part, left), self.index),
-                                 MONITOR_EXTRA_CALLS)
-                findings["analysis_refused"] = found.finding(e)
-                if found.result is not None:
-                    (review, model), error = found.result, None
         except Exception as e:  # advisory: the deterministic checks still decide below
-            error = str(e)[:500] if error is None else f"{error}; its retries stopped: {str(e)[:200]}"
+            error = str(e)[:500]
 
         cost = None
         if review is not None and self.with_cost and budget is not None:

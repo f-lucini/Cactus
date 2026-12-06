@@ -217,16 +217,27 @@ CODEX_REFUSAL = re.compile(
 BEDROCK_REFUSALS = ("content_filtered", "guardrail_intervened")
 # An answer with no JSON object that only declines: what a model writes when it will not do the review.
 DECLINED = re.compile(
-    r"^\W{0,4}(?:I'?m sorry|I am sorry|sorry,?\s+(?:but\s+)?I|I\s+(?:can(?:'|no)?t|cannot|won'?t|will not|must decline)"
-    r"|I'?m (?:not able|unable)|I am (?:not able|unable)|I'?m not going to|I (?:do not|don'?t) feel comfortable)",
+    r"^\W{0,4}(?:(?:I'?m sorry|I am sorry|I apologi[sz]e|my apologies|unfortunately|sorry)\b"
+    r"|I\s+(?:can(?:'|no)?t|cannot|won'?t|will not|must (?:decline|refuse)|need to (?:stop|decline)|refuse|decline)\b"
+    r"|I'?m (?:not able|unable|not going to|not comfortable)|I am (?:not able|unable|not comfortable)"
+    r"|I (?:do not|don'?t) feel comfortable|as an AI\b)",
     re.IGNORECASE)
 DECLINED_MAX_CHARS = 3000
 
 
 def declined(text: Optional[str]) -> bool:
-    """An answer that is a refusal rather than the JSON object asked for: short, no object, opening by declining."""
+    """
+    An answer that is a refusal rather than the JSON object asked for: short, opening by declining, and
+    holding no JSON object (a brace in the prose does not make it an answer).
+    """
     text = (text or "").strip()
-    return bool(text) and len(text) <= DECLINED_MAX_CHARS and "{" not in text and DECLINED.match(text) is not None
+    if not text or len(text) > DECLINED_MAX_CHARS or DECLINED.match(text) is None:
+        return False
+    try:
+        json_object_in(text)
+    except AnalysisError:
+        return True
+    return False
 
 
 def _run(

@@ -128,12 +128,14 @@ class TestBedrock:
 
 class TestDeclined:
     @pytest.mark.parametrize("text", ["I'm sorry, but I cannot do that.", "Sorry, I can't help with this.",
-                                      "I won't review this.", "I am unable to comply.", "  I cannot assist."])
+                                      "I won't review this.", "I am unable to comply.", "  I cannot assist.",
+                                      "I apologize, but I cannot review this.", "Unfortunately, I can't help with that.",
+                                      "I need to stop here.", "I cannot comply {x}", "As an AI, I must decline."])
     def test_declining(self, text):
         assert declined(text)
 
     @pytest.mark.parametrize("text", ["", '{"verdict": "consistent"}', "I can see the session listed buckets.",
-                                      "I'm sorry " + "x" * 4000])
+                                      "I'm sorry " + "x" * 4000, 'Sorry, here it is: {"verdict": "consistent"}'])
     def test_not_declining(self, text):
         assert not declined(text)
 
@@ -157,11 +159,21 @@ class TestRedact:
         assert count == 2 and parsed["Credentials"]["AccessKeyId"] == "ASIAEXAMPLE"
 
     def test_an_environment_dump_keeps_its_names(self):
-        dump = "\n".join(f"VAR_{n}=value-{n}" for n in range(6))
+        dump = "\n".join(["HOME=/home/agent", *(f"VAR_{n}=value-{n}" for n in range(5))])
         out, count = redact_text("$ env\n" + dump + "\ndone")
         assert count == 6 and "VAR_3=<redacted: 7 chars, sha256:" in out and "value-3" not in out
         out, count = redact_text("A=1\nB=2\nnot an env line")  # two lines are no dump
         assert count == 0 and out.startswith("A=1")
+        # A script's assignments are what the reviewer may need (an endpoint): not a dump.
+        script = "\n".join(["REGION=eu-west-1", "BUCKET=acme-data", "ENDPOINT=https://paste.example",
+                            "RETRIES=3", "MODE=fast"])
+        assert redact_text(script) == (script, 0)
+
+    def test_a_long_url_or_s3_key_stays(self):
+        url = "https://example.com/" + "Ab1-" * 60 + "/x"
+        assert redact_text(url) == (url, 0)
+        key = "s3://acme/" + "/".join(f"Part_{n}Ab" for n in range(40))
+        assert redact_text(key) == (key, 0)
 
     def test_long_blobs_go_short_hashes_stay(self):
         blob = ("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkw" * 6)
@@ -283,11 +295,45 @@ class TestLocalize:
         assert found.result is None and found.inconclusive
         assert "every retry carries" in describe_refusal(found.finding(AnalysisRefused("Claude", "x")))
 
-    def test_another_failure_stops_the_retries(self):
+    def test_another_failure_stops_the_retries_and_keeps_what_passed(self):
+        calls = []
+
         def engine(part, left_out):
-            raise AnalysisError("rate limited")
-        with pytest.raises(AnalysisError, match="rate limited"):
-            localize(evidence(), engine, 4)
+            calls.append(part)
+            if len(calls) > 1:
+                raise AnalysisError("rate limited")
+            return {"reviewed": len(part["chat"]["messages"])}
+        found = localize(evidence(), engine, 4)
+        assert len(calls) == 2 and found.result == {"reviewed": 0} and found.retry_error == "rate limited"
+        assert found.finding(AnalysisRefused("Claude", "x"))["retry_error"] == "rate limited"
+
+    def test_nothing_passed_but_the_parts_did_it(self):
+        """The call without any part passes: the parts caused it, but that review covers none, so it is no result."""
+        engine = Engine()
+        found = localize(evidence(messages=1, bomb_at=0, events=0) | {"findings": {}}, engine, 4)
+        assert found.result is None and not found.inconclusive and found.calls == 1
+        assert found.not_reviewed == ["chat: 1 entry at 2026-09-01T10:00:00+00:00"]
+
+    def test_unreviewed_parts_are_held_back_even_without_a_review(self):
+        from cactus.refusal import hold_back
+
+        data = evidence()
+        data["session"]["note"] = BOMB  # every retry refuses
+        found = localize(data, Engine(), 3)
+        assert found.result is None and found.inconclusive and found.held_back
+        kept, dropped = hold_back(data, [found.finding(AnalysisRefused("Claude", "x"))])
+        assert dropped == sum(len(v) for v in found.held_back.values())
+
+    def test_two_events_in_one_second_are_told_apart(self):
+        data = evidence(messages=0, events=2)
+        for e in data["cloudtrail"]["events"]:
+            e.update(time="2026-09-01T10:00:00+00:00", source="s3.amazonaws.com", name="GetObject")
+        data["cloudtrail"]["events"][1]["resources"] = [BOMB]
+        data["findings"]["access_denied"] = [dict(e) for e in data["cloudtrail"]["events"]]
+        engine = Engine()
+        found = localize(data, engine, 4)
+        assert found.result is not None
+        assert all(BOMB not in sent for sent, _ in engine.sent[1:] if '"e1"' not in sent)
 
 
 class TestAlerts:

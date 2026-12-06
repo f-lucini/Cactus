@@ -1201,6 +1201,24 @@ class TestPermissionChecks:
         finally:
             session.stop()
 
+    def test_a_refused_review_is_still_said_after_the_fix(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """Access Analyzer's fix only deletes: the reviewer's refusal still stands, and is shown with the request."""
+        monkeypatch.setattr(Session, "_ai_review", lambda self, state, request, warnings: (
+            None, "session data made the reviewer refuse: review it by hand", True))
+        analyzer = FakeAccessAnalyzer([invalid_action_finding(element_index=1)])
+        session, _ = self.start(monkeypatch, layout, workspace, analyzer)
+        try:
+            drop_request(session, "908", {**REQUEST, "statements": [{
+                "Effect": "Allow", "Action": ["s3:PutObject", "s3:NoSuchAction"],
+                "Resource": "arn:aws:s3:::bucket/reports/*",
+            }]})
+            session.handle_requests(prompt_input=answers("y", "n"))
+            out = capsys.readouterr().out
+            after = out.split("Access Analyzer's fix applied.", 1)[1]
+            assert "AI REVIEW REFUSED: session data made the reviewer refuse" in after
+        finally:
+            session.stop()
+
     def test_declining_the_fix_grants_exactly_what_was_asked(
         self, monkeypatch, quiet_host, layout, workspace, capsys
     ):

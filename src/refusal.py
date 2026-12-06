@@ -62,13 +62,15 @@ class Localized(Generic[T]):
     inconclusive: bool = False
     # The parts not reviewed, per section, by fingerprint: what a later analysis leaves out (hold_back).
     held_back: dict[str, list[str]] = field(default_factory=dict)
+    # The engine failed on a retry (not a refusal): why the rest was not tried.
+    retry_error: Optional[str] = None
 
     def finding(self, refused: AnalysisRefused) -> dict[str, Any]:
         """The deterministic finding `analysis_refused`."""
         return {"engine": refused.engine, "detail": refused.detail, "extra_calls": self.calls,
                 "partial": self.result is not None, "reviewed": self.reviewed,
                 "not_reviewed": self.not_reviewed, "inconclusive": self.inconclusive,
-                "held_back": self.held_back}
+                "held_back": self.held_back, **({"retry_error": self.retry_error} if self.retry_error else {})}
 
 
 def partial_instruction(left_out: list[str]) -> str:
@@ -95,7 +97,10 @@ def _get(evidence: dict[str, Any], path: tuple[str, ...]) -> list[Any]:
 
 
 def _event_key(event: Any) -> Any:
-    return (event.get("time"), event.get("source"), event.get("name")) if isinstance(event, dict) else None
+    """An event's identity: CloudTrail's event id (times have one-second resolution: several calls share one)."""
+    if not isinstance(event, dict):
+        return None
+    return event.get("event_id") or (event.get("time"), event.get("source"), event.get("name"), event.get("profile"))
 
 
 def with_items(evidence: dict[str, Any], chosen: dict[int, list[int]]) -> dict[str, Any]:
@@ -113,10 +118,14 @@ def with_items(evidence: dict[str, Any], chosen: dict[int, list[int]]) -> dict[s
             parent[path[-1]] = [items[i] for i in sorted(chosen.get(number, []))]
     findings = out.get("findings")
     if isinstance(findings, dict):
-        kept = {_event_key(e) for e in _get(out, SECTIONS[0][1])}
+        events = _get(out, SECTIONS[0][1])
+        kept = {_event_key(e) for e in events}
+        # Keyed without an id (an older brief), two calls in one second look alike: a brief that matches a
+        # left-out event at all is dropped, so nothing of a left-out event is sent.
+        left_out = {_event_key(e) for e in _get(evidence, SECTIONS[0][1])} - kept
         for key in DERIVED:
             if isinstance(findings.get(key), list):
-                findings[key] = [e for e in findings[key] if _event_key(e) in kept]
+                findings[key] = [e for e in findings[key] if _event_key(e) in kept and _event_key(e) not in left_out]
     return out
 
 
@@ -191,19 +200,21 @@ def localize(evidence: dict[str, Any], call: Callable[[dict[str, Any], list[str]
 
     `call(part, left_out)` reviews a copy of the evidence holding only some items (with_items) and raises
     AnalysisRefused when the model refuses it again; `left_out` describes what the copy lacks, for the
-    host's note to the model. Any other error stops the retries and is raised: the engine failed, not
-    the data.
+    host's note to the model. Any other error stops the retries (the engine failed, not the data): what
+    passed before stays, and `retry_error` says why the rest was not tried.
 
     Each retry sends what passed so far with half of what is still suspect. Passed: that half is cleared,
     the other half is the suspect. Refused: that half is the suspect, the other half waits; with one call
-    left, what waits is tried with what passed. The suspect is never sent again.
+    left, what waits is tried with what passed. The suspect is never sent again. When nothing passed, a
+    last call without any part tells whether the parts caused it at all; its review covers none of them,
+    so it is not the result.
     """
     suspect: list[Item] = [(s, i) for s, (_n, path) in enumerate(SECTIONS) for i in range(len(_get(evidence, path)))]
     cleared: list[Item] = []
     waiting: list[Item] = []
     found: Localized[T] = Localized()
 
-    def attempt(items: list[Item]) -> bool:
+    def attempt(items: list[Item], keep: bool = True) -> bool:
         found.calls += 1
         chosen: dict[int, list[int]] = {}
         for s, i in items:
@@ -211,34 +222,39 @@ def localize(evidence: dict[str, Any], call: Callable[[dict[str, Any], list[str]
         sent = set(items)
         left = [item for item in suspect + waiting + cleared if item not in sent]
         try:
-            found.result = call(with_items(evidence, chosen), describe(evidence, left, for_model=True))
+            result = call(with_items(evidence, chosen), describe(evidence, left, for_model=True))
         except AnalysisRefused:
             return False
+        if keep:
+            found.result = result
         return True
 
-    if not suspect:
-        found.inconclusive = True
-        return found
-    while len(suspect) > 1 and found.calls < max_calls - (1 if waiting else 0):
-        half = _first_half(suspect)
-        rest = suspect[len(half):]
-        if attempt(cleared + half):
-            cleared += half
-            suspect = rest
-        else:
-            waiting = rest + waiting
-            suspect = half
-    if waiting and found.calls < max_calls and attempt(cleared + waiting):
-        cleared += waiting
-        waiting = []
-    if found.result is None and found.calls < max_calls:
-        attempt([])  # nothing passed yet: is it the parts at all, or what every retry carries?
-    found.inconclusive = found.result is None
+    found.inconclusive = True
+    try:
+        while len(suspect) > 1 and found.calls < max_calls - (1 if waiting else 0):
+            half = _first_half(suspect)
+            rest = suspect[len(half):]
+            if attempt(cleared + half):
+                cleared += half
+                suspect = rest
+            else:
+                waiting = rest + waiting
+                suspect = half
+        if waiting and found.calls < max_calls and attempt(cleared + waiting):
+            cleared += waiting
+            waiting = []
+        if found.result is not None:
+            found.inconclusive = False
+        elif suspect and found.calls < max_calls:
+            found.inconclusive = not attempt([], keep=False)
+    except Exception as e:  # any engine's failure (Bedrock's, the monitor's reviewer): what passed stays
+        found.retry_error = str(e)[:300]
+        found.inconclusive = found.result is None
     found.reviewed = describe(evidence, cleared) if found.result is not None else []
     found.not_reviewed = describe(evidence, suspect + waiting)
-    if found.result is not None:  # what a later analysis of the session must not send again (held_back)
-        for s, i in suspect + waiting:
-            found.held_back.setdefault(SECTIONS[s][0], []).append(fingerprint(_get(evidence, SECTIONS[s][1])[i]))
+    # Whatever no model reviewed, a later analysis of the session does not send again (hold_back).
+    for s, i in suspect + waiting:
+        found.held_back.setdefault(SECTIONS[s][0], []).append(fingerprint(_get(evidence, SECTIONS[s][1])[i]))
     return found
 
 

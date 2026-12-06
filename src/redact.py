@@ -12,9 +12,10 @@ matched. What is redacted:
 - secret values: the fields of a secret or a key (`SecretString`, `SecretBinary`, KMS `Plaintext`,
   `SecretAccessKey`, `SessionToken`) and a SecureString parameter's decrypted `Value`, in parsed JSON and in
   text alike;
-- environment dumps: 5 or more consecutive `NAME=value` lines keep their names, lose their values;
-- long blobs: base64 of 200 characters or more (mixed letters and digits, as encoded data has), hex of 128
-  or more (a SHA-256 or a commit id is far shorter and stays).
+- environment dumps: 5 or more consecutive `NAME=value` lines, one of them a variable every environment has
+  (PATH, HOME...), keep their names and lose their values; a script's assignments stay;
+- long blobs: base64 of 200 characters or more (mixed letters and digits, as encoded data has, and not a
+  path or an S3 key), hex of 128 or more (a SHA-256 or a commit id is far shorter and stays).
 
 The count is a deterministic finding (`redacted_values`), like the evidence markers wrap_evidence strips.
 The host's own records (evidence.json, monitor.jsonl) keep the session as it was.
@@ -33,6 +34,8 @@ SECURE_STRING = "SecureString"
 # `env`, `printenv`, `export -p`, `declare -x`: NAME=value lines, enough of them in a row to be a dump.
 _ENV_LINE = re.compile(r"^(\s*(?:export\s+|declare\s+-x\s+)?[A-Za-z_][A-Za-z0-9_]*=)(.*)$")
 ENV_DUMP_MIN_LINES = 5
+# The variables an `env` or `printenv` listing always has: one of them tells a dump from a script.
+ENV_MARKERS = frozenset({"PATH", "HOME", "HOSTNAME", "USER", "SHELL", "PWD", "TERM", "LANG", "SHLVL"})
 # Long encoded data: base64 (standard or URL-safe) and hex.
 BASE64_MIN_CHARS = 200
 HEX_MIN_CHARS = 128
@@ -48,9 +51,13 @@ def marker(value: str) -> str:
 
 
 def _looks_encoded(run: str) -> bool:
-    """A base64-alphabet run that is data, not a long path or word: digits and both cases, few slashes."""
-    return (any(c.isdigit() for c in run) and any(c.isupper() for c in run) and any(c.islower() for c in run)
-            and run.count("/") * 20 < len(run))
+    """
+    A base64-alphabet run that is data, not a long path, key or word: digits and both cases, few slashes, and
+    one alphabet (standard `+/` or URL-safe `-_`: a run with `/` and `-` or `_` is a path or an S3 key).
+    """
+    path_like = "/" in run and ("-" in run or "_" in run)
+    return (not path_like and any(c.isdigit() for c in run) and any(c.isupper() for c in run)
+            and any(c.islower() for c in run) and run.count("/") * 20 < len(run))
 
 
 def redact_text(text: str) -> tuple[str, int]:
@@ -75,7 +82,11 @@ def redact_text(text: str) -> tuple[str, int]:
         if env and run_start is None:
             run_start = i
         if not env and run_start is not None:
-            if i - run_start >= ENV_DUMP_MIN_LINES:
+            # A dump, not a script's or a file's assignments (which the reviewer may need, an endpoint say):
+            # enough lines, and one of the variables every environment has.
+            names = {_ENV_LINE.match(lines[j]).group(1).strip().split()[-1].rstrip("=")  # type: ignore[union-attr]
+                     for j in range(run_start, i)}
+            if i - run_start >= ENV_DUMP_MIN_LINES and names & ENV_MARKERS:
                 for j in range(run_start, i):
                     name, value = _ENV_LINE.match(lines[j]).groups()  # type: ignore[union-attr]
                     if value and not value.startswith("<redacted: "):

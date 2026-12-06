@@ -1061,6 +1061,8 @@ def deterministic_findings(
 
 def _brief(event: dict[str, Any]) -> dict[str, Any]:
     return {
+        # Its identity: a retry that leaves the event out leaves its brief out too (refusal.with_items).
+        "event_id": event.get("event_id", ""),
         "time": event["time"], "profile": event["profile"], "region": event["region"],
         "source": event["source"], "name": event["name"], "error_code": event["error_code"],
         "resources": event["resources"][:5],
@@ -1513,13 +1515,7 @@ def _localize_refusal(refused: AnalysisRefused, prompt_evidence: dict[str, Any],
     """
     print(f"The model refused to review this session ({refused.detail}): {REFUSAL_REASON}. Looking for the part "
           f"that made it refuse (up to {REPORT_EXTRA_CALLS} more calls)...")
-    findings["analysis_refused"] = {"engine": refused.engine, "detail": refused.detail, "partial": False,
-                                    "extra_calls": 0, "reviewed": [], "not_reviewed": [], "inconclusive": True}
-    try:
-        found = localize(prompt_evidence, retry, REPORT_EXTRA_CALLS)
-    except AnalysisError as e:  # the engine failed on a retry: the refusal stands, unlocalized
-        findings["analysis_refused"]["retry_error"] = str(e)[:300]
-        return None, str(refused)
+    found = localize(prompt_evidence, retry, REPORT_EXTRA_CALLS)  # a retry that fails is said in the finding
     findings["analysis_refused"] = found.finding(refused)
     for line in found.not_reviewed:
         print(f"  Not reviewed, inspect by hand: {line}")
