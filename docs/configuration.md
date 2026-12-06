@@ -172,7 +172,7 @@ models:
 |---|---|---|
 | `channel.type` | none | `telegram`. The bot token and pairing live in `~/.cactus/channel/`, not here (*Mobile › Status*, or `cactus setup channel`) |
 | `channel.notify` | `false` | A local session started from the Web UI or VS Code gets a chat of its own: its requests to answer there too, its alerts ([Telegram](telegram.md#a-local-sessions-chat)) |
-| `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
+| `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end, and its last message when the session ends during a turn. `false`: only that the turn or session ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests need an authenticator code. `false` does not relax that: they then cannot be approved from the phone |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
 | `channel.voice_languages` | any | The languages you speak in voice messages (`[it, en]`): the transcription chooses among them |

@@ -73,6 +73,10 @@ from .remote import END_MARGIN, HISTORY_BRANCH, PACKAGE_DIR, PYTHON, RESULT_BRAN
 
 CONTAINER_USER = "vscode"
 WARN_BEFORE_END = timedelta(minutes=30)
+# Before the time limit (remote.max_hours), which stops the agent even mid-turn: said this long ahead.
+WARN_BEFORE_LIMIT = timedelta(minutes=10)
+# A turn cut by the session's end (run_turn's timeout): what it says, so it is not offered a reply.
+CUT_BY_END = "the turn did not finish before the session's end"
 TICK_SECONDS = 1.0
 MAX_QUEUED_INPUTS = 3
 MAX_REPLY_CHARS = 200_000
@@ -310,8 +314,7 @@ def run_turn(agent: str, command: list[str], text: str, timeout: float,
         result = run(command, input=b"" if agent == "cursor" else text.encode("utf-8"), capture_output=True,
                      timeout=max(60.0, timeout), env=env)
     except subprocess.TimeoutExpired:
-        return Turn(ok=False, detail="the turn did not finish before the session's end",
-                    seconds=time.monotonic() - started)
+        return Turn(ok=False, detail=CUT_BY_END, seconds=time.monotonic() - started)
     except OSError as e:
         return Turn(ok=False, detail=str(e), seconds=time.monotonic() - started)
     stdout = result.stdout.decode("utf-8", errors="replace")
@@ -488,9 +491,14 @@ class RemoteHost(LiveControl, RequestAnswers):
         self.messenger: Optional[Messenger] = None
         self._stop_polling = threading.Event()
         self.warned_end = False
+        self.warned_limit = False
         self.said_ended = False
         self.finished = False
         self.last_reply = ""
+        # Whether the chat was shown the agent's reply to its last turn: if not, the session's end shows its last
+        # message (channel.agent_replies), so the user can go on from what it said.
+        self.reply_shown = True
+        self.turn_started: Optional[datetime] = None
         self._last_sync = 0.0
         # A voice message's text waiting for /y, and until when.
         self.heard: Optional[tuple[str, float]] = None
@@ -1514,6 +1522,7 @@ class RemoteHost(LiveControl, RequestAnswers):
 
     def start_turn(self, text: str) -> None:
         self.busy, self.idle_since, self.done_by = True, None, None
+        self.reply_shown, self.turn_started = False, _now()
         if self.native and self.turns == 0 and self.session is not None and self.session.instructions_text:
             # The editor's own CLI gets no managed instructions of cactus's: the session's rules lead its task.
             text = f"{self.session.instructions_text}\n\n# Your task\n\n{text}"
@@ -1586,6 +1595,11 @@ class RemoteHost(LiveControl, RequestAnswers):
         if turn.thread_id:
             self.thread_id = turn.thread_id
         self.last_reply = turn.reply
+        if not turn.ok and turn.detail == CUT_BY_END:
+            # Stopped by the session's end (its time limit): the end, a moment later, says so with the agent's last
+            # message; "reply to go on" here would be a promise the session can no longer keep.
+            self.write_state("running", last_turn=_now().isoformat(timespec="seconds"))
+            return
         minutes = int(turn.seconds // 60)
         # The agent said the task is done: not when a message is queued for it, nor at its usage limit.
         done = turn.done and turn.ok and hit is None and not self.inputs
@@ -1617,6 +1631,7 @@ class RemoteHost(LiveControl, RequestAnswers):
         body = ""
         if self.config.channel.agent_replies and turn.reply:
             body = "The agent:\n" + untrusted(turn.reply)
+            self.reply_shown = True
         stop = self.buttons.issue("stop", "")
         self.send(message(head, body), [("End the session", stop)])
         self.write_state("running", last_turn=_now().isoformat(timespec="seconds"))
@@ -1776,6 +1791,13 @@ class RemoteHost(LiveControl, RequestAnswers):
             self.finish("stopped from your computer", shutdown=False)
         elif now >= self.ends_by:
             self.finish("the time limit (remote.max_hours)")
+        elif now >= self.ends_by - WARN_BEFORE_LIMIT and not self.warned_limit:
+            self.warned_limit = True
+            working = (" The agent is still working: it is stopped then, mid-turn, and its last message comes here."
+                       if self.busy else "")
+            self.send(f"cactus · {self.workspace.name}: the session reaches its time limit (remote.max_hours) at "
+                      f"{self._hhmm(self.ends_by)}.{working} Its work then waits on the instance: Continue on your "
+                      f"computer gives it more time.")
         elif (end := self.source_end()) and now >= end - END_MARGIN and self.config.remote.end_with_credentials:
             self.finish("the session's AWS credentials ended")
         elif end and now >= end and not self.said_ended:
@@ -1844,6 +1866,45 @@ class RemoteHost(LiveControl, RequestAnswers):
                 print(f"history: {e}", flush=True)
         return result.commit, result.secrets + result.too_large + [f"{p}/.git" for p in result.nested_repos]
 
+    # The tail of a transcript read for the agent's last message: its newest lines are what is wanted.
+    LAST_WORDS_TAIL = 2 * 1024 * 1024
+
+    def last_words(self) -> str:
+        """
+        The agent's last message: its last turn's reply when that turn ended, else (cut mid-turn) the newest
+        assistant message since the turn began in the host's copy of its transcript (the journal), read as
+        the container's text: no link followed, the tail only. Empty for the editors' CLIs, whose transcript
+        cactus does not see.
+        """
+        if not self.busy and self.last_reply:
+            return self.last_reply
+        if self.session is None or self.native or self.turn_started is None:
+            return ""
+        from .agents import CODEX
+        from .journal import open_under, walk_files
+        from .report import parse_codex_line, parse_transcript_line
+
+        since, now = self.turn_started - timedelta(seconds=5), _now() + timedelta(minutes=1)
+        newest: tuple[str, str] = ("", "")
+        for data_dir, agent in self.session.chat_sources():
+            parse = parse_codex_line if agent is CODEX else parse_transcript_line
+            for pattern in agent.transcript_globs:
+                for rel, _st in walk_files(data_dir, pattern.split("/")):
+                    fd = open_under(data_dir, rel)
+                    if fd is None:
+                        continue
+                    try:
+                        size = os.fstat(fd).st_size
+                        start = max(0, size - self.LAST_WORDS_TAIL)
+                        chunk = os.pread(fd, size - start, start).decode("utf-8", errors="replace")
+                    finally:
+                        os.close(fd)
+                    lines = chunk.splitlines()[1 if start else 0:]  # a line cut by the tail is not one
+                    for entry in (e for line in lines for e in parse(line, since, now)):
+                        if entry["role"] == "assistant" and entry["time"] >= newest[0]:
+                            newest = (entry["time"], entry["text"])
+        return newest[1]
+
     def wipe_secrets(self) -> None:
         """
         Each step on its own, so none stops the others: the mobile sign-in
@@ -1870,12 +1931,16 @@ class RemoteHost(LiveControl, RequestAnswers):
             traceback.print_exc()
         # Whatever fails on the way, the secrets go, the state says "ended" and the instance stops.
         result, left_out = _attempt(self.commit_result) or (None, [])
+        # What the agent said last, when the chat has not shown it (the session ended during a turn, or at its
+        # end with no reply sent): the user goes on from it, on the computer or with Continue.
+        words = (_attempt(self.last_words) or "") if self.config.channel.agent_replies and not self.reply_shown else ""
         # Said before "ended": the computer, which waits for it, then brings the work back and replaces the
         # session bot's token, after which this chat can no longer be written.
         _attempt(lambda: self.send(message(
             f"cactus · {self.workspace.name}: session ended ({reason}). {CHAT_CLOSED}",
             "Its work is on its way to your computer." if not shutdown else
-            f"Its work and conversation wait on the instance, stopped. {CONTINUE_HINT}")))
+            f"Its work and conversation wait on the instance, stopped. {CONTINUE_HINT}",
+            ("The agent's last message:\n" + untrusted(words)) if words else "")))
         self.wipe_secrets()
         _attempt(lambda: self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
                                           last_reply=self.last_reply[:4000]))

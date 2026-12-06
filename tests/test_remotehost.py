@@ -484,6 +484,54 @@ class TestTurnsAndLimits:
         assert "no longer reads your messages" in said and "Continue on your computer" in said
         assert "Bring back" in said
 
+    def test_the_time_limit_is_said_ahead_and_a_cut_turn_ends_with_the_agents_last_words(self, host, monkeypatch):
+        """
+        Seen live: a one-hour session whose only turn the time limit cut. It is said ten minutes ahead; the cut
+        turn offers no reply; the end shows what the agent said last, read from its transcript.
+        """
+        h = host()
+        h.session = FakeSession()
+        h.ends_by = datetime.now(timezone.utc) + timedelta(minutes=9)
+        h.busy = True
+        h.check_limits()
+        assert "time limit (remote.max_hours)" in h.client.sent[-1][0] and "mid-turn" in h.client.sent[-1][0]
+        h.check_limits()
+        assert sum("time limit" in text for text, _ in h.client.sent) == 1  # once
+        h.reply_shown, h.last_reply = False, "an earlier turn's reply, already shown"
+        sent = len(h.client.sent)
+        h.on_turn(remotehost.Turn(ok=False, detail=remotehost.CUT_BY_END, seconds=3300))
+        assert len(h.client.sent) == sent and not h.busy  # no "reply to go on"
+        monkeypatch.setattr(h, "commit_result", lambda: ("a" * 40, []))
+        monkeypatch.setattr(h, "last_words", lambda: "Half done: the parser is fixed, the tests are next.")
+        h.finish("the time limit (remote.max_hours)")
+        said = h.client.sent[-1][0]
+        assert "The agent's last message:" in said and "the parser is fixed" in said
+
+    def test_the_last_words_come_from_the_turn_or_the_transcript(self, host, tmp_path):
+        h = host()
+        h.last_reply = "The reply of the turn that ended."
+        assert h.last_words() == "The reply of the turn that ended."
+        # Cut mid-turn: the newest assistant message since the turn began, in the host's copy of the transcript.
+        home = tmp_path / "journal-home"
+        project = home / "projects" / "p"
+        project.mkdir(parents=True)
+        now = datetime.now(timezone.utc)
+
+        def line(seconds, role, text):
+            stamp = (now + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+            return json.dumps({"type": role, "timestamp": stamp,
+                               "message": {"content": [{"type": "text", "text": text}]}})
+
+        (project / "t.jsonl").write_text("\n".join([line(-600, "assistant", "before the turn"),
+                                                    line(5, "user", "go"), line(10, "assistant", "first step"),
+                                                    line(20, "assistant", "second step, the latest")]) + "\n")
+        h.session = FakeSession()
+        h.session.chat_sources = lambda: [(home, remotehost.CLAUDE_CODE)]
+        h.busy, h.turn_started, h.last_reply = True, now, ""
+        assert h.last_words() == "second step, the latest"
+        h.native = True
+        assert h.last_words() == ""
+
     def test_whatever_the_container_left_at_a_login_path_the_end_completes(self, host, monkeypatch, tmp_path):
         from cactus.devcontainer import workspace_hash
 
