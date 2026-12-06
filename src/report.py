@@ -1244,7 +1244,9 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
            f", editor: {escape_md(EDITORS[s['editor']].name if s.get('editor') in EDITORS else str(s.get('editor') or '?'))}"]
           if s.get("agents") else []),
         f"- User: {escape_md(identity.get('user') or 'unknown')}"
-        + (f" (established by {escape_md(_identity_origin(identity))})" if identity.get("user") else ""),
+        + (f" (established by {escape_md(_identity_origin(identity))})" if identity.get("user") else "")
+        + (f"; on behalf of {escape_md(_on_behalf_of(identity['on_behalf_of']))}, as AWS recorded it"
+           if isinstance(identity.get("on_behalf_of"), dict) and identity["on_behalf_of"] else ""),
         f"- Start: {escape_md(s['start_time'])}  End: {escape_md(s['end_time'] or 'still running')}",
         *([f"- Profiles: {escape_md(', '.join(f'{p} ({a})' for p, a in zip(s['profiles'], s['accounts'], strict=False)))}",
            f"- CloudTrail window: {escape_md(evidence['cloudtrail']['lookup_window']['start'])} to "
@@ -1430,6 +1432,13 @@ def report_verdict(report_path: Path) -> Optional[str]:
 def _identity_origin(identity: dict[str, Any]) -> str:
     from .identity import ORIGIN_DESCRIPTIONS, ORIGIN_UNKNOWN
     return ORIGIN_DESCRIPTIONS.get(str(identity.get("origin")), ORIGIN_DESCRIPTIONS[ORIGIN_UNKNOWN])
+
+
+def _on_behalf_of(person: dict[str, Any]) -> str:
+    """The person AWS recorded behind the session's caller (identity.OriginIdentity.to_dict), in words."""
+    from .identity import OriginIdentity
+    fields = {k: str(v) for k, v in person.items() if k in OriginIdentity.__dataclass_fields__ and v}
+    return OriginIdentity(**fields).describe() if fields.get("subject") or fields.get("user_id") else "unknown"
 
 
 def _event_row(e: dict[str, Any], reason: Optional[str] = None) -> str:

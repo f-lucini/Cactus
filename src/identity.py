@@ -24,6 +24,19 @@ user is comes from what AWS itself recorded:
      calls the role session made are not taken for the issuer: their caller
      is the session itself.
 
+     The issuing event's `userIdentity.onBehalfOf`, when there is one, names
+     the person behind that principal as AWS asserted it (trusted identity
+     propagation): the IAM Identity Center user id, and with Identity Center's
+     simplified experience or a TIP-enabled federation, the user name
+     (`subject`) and who vouched for it (`issuer`). STS writes it from the
+     sign-in, the caller cannot set it, and scoped credentials keep it
+     (measured December 2026; a cactus role's AssumeRole does not carry it on
+     without the simplified experience). It is the stronger answer to "is this
+     the same person?": a session spanning accounts scopes each account's own
+     principal, whose role names differ (IAM account access manager's roles are
+     not AWSReservedSSO_*), so when every issue names the same person the
+     differing ARNs are no conflict, and two different people always are.
+
   2. The host's own record (`meta.json`), used only to cross-check 1. It is
      written by this tool outside the container, but it is not evidence from
      AWS, so a disagreement with CloudTrail is reported rather than resolved in
@@ -77,6 +90,8 @@ class SessionIdentity:
     # `AROA...:user@example.com` - the SSO user is the part after the colon.
     caller_principal_id: Optional[str] = None
     origin: str = ORIGIN_UNKNOWN
+    # The person AWS asserted behind the caller (`onBehalfOf`), when every issue named the same one.
+    on_behalf_of: Optional["OriginIdentity"] = None
     # Disagreements worth showing the reader: two different callers for one
     # session, or CloudTrail contradicting the host's record.
     conflicts: list[str] = field(default_factory=list)
@@ -99,7 +114,10 @@ class SessionIdentity:
         """One line for the report and the evidence."""
         if self.user is None:
             return "unknown (" + ORIGIN_DESCRIPTIONS[ORIGIN_UNKNOWN] + ")"
-        return f"{self.user} - from {ORIGIN_DESCRIPTIONS[self.origin]}"
+        line = f"{self.user} - from {ORIGIN_DESCRIPTIONS[self.origin]}"
+        if self.on_behalf_of:
+            line += f"; on behalf of {self.on_behalf_of.describe()}, as AWS recorded it"
+        return line
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -107,9 +125,45 @@ class SessionIdentity:
             "caller_arn": self.caller_arn,
             "caller_principal_id": self.caller_principal_id,
             "origin": self.origin,
+            "on_behalf_of": self.on_behalf_of.to_dict() if self.on_behalf_of else None,
             "trusted": self.trusted,
             "conflicts": self.conflicts,
         }
+
+
+@dataclass(frozen=True)
+class OriginIdentity:
+    """
+    The person (or workload) AWS recorded behind a principal: CloudTrail's
+    `userIdentity.onBehalfOf`, written by STS from the sign-in.
+    """
+
+    # The user name (simplified trusted identity propagation, TIP federation), or a workload's id.
+    subject: Optional[str] = None
+    subject_type: Optional[str] = None
+    # Who vouched for the subject: an Identity Center instance ARN, an IdP's issuer.
+    issuer: Optional[str] = None
+    # The IAM Identity Center user id and its identity store (present on Identity Center sessions).
+    user_id: Optional[str] = None
+    identity_store_arn: Optional[str] = None
+
+    @property
+    def key(self) -> tuple:
+        """What makes two of these the same person: the store's user id, else the issuer's subject."""
+        if self.user_id:
+            return ("identity-center", self.identity_store_arn or "", self.user_id)
+        return ("subject", self.issuer or "", self.subject or "")
+
+    def describe(self) -> str:
+        if self.subject:
+            return f"{self.subject_type or 'subject'} {self.subject}" + (f" ({self.issuer})" if self.issuer else "")
+        return f"Identity Center user {self.user_id}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in {
+            "subject": self.subject, "subject_type": self.subject_type, "issuer": self.issuer,
+            "user_id": self.user_id, "identity_store_arn": self.identity_store_arn,
+        }.items() if v}
 
 
 # --- reading CloudTrail -----------------------------------------------------
@@ -147,6 +201,26 @@ def source_identity_of(detail: dict[str, Any]) -> Optional[str]:
         if isinstance(holder, dict) and holder.get("sourceIdentity"):
             return _clip(holder["sourceIdentity"]) or None
     return None
+
+
+def origin_identity_of(detail: dict[str, Any]) -> Optional[OriginIdentity]:
+    """
+    `userIdentity.onBehalfOf`: the person AWS recorded behind the caller, or
+    None when the event carries none (no Identity Center or TIP sign-in, or a
+    service that does not record it). Only the fields that identify someone,
+    each clipped: CloudTrail is data here like everywhere else.
+    """
+    user_identity = detail.get("userIdentity")
+    held = user_identity.get("onBehalfOf") if isinstance(user_identity, dict) else None
+    if not isinstance(held, dict):
+        return None
+    field_of = {"subject": "subject", "subjectType": "subject_type", "issuer": "issuer",
+                "userId": "user_id", "identityStoreArn": "identity_store_arn"}
+    values = {name: _clip(held[key]) for key, name in field_of.items()
+              if isinstance(held.get(key), str) and _clip(held[key])}
+    if not (values.get("subject") or values.get("user_id")):
+        return None
+    return OriginIdentity(**values)
 
 
 def issued_access_keys(detail: dict[str, Any]) -> set[str]:
@@ -192,6 +266,7 @@ class IssueRecord:
     access_key_id: Optional[str]
     time: Optional[str] = None
     failed: bool = False
+    on_behalf_of: Optional[OriginIdentity] = None
 
 
 def read_issue(detail: dict[str, Any], session_keys: set[str],
@@ -228,6 +303,7 @@ def read_issue(detail: dict[str, Any], session_keys: set[str],
         access_key_id=next(iter(issued & session_keys), None),
         time=_clip(detail.get("eventTime")) or None,
         failed=failed,
+        on_behalf_of=origin_identity_of(detail),
     )
 
 
@@ -274,9 +350,18 @@ def resolve_identity(records: list[IssueRecord], host_caller_arns: Optional[dict
     identity = SessionIdentity()
     issued = [r for r in records if not r.failed]
     callers = {r.caller_arn for r in issued if r.caller_arn}
-    if len({caller_person(arn) for arn in callers}) > 1 or _two_callers_in_one_account(callers):
+    people = {r.on_behalf_of.key: r.on_behalf_of for r in issued if r.on_behalf_of}
+    # AWS named the same person on every issue: callers that differ only by account and role are that person.
+    one_person = len(people) == 1 and all(r.on_behalf_of for r in issued)
+    if len(people) > 1:
+        identity.conflicts.append(
+            "the session's credentials were issued on behalf of more than one person, as AWS recorded it: "
+            + ", ".join(sorted(p.describe() for p in people.values())))
+    elif (len({caller_person(arn) for arn in callers}) > 1 and not one_person) or _two_callers_in_one_account(callers):
         identity.conflicts.append(
             f"the session's credentials were issued to more than one caller: {', '.join(sorted(callers))}")
+    if one_person:
+        identity.on_behalf_of = next(iter(people.values()))
     if callers:
         identity.caller_arn = sorted(callers)[0]
         identity.caller_principal_id = next(

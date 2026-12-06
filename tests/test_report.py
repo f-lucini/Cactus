@@ -492,6 +492,23 @@ class TestFindings:
         text = render_report(build_evidence(meta(), chat, [], findings, {"start": "s", "end": "e"}), None, "skipped")
         assert "| t4 | 4 |  | approved (session) | network: registry.example.com | build |" in text
 
+    def test_the_person_aws_recorded_is_in_the_report(self):
+        from cactus.identity import ORIGIN_ISSUE_EVENT, OriginIdentity, SessionIdentity
+        chat = {"requests": [], "messages": [], "truncated": False, "sources": []}
+        identity = SessionIdentity(caller_arn="arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Dev_0/jane.doe",
+                                   caller_principal_id="AROAEXAMPLE:jane.doe", origin=ORIGIN_ISSUE_EVENT,
+                                   on_behalf_of=OriginIdentity(subject="jane.doe", subject_type="user", user_id="u-1"))
+        findings = deterministic_findings([], chat, [])
+        evidence = build_evidence(meta(), chat, [], findings, {"start": "s", "end": "e"}, identity=identity)
+        recorded = evidence["session"]["identity"]
+        assert recorded["on_behalf_of"] == {"subject": "jane.doe", "subject_type": "user", "user_id": "u-1"}
+        text = render_report(evidence, None, "skipped")
+        assert "- User: jane.doe (established by the STS event" in text
+        assert "; on behalf of user jane.doe, as AWS recorded it" in text
+        # A report written before this field existed still renders.
+        recorded.pop("on_behalf_of")
+        assert "on behalf of" not in render_report(evidence, None, "skipped")
+
     def test_observed_policy_has_successful_actions_only(self):
         policy = observed_policy(self._events())
         assert policy["Version"] == "2012-10-17"

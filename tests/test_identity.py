@@ -8,8 +8,10 @@ from cactus.identity import (
     ORIGIN_ISSUE_EVENT,
     ORIGIN_UNKNOWN,
     IssueRecord,
+    OriginIdentity,
     caller_person,
     collect_issue_events,
+    origin_identity_of,
     read_issue,
     resolve_identity,
     session_name_from_arn,
@@ -42,7 +44,8 @@ class TestReadIssue:
         record = read_issue(issue_event(), {KEY}, "0123")
         assert record == IssueRecord(caller_arn=USER_ARN, caller_principal_id="AROAEXAMPLE:jane.doe",
                                      description="0123", access_key_id=KEY,
-                                     time="2026-11-20T17:47:43Z", failed=False)
+                                     time="2026-11-20T17:47:43Z", failed=False,
+                                     on_behalf_of=OriginIdentity(user_id="u-1"))
 
     def test_a_key_of_another_session_is_not_this_ones(self):
         """Anyone may write the same description: a successful issue counts only by its key."""
@@ -121,6 +124,47 @@ class TestResolve:
         identity = resolve_identity([], {"default": USER_ARN})
         assert identity.origin == ORIGIN_HOST_RECORD and not identity.trusted and identity.user == "jane.doe"
 
+    def test_the_person_aws_recorded_is_shown(self):
+        identity = resolve_identity([read_issue(issue_event(), {KEY}, None)], {"default": USER_ARN})
+        assert identity.on_behalf_of == OriginIdentity(user_id="u-1") and identity.trusted
+        assert "on behalf of Identity Center user u-1, as AWS recorded it" in identity.describe()
+        assert identity.to_dict()["on_behalf_of"] == {"user_id": "u-1"}
+
+    def test_one_person_behind_roles_of_different_names_is_no_conflict(self):
+        """
+        IAM account access manager assigns roles of any name: the same user in two accounts is two callers
+        that caller_person cannot tie together. AWS naming the same Identity Center user on both is enough.
+        """
+        def aam_event(key, account, role):
+            event = issue_event(key=key, arn=f"arn:aws:sts::{account}:assumed-role/{role}/jane.doe")
+            event["userIdentity"]["onBehalfOf"] = {"userId": "u-1", "identityStoreArn": "arn:aws:identitystore::1:identitystore/d-1"}
+            return event
+        keys = {KEY, "ASIAKEY2"}
+        records = [read_issue(aam_event(KEY, "123456789012", "Developer"), keys, None),
+                   read_issue(aam_event("ASIAKEY2", "210987654321", "Operator"), keys, None)]
+        identity = resolve_identity(records)
+        assert identity.conflicts == [] and identity.on_behalf_of.user_id == "u-1"
+        # Without what AWS recorded, the same two callers are two people as before.
+        for record in records:
+            record.on_behalf_of = None
+        assert resolve_identity(records).conflicts
+
+    def test_two_people_recorded_by_aws_are_a_conflict(self):
+        """The same caller ARN does not hide two people: AWS's record decides."""
+        other = issue_event(key="ASIAKEY2")
+        other["userIdentity"]["onBehalfOf"] = {"userId": "u-2"}
+        records = [read_issue(issue_event(), {KEY, "ASIAKEY2"}, None), read_issue(other, {KEY, "ASIAKEY2"}, None)]
+        identity = resolve_identity(records)
+        assert identity.conflicts and "more than one person" in identity.conflicts[0]
+        assert identity.on_behalf_of is None and not identity.trusted
+
+    def test_one_issue_without_a_person_keeps_the_caller_check(self):
+        other = issue_event(key="ASIAKEY2", arn="arn:aws:sts::210987654321:assumed-role/Ops/jane.doe")
+        del other["userIdentity"]["onBehalfOf"]
+        records = [read_issue(issue_event(), {KEY, "ASIAKEY2"}, None), read_issue(other, {KEY, "ASIAKEY2"}, None)]
+        identity = resolve_identity(records)
+        assert identity.conflicts and identity.on_behalf_of is None
+
     def test_failed_issues_identify_nobody(self):
         identity = resolve_identity([read_issue(issue_event(error="AccessDenied"), set(), "0123")])
         assert identity.origin == ORIGIN_UNKNOWN and identity.user is None
@@ -138,6 +182,24 @@ class TestHelpers:
     def test_a_users_own_source_identity_is_read(self):
         detail = {"userIdentity": {"sessionContext": {"sourceIdentity": "jane"}}}
         assert source_identity_of(detail) == "jane" and source_identity_of({}) is None
+
+    def test_what_aws_recorded_on_behalf_of_is_read(self):
+        """Simplified trusted identity propagation adds the user name and its issuer to the store's user id."""
+        held = {"userId": "u-1", "identityStoreArn": "arn:aws:identitystore::1:identitystore/d-1",
+                "identityCenterInstanceArn": "arn:aws:sso:::instance/ssoins-1", "subject": "jane.doe",
+                "subjectType": "user", "issuer": "arn:aws:sso:::instance/ssoins-1"}
+        origin = origin_identity_of({"userIdentity": {"onBehalfOf": held}})
+        assert origin == OriginIdentity(subject="jane.doe", subject_type="user", issuer="arn:aws:sso:::instance/ssoins-1",
+                                        user_id="u-1", identity_store_arn="arn:aws:identitystore::1:identitystore/d-1")
+        assert origin.describe() == "user jane.doe (arn:aws:sso:::instance/ssoins-1)"
+
+    def test_on_behalf_of_is_data(self):
+        """Only strings, clipped, and only when it names someone."""
+        assert origin_identity_of({}) is None and origin_identity_of({"userIdentity": "x"}) is None
+        assert origin_identity_of({"userIdentity": {"onBehalfOf": {"issuer": "x"}}}) is None
+        assert origin_identity_of({"userIdentity": {"onBehalfOf": {"userId": ["u-1"]}}}) is None
+        long = origin_identity_of({"userIdentity": {"onBehalfOf": {"subject": "a\n" * 400}}})
+        assert len(long.subject) <= 256 and "\n" not in long.subject
 
 
 class FakeTrail:

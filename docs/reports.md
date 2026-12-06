@@ -116,7 +116,7 @@ Only when something is found (high-impact actions, planted instructions, an iden
 
 ## Who ran a session
 
-With scoped credentials the agent's calls carry your own identity in CloudTrail, as your own work does, so a search by user name finds both. The report separates them by the access keys Cactus records for every credential it issues, so your own work at the same time is left out. Who started the session comes from the `GetScopedCredentials` event that issued the keys, which nothing in the container can change; a conflict with Cactus's record is flagged. A [remote session](remote.md) is named the same way ([why](design/overview.md#who-the-agent-is-in-cloudtrail)).
+With scoped credentials the agent's calls carry your own identity in CloudTrail, as your own work does, so a search by user name finds both. The report separates them by the access keys Cactus records for every credential it issues, so your own work at the same time is left out. Who started the session comes from the `GetScopedCredentials` event that issued the keys, which nothing in the container can change; a conflict with Cactus's record is flagged. When that event also records the person behind your role (`onBehalfOf`: your IAM Identity Center user, and your user name once your administrator turns on Identity Center's simplified trusted identity propagation), the report names them too, and decides by them whether a session over several accounts had one person behind it, whatever its roles are called (such as roles assigned with IAM account access manager). A [remote session](remote.md) is named the same way ([why](design/overview.md#who-the-agent-is-in-cloudtrail)).
 
 ## The chat journal
 
@@ -137,7 +137,7 @@ A shrunk, rewritten or deleted transcript is recorded with the lines removed. Ag
 | Deterministic findings | High-impact actions, denied access, identity conflicts | See data events without Athena |
 | The analysis | Discrepancies with your request; session data reaches it marked off as data, with no tools, and planted instructions are reported | Prove a clean session: injected text can skew it |
 | Live monitoring | An early alert, after the call succeeded | Block anything: the session policy does, or `budget.enforce` |
-| The name | Who issued the session's keys, from the `GetScopedCredentials` event, which the container cannot change | Tell the agent's calls from yours without the recorded keys: both carry your identity |
+| The name | Who issued the session's keys, from the `GetScopedCredentials` event, which the container cannot change, and the person AWS recorded behind them when it did | Tell the agent's calls from yours without the recorded keys: both carry your identity |
 | The journal | Every call, recorded before it runs | Stop forged additions, or see Codex's web search |
 
 > **Warning** With `auth: bedrock` and the `claude` or `codex` engine, the sandbox holds the agent profile's credentials, scoped down to calling models as a session's are; if STS refuses to scope them, they are limited only by how you prepared the profile. It reaches only Bedrock and its model has no tools, so an injection cannot use them. Allow the profile `sts:GetScopedCredentials` ([Using Amazon Bedrock](sign-in.md#using-amazon-bedrock)), or use Nova, which copies nothing.
