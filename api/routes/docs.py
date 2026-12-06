@@ -47,6 +47,7 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "egress": ("Governance", "Network access", DOCS_DIR / "egress.md"),
     "git": ("Governance", "Git security", DOCS_DIR / "git.md"),
     "container": ("Governance", "Agent tools", DOCS_DIR / "container.md"),
+    "canaries": ("Governance", "Canaries", DOCS_DIR / "canaries.md"),
     "remote": ("Sessions", "Remote sessions", DOCS_DIR / "remote.md"),
     "usage-limits": ("Sessions", "Limits and scheduling", DOCS_DIR / "usage-limits.md"),
     "telegram": ("Sessions", "Telegram", DOCS_DIR / "telegram.md"),
@@ -59,6 +60,7 @@ PAGES: dict[str, tuple[str, str, Path]] = {
     "design-overview": ("Architecture and design", "How Cactus works", DESIGN_DIR / "overview.md"),
     "design-container": ("Architecture and design", "Container design", DESIGN_DIR / "container.md"),
     "design-remote": ("Architecture and design", "Remote design", DESIGN_DIR / "remote.md"),
+    "design-canaries": ("Architecture and design", "Canaries design", DESIGN_DIR / "canaries.md"),
     "development": ("Contribute", "Development", DOCS_DIR / "development.md"),
     "contributing": ("Contribute", "Contributing", DOCS_DIR / "contributing.md"),
 }

@@ -10,6 +10,8 @@ import type {
   AwsProfile,
   ConfigFile,
   ConfigResponse,
+  HostCanaryChange,
+  HostCanaryStatus,
   DirListing,
   DocHit,
   DocPage,
@@ -308,6 +310,21 @@ export async function savePreferences(preferences: { theme: ThemeMode }): Promis
 }
 
 /** The last check for a new release; the server checks again in the background once a day. */
+/** The host canary lines written, and those the configuration asks for that wait for the user's confirmation. */
+export async function getHostCanaries(): Promise<HostCanaryStatus> {
+  return apiFetch('/canaries/host');
+}
+
+/** Write exactly the pending changes shown (the server refuses them if they are no longer the pending ones). */
+export async function applyHostCanaries(changes: HostCanaryChange[]): Promise<{ problems: string[]; status: HostCanaryStatus }> {
+  return apiFetch('/canaries/host', { method: 'POST', body: JSON.stringify({ changes, confirm: true }) });
+}
+
+/** A new token: its lines replace the old ones once confirmed; `cancel` drops it. */
+export async function rotateHostCanaries(cancel = false): Promise<HostCanaryStatus> {
+  return apiFetch('/canaries/host/rotate', { method: cancel ? 'DELETE' : 'POST' });
+}
+
 export async function getUpdates(): Promise<UpdateStatus> {
   return apiFetch('/updates');
 }

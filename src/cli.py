@@ -70,6 +70,7 @@ COMMAND_HELP = {
     "sweep": ("", "remove the work images no session can use or used lately; records and folders stay"),
     "setup": ("[<file>|remote|channel]", "the Athena table over your trail; remote sessions; Telegram on your phone"),
     "settings": ("[KEY[=VALUE]]", "show or change the configuration (~/.cactus/cactus.yaml)"),
+    "canaries": ("[write|rotate]", "experimental tripwires: what is on, and the host lines to write or take away"),
 }
 
 # The KEY=VALUE options of `start`: flag -> (its dest, the config section any
@@ -627,6 +628,28 @@ def build_parser() -> argparse.ArgumentParser:
     settings.add_argument("-y", "--yes", action="store_true", help="do not ask before rewriting a file with comments")
     _help_option(settings)
     settings.set_defaults(func=cmd_settings)
+
+    canaries = _command(
+        sub, "canaries",
+        usage="cactus canaries [write | rotate] [-c PATH]",
+        description="Canaries (experimental, canaries: in the configuration): decoys in each session's container,\n"
+                    "and a comment line with this computer's token in the files canaries.host names. No action:\n"
+                    "what is on, the lines written and those pending. `write` shows each file and the exact\n"
+                    "line added or taken away, and writes them once you confirm (there is no --yes: the lines\n"
+                    "go in your own files). `rotate` makes a new token and does the same with the lines that\n"
+                    "replace the old ones. Taking a line away leaves the file as it was before, byte for byte.",
+        epilog="EXAMPLES\n"
+               "  cactus settings canaries.host.user_files+=~/.aws/config\n"
+               "  cactus canaries write\n"
+               "\n"
+               "SEE ALSO\n"
+               "  docs/canaries.md",
+    )
+    canaries.add_argument("action", nargs="?", choices=("write", "rotate"), metavar="action",
+                          help="write (the pending lines) or rotate (a new token); none: the status")
+    _config_option(canaries)
+    _help_option(canaries)
+    canaries.set_defaults(func=cmd_canaries)
 
     return parser
 
@@ -1645,7 +1668,10 @@ def write_settings(args: argparse.Namespace, path: Path, main_path: Path, items:
             if isinstance(node, dict):
                 node.pop(leaf, None)
     check_settings(data, args.org, main_path)
-    if any(line.lstrip().startswith("#") for line in text.splitlines()) and not args.yes:
+    from .canaries import is_host_line, keep_line
+
+    # A canary line (canaries.py) is put back after writing: not a comment of the user's to lose.
+    if any(line.lstrip().startswith("#") and not is_host_line(line) for line in text.splitlines()) and not args.yes:
         try:
             answer = input(f"{path} has comments, which writing it drops (cactus settings -e keeps them). "
                            f"Write it? [y/N] ")
@@ -1654,7 +1680,8 @@ def write_settings(args: argparse.Namespace, path: Path, main_path: Path, items:
         if answer.strip().lower() not in ("y", "yes"):
             print("Nothing written.")
             return 1
-    _save_settings(path, yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True))
+    _save_settings(path, keep_line(path, yaml.safe_dump(data, default_flow_style=False, sort_keys=False,
+                                                        allow_unicode=True)))
     print(f"Written to {path}: {', '.join(items)}")
     return 0
 
@@ -1915,6 +1942,62 @@ def cmd_sweep(args: argparse.Namespace) -> int:
 
     result = clean(Layout(), days, everything=args.everything, dry_run=args.dry_run, confirm=confirm)
     return 1 if result.get("refused") else 0
+
+
+def cmd_canaries(args: argparse.Namespace) -> int:
+    """
+    The canaries' status; `write` and `rotate` show the exact host lines and
+    write them only once the user confirms at a terminal (canaries.py).
+    """
+    from .canaries import (HostFileError, apply_changes, cancel_rotation, pending_changes, read_state, rotate,
+                           wanted_files)
+    from .config import DEFAULT_CONFIG_PATH
+
+    path = (args.config or DEFAULT_CONFIG_PATH).expanduser()
+    config = Config.load(config_path=path)  # the main file: the host lines are this computer's
+    base = Layout().base
+    container = config.canaries.container
+    print("Canaries (experimental): docs/canaries.md")
+    print(f"  In the container: aws {'on' if container.aws else 'off'}, network {'on' if container.network else 'off'}"
+          + (" (only with egress: allowlist)" if container.network else ""))
+    if args.action == "rotate":
+        rotate(base)
+        print("  A new token: the lines below replace the old ones once you confirm.")
+    changes = pending_changes(config.canaries.host, path, base)
+    planted = read_state(base)["planted"]
+    wanted = wanted_files(config.canaries.host, path)
+    print(f"  On this computer: {len(planted)} file(s) with the line"
+          + (f"; asked for: {', '.join(wanted)}" if wanted else "; none asked for (canaries.host)"))
+    for file, line in planted.items():
+        print(f"    {file}: {line}")
+    if not changes:
+        print("  Nothing to write.")
+        if args.action == "rotate":
+            cancel_rotation(base)
+        return 0
+    print("  Pending (written only when you confirm):")
+    for change in changes:
+        sign = "+" if change.action == "add" else "-"
+        where = "first line of" if change.action == "add" else "the line taken out of"
+        print(f"    {sign} {where} {change.path} ({change.label}):\n        {change.line}")
+    if args.action is None:
+        print("  Write them with: cactus canaries write")
+        return 0
+    if not sys.stdin.isatty():
+        raise ValueError("no terminal to confirm on: these lines go in your own files, so only you can confirm them")
+    if input("Write exactly these changes? [y/N] ").strip().lower() not in ("y", "yes"):
+        if args.action == "rotate":
+            cancel_rotation(base)
+        print("Nothing written.")
+        return 1
+    try:
+        problems = apply_changes(changes, path, base, config.canaries.host)
+    except HostFileError as e:
+        raise ValueError(str(e)) from e
+    for problem in problems:
+        print(f"  Not done: {problem}")
+    print("Written." if not problems else "Written, except the above.")
+    return 1 if problems else 0
 
 
 def selected_org(args: argparse.Namespace) -> Optional[str]:

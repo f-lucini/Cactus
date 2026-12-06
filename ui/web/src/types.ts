@@ -350,6 +350,31 @@ export interface ChannelConfig {
   qrencode?: boolean;
 }
 
+/** canaries: in the config file (src/canaries.py). */
+export interface CanariesConfig {
+  container: { aws: boolean; network: boolean };
+  host: { cactus_files: boolean; user_files: string[] };
+}
+
+/** One host canary line: written (planted) or waiting for the user's confirmation (pending). */
+export interface HostCanaryChange {
+  path: string;
+  label: string;
+  action: 'add' | 'remove';
+  line: string;
+  /** The file is there (a line cannot go into a missing file). */
+  exists: boolean;
+}
+
+/** GET /api/canaries/host. */
+export interface HostCanaryStatus {
+  planted: HostCanaryChange[];
+  pending: HostCanaryChange[];
+  /** A new token waits for its lines to be confirmed. */
+  rotating: boolean;
+  user_files: Record<string, string>;
+}
+
 /** budget: in the config file (null: no limit). */
 export interface BudgetConfig {
   agent_tokens: number | null;
@@ -756,6 +781,8 @@ export interface ConfigResponse {
   dockerfile?: string | null;
   /** What cactus removes from Docker by itself: work images unused for images_days (0: only unusable ones), at each stop with auto. */
   cleanup?: { auto: boolean; images_days: number };
+  /** Experimental tripwires, all off by default: decoys in each container, a token line in host files. */
+  canaries?: CanariesConfig;
   default_profile: string | null;
   debug_renewal_seconds: number | null;
   policies: { default: PolicySpec | null; rules: PolicyRule[] };

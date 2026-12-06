@@ -20,6 +20,7 @@ Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the 
 | `cactus sweep [-n] [--days N] [--all]` | Removes the work images no session can use or used lately, after listing them ([Disk space](container.md#disk-space)); records and folders stay |
 | `cactus setup …` | [The optional Athena table](aws-setup.md); `setup remote` prepares [remote sessions](#setting-up-aws), `setup channel` [Telegram](#telegram) |
 | `cactus settings [KEY[=VALUE]]` | [Shows or changes the configuration](#settings-from-the-terminal) |
+| `cactus canaries [write\|rotate]` | The [canaries](canaries.md) (experimental): what is on, and the host lines, written or taken away once you confirm each |
 
 Updating Cactus is the install script's job: `./install.sh --update` in the Cactus folder ([Updating](updating.md)).
 

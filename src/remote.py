@@ -1342,6 +1342,8 @@ def remote_config(config: Config, profiles: list[str], bundle: Bundle, remote_id
         bundle.notes.append("live monitoring on Bedrock needs analysis.profile on the instance: off remotely")
         remote.analysis.monitor_minutes = 0
     remote.budget.pricing_profile = None
+    # The container's canaries go along (the instance plants and watches them); this computer's token never does.
+    remote.canaries.host = type(remote.canaries.host)()
     remote.logging_account = type(remote.logging_account)()
     remote.orgs_dir = Path(REMOTE_HOME) / ".cactus" / "orgs"
     remote.read_only_folders = [f"{read_only_root(remote_id)}/{name}" for name in read_only]

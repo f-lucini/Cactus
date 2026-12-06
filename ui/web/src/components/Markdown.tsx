@@ -172,6 +172,8 @@ const CARD_ICONS: Record<string, ReactNode> = {
   '📱': <><rect x="7" y="2" width="10" height="20" rx="2" /><path d="M11 18h2" /></>,
   '🖥': <><rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8" /><path d="M12 17v4" /></>,
   '⌨': <><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M6 9l3 3-3 3" /><path d="M12 15h5" /></>,
+  // A small bird: the canaries, tripwires that sing when used.
+  '🐤': <><circle cx="9" cy="7" r="3" /><path d="M6 7H3l3 1.5" /><path d="M9.5 6.5h.01" /><path d="M10 10c-2 2-3 5-1 8h6a5 5 0 0 0 5-5l2-3-6 1" /><path d="M11 18v3" /><path d="M14 18v3" /></>,
   '⚙': <><path d="M4 21v-7" /><path d="M4 10V3" /><path d="M12 21v-9" /><path d="M12 8V3" /><path d="M20 21v-5" /><path d="M20 12V3" /><path d="M1 14h6" /><path d="M9 8h6" /><path d="M17 16h6" /></>,
 };
 

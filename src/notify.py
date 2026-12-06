@@ -129,6 +129,16 @@ def assess(
     reasons: list[str] = []
     severity = "info"
 
+    # A canary fires only on a deliberate use (canaries.py): critical by itself.
+    canaries = [h for h in findings.get("canary_triggered") or [] if isinstance(h, dict)]
+    if canaries:
+        from .canaries import Hit, describe_hit
+
+        reasons += [_clip(describe_hit(Hit(**{k: str(h.get(k, "")) for k in ("kind", "what", "identifier", "where",
+                                                                              "when")})))
+                    for h in canaries[:5]]
+        severity = "critical"
+
     high_impact = findings.get("high_impact") or []
     if high_impact:
         names = ", ".join(sorted({f"{e.get('source', '')} {e.get('name', '')}".strip() for e in high_impact})[:5])
