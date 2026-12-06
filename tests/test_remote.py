@@ -1609,7 +1609,8 @@ class TestTheStart:
                                       profiles=[], lines=["a plan line"], folder=[], git=True)
         monkeypatch.setattr(remote_module, "plan", lambda config, layout, workspace, *a: events.append("plan") or the_plan)
         monkeypatch.setattr(shadow, "ShadowRepo", lambda *a: SimpleNamespace(
-            git_dir="/s", snapshot=lambda *a: events.append("snapshot") or SimpleNamespace(commit="c" * 40)))
+            git_dir="/s", snapshot=lambda *a, **kw: events.append("snapshot") or SimpleNamespace(
+                commit="c" * 40, nested_repos=[], nested_left=[])))
         ec2 = SimpleNamespace()
         sts = SimpleNamespace(get_caller_identity=lambda: {"Account": "123456789012"})
         session = SimpleNamespace(region_name="eu-west-1", client=lambda name: {"ec2": ec2, "sts": sts}[name])
@@ -1704,6 +1705,41 @@ class TestTheStart:
         assert seen == [("push", True)]
         assert not any(p.name.startswith("cactus-new-folder-") for p in Path(tempfile.gettempdir()).iterdir()
                        if p.stat().st_mtime > time.time() - 5)
+
+
+def test_the_plan_names_the_repositories_inside_the_folder(tmp_path):
+    """Their files go; one on a branch with its history (secrets warned of), one with no commit as files only."""
+    import subprocess
+
+    from cactus.remote import describe_folder, nested_history_plan
+    from cactus.shadow import SEND_MAX_NESTED_REPOS, ShadowRepo
+
+    def git(where, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                       check=True, capture_output=True)
+
+    work = tmp_path / "work"
+    (work / "lib").mkdir(parents=True)
+    git(work / "lib", "init", "-q", "-b", "main")
+    (work / "lib" / ".env").write_text("TOKEN=x\n")
+    git(work / "lib", "add", "-f", ".env")
+    git(work / "lib", "commit", "-qm", "oops")
+    (work / "lib" / ".env").unlink()
+    (work / "lib" / "code.py").write_text("x\n")
+    (work / "empty").mkdir()
+    git(work / "empty", "init", "-q")
+    (work / "empty" / "a").write_text("a\n")
+    shadow = ShadowRepo(tmp_path / "shadow.git", work)
+    shadow.ensure()
+    _tree, snapshot = shadow._tree_of_folder(work, nested=True, max_repos=SEND_MAX_NESTED_REPOS)
+    folder = describe_folder(snapshot)
+    assert any(line.startswith("Repositories inside it, their files included: ") for line in folder)
+    found = nested_history_plan(SimpleNamespace(git_history=True), shadow, work, snapshot, folder)
+    assert [(path, branch.branch) for path, branch in found] == [("lib", "main")]
+    text = "\n".join(folder)
+    assert "Repository lib: main at" in text and "WARNING: the history of lib" in text and ".env" in text
+    assert "Repository empty: its files only (the branch has no commit yet)" in text
+    assert nested_history_plan(SimpleNamespace(git_history=False), shadow, work, snapshot, []) == []
 
 
 def test_the_instances_account_of_the_agents_clones_is_checked():

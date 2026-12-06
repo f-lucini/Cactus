@@ -541,6 +541,37 @@ class TestTurnsAndLimits:
                          {"path": "bad", "index": 1, "branches": ["main"], "branch": "main", "url": None}]
         assert set(repo.refs_under("refs/nested/0/")) == {"agent/fix", "main"}
 
+    def test_a_repository_of_the_users_is_made_again_on_its_branch(self, host, tmp_path):
+        """make_nested_repositories: its files are the snapshot's; its branch's history from repo.git."""
+        from cactus.shadow import ShadowRepo
+
+        def git(where, *args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                                  check=True, capture_output=True, text=True).stdout
+
+        mine = tmp_path / "mine"
+        mine.mkdir()
+        git(mine, "init", "-q", "-b", "dev")
+        (mine / "f").write_text("v1\n")
+        git(mine, "add", "f")
+        git(mine, "commit", "-qm", "theirs")
+        h = host()
+        repo = ShadowRepo(h.root / "repo.git", tmp_path)
+        repo.ensure()
+        repo.git("fetch", "-q", str(mine), "dev:refs/heads/nested-history-0")
+        (h.workspace / "lib").mkdir(parents=True)
+        (h.workspace / "lib" / "f").write_text("v1, and uncommitted\n")
+        h.data["nested_history"] = [{"path": "lib", "branch": "dev", "index": 0,
+                                     "remotes": {"origin": "https://github.com/acme/lib.git", "x": "ext::sh"}},
+                                    {"path": "../escape", "branch": "dev", "index": 1}]
+        h.data["nested_paths"] = ["lib", "../escape", 7]
+        h._run = subprocess.run
+        h.make_nested_repositories()
+        assert git(h.workspace / "lib", "symbolic-ref", "--short", "HEAD").strip() == "dev"
+        assert git(h.workspace / "lib", "status", "--porcelain").strip() == "M f"
+        assert git(h.workspace / "lib", "remote").split() == ["origin"]
+        assert h.sent_repositories() == frozenset({"lib"})
+
     def test_the_last_words_come_from_the_turn_or_the_transcript(self, host, tmp_path):
         h = host()
         h.last_reply = "The reply of the turn that ended."

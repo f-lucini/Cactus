@@ -76,7 +76,7 @@ cactus start --remote --task "Fix the failing tests in api/" ~/proj -p dev=power
 *Continue on a remote instance…* in a running local session's details (`--continue`) moves it: the agent resumes the same conversation remotely. Only the workspace's latest session can move, and it stops only once the plan's checks pass and you confirm.
 
 - **The agent**: Claude Code or Codex run as their CLI, with `models:`. With Cursor or Kiro and no agent, their own CLI runs, with an API key in `~/.cactus/cursor-api-key` or `~/.cactus/kiro-api-key` (Kiro: Pro plans; experimental: `allowed_tools` cannot apply).
-- **Your folder** goes as files, uncommitted changes included, and, when it is a git repository, its current [branch's history](#with-the-git-history). Left out, and listed first: what `.gitignore` excludes, caches, likely secrets (`.env`, keys, `*.tfstate`…), files over 50 MB, repositories of their own inside it.
+- **Your folder** goes as files, uncommitted changes included, and, when it is a git repository, its current [branch's history](#with-the-git-history). The repositories inside it go too, their files and their branch's history, as a local session sees them. Left out, and listed first: what `.gitignore` excludes (each repository's own too), caches, likely secrets (`.env`, keys, `*.tfstate`…), files over 50 MB, repositories more than five levels deep or past the first 200.
 - **[Read-only folders](container.md#read-only-folders)** (`read_only_folders`) go the same way, each a copy the agent reads at `/read-only/<name>` and nothing comes back from.
 
 ### With the git history
@@ -92,7 +92,8 @@ cactus start --remote --task "Merge upstream and fix the conflicts" ~/proj
 - **Left aside** under `refs/cactus/remote/<id>/<branch>` (the apply says why; merge or cherry-pick them): commits on your branch when you moved it meanwhile, switched branch, staged something, or the result went to another folder; commits that change a file of yours that was never sent (a secret, an ignored file); a branch whose name you already have.
 - **The plan says** what goes, and warns of the files that look like secrets in the history: they go with it, whatever the snapshot leaves out. If one is there, choose *Files only* before *Start*.
 - Only for a folder that is the top of a repository with a branch checked out; not for [new folders](#on-a-new-folder). A folder inside a repository, or with none, goes as files.
-- **A repository the agent clones** into the folder (or into a new folder) comes back as a repository: its files, its branches and commits (never its configuration or hooks), on the branch the agent left checked out, with `origin` when it is an HTTPS URL with no credentials or an SSH one; `git status` there shows what the agent left uncommitted. Where you already have a repository at that path, yours is left alone and the agent's branches stay in the shadow repository, as the apply says.
+- **The repositories inside the folder** go the same way: each on a branch goes with its history (the plan names it, and warns of secret-looking files in it), is a repository on the instance, and gets the agent's commits at Apply by the same rules; one not on a branch goes as files.
+- **A repository the agent clones** into the folder (or into a new folder) comes back as a repository: its files, its branches and commits (never its configuration or hooks), on the branch the agent left checked out, with `origin` when it is an HTTPS URL with no credentials or an SSH one; `git status` there shows what the agent left uncommitted. At most 50 of them; where you already have a repository at that path, yours is left alone and the agent's branches stay in the shadow repository, as the apply says.
 
 ### What the agent may do
 

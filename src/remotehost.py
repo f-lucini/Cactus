@@ -719,6 +719,42 @@ class RemoteHost(LiveControl, RequestAnswers):
             self.clone_repos(repos)
         if self.history_branch():
             self.make_repository()
+        self.make_nested_repositories()
+
+    def make_nested_repositories(self) -> None:
+        """
+        The repositories inside the user's folder that came with their branch's history (remote.nested_history):
+        each made a repository at its commit, as make_repository makes the folder's, so the agent commits there
+        as at home. Their files are the snapshot's already; their commits go back with the others' (take_nested).
+        """
+        from .remote import NESTED_HISTORY_BRANCH, NESTED_PATH
+        from .shadow import BRANCH_NAME, REMOTE_NAME, REMOTE_URL, SEND_MAX_NESTED_REPOS
+
+        listed = self.data.get("nested_history") or []
+        for item in listed[:SEND_MAX_NESTED_REPOS] if isinstance(listed, list) else []:
+            if not isinstance(item, dict):
+                continue
+            path, branch, index = item.get("path"), item.get("branch"), item.get("index")
+            if not (isinstance(path, str) and NESTED_PATH.match(path) and isinstance(branch, str)
+                    and BRANCH_NAME.match(branch) and isinstance(index, int) and not isinstance(index, bool)):
+                continue
+            target = self.workspace / path
+            if target.is_symlink() or not target.is_dir() or (target / ".git").exists():
+                continue
+            git = ["git", "-c", "core.hooksPath=/dev/null", "-C", str(target)]
+            for command in (["init", "-q", "--initial-branch", branch],
+                            ["fetch", "-q", "--no-tags", "--update-head-ok", "--no-write-fetch-head",
+                             str(self.root / "repo.git"), f"refs/heads/{NESTED_HISTORY_BRANCH}{index}:refs/heads/{branch}"],
+                            ["reset", "-q"]):
+                result = self._run([*git, *command], capture_output=True, timeout=1800)
+                if result.returncode != 0:
+                    detail = (result.stderr or b"").decode("utf-8", errors="replace").strip()[-300:]
+                    print(f"nested {path}: its history could not be set up (git {command[0]}): {detail}", flush=True)
+                    break
+            remotes = item.get("remotes") or {}
+            for name, url in list(remotes.items())[:10] if isinstance(remotes, dict) else []:
+                if isinstance(name, str) and isinstance(url, str) and REMOTE_NAME.match(name) and REMOTE_URL.match(url):
+                    self._run([*git, "remote", "add", name, url], capture_output=True, timeout=60)
 
     def checkout_read_only(self) -> None:
         """
@@ -805,7 +841,10 @@ class RemoteHost(LiveControl, RequestAnswers):
 
         repo.drop_refs(NESTED_REFS)
         found: list[dict[str, Any]] = []
-        for path in paths[:MAX_NESTED_REPOS]:
+        # The user's own first (sent at the start, all of them), then at most MAX_NESTED_REPOS the agent made.
+        keep = self.sent_repositories()
+        theirs = [p for p in paths if p in keep]
+        for path in theirs + [p for p in paths if p not in keep][:MAX_NESTED_REPOS]:
             source = self.workspace / path / ".git"
             if source.is_symlink() or not source.is_dir() or (self.workspace / path).is_symlink():
                 continue
@@ -1929,7 +1968,7 @@ class RemoteHost(LiveControl, RequestAnswers):
             # A repository the agent cloned into the folder comes back as its files, and of its .git only its
             # branches and commits (take_nested): its config and hooks stay here.
             result = repo.snapshot(f"refs/heads/{RESULT_BRANCH}", f"cactus: {self.id}, the folder at the end",
-                                   parent=base, nested=True)
+                                   parent=base, nested=True, keep=self.sent_repositories())
         except ShadowError as e:
             print(f"result: {e}", flush=True)
             return None, []
@@ -1984,6 +2023,15 @@ class RemoteHost(LiveControl, RequestAnswers):
                         if entry["role"] == "assistant" and entry["time"] >= newest[0]:
                             newest = (entry["time"], entry["text"])
         return newest[1]
+
+    def sent_repositories(self) -> frozenset[str]:
+        """The repositories inside the folder whose files the computer sent (its bundle's nested_paths)."""
+        from .remote import NESTED_PATH
+        from .shadow import SEND_MAX_NESTED_REPOS
+
+        listed = self.data.get("nested_paths") or []
+        return frozenset(p for p in (listed[:SEND_MAX_NESTED_REPOS] if isinstance(listed, list) else [])
+                         if isinstance(p, str) and NESTED_PATH.match(p))
 
     def wipe_secrets(self) -> None:
         """

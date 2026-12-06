@@ -219,6 +219,55 @@ def test_a_clone_the_agent_made_is_a_repository_again(tmp_path, folder):
     assert git(mine, "branch", "--list").strip() == ""  # yours: untouched
 
 
+def test_a_repository_of_yours_inside_the_folder_gets_the_agents_commits(tmp_path, folder):
+    """
+    Its files go with the folder's, its branch with its history; at the end it is kept in the result whatever the
+    agent added, and at Apply its branch moves forward to the agent's commit, its files the result's.
+    """
+    from cactus.shadow import SEND_MAX_NESTED_REPOS
+
+    def git(where, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    lib = folder / "lib"
+    lib.mkdir()
+    git(lib, "init", "-q", "-b", "main")
+    (lib / "f.txt").write_text("v1\n")
+    git(lib, "add", "f.txt")
+    git(lib, "commit", "-qm", "mine")
+    start = git(lib, "rev-parse", "HEAD").strip()
+    repo = repo_for(tmp_path, folder)
+    base = repo.snapshot("refs/cactus/snapshot/r1", "start", nested=True, max_repos=SEND_MAX_NESTED_REPOS)
+    assert "lib/f.txt" in tree_files(repo, base.commit) and base.nested_left == []
+
+    other = tmp_path / "instance"  # the instance: the folder, the repository made again, the agent's commit
+    repo.materialize(base.commit, other)
+    git(other / "lib", "init", "-q", "-b", "main")
+    git(other / "lib", "fetch", "-q", "--update-head-ok", str(lib), "main:main")
+    git(other / "lib", "reset", "-q")
+    (other / "lib" / "f.txt").write_text("v2\n")
+    git(other / "lib", "commit", "-qam", "the agent's change")
+    for n in range(3):  # repositories the agent made, past a limit of 1: lib is kept all the same
+        made = other / f"clone{n}"
+        made.mkdir()
+        git(made, "init", "-q")
+        (made / "x").write_text("x\n")
+    instance = ShadowRepo(repo.git_dir, other)
+    result = instance.snapshot("refs/cactus/result/r1", "end", parent=base.commit, nested=True, max_repos=1,
+                               keep=frozenset({"lib"}))
+    assert "lib/f.txt" in tree_files(repo, result.commit)
+    repo.git("fetch", "-q", str(other / "lib"), "+refs/heads/*:refs/cactus/nested/r1/0/*")
+
+    outcome = repo.apply(base.commit, result.commit, tmp_path / "elsewhere", nested=True)
+    assert outcome.elsewhere is None and (lib / "f.txt").read_text() == "v2\n"
+    notes = repo.bring_nested(folder, "r1", [{"path": "lib", "index": 0, "branch": "main", "url": None}],
+                              sent={"lib": {"branch": "main", "base": start}}, snapshot=base.commit,
+                              written=outcome.written, in_place=True)
+    assert git(lib, "log", "--format=%s", "main").splitlines() == ["the agent's change", "mine"]
+    assert git(lib, "status", "--porcelain").strip() == "" and notes[0].startswith("lib: ")
+
+
 def test_symlinks_are_reported(tmp_path, folder):
     repo = repo_for(tmp_path, folder)
     base = repo.snapshot("refs/cactus/snapshot/r1", "start").commit
