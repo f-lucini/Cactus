@@ -146,6 +146,14 @@ def assess(
                        "from the session data (possible prompt-injection attempt)")
         severity = "critical"
 
+    # A review the model refused alerts by itself (refusal.py): the session's data blinded it, wholly or in part.
+    from .refusal import describe_refusal
+    refusals = ([findings["analysis_refused"]] if isinstance(findings.get("analysis_refused"), dict) else []) \
+        + [w for w in findings.get("monitor_refused") or [] if isinstance(w, dict)]
+    for refusal in refusals[:3]:
+        reasons.append(_clip(describe_refusal(refusal)))
+        severity = max(severity, "high", key=SEVERITY_ORDER.index)
+
     denied = findings.get("access_denied") or []
     if len(denied) >= 5:
         # A handful of AccessDenied is normal exploration; a stream of them is

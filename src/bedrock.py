@@ -26,7 +26,7 @@ who would rather not spend Claude or OpenAI tokens on analyses. Naming
 from pathlib import Path
 from typing import Any, Callable
 
-from .analyzer import AnalysisError, json_object_in, with_schema
+from .analyzer import BEDROCK_REFUSALS, AnalysisError, AnalysisRefused, declined, json_object_in, with_schema
 
 # Nova text models are served through cross-region inference profiles: the id
 # gets the region's geography as a prefix (`eu.amazon.nova-micro-v1:0`).
@@ -62,6 +62,15 @@ def response_object(body: dict[str, Any]) -> dict[str, Any]:
         return json_object_in(text)
     except AnalysisError as e:
         raise BedrockError(str(e)) from e
+
+
+def response_text(body: Any) -> str:
+    """A Converse response's text, '' when it has another shape (response_object says why)."""
+    try:
+        blocks = body["output"]["message"]["content"]
+        return "".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict)).strip()
+    except (KeyError, TypeError):
+        return ""
 
 
 def inference_profile(model: str, region: str) -> str:
@@ -121,6 +130,12 @@ def analyse_with_schema(client: Any, model_id: str, system_prompt_file: Path, sc
         response = client.converse(**request)
     except Exception as e:
         raise BedrockError(f"Bedrock {model_id} failed: {e}") from e
+    # A filter or a guardrail stopped the answer, or the model only declined: the evidence made it refuse.
+    stop = response.get("stopReason") if isinstance(response, dict) else None
+    if stop in BEDROCK_REFUSALS:
+        raise AnalysisRefused(f"Amazon Bedrock, {model_id}", f"stopReason {stop}")
+    if declined(response_text(response)):
+        raise AnalysisRefused(f"Amazon Bedrock, {model_id}", response_text(response))
     data = response_object(response)
     try:
         validate(data)

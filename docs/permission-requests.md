@@ -133,6 +133,7 @@ Each action writes new credentials at once and deletes the old files, but STS ca
 ## Security
 
 - **A prompt injection can ask too**: check that the request follows from your task; narrow flagged statements with `e`.
+- **A review the model refused** (**AI REVIEW REFUSED** or **PARTIAL**) means something in the request or the chat made it decline, possibly on purpose: read the request yourself, and the chat the line points at, before you answer ([When the model refuses](reports.md#when-the-model-refuses)).
 - **`a` and `*.domain` reach further**: prefer `y` and exact hosts.
 - **An allowed host is a way out for data**, as well as in.
 

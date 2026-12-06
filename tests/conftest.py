@@ -280,7 +280,7 @@ def no_review_sandbox(monkeypatch):
     """
     from cactus.session import Session
 
-    monkeypatch.setattr(Session, "_ai_review", lambda self, state, request, warnings: (None, None))
+    monkeypatch.setattr(Session, "_ai_review", lambda self, state, request, warnings: (None, None, False))
     monkeypatch.setattr(Session, "_prepare_review_sandbox", lambda self: None)
 
 

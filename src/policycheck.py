@@ -138,6 +138,8 @@ class CheckOutcome:
     errors: list[str] = field(default_factory=list)
     # The AI review of the request (review.py), when the analysis is enabled.
     review: Optional[dict[str, Any]] = None
+    # The model refused to review it, wholly or in part (refusal.py): what to tell the user. Never clean.
+    review_refused: Optional[str] = None
 
     @property
     def blocking_findings(self) -> list[PolicyFinding]:
@@ -147,7 +149,7 @@ class CheckOutcome:
     def clean(self) -> bool:
         risky_review = self.review is not None and self.review.get("risk") in ("high", "critical")
         return not self.blocking_findings and (self.access_check is None or self.access_check.passed) \
-            and not risky_review
+            and not risky_review and not self.review_refused
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -157,6 +159,7 @@ class CheckOutcome:
             "fixed_statements": self.fixed_statements,
             "errors": self.errors,
             "review": self.review,
+            "review_refused": self.review_refused,
         }
 
     def describe(self) -> list[str]:
@@ -166,6 +169,8 @@ class CheckOutcome:
             key=lambda f: BLOCKING_TYPES.index(f.finding_type) if f.blocking else len(BLOCKING_TYPES))]
         if self.access_check is not None:
             lines.append(self.access_check.describe())
+        if self.review_refused:
+            lines.append(f"AI REVIEW {'PARTIAL' if self.review is not None else 'REFUSED'}: {self.review_refused}")
         if self.review is not None:
             from .review import describe_review
             lines += describe_review(self.review)

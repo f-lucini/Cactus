@@ -1121,7 +1121,7 @@ class TestPermissionChecks:
                   "narrower_alternative": "s3:ListAllMyBuckets", "deep_review": "", "prompt_injection": []}
         seen = []
         monkeypatch.setattr(Session, "_ai_review",
-                            lambda self, state, request, warnings: seen.append(request.id) or (review, None))
+                            lambda self, state, request, warnings: seen.append(request.id) or (review, None, False))
         config = perm_config()
         config.policy_validation.validate = False  # the AI review alone
         session, _ = self.start(monkeypatch, layout, workspace, FakeAccessAnalyzer([]), config)
@@ -1134,6 +1134,24 @@ class TestPermissionChecks:
             assert "user asked: list the buckets" in out and "narrower: s3:ListAllMyBuckets" in out
             [entry] = read_log(layout.permission_log(session.session_id))
             assert entry["policy_check"]["review"]["risk"] == "high"
+        finally:
+            session.stop()
+
+    def test_a_refused_review_is_said_and_never_clean(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """The model refused to review the request: said as such (not "could not run"), and into the log."""
+        monkeypatch.setattr(Session, "_ai_review", lambda self, state, request, warnings: (
+            None, "session data made the reviewer refuse: the request itself; review it by hand", True))
+        config = perm_config()
+        config.policy_validation.validate = False
+        session, _ = self.start(monkeypatch, layout, workspace, FakeAccessAnalyzer([]), config)
+        try:
+            drop_request(session, "907", REQUEST)
+            session.handle_requests(prompt_input=answers("n"))
+            out = capsys.readouterr().out
+            assert "AI REVIEW REFUSED: session data made the reviewer refuse" in out
+            assert "check could not run" not in out
+            [entry] = read_log(layout.permission_log(session.session_id))
+            assert entry["policy_check"]["review_refused"].startswith("session data made the reviewer refuse")
         finally:
             session.stop()
 

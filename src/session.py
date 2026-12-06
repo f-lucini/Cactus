@@ -3698,8 +3698,10 @@ class Session:
                 self._analyzer_clients[state.name] = client_for_profile(state.name, state.region)
             outcome = run_checks(statements, config, client_factory=lambda: self._analyzer_clients[state.name])
         if request is not None:
-            outcome.review, error = self._ai_review(state, request, warnings or [])
-            if error:
+            outcome.review, error, refused = self._ai_review(state, request, warnings or [])
+            if refused:
+                outcome.review_refused = error
+            elif error:
                 outcome.errors.append(f"AI review: {error}")
         return outcome
 
@@ -3724,35 +3726,55 @@ class Session:
         """
         return self.config.analysis.auto if self.request_checks is None else self.request_checks
 
-    def _ai_review(self, state: ProfileState, request: Any, warnings: list[str]) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    def _ai_review(self, state: ProfileState, request: Any,
+                   warnings: list[str]) -> tuple[Optional[dict[str, Any]], Optional[str], bool]:
         """
-        The AI review of a request: (review, None), or (None, why it did not run).
+        The AI review of a request: (review, None, False), (None, why it did not run, False), or after the
+        model refused (review of the request alone or None, what to inspect by hand, True).
 
         Reads the user's own messages from the workspace's transcript, so the
         review can compare the request with the task the user actually gave.
         """
-        from .analyzer import AnalysisError, analysis_sandbox
+        from .analyzer import AnalysisError, AnalysisRefused, analysis_sandbox
         from .bedrock import BedrockError, analysis_client
-        from .review import build_evidence, run_review, run_review_on_bedrock, session_chat
+        from .redact import redact
+        from .refusal import REFUSAL_REASON
+        from .review import build_evidence, reviewed_despite_refusal, run_review, run_review_on_bedrock, session_chat
 
         policy = {"account": state.account_id, "scoped_from": credentials_source(state),
                   "managed": [describe_managed(a) for a in state.policy.managed_arns],
                   "inline": describe_inline(state.policy)}
         try:
             chat = session_chat(self.chat_sources(), self.metadata.start_time, self.layout.journal_dir(self.session_id))
-            evidence = build_evidence(request, warnings, policy, chat)
+            # What the reviewer does not need leaves the prompt (redact.py).
+            evidence, _redacted = redact(build_evidence(request, warnings, policy, chat))
             print(f"AI review of request {request.id} running (up to a few minutes)...")
             if self.config.analysis.bedrock:
-                return run_review_on_bedrock(evidence, *analysis_client(self.config)), None
-            sandbox = analysis_sandbox(self.config, self.layout)
-            return run_review(evidence, self.session_dir / f"review-{request.id}", sandbox.image,
-                              sandbox.token_file, sandbox.login_file, egress=analysis_policy(self.config),
-                              agent=sandbox.agent, bedrock=sandbox.bedrock,
-                              other_logins_from=sandbox.other_logins), None
+                client, region = analysis_client(self.config)
+
+                def review_once(part: dict[str, Any], left_out: Optional[list[str]] = None) -> dict[str, Any]:
+                    return run_review_on_bedrock(part, client, region, left_out)
+            else:
+                sandbox = analysis_sandbox(self.config, self.layout)
+
+                def review_once(part: dict[str, Any], left_out: Optional[list[str]] = None) -> dict[str, Any]:
+                    return run_review(part, self.session_dir / f"review-{request.id}", sandbox.image,
+                                      sandbox.token_file, sandbox.login_file, left_out=left_out,
+                                      egress=analysis_policy(self.config), agent=sandbox.agent,
+                                      bedrock=sandbox.bedrock, other_logins_from=sandbox.other_logins)
+            try:
+                return review_once(evidence), None, False
+            except AnalysisRefused:
+                # Session data blinded the reviewer: said as such, never as a plain failure (refusal.py).
+                print(f"AI review of request {request.id}: the model refused; once more without the session's chat...")
+                try:
+                    return (*reviewed_despite_refusal(evidence, review_once), True)
+                except (AnalysisError, BedrockError) as e:
+                    return None, f"{REFUSAL_REASON}; the retry without the session's chat failed: {e}", True
         except (AnalysisError, BedrockError) as e:
-            return None, str(e)
+            return None, str(e), False
         except Exception as e:  # advisory: never in the way of the answer
-            return None, repr(e)
+            return None, repr(e), False
 
     def _prepare_review_sandbox(self) -> None:
         """Build the analysis sandbox image now, not while the user waits on a request (first time only)."""

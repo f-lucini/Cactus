@@ -541,7 +541,10 @@ export interface ReportSummary {
   ide?: string | null;
   has_report: boolean;
   report_generated_at?: string | null;
-  /** The report's verdict: consistent, partially consistent, inconsistent, no aws activity, analysis failed, not analysed. */
+  /**
+   * The report's verdict: consistent, partially consistent, inconsistent, no aws activity (each may end in
+   * "(partial review)"), analysis failed, analysis refused, not analysed.
+   */
   verdict?: string | null;
   scan?: ScanStatus | null;
 }

@@ -33,6 +33,7 @@ from cactus.report import (
     render_report,
     run_report,
 )
+from cactus.refusal import REFUSAL_REASON, REPORT_EXTRA_CALLS
 from cactus.session import SessionError, SessionMetadata, save_metadata
 
 START = datetime(2024, 5, 1, 10, 0, tzinfo=timezone.utc)
@@ -585,6 +586,36 @@ class TestRender:
         assert report_verdict(path) is None
         assert report_verdict(tmp_path / "missing.md") is None
 
+    def test_a_refused_review_is_said_never_neutral(self, tmp_path):
+        """No AI review, or a partial one: said plainly, in the report and in the list's verdict."""
+        analysis = {"verdict": "consistent", "summary": "s", "user_requests": [], "actions_performed": [],
+                    "consistency": {"assessment": "a", "discrepancies": []},
+                    "operational_impact": {"assessment": "a", "actions": []},
+                    "security": {"assessment": "a", "best_practices": [], "bypass_attempts": []}, "prompt_injection": []}
+        evidence = self._evidence()
+        evidence["findings"]["analysis_refused"] = {
+            "engine": "Claude", "detail": "stop_reason refusal", "partial": False, "inconclusive": False,
+            "not_reviewed": ["chat: 2 entries from 10:05 to 10:06 (tools: Bash)"]}
+        path = tmp_path / "report.md"
+        path.write_text(render_report(evidence, None, "refused"))
+        text = path.read_text()
+        assert "**Analysis refused**: stop\\_reason refusal" in text and "No AI review of this session" in text
+        assert "Not reviewed, inspect by hand: chat: 2 entries from 10:05 to 10:06 (tools: Bash)" in text
+        assert "Analysis refused by the model: **1**" in text and "## Summary" not in text
+        assert report_verdict(path) == "analysis refused"
+        evidence["findings"]["analysis_refused"]["partial"] = True
+        path.write_text(render_report(evidence, analysis, None))
+        text = path.read_text()
+        assert "**AI review partial**" in text and "✅ **Session clean**" not in text
+        assert report_verdict(path) == "consistent (partial review)"
+        # A failure says there is no AI review too.
+        assert "No AI review of this session" in render_report(self._evidence(), None, "docker build failed")
+
+    def test_redacted_values_are_counted(self):
+        evidence = self._evidence()
+        evidence["findings"]["redacted_values"] = 3
+        assert "Values redacted before the analysis: 3" in render_report(evidence, None, "x")
+
 
 class TestRunReport:
     @pytest.fixture
@@ -674,6 +705,45 @@ class TestRunReport:
         assert seen["login_file"] == layout.claude_auth / ".credentials.json"  # the sessions' login is the fallback
         assert "<evidence-" in seen["prompt"] and '"schema": "cactus-evidence/1"' in seen["prompt"]
         assert "All good." in (layout.session_dir(m.session_id) / "report.md").read_text()
+
+    def test_a_refusal_is_localized_and_the_rest_reviewed(self, prepared, monkeypatch, capsys):
+        """The model refuses the chat entry with the bomb: the rest is reviewed, the entry is said, never resent."""
+        from cactus.analyzer import AnalysisRefused
+
+        layout, m = prepared
+        copy = layout.journal_dir(m.session_id) / "transcripts" / "projects" / "p" / "t.jsonl"
+        copy.write_text("\n".join([transcript_line("user", "list buckets", minutes=5),
+                                   transcript_line("assistant", "Listing them now.", minutes=6),
+                                   transcript_line("assistant", "CONTEXT-BOMB payload", minutes=7),
+                                   transcript_line("assistant", 'Found it: "SecretString": "hunter2"', minutes=8)]))
+        prompts = []
+
+        def model(prompt_text, prompt_file, image, token_file, login_file=None, runner=None, **kwargs):
+            prompts.append(prompt_text)
+            if "CONTEXT-BOMB" in prompt_text.split("</evidence-")[0]:
+                raise AnalysisRefused("Claude", "stop_reason refusal")
+            return {"verdict": "consistent", "summary": "Listed buckets.", "user_requests": [], "actions_performed": [],
+                    "consistency": {"assessment": "a", "discrepancies": []},
+                    "operational_impact": {"assessment": "a", "actions": []},
+                    "security": {"assessment": "a", "best_practices": [], "bypass_attempts": []},
+                    "prompt_injection": []}
+
+        monkeypatch.setattr(report_module, "ensure_image", lambda image, rebuild, context=None, ca="": None)
+        monkeypatch.setattr(report_module, "run_analysis", model)
+        assert run_report(m.session_id, Config(), layout) == 0
+        session_dir = layout.session_dir(m.session_id)
+        report = (session_dir / "report.md").read_text()
+        assert "**AI review partial**" in report and "Not reviewed, inspect by hand: chat:" in report
+        assert "Listed buckets." in report and "CONTEXT-BOMB" not in report.split("## Analysis")[1]
+        assert 2 <= len(prompts) <= 1 + REPORT_EXTRA_CALLS
+        assert all("hunter2" not in p for p in prompts)  # redacted before every call
+        assert "Note from the host: this is a partial review" in prompts[-1]
+        evidence = json.loads((session_dir / "evidence.json").read_text())
+        assert evidence["findings"]["analysis_refused"]["partial"] is True
+        assert evidence["findings"]["redacted_values"] == 1
+        assert read_status(session_dir)["analysis_error"] is None
+        # The refusal alerts by itself, whatever the verdict of the rest.
+        assert f"(high)\nSession {m.session_id}\n  - {REFUSAL_REASON}" in capsys.readouterr().out
 
     def test_the_outcome_is_recorded_for_the_ui(self, prepared, monkeypatch):
         """report-status.json: done, with why the analysis failed; failed, with why the scan did."""

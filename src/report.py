@@ -27,7 +27,8 @@ from botocore.exceptions import (BotoCoreError, ClientError, CredentialRetrieval
 
 from .agents import AGENTS, CLAUDE_CODE, CODEX, Agent, agent_named, agents_title, as_agents
 from .launcher import EDITORS, editor_named
-from .analyzer import AnalysisError, analysis_sandbox, ensure_image, make_nonce, run_analysis, wrap_evidence
+from .analyzer import (AnalysisError, AnalysisRefused, analysis_sandbox, ensure_image, make_nonce, run_analysis,
+                       wrap_evidence)
 from .config import ANALYSIS_ENGINE_CLAUDE, Config, Layout, sandbox_engine_for
 from .credentials import atomic_write
 from .egress import analysis_policy, read_log as read_egress_log, summarize
@@ -46,6 +47,8 @@ from .monitor import load_windows, reuse_in_report
 from .notify import desktop_hint, notify_if_needed
 from .permissions import read_log
 from .pricing import costly_calls, extract
+from .redact import redact
+from .refusal import REFUSAL_REASON, REPORT_EXTRA_CALLS, hold_back, localize, partial_instruction
 from .session import SessionError, SessionMetadata, _sso_expired, load_metadata, scope_description, session_agents
 
 
@@ -1227,6 +1230,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         len(f["high_impact"]) == 0 and
         not f.get("costly_calls") and
         f["injection_markers_stripped"] == 0 and
+        not f.get("analysis_refused") and not f.get("monitor_refused") and
         (analysis is None or (
             analysis.get("verdict") in ("consistent", "no_aws_activity") and
             len(analysis.get("consistency", {}).get("discrepancies", [])) == 0 and
@@ -1296,6 +1300,9 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         f"({sum(1 for r in f['permission_requests'] if r['status'] == 'approved')} approved)",
         f"- Evidence delimiter copies stripped: {f['injection_markers_stripped']}"
         + (" **(possible prompt-injection attempt)**" if f["injection_markers_stripped"] else ""),
+        *([f"- Analysis refused by the model: **{_refusals(f)}** ({REFUSAL_REASON})"] if _refusals(f) else []),
+        *([f"- Values redacted before the analysis: {f['redacted_values']} (secret values, environment dumps, "
+           f"encoded blobs: the reviewer does not need them)"] if f.get("redacted_values") else []),
         f"- Chat: {f['chat_messages']} entries" + (" (truncated)" if f["chat_truncated"] else "")
         + (f", from the session's journal (recorded by the host as it happened; {journal.get('records', 0)} "
            f"prompt(s) and tool call(s) recorded before they ran)" if journal else ""),
@@ -1371,10 +1378,21 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         out += ["", "The session had no AWS credentials: CloudTrail has nothing on it."]
 
     out += ["", f"## Analysis ({escape_md(engine)})", ""]
+    refused = f.get("analysis_refused")
     if analysis is None:
-        out.append(f"**Analysis failed**: {escape_md(analysis_error or 'unknown error')}")
+        if refused:
+            out.append(f"**Analysis refused**: {escape_md(refused.get('detail') or 'the model refused')}")
+            out += ["", f"⚠️ No AI review of this session: {escape_md(REFUSAL_REASON)}. Only the deterministic "
+                        "findings above were checked."]
+        else:
+            out.append(f"**Analysis failed**: {escape_md(analysis_error or 'unknown error')}")
+            out += ["", "⚠️ No AI review of this session: only the deterministic findings above were checked."]
+        out += _not_reviewed_lines(f)
         return "\n".join(out) + "\n"
 
+    if _refusals(f):
+        out += [f"**AI review partial**: {escape_md(REFUSAL_REASON)}. The verdict below covers only what the model "
+                "reviewed."] + _not_reviewed_lines(f) + [""]
     consistency, impact, security = analysis["consistency"], analysis["operational_impact"], analysis["security"]
     out += [f"**Verdict: {escape_md(analysis['verdict'].replace('_', ' '))}**", "", escape_md(analysis["summary"]), ""]
     out += ["### 1. Recap: what was asked", ""] + (_bullets(analysis["user_requests"]) or ["- (none identified)"])
@@ -1405,7 +1423,33 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
     return "\n".join(out) + "\n"
 
 
-VERDICT_LINE = re.compile(r"^\*\*(?:Verdict: (.+?)|(Analysis failed))\*\*(?::\s*(.*))?$", re.M)
+def _refusals(f: dict[str, Any]) -> int:
+    """How many reviews of this session the model refused: the report's own, and the live monitor's windows'."""
+    return (1 if f.get("analysis_refused") else 0) + len(f.get("monitor_refused") or [])
+
+
+def _not_reviewed_lines(f: dict[str, Any]) -> list[str]:
+    """Where the parts no model reviewed are, for the user to inspect by hand (never what they say)."""
+    lines: list[str] = []
+    refused = f.get("analysis_refused")
+    if refused:
+        if refused.get("inconclusive"):
+            lines.append("- No retry on parts of the session passed: the cause may be in what every retry carries "
+                         "(the session's description, the user's requests).")
+        lines += [f"- Not reviewed, inspect by hand: {escape_md(where)}" for where in refused.get("not_reviewed") or []]
+        if refused.get("retry_error"):
+            lines.append(f"- The retries stopped: {escape_md(refused['retry_error'])}")
+    for window in f.get("monitor_refused") or []:
+        lines.append(f"- Live monitoring, window {escape_md(window.get('window'))}: "
+                     + ("partly reviewed" if window.get("partial") else "not reviewed")
+                     + "".join(f"; not reviewed: {escape_md(w)}" for w in window.get("not_reviewed") or []))
+    if f.get("held_back"):
+        lines.append(f"- Left out of this analysis: {f['held_back']} item(s) the live monitor's reviewer refused")
+    return [""] + lines if lines else []
+
+
+VERDICT_LINE = re.compile(r"^\*\*(?:Verdict: (.+?)|(Analysis failed|Analysis refused))\*\*(?::\s*(.*))?$", re.M)
+PARTIAL_LINE = re.compile(r"^\*\*AI review partial\*\*", re.M)
 VERDICT_READ_LIMIT = 8 * 1024 * 1024
 
 
@@ -1424,9 +1468,12 @@ def report_verdict(report_path: Path) -> Optional[str]:
     if not matches:
         return None
     verdict, failed, reason = matches[-1].groups()
+    if failed == "Analysis refused":
+        return "analysis refused"
     if failed:
         return "not analysed" if (reason or "").startswith("skipped") else "analysis failed"
-    return verdict.replace("\\", "").strip().lower()
+    partial = any(m.start() < matches[-1].start() for m in PARTIAL_LINE.finditer(text))
+    return verdict.replace("\\", "").strip().lower() + (" (partial review)" if partial else "")
 
 
 def _identity_origin(identity: dict[str, Any]) -> str:
@@ -1456,6 +1503,27 @@ def _regions_line(regions: dict[str, list[str]]) -> str:
 
 def _bullets(items: list[str]) -> list[str]:
     return [f"- {escape_md(item)}" for item in items]
+
+
+def _localize_refusal(refused: AnalysisRefused, prompt_evidence: dict[str, Any], findings: dict[str, Any],
+                      retry: Callable[[dict[str, Any], list[str]], dict[str, Any]]) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """
+    The model refused the whole session: the finding `analysis_refused`, and the analysis of the parts that
+    pass (refusal.localize). Returns (analysis or None, why there is none).
+    """
+    print(f"The model refused to review this session ({refused.detail}): {REFUSAL_REASON}. Looking for the part "
+          f"that made it refuse (up to {REPORT_EXTRA_CALLS} more calls)...")
+    findings["analysis_refused"] = {"engine": refused.engine, "detail": refused.detail, "partial": False,
+                                    "extra_calls": 0, "reviewed": [], "not_reviewed": [], "inconclusive": True}
+    try:
+        found = localize(prompt_evidence, retry, REPORT_EXTRA_CALLS)
+    except AnalysisError as e:  # the engine failed on a retry: the refusal stands, unlocalized
+        findings["analysis_refused"]["retry_error"] = str(e)[:300]
+        return None, str(refused)
+    findings["analysis_refused"] = found.finding(refused)
+    for line in found.not_reviewed:
+        print(f"  Not reviewed, inspect by hand: {line}")
+    return (found.result, None) if found.result is not None else (None, str(refused))
 
 
 def _analyse_on_bedrock(prompt_text: str, config: Config) -> tuple[dict[str, Any], str]:
@@ -1691,21 +1759,51 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
     # Windows the live monitor already reviewed reach the model as their
     # verdicts, not as their chat and events again (monitor.py); evidence.json
     # keeps everything either way.
+    windows = load_windows(session_dir)
     prompt_evidence, reused = reuse_in_report(
-        evidence, load_windows(session_dir),
+        evidence, windows,
         lambda since: collect_chats(sources, since, end + WINDOW_MARGIN, layout.journal_dir(meta.session_id)))
     if reused:
         findings["monitor"] = reused
         print(f"Live monitoring: reusing {reused['reviewed']} reviewed window(s); "
               f"{reused['events_not_resent']} event(s) and the chat before {reused['reviewed_until']} are not sent again")
+    # Windows whose live review the model refused, wholly or in part: said here, and their held-back parts
+    # stay out of this analysis (a reviewed window's chat and events are not sent again).
+    monitor_refused = [{"window": f"{w.get('start')} - {w.get('end')}", **w["refused"]}
+                       for w in windows if isinstance(w.get("refused"), dict)]
+    if monitor_refused:
+        findings["monitor_refused"] = monitor_refused
+    # What the reviewer does not need leaves the prompt (redact.py); evidence.json keeps the session as it was.
+    prompt_evidence, redacted = redact(prompt_evidence)
+    findings["redacted_values"] = redacted
+    if isinstance(prompt_evidence.get("findings"), dict):
+        prompt_evidence["findings"]["redacted_values"] = redacted
+    if redacted:
+        print(f"Redacted before the analysis: {redacted} value(s) the reviewer does not need (secrets, "
+              f"environment dumps, encoded blobs)")
+    # A part that made the live monitor's reviewer refuse is never sent to a model again (refusal.hold_back).
+    prompt_evidence, held = hold_back(prompt_evidence, monitor_refused)
+    if held:
+        findings["held_back"] = held
+        print(f"Left out of the analysis: {held} item(s) the live monitor's reviewer refused (inspect them by hand)")
     nonce = make_nonce()
-    prompt_text, stripped = wrap_evidence(json.dumps(prompt_evidence, indent=1, ensure_ascii=False), nonce)
+
+    def prompt_for(part: dict[str, Any], left_out: Optional[list[str]] = None) -> str:
+        """The prompt for `part` of the evidence; `left_out` (a retry after a refusal) is said after it."""
+        text, _ = wrap_evidence(json.dumps(part, indent=1, ensure_ascii=False), nonce)
+        text += "\n" + _LEVEL_INSTRUCTIONS[level] + "\n"
+        if not aws:
+            text += _NO_AWS_INSTRUCTION + "\n"
+        if left_out:
+            text += partial_instruction(left_out) + "\n"
+        return text
+
+    _, stripped = wrap_evidence(json.dumps(prompt_evidence, indent=1, ensure_ascii=False), nonce)
     if stripped:  # record the finding in the evidence itself, then wrap again
         findings["injection_markers_stripped"] = stripped
-        prompt_text, _ = wrap_evidence(json.dumps(prompt_evidence, indent=1, ensure_ascii=False), nonce)
-    prompt_text += "\n" + _LEVEL_INSTRUCTIONS[level] + "\n"
-    if not aws:
-        prompt_text += _NO_AWS_INSTRUCTION + "\n"
+        if isinstance(prompt_evidence.get("findings"), dict):
+            prompt_evidence["findings"]["injection_markers_stripped"] = stripped
+    prompt_text = prompt_for(prompt_evidence)
 
     atomic_write(session_dir / "evidence.json", json.dumps(evidence, indent=2, ensure_ascii=False), 0o600)
     atomic_write(session_dir / "observed-policy.json", json.dumps(evidence["observed_policy"], indent=2), 0o600)
@@ -1718,17 +1816,30 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
         try:
             if config.analysis.bedrock:
                 engine = "Amazon Bedrock, Nova 2 Lite"
-                analysis, model = _analyse_on_bedrock(prompt_text, config)
-                engine = f"Amazon Bedrock, {model}"
+
+                def run_once(text: str) -> dict[str, Any]:
+                    nonlocal engine
+                    result, model = _analyse_on_bedrock(text, config)
+                    engine = f"Amazon Bedrock, {model}"
+                    return result
             else:
                 sandbox = analysis_sandbox(config, layout)
                 ensure_image(sandbox.image, rebuild_image, context=sandbox.context, ca=sandbox.ca)
                 print(f"Running the sandboxed analysis ({sandbox.image}, {sandbox.description})...")
-                analysis = run_analysis(
-                    prompt_text, session_dir / "analysis-prompt.txt", sandbox.image,
-                    sandbox.token_file, sandbox.login_file, egress=analysis_policy(config), agent=sandbox.agent,
-                    bedrock=sandbox.bedrock, other_logins_from=sandbox.other_logins,
-                )
+
+                def run_once(text: str) -> dict[str, Any]:
+                    return run_analysis(
+                        text, session_dir / "analysis-prompt.txt", sandbox.image,
+                        sandbox.token_file, sandbox.login_file, egress=analysis_policy(config), agent=sandbox.agent,
+                        bedrock=sandbox.bedrock, other_logins_from=sandbox.other_logins,
+                    )
+            try:
+                analysis = run_once(prompt_text)
+            except AnalysisRefused as refused:
+                analysis, error = _localize_refusal(refused, prompt_evidence, findings,
+                                                    lambda part, left: run_once(prompt_for(part, left)))
+                # evidence.json was written before the analysis: it gets the finding too.
+                atomic_write(session_dir / "evidence.json", json.dumps(evidence, indent=2, ensure_ascii=False), 0o600)
             if analysis and findings["cloudtrail_failures"] and analysis.get("verdict") == "no_aws_activity":
                 # Checked in code, whatever the prompt said: events that could not be read are no proof of none.
                 analysis["verdict"] = "undetermined"

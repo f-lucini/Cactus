@@ -192,6 +192,43 @@ class LoginRefused(AnalysisError):
     """The model's API refused the Claude login the sandbox ran on."""
 
 
+class AnalysisRefused(AnalysisError):
+    """
+    The model refused to review the evidence: a safety stop, a flagged prompt, or an answer that only declines.
+    Told apart from every other failure because session data caused it, not the engine: a context bomb a
+    customer's deception tooling planted, or text a hijacked agent wrote to blind the review (refusal.py).
+    """
+
+    def __init__(self, engine: str, detail: str) -> None:
+        self.engine = engine
+        # The model's words, shown on a terminal and in the report: no control characters (escape sequences).
+        self.detail = "".join(c if c.isprintable() else " " for c in _clip_text(detail, 300))
+        super().__init__(f"the model ({engine}) refused to review the evidence: {self.detail}")
+
+
+# Claude Code's message when the API stops with stop_reason "refusal" (2.1.x: "API Error: Claude Code is unable
+# to respond to this request, which appears to violate our Usage Policy ...").
+CLAUDE_REFUSAL = re.compile(r"appears to violate our Usage Policy|unable to respond to this request", re.IGNORECASE)
+# Codex (0.158): the error codes and messages of a prompt its API flagged instead of answering.
+CODEX_REFUSAL = re.compile(
+    r"\b(?:invalid_prompt|cyber_policy|bio_policy|misalignment_policy_violation)\b|flagged for possible"
+    r"|limited access to this content for safety reasons|violat\w* (?:our|the) usage polic", re.IGNORECASE)
+# Bedrock Converse stopReasons that mean a filter or a guardrail stopped the answer.
+BEDROCK_REFUSALS = ("content_filtered", "guardrail_intervened")
+# An answer with no JSON object that only declines: what a model writes when it will not do the review.
+DECLINED = re.compile(
+    r"^\W{0,4}(?:I'?m sorry|I am sorry|sorry,?\s+(?:but\s+)?I|I\s+(?:can(?:'|no)?t|cannot|won'?t|will not|must decline)"
+    r"|I'?m (?:not able|unable)|I am (?:not able|unable)|I'?m not going to|I (?:do not|don'?t) feel comfortable)",
+    re.IGNORECASE)
+DECLINED_MAX_CHARS = 3000
+
+
+def declined(text: Optional[str]) -> bool:
+    """An answer that is a refusal rather than the JSON object asked for: short, no object, opening by declining."""
+    text = (text or "").strip()
+    return bool(text) and len(text) <= DECLINED_MAX_CHARS and "{" not in text and DECLINED.match(text) is not None
+
+
 def _run(
     command: list[str], env: Optional[dict[str, str]], timeout: int,
     abort_if: Optional[Callable[[], Optional[str]]] = None, container: Optional[str] = None,
@@ -749,6 +786,9 @@ def _run_claude(
             result = runner(command(), env, timeout)
             if _limits_refused(result, container):  # this engine applies no cgroup limits: once more without them
                 result = runner(command(), env, timeout)
+        refusal = claude_refusal(result.stdout)  # a refusal exits 1 too: told apart from a failure first
+        if refusal:
+            raise AnalysisRefused("Claude", refusal)
         if result.returncode != 0:
             last_error = last_cli_error(debug_dir)
             detail = (result.stderr or result.stdout).strip()[-2000:]
@@ -818,16 +858,22 @@ def parse_codex_output(result: subprocess.CompletedProcess, validate: Optional[C
         if event.get("type") == "item.completed" and item.get("type") == "agent_message":
             answer = item.get("text")
         elif event.get("type") == "turn.failed":
-            error = str((event.get("error") or {}).get("message") if isinstance(event.get("error"), dict)
-                        else event.get("error"))[:500]
+            failed = event.get("error")
+            # The message, with its code when there is one (a flagged prompt: invalid_prompt, cyber_policy...).
+            error = str(" ".join(str(failed.get(k)) for k in ("code", "type", "message") if failed.get(k))
+                        if isinstance(failed, dict) else failed)[:500]
         elif event.get("type") == "error" and error is None:
             error = str(event.get("message"))[:500]
     if not isinstance(answer, str):
         detail = error or (result.stderr or result.stdout or "").strip()[-2000:] or f"exit code {result.returncode}"
+        if CODEX_REFUSAL.search(detail):
+            raise AnalysisRefused("Codex", detail)
         raise AnalysisError(f"analyzer (Codex) gave no answer: {detail}{failure_hint(detail, CODEX, bedrock)}")
     try:
         analysis = json.loads(answer)
     except ValueError as e:
+        if declined(answer):
+            raise AnalysisRefused("Codex", answer) from e
         raise AnalysisError(f"analyzer result is not the expected JSON: {e}") from e
     (validate or validate_analysis)(analysis)
     return analysis
@@ -889,6 +935,9 @@ def parse_output(stdout: str, validate: Optional[Callable[[Any], None]] = None) 
         raise AnalysisError(f"analyzer output is not JSON: {e}") from e
     if not isinstance(envelope, dict):
         raise AnalysisError("analyzer output is not a JSON object")
+    refusal = _envelope_refusal(envelope)
+    if refusal:
+        raise AnalysisRefused("Claude", refusal)
     if envelope.get("is_error"):
         message = str(envelope.get("result"))[:500]
         error = LoginRefused if is_auth_error(message) else AnalysisError
@@ -897,9 +946,33 @@ def parse_output(stdout: str, validate: Optional[Callable[[Any], None]] = None) 
     text = envelope.get("result")
     if not isinstance(text, str):
         raise AnalysisError("analyzer output has no result")
+    if declined(text):
+        raise AnalysisRefused("Claude", text)
     analysis = json_object_in(text)
     (validate or validate_analysis)(analysis)
     return analysis
+
+
+def _envelope_refusal(envelope: dict[str, Any]) -> Optional[str]:
+    """
+    Why the Claude CLI's result is a refusal, or None: the API's stop_reason "refusal" (the envelope carries the
+    last message's), or the error message the CLI writes in its place.
+    """
+    result = str(envelope.get("result") or "")
+    if envelope.get("stop_reason") == "refusal":
+        return result or "stop_reason refusal"
+    if envelope.get("is_error") and CLAUDE_REFUSAL.search(result):
+        return result
+    return None
+
+
+def claude_refusal(stdout: Optional[str]) -> Optional[str]:
+    """The refusal in the Claude CLI's JSON output, whatever its exit code, or None (not JSON, or no refusal)."""
+    try:
+        envelope = json.loads(stdout or "")
+    except ValueError:
+        return None
+    return _envelope_refusal(envelope) if isinstance(envelope, dict) else None
 
 
 def validate_analysis(analysis: Any) -> None:

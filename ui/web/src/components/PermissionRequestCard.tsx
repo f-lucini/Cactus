@@ -107,7 +107,12 @@ export function PermissionRequestCard({
         <div style={{ fontSize: 13, marginBottom: 10, padding: 10, borderRadius: 6, border: `1px solid ${colors.border}`, backgroundColor: colors.bg }}>
           <strong>Analysis (AI review, IAM Access Analyzer)</strong>
           <ul style={{ margin: '4px 0 0 20px' }}>
-            {(request.analysis.lines || []).map((line, i) => <li key={i}>{line}</li>)}
+            {(request.analysis.lines || []).map((line, i) => (
+              // A review the model refused, wholly or in part, is never shown like the other lines.
+              /^AI REVIEW (REFUSED|PARTIAL):/.test(line)
+                ? <li key={i} style={{ color: colors.danger, fontWeight: 600 }}><span aria-hidden>⚠️ </span>{line}</li>
+                : <li key={i}>{line}</li>
+            ))}
           </ul>
           {request.analysis.fixed_statements && (
             <div style={{ ...s.row, marginTop: 6 }}>

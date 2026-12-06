@@ -7,6 +7,9 @@ import { ApiClient } from './api';
 import { workspaceName } from './paths';
 import type { ReportSummary } from './types';
 
+// An analysis the model refused (analyzer.AnalysisRefused in the Python package): said as such, not as a failure.
+const REFUSED = /refused to review the evidence/;
+
 export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeItem> {
   private _onDidChangeTreeData = new vscode.EventEmitter<ReportTreeItem | undefined>();
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
@@ -110,6 +113,8 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
       const name = workspaceName(report.workspace) || report.session_id;
       if (scan.status === 'failed') {
         void vscode.window.showErrorMessage(`Cactus: the scan of ${name} failed: ${scan.error || 'unknown error'}`);
+      } else if (scan.status === 'done' && scan.analysis_error && REFUSED.test(scan.analysis_error)) {
+        void vscode.window.showErrorMessage(`Cactus: the model refused to review ${name} (possible context bomb or attempt to blind the review): no AI review, inspect the parts the report lists by hand. ${scan.analysis_error}`);
       } else if (scan.status === 'done' && scan.analysis_error) {
         void vscode.window.showWarningMessage(`Cactus: the report of ${name} was written, but the model's analysis failed: ${scan.analysis_error}`);
       }
@@ -136,7 +141,9 @@ export class ReportTreeProvider implements vscode.TreeDataProvider<ReportTreeIte
     } else if (report.scan?.status === 'stale') {
       md.appendMarkdown(`⚠️ The last scan stopped without finishing: scan again.\n\n`);
     } else if (report.scan?.analysis_error) {
-      md.appendMarkdown(`⚠️ **The model's analysis failed:** `);
+      md.appendMarkdown(REFUSED.test(report.scan.analysis_error)
+        ? `⚠️ **The model refused to review this session (possible context bomb or attempt to blind the review):** `
+        : `⚠️ **The model's analysis failed:** `);
       md.appendText(report.scan.analysis_error);
       md.appendMarkdown(`\n\n`);
     }
