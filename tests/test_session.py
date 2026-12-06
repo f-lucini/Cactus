@@ -1333,7 +1333,7 @@ class TestAccessTroubleshooter:
             out = capsys.readouterr().out
             assert toolbox.calls == [{"authorizationId": "a0b1c2d3"}] and regions == [("default", "eu-west-1")]
             assert "statements built by the host from the denied call" in out
-            assert f"denied s3:PutObject on {self.OBJECT}: not allowed in this session's policy" in out
+            assert f"denied s3:PutObject on {self.OBJECT}: nothing in this session's policy allows it" in out
             [grant] = session._states[0].policy.grants
             assert grant["Action"] == ["s3:PutObject"] and grant["Resource"] == [self.OBJECT]
             answer = read_response(session, "950")
@@ -1352,7 +1352,7 @@ class TestAccessTroubleshooter:
             drop_request(session, "951", {**REQUEST, "authorization_id": "a0b1c2d3"})
             session.handle_requests(prompt_input=answers("n"))
             out = capsys.readouterr().out
-            assert "service control policy (SCP)" in out and self.SCP in out
+            assert "service control policy (SCP)" in out and self.SCP.rsplit("/", 1)[-1] in out  # its short name
             assert "approving changes nothing for s3:PutObject" in out
             response = (layout.responses_dir(session.session_id) / "req-951.json").read_text()
             assert self.SCP not in response and "service control" not in response
@@ -1394,7 +1394,7 @@ class TestAccessTroubleshooter:
             drop_request(session, "955", {**REQUEST, "authorization_id": "a0b1c2d3", "region": "eu-west-1"})
             session.handle_requests(prompt_input=answers("n"))
             assert regions == [("default", "eu-west-1"), ("default", "us-east-1")]
-            assert "not allowed in this session's policy" in capsys.readouterr().out
+            assert "nothing in this session's policy allows it" in capsys.readouterr().out
         finally:
             session.stop()
 
