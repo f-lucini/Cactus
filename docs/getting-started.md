@@ -93,7 +93,7 @@ What Cactus promises, whatever the agent does: [Security invariants](design/over
 <!-- cards -->
 - ⌨️ [The terminal](cli.md): every command and option, several accounts, scheduling from the shell.
 - 🔐 [Oversight](session-policies.md): what a session may do, how it asks for more, and the reports and alerts on what it did.
-- 🛡️ [Governance](budget.md): the budget, the network allowlist, git access and the agent's tools, for every session.
+- 🛡️ [Governance](budget.md): the budget, the network allowlist, git access, the agent's tools and canaries, for every session.
 - ☁️ [Sessions](remote.md): remote sessions on EC2, usage limits and scheduling, Telegram.
 
 ## Installing by hand

@@ -30,7 +30,8 @@ from botocore.exceptions import (BotoCoreError, ClientError, CredentialRetrieval
                                  UnauthorizedSSOTokenError)
 
 from . import credsd
-from .config import OWN_ROLE, PROFILE_PATTERN, Config, GitConfig, Layout, added, builtin_extensions, session_extensions
+from .config import (DEFAULT_CONFIG_PATH, OWN_ROLE, PROFILE_PATTERN, Config, GitConfig, Layout, added,
+                     builtin_extensions, session_extensions)
 from .context import aws_mcp_lines, own_folder_lines, read_only_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
@@ -92,6 +93,7 @@ from .devcontainer import (
     network_name,
     remove_container,
     remove_network,
+    running_container,
     workspace_hash,
     write_devcontainer_json,
 )
@@ -134,6 +136,7 @@ from .gitguard import describe_findings, introduced, snapshot_state
 from .host import detached, process_alive
 from .monitor import Monitor
 from .budget import BudgetWatch, context_lines as budget_context
+from .canaries import CanaryWatch
 from .limits import LimitWatch
 from .notify import Notification, desktop_hint, publish, resolve_signins
 from .journal import TRANSCRIPTS_DIR, Journal, chat_sources
@@ -816,6 +819,8 @@ class Session:
         # A remote session's host watches them itself (remotehost.py), so it turns this off.
         self.limits: Optional[LimitWatch] = None
         self.watch_limits = True
+        # canaries: (experimental): the decoys planted in the container and the host's token, watched (canaries.py).
+        self.canaries: Optional[CanaryWatch] = None
         # channel.notify: the session's own chat on the mobile device (localchat.py), for a session the Web UI's
         # server runs: it sets the hooks through which the chat's answers take the server's own paths.
         self._phone: Optional[Any] = None
@@ -1023,6 +1028,7 @@ class Session:
         self._start_budget()
         self._start_limits()
         self._start_monitor()
+        self._start_canaries()
         self._start_phone()
         self._open_editor(f"SESSION {self.session_id} STARTED")
 
@@ -1055,6 +1061,7 @@ class Session:
         self._start_budget()
         self._start_limits()
         self._start_monitor()
+        self._start_canaries()
         self._start_phone()
         self._open_editor(f"SESSION {self.session_id} STARTED (no AWS access)")
 
@@ -1393,7 +1400,7 @@ class Session:
         print("\nStopping session...")
 
         # The monitor first: the final report covers what it did not get to.
-        for part in (self.monitor, self.budget, self.limits, self._rotator, self._phone):
+        for part in (self.monitor, self.budget, self.limits, self.canaries, self._rotator, self._phone):
             if part:
                 try:
                     part.stop()
@@ -1427,6 +1434,9 @@ class Session:
             self._finish_clone()
             if self.budget:
                 self.budget.final()  # the session's last count, for the UI
+            if self.canaries:
+                self.canaries.final()  # the journal is complete now; CloudTrail is the report's
+                self.canaries.flush()
         finally:
             # Only now: `cactus stop` waits for this file to go, and a new start
             # on this workspace is refused while it exists. Removed earlier, a
@@ -2352,6 +2362,58 @@ class Session:
         print(f"Live monitoring: every {minutes} min, windows with AWS activity, permission requests or refused "
               f"connections are checked by {model}, and the git files your machine would run by Cactus itself; "
               f"you are alerted only on anomalies.")
+
+    def _start_canaries(self) -> None:
+        """
+        canaries: (experimental): this session's decoys, planted once its
+        container is up, and the host's token where the user wrote it; both
+        watched while it runs (canaries.py). Nothing about them is printed
+        but counts: what was planted stays in the session's canaries.json.
+        """
+        from .canaries import (TEMPLATES_DIR, Plan, active_tokens, generate, load_templates, read_state, save_plan,
+                               wanted_files)
+
+        canaries = self.config.canaries
+        plan = Plan()
+        if canaries.container_on:
+            aws = canaries.container.aws and not self.config.no_aws
+            network = canaries.container.network and bool(self.metadata.egress)
+            if canaries.container.aws and not aws:
+                plan.unavailable.append("aws: this session has no AWS access")
+            if canaries.container.network and not network:
+                plan.unavailable.append("network: needs egress: allowlist (on an open network, nothing sees a "
+                                        "decoy host used)")
+            extra, problems = load_templates(self.layout.base / TEMPLATES_DIR)
+            for problem in problems:
+                print(f"Canaries: a template of yours is left out: {problem}")
+            account = next((a for a in self.metadata.accounts if a), None)
+            first = self.metadata.profiles[0] if self.metadata.profiles else None
+            region = (self.metadata.regions.get(first) if first else None) or self.config.region or "us-east-1"
+            made = generate(aws, network, account, region, extra)
+            plan.decoys, plan.files = made.decoys, made.files
+        # The computer's token, where it is written now (a remote session's instance has none: remote_config).
+        plan.host_tokens = active_tokens(self.layout.base)
+        if canaries.host_on:
+            planted = read_state(self.layout.base)["planted"]
+            missing = [p for p in wanted_files(canaries.host, self.config_path or DEFAULT_CONFIG_PATH)
+                       if p not in planted]
+            if missing:
+                print(f"Canaries: the host lines for {', '.join(missing)} are not written yet: `cactus settings canaries` "
+                      f"shows them and asks you first.")
+        for reason in plan.unavailable:
+            print(f"Canaries: {reason}.")
+        if plan.empty:
+            return
+        save_plan(plan, self.session_dir)
+        self.canaries = CanaryWatch(self, plan, self._alerts.put,
+                                    find_container=lambda: running_container(self.workspace_path))
+        self.canaries.start()
+        kinds = sorted({d.kind for d in plan.decoys})
+        print("Canaries (experimental): "
+              + (f"{len(plan.files)} decoy file(s) for the container ({', '.join(kinds)})" if plan.files else "")
+              + (", " if plan.files and plan.host_tokens else "")
+              + ("your computer's token watched for" if plan.host_tokens else "")
+              + "; a use raises a critical alert.")
 
     def _start_budget(self) -> None:
         """budget: count the agents' tokens every minute, and the AWS spend the monitor estimates (budget.py)."""

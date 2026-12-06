@@ -25,6 +25,7 @@ import { InlinePolicyInput } from './PolicyJsonModal';
 import { CeilingSelect } from './ProfilePicker';
 import { BuiltInList, ListEditor } from './ListEditor';
 import { GitCredentialsEditor } from './GitCredentialsEditor';
+import { HostCanaries } from './HostCanaries';
 import { TemplatesEditor } from './TemplatesEditor';
 import { AWS_ESTIMATE_WARNING, builtinEgressHosts, builtinExtensions, deniedBy, editorHasOwnAi, EXFILTRATION_LABELS, exfiltrationHint, LIFT_TITLE, LIFTED_TITLE } from '../defaults';
 
@@ -41,9 +42,11 @@ const TOOL_NAME = /^[A-Za-z0-9_.:*?[\]-]{1,128}$/;
 const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWrite'];
 const EGRESS_HOST = /^(\*\.)?[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)+$/;
 const GIT_CONFIG_KEY = /^[A-Za-z][A-Za-z0-9-]*(\.[^\s\\"[\]]{1,128})?\.[A-Za-z][A-Za-z0-9-]*$/;
+// canaries.host.user_files: the files of the user's a host canary line may go in (config.py CANARY_USER_FILES).
+const CANARY_USER_FILES = ['~/.aws/config', '~/.aws/credentials', '~/.ssh/config'];
 
-export type SectionId = 'aws' | 'policies' | 'requests' | 'agents' | 'network' | 'git' | 'tools' | 'monitoring'
-  | 'analysis' | 'remote' | 'templates' | 'channel' | 'resume' | 'resume-remote' | 'advanced';
+export type SectionId = 'aws' | 'policies' | 'requests' | 'agents' | 'network' | 'git' | 'tools' | 'canaries'
+  | 'monitoring' | 'analysis' | 'remote' | 'templates' | 'channel' | 'resume' | 'resume-remote' | 'advanced';
 
 /** Each section: its title, the guide page that explains it, the keys it edits (for its unsaved mark) and its page. */
 export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: string[][]; page: string }> = {
@@ -59,6 +62,7 @@ export const SECTIONS: Record<SectionId, { title: string; doc: string; paths: st
   network: { title: 'Network', doc: 'egress', page: '#/guardrails/network', paths: [['egress']] },
   git: { title: 'Git', doc: 'git', page: '#/guardrails/git', paths: [['git']] },
   tools: { title: "Agent's tools", doc: 'container#limiting-the-agents-tools', page: '#/guardrails/tools', paths: [['allowed_tools']] },
+  canaries: { title: 'Canaries (experimental)', doc: 'canaries', page: '#/guardrails/canaries', paths: [['canaries']] },
   monitoring: { title: 'Live monitoring and budget', doc: 'reports', page: '#/reports/configure',
     paths: [['analysis', 'monitor_minutes'], ['analysis', 'notify'], ['budget']] },
   analysis: { title: 'Reports', doc: 'reports', page: '#/reports/configure',
@@ -108,6 +112,8 @@ export const KEY_TITLES: Record<string, string> = {
   assistant_code: 'Help assistant reads the source', update_check: 'Check for updates',
   debug_renewal_seconds: 'Renewal threshold (testing)',
   allowed_tools: "Agent's allowed tools",
+  'canaries.container.aws': 'AWS decoys', 'canaries.container.network': 'Network decoys',
+  'canaries.host.cactus_files': "In Cactus's configuration", 'canaries.host.user_files': 'In your files',
   'remote.profile': 'Account', 'remote.subnet': 'Subnet', 'remote.mobile_signin': 'Sign in on the phone',
   'remote.idle_minutes': 'Stop with no reply (minutes)', 'remote.done_minutes': 'Stop when done (minutes)',
   'remote.max_hours': 'Longest run (hours)',
@@ -550,6 +556,62 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
             </div>
           )}
         </KeyField>
+      </Section>
+
+      <Section id="canaries">
+        <div style={{ ...s.hint, marginTop: 0, marginBottom: 8 }}>
+          Experimental. Tripwires that fire on a use, never on a read; a trigger is a critical alert. Off by default.
+        </div>
+        <Sub title="In each session's container">
+          <div style={GRID}>
+            <KeyField label="canaries.container.aws" hint="Names of secrets, parameters and a role that do not exist; a call with one is in CloudTrail.">
+              {bool(['canaries', 'container', 'aws'], config.canaries?.container.aws ?? false)}
+            </KeyField>
+            <KeyField label="canaries.container.network" hint="A private host and a fake token; a connection to it is refused and logged.">
+              {bool(['canaries', 'container', 'network'], config.canaries?.container.network ?? false)}
+            </KeyField>
+          </div>
+          {(getPath(view, ['canaries', 'container', 'network']) ?? config.canaries?.container.network) === true
+            && egressMode !== 'allowlist' && (
+            <div style={{ ...s.hint, color: colors.warning }}>
+              Network decoys need the allowlist (Network tab): on an open network nothing sees the host used, so
+              sessions started with it get none.
+            </div>
+          )}
+        </Sub>
+        <Sub title="On this computer">
+          {org ? (
+            <div style={s.hint}>The host lines follow the main configuration: select it to choose the files.</div>
+          ) : (
+            <>
+              <div style={GRID}>
+                <KeyField label="canaries.host.cactus_files" hint="A comment line at the top of cactus.yaml.">
+                  {bool(['canaries', 'host', 'cactus_files'], config.canaries?.host.cactus_files ?? false)}
+                </KeyField>
+                <KeyField label="canaries.host.user_files" hint="A comment line at the top of each file you tick; the tools ignore it.">
+                  {(id) => {
+                    const files = asList(getPath(data, ['canaries', 'host', 'user_files']) ?? config.canaries?.host.user_files ?? []);
+                    return (
+                      <div id={id} role="group" aria-label="canaries.host.user_files">
+                        {CANARY_USER_FILES.map((file) => (
+                          <label key={file} style={{ ...s.checkbox, fontSize: 13 }}>
+                            <input type="checkbox" checked={files.includes(file)}
+                              onChange={(e) => {
+                                const next = e.target.checked ? [...files, file] : files.filter((f) => f !== file);
+                                set(['canaries', 'host', 'user_files'], next.length ? next : undefined);
+                              }} />
+                            <code style={s.mono}>{file}</code>
+                          </label>
+                        ))}
+                      </div>
+                    );
+                  }}
+                </KeyField>
+              </div>
+              <HostCanaries unsaved={changedUnder(store, [['canaries', 'host']])} />
+            </>
+          )}
+        </Sub>
       </Section>
 
       <Section id="monitoring">

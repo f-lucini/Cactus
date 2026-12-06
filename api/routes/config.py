@@ -18,6 +18,8 @@ from botocore.exceptions import BotoCoreError
 
 from cactus.egress import AWS_DENY, AWS_HOSTS, CLAUDE_HOSTS, EDITOR_HOSTS, PACKAGE_HOSTS
 from cactus.config import (
+    CANARY_USER_FILES,
+    CanariesConfig,
     CHANNEL_TITLES,
     CHANNEL_TYPES,
     EFFORT_LEVELS,
@@ -236,6 +238,8 @@ DEFAULTS: dict[str, Any] = {
                "upstream": None, "upstream_credentials": None, "exfiltration_guard": None},
     "egress_modes": list(EGRESS_MODES),
     "budget": {"agent_tokens": None, "aws_usd": None, "enforce": DEFAULT_BUDGET_ENFORCE, "pricing_profile": None},
+    "canaries": asdict(CanariesConfig()),
+    "canary_user_files": list(CANARY_USER_FILES),
     "remote": asdict(RemoteConfig()),
     "remote_agent_permissions": list(REMOTE_AGENT_PERMISSIONS),
     "models": {},
@@ -322,9 +326,12 @@ def _validate_mapping(data: Any, org: Optional[str] = None) -> dict[str, Any]:
 
 
 def _write_file(path: Path, text: str) -> None:
+    from cactus.canaries import keep_line
+
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        atomic_write(path, text, 0o600)
+        # A host canary line in the file stays (canaries.py): writing from a mapping drops comments.
+        atomic_write(path, keep_line(path, text), 0o600)
     except OSError as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cannot write {path}: {e}") from e
 
@@ -446,6 +453,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
                 "exfiltration_guard": config.egress.exfiltration_guard},
         budget={"agent_tokens": config.budget.agent_tokens, "aws_usd": config.budget.aws_usd,
                 "enforce": config.budget.enforce, "pricing_profile": config.budget.pricing_profile},
+        canaries=asdict(config.canaries),
         remote=asdict(config.remote),
         models={agent: asdict(choice) for agent, choice in config.models.items()},
         # Whether `cactus setup channel` was run here: never the token or the seed.

@@ -191,6 +191,10 @@ The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts i
 | `update_check` | `true` | Ask GitHub once a day for a newer release, shown as a banner; sends nothing about you ([Updating](updating.md)) |
 | `cleanup.auto` | `true` | When a session ends and no other runs, remove the work images no session can use any more or used in `cleanup.images_days` days ([Disk space](container.md#disk-space)); records and folders stay |
 | `cleanup.images_days` | `30` | How long an unused work image is kept, for the automatic cleanup and `cactus sweep`; `0` keeps them (only images no session can use go) |
+| `canaries.container.aws` | `false` | [Canaries](canaries.md) (experimental): decoy AWS names in each session's container, alerted on when a call uses one |
+| `canaries.container.network` | `false` | A decoy host and token in each container; allowlist sessions only |
+| `canaries.host.cactus_files` | `false` | This computer's canary line in `cactus.yaml`, written once you confirm it (`cactus settings canaries`, main file only) |
+| `canaries.host.user_files` | `[]` | The same line in `~/.aws/config`, `~/.aws/credentials`, `~/.ssh/config`, each once you confirm it |
 | `allowed_tools` | none (every tool) | The only tools the agent may call, by name or glob (`Read`, `Bash`, `mcp__github__*`); any other call is refused before it runs ([Limiting the agent's tools](container.md#limiting-the-agents-tools)) |
 | `debug_renewal_seconds` | none | Renew when fewer than N seconds remain. For testing only |
 
@@ -232,3 +236,5 @@ Everything lives under `~/.cactus/` (mode `0700`).
 | `channel/` | The cactus bot's token and pairing, its session bots (`session-bots.json`), the authenticator seeds (the sessions', and the starts' that never leaves), the companion's key and page (`companion-page.json`) | Never (a remote instance gets its session bot's token and the sessions' seed, in memory) |
 | `ca-certificates.pem` | Optional: CAs of a company proxy that inspects TLS, built into the images ([how](troubleshooting.md#starting-a-session)) | In the images' certificate store |
 | `api-token`, `analyzer-token`, `notifications.jsonl`, `update-check.json` | The Web UI's token; an optional analysis token; notifications; the last release check | Never |
+| `host-canaries.json`, `canaries/` | The [canaries](canaries.md)' host token and the lines written; your own decoy templates | Never |
+| `sessions/<id>/canaries.json` | What the session's canaries planted, and where | Never |

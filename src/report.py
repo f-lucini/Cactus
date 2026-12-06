@@ -29,6 +29,7 @@ from .agents import AGENTS, CLAUDE_CODE, CODEX, Agent, agent_named, agents_title
 from .launcher import EDITORS, editor_named
 from .analyzer import (AnalysisError, AnalysisRefused, analysis_sandbox, ensure_image, make_nonce, run_analysis,
                        wrap_evidence)
+from .canaries import ReportCheck
 from .config import ANALYSIS_ENGINE_CLAUDE, Config, Layout, sandbox_engine_for
 from .credentials import atomic_write
 from .egress import analysis_policy, read_log as read_egress_log, summarize
@@ -723,6 +724,7 @@ def collect_cloudtrail(
     sleep: Callable[[float], None] = time.sleep,
     include_read: bool = False,
     region_lister: Callable[[str, str], tuple[list[str], Optional[str]]] = enabled_regions,
+    on_raw: Optional[Callable[..., None]] = None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """
     CloudTrail events for every AccessKeyId the session issued, in every
@@ -734,6 +736,9 @@ def collect_cloudtrail(
     (report level `low`), which is slower and pulls far more. The keys were
     issued to this session alone, so they select its events and nothing else
     of the user's.
+
+    `on_raw` (canaries.py) sees every event found, read ones too, whole:
+    its parameters and error message before they are clipped.
 
     Returns:
         (events, warnings, window). Lookups that fail for one profile or
@@ -793,6 +798,10 @@ def collect_cloudtrail(
                 event = normalise_event(raw, profile, region)
                 if not event or event["event_id"] in events:
                     continue
+                if on_raw is not None:
+                    detail = parse_detail(raw.get("CloudTrailEvent"))
+                    on_raw(detail.get("requestParameters"), detail.get("errorMessage"), event["source"],
+                           event["name"], event["region"], event["error_code"], event["time"])
                 if event["read_only"] is False or include_read:
                     events[event["event_id"]] = event
 
@@ -812,10 +821,12 @@ def collect_athena(
     client_factory: Optional[Callable[[Any, str], Any]] = None,
     include_read: bool = False,
     issue: bool = True,
+    on_raw: Optional[Callable[..., None]] = None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, str], list[Any]]:
     """
     The same events as `collect_cloudtrail`, but from the organizational
-    trail's table in the log archive account.
+    trail's table in the log archive account (`on_raw`: each row whole, as
+    there).
 
     One query covers every account and region the session touched, and a second
     one (unless `issue` is false: live monitoring has no use for it) finds the
@@ -852,6 +863,10 @@ def collect_athena(
     try:
         result = run_query(client, build_query(athena, accounts, keys, lookup_start, lookup_end,
                                                include_read=include_read), athena)
+        for row in result.rows if on_raw is not None else []:
+            on_raw(row.get("requestparameters", ""), row.get("errormessage", ""), row.get("eventsource", ""),
+                   row.get("eventname", ""), row.get("awsregion", ""), row.get("errorcode", ""),
+                   row.get("eventtime", ""))
         # One query covers every account, so each event is attributed back to
         # the session profile that reached it, as on the LookupEvents path.
         profile_by_account = dict(zip(meta.accounts, meta.profiles, strict=False))
@@ -889,6 +904,7 @@ def collect_from_trail(
     now: Optional[datetime] = None,
     include_read: bool = False,
     issue: bool = True,
+    on_raw: Optional[Callable[..., None]] = None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any], list[Any], list[str]]:
     """
     Athena first, then CloudTrail LookupEvents for each session profile
@@ -903,7 +919,7 @@ def collect_from_trail(
         profiles whose events come from LookupEvents.
     """
     events, warnings, window, records = collect_athena(meta, logging_account, now=now,
-                                                       include_read=include_read, issue=issue)
+                                                       include_read=include_read, issue=issue, on_raw=on_raw)
     found = {e.get("access_key_id") for e in events}
     uncovered = {profile: keys for profile, keys in keys_by_profile(meta).items() if not found & set(keys)}
     if not uncovered:
@@ -922,7 +938,7 @@ def collect_from_trail(
     # The module's own functions, looked up now: what a test or a caller replaced is what runs.
     found_more, more, lookup_window = collect_cloudtrail(replace(meta, access_keys=uncovered), now=now,
                                                          client_factory=cloudtrail_client, include_read=include_read,
-                                                         region_lister=enabled_regions)
+                                                         region_lister=enabled_regions, on_raw=on_raw)
     merged = {e["event_id"]: e for e in events}
     for event in found_more:
         merged.setdefault(event["event_id"], event)
@@ -1025,12 +1041,14 @@ def deterministic_findings(
     events: list[dict[str, Any]], chat: dict[str, Any], cloudtrail_warnings: list[str],
     permission_requests: Optional[list[dict[str, Any]]] = None,
     egress: Optional[dict[str, Any]] = None,
+    canaries: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """
     Computed in code; always in the report, whatever the model says.
 
     `egress` is the proxy log's summary (egress.summarize) for an allowlist
-    session: the hosts it refused and those it let through.
+    session: the hosts it refused and those it let through. `canaries`: the
+    session's canaries that fired (canaries.py), identifiers redacted.
     """
     denied = [e for e in events if DENIED_CODES.search(e["error_code"])]
     writes = [e for e in events if e["read_only"] is not True]
@@ -1056,6 +1074,7 @@ def deterministic_findings(
         # Lookups that failed: the events above may be incomplete (or all missing), never "nothing done".
         "cloudtrail_failures": [str(w) for w in cloudtrail_warnings if isinstance(w, LookupFailure)],
         **({"egress": egress} if egress is not None else {}),
+        **({"canary_triggered": canaries} if canaries else {}),
     }
 
 
@@ -1233,6 +1252,7 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
         not f.get("costly_calls") and
         f["injection_markers_stripped"] == 0 and
         not f.get("analysis_refused") and not f.get("monitor_refused") and
+        not f.get("canary_triggered") and
         (analysis is None or (
             analysis.get("verdict") in ("consistent", "no_aws_activity") and
             len(analysis.get("consistency", {}).get("discrepancies", [])) == 0 and
@@ -1269,7 +1289,14 @@ def render_report(evidence: dict[str, Any], analysis: Optional[dict[str, Any]], 
                          else "Some CloudTrail lookups failed")
                 + ": the session's AWS activity below is incomplete, not absent. Fix the cause and scan again.", ""]
         out += [f"- {escape_md(failure)}" for failure in failures] + [""]
-    
+    if f.get("canary_triggered"):
+        from .canaries import Hit, describe_hit
+
+        out += ["## Canaries triggered", "",
+                "🚨 A canary planted for this session was used, or data from your computer reached it "
+                "(docs/canaries.md):", ""]
+        out += [f"- {escape_md(describe_hit(Hit(**h)))}" for h in f["canary_triggered"][:50]] + [""]
+
     # Quick summary for clean sessions
     if is_clean and analysis:
         out += [
@@ -1674,6 +1701,9 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
     include_read = level == "low"
     logging_account = config.logging_account
     issue_records: list[Any] = []
+    # The session's canaries (canaries.py): every event looked up is seen whole, read ones too.
+    canary = ReportCheck.load(session_dir)
+    on_raw = canary.see_raw if canary else None
 
     events: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -1689,7 +1719,15 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
         # Athena is the better source, but never the only one: each profile it found nothing for
         # (a failed query, an account outside the trail) is looked up with LookupEvents too.
         events, warnings, window, issue_records, looked_up = collect_from_trail(
-            meta, logging_account, include_read=include_read)
+            meta, logging_account, include_read=include_read, on_raw=on_raw)
+        if canary and not include_read:
+            # The trail's query leaves read events out at this level, and a canary's use is a read.
+            print("Canaries: looking up the session's read events too (CloudTrail LookupEvents)...")
+            try:
+                collect_cloudtrail(meta, client_factory=cloudtrail_client, include_read=True,
+                                   region_lister=enabled_regions, on_raw=on_raw)
+            except SessionError as e:
+                warnings.append(LookupFailure(f"the canaries' CloudTrail lookup failed: {e}"))
         if looked_up:
             print(f"CloudTrail LookupEvents for what Athena did not cover: profile(s) {', '.join(looked_up)}")
         missing = athena_table_missing_regions(logging_account)
@@ -1704,7 +1742,8 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
         else:
             print("CloudTrail: looking up write events (host profiles, read-only calls)...")
         events, warnings, window = collect_cloudtrail(
-            meta, client_factory=cloudtrail_client, include_read=include_read, region_lister=enabled_regions)
+            meta, client_factory=cloudtrail_client, include_read=include_read, region_lister=enabled_regions,
+            on_raw=on_raw)
 
     recent = cloudtrail_recent(meta) if aws else None
     if recent:
@@ -1746,7 +1785,13 @@ def _run_report(session_dir: Path, meta: SessionMetadata, config: Config, layout
     if requests:
         print(f"Permission requests: {len(requests)} entries")
     egress_summary = session_egress(meta)
-    findings = deterministic_findings(events, chat, warnings, requests, egress_summary)
+    if canary:
+        log = (meta.egress or {}).get("log")
+        canary.check_local(read_egress_log(Path(log)) if log else [], requests, layout.journal_dir(session_id))
+        if canary.found:
+            print(f"CANARIES TRIGGERED: {len(canary.found)} (see the report)")
+    findings = deterministic_findings(events, chat, warnings, requests, egress_summary,
+                                      canary.findings() if canary else None)
     findings["report_level"] = level
     if recent:
         findings["cloudtrail_recent"] = recent

@@ -247,6 +247,11 @@ class Monitor:
         changes = self._transcript_changes(tuple(agent for _, agent in sources))
 
         events, warnings = self._new_events(meta, now)
+        # A canary fired: alerted at once, before and whatever the review (canaries.py).
+        canaries = getattr(session, "canaries", None)
+        if canaries is not None:
+            canaries.check_local()
+            canaries.flush()
         requests = read_log(session.layout.permission_log(session.session_id))
         new_requests = requests[self.permission_entries:]
         egress = None
@@ -266,7 +271,8 @@ class Monitor:
         chat = collect_chats(sources, self.chat_since, now, journal_dir)
         chat = {**chat, "messages": _cap_messages(chat["messages"])}
         user_requests = collect_chats(sources, self.session_start - CHAT_MARGIN, now, journal_dir)["requests"]
-        findings = deterministic_findings(events, chat, warnings, new_requests, egress)
+        findings = deterministic_findings(events, chat, warnings, new_requests, egress,
+                                          canaries.findings() if canaries is not None else None)
 
         self.index += 1
         evidence = {
@@ -451,11 +457,14 @@ class Monitor:
         """
         from .report import collect_cloudtrail, collect_from_trail
 
+        # The session's canaries see every event whole, read ones too (canaries.py).
+        canaries = getattr(self.session, "canaries", None)
+        on_raw = canaries.see_raw if canaries is not None else None
         logging_account = self.session.config.logging_account
         if not logging_account.athena_enabled:
-            return collect_cloudtrail(meta, now=now, include_read=include_read)
+            return collect_cloudtrail(meta, now=now, include_read=include_read, on_raw=on_raw)
         events, warnings, window, _records, _looked_up = collect_from_trail(
-            meta, logging_account, now=now, include_read=include_read, issue=False)
+            meta, logging_account, now=now, include_read=include_read, issue=False, on_raw=on_raw)
         return events, warnings, window
 
     def _alert(self, findings: dict[str, Any], review: Optional[dict[str, Any]],
@@ -489,8 +498,9 @@ class Monitor:
                 reasons.append(f"suspected prompt injection in {_clip(item['location'])}: {_clip(item['excerpt'])}")
                 severity = "critical"
         else:
-            fallback = assess(session.session_id, {**findings, "costly_calls": [], "analysis_refused": None},
-                              None)  # said above
+            fallback = assess(session.session_id, {**findings, "costly_calls": [], "analysis_refused": None,
+                                                   "canary_triggered": None},
+                              None)  # said above, or by the canaries' own alert
             if fallback:
                 reasons += fallback.reasons + [f"(the model could not review this window: {_clip(error)})"]
                 severity = max(severity, fallback.severity, key=SEVERITY_ORDER.index)

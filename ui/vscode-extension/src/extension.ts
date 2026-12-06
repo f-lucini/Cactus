@@ -62,7 +62,7 @@ const WEB_UI_PAGES: { group: string; pages: [string, string, string][] }[] = [
   ] },
   { group: 'Governance', pages: [
     ['Permissions', '#/permissions', 'Requests, grants, session policies'],
-    ['Guardrails', '#/guardrails', 'Network, git, the agent\'s tools'],
+    ['Guardrails', '#/guardrails', 'Network, git, the agent\'s tools, canaries'],
   ] },
   { group: 'Observability', pages: [
     ['Analysis', '#/reports', 'What each session did in AWS; alerts and budgets'],

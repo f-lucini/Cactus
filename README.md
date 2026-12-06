@@ -36,7 +36,7 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 💰 [Spend budget](docs/budget.md): a cap on tokens and estimated AWS spend, with an alert or a stop; costly calls are flagged at once.
 - 🌐 [Egress allowlist](docs/egress.md): only allowed domains are reachable; AWS endpoints anyone can own, an exfiltration path, are refused.
 - 🌿 [Git access](docs/git.md): your identity, per-repository tokens, and clone mode: work returns only as branches you approve.
-- 🧰 [Agent tools](docs/container.md): limit the agent's tools and MCP servers, lock installs, add packages or your own Dockerfile to the tools image, and keep the images' disk space in check.
+- 🧰 [Agent tools](docs/container.md): limit the agent's tools and MCP servers, lock installs, add packages or your own Dockerfile to the tools image.
 
 ## Sessions
 
@@ -50,9 +50,9 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 
 <!-- cards -->
 - ⌨️ [Getting started](docs/getting-started.md): install and run a first session, in about 10 minutes.
-- 🪪 [Setting up AWS](docs/aws-setup.md): what your permissions need, profiles served by AWS Credential Daemon (supported, installed by you), the optional Athena table, scoped credentials and a role compared.
+- 🪪 [Setting up AWS](docs/aws-setup.md): what your permissions need, and the optional Athena table.
 - 🔐 [Session policies](docs/session-policies.md): what a session may do in AWS, how you choose it and how it widens.
-- ⚙️ [Configuration](docs/configuration.md): every setting of the configuration file, with its default value.
+- 🐤 [Canaries](docs/canaries.md): decoys that raise an alert when a session uses them. *Experimental.*
 
 How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Contributing](docs/contributing.md). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).
 

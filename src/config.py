@@ -403,7 +403,7 @@ KNOWN_KEYS = {
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
     "assistant", "assistant_model", "assistant_code", "read_only_folders", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
     "lock_installs", "mcp_servers", "mcp_only", "destructive_guard", "destructive_tag", "ceiling",
-    "profile_guards",
+    "profile_guards", "canaries",
 }
 # `profile_guards:` - the guards a profile glob sets for its profiles, over the session's own levels.
 PROFILE_GUARD_KEYS = ("escalation_guard", "destructive_guard", "exfiltration_guard")
@@ -513,6 +513,46 @@ class BudgetConfig:
     @property
     def enabled(self) -> bool:
         return self.agent_tokens is not None or self.aws_usd is not None
+
+
+# canaries.host.user_files: the files of the user's a host canary line may go in, chosen one by one.
+CANARY_USER_FILES = ("~/.aws/config", "~/.aws/credentials", "~/.ssh/config")
+
+
+@dataclass
+class ContainerCanaries:
+    """`canaries.container`: decoys planted in each session's container (canaries.py)."""
+
+    aws: bool = False
+    network: bool = False
+
+
+@dataclass
+class HostCanaries:
+    """
+    `canaries.host`: a comment line with this installation's token, in
+    cactus.yaml (`cactus_files`) and in the user's files listed. Written only
+    when the user confirms the exact lines (`cactus settings canaries`, the Web UI).
+    """
+
+    cactus_files: bool = False
+    user_files: list[str] = field(default_factory=list)
+
+
+@dataclass
+class CanariesConfig:
+    """`canaries:` - experimental tripwires, all off by default (canaries.py, docs/canaries.md)."""
+
+    container: ContainerCanaries = field(default_factory=ContainerCanaries)
+    host: HostCanaries = field(default_factory=HostCanaries)
+
+    @property
+    def container_on(self) -> bool:
+        return self.container.aws or self.container.network
+
+    @property
+    def host_on(self) -> bool:
+        return self.host.cactus_files or bool(self.host.user_files)
 
 
 @dataclass
@@ -970,6 +1010,8 @@ class Config:
     git: GitConfig = field(default_factory=GitConfig)
     egress: EgressConfig = field(default_factory=EgressConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
+    # Experimental tripwires (canaries.py), off by default.
+    canaries: CanariesConfig = field(default_factory=CanariesConfig)
     remote: RemoteConfig = field(default_factory=RemoteConfig)
     channel: ChannelConfig = field(default_factory=ChannelConfig)
     resume: ResumeConfig = field(default_factory=ResumeConfig)
@@ -1399,6 +1441,9 @@ class Config:
 
         if "budget" in data:
             config.budget = parse_budget(data["budget"])
+
+        if "canaries" in data:
+            config.canaries = parse_canaries(data["canaries"])
 
         if "remote" in data:
             config.remote = parse_remote(data["remote"])
@@ -2485,6 +2530,34 @@ def parse_budget(value: Any) -> BudgetConfig:
             raise ValueError("budget.pricing_profile must be a host profile name")
         budget.pricing_profile = value["pricing_profile"]
     return budget
+
+
+def parse_canaries(value: Any) -> CanariesConfig:
+    """`canaries:` - {container: {aws, network}, host: {cactus_files, user_files}}; every one off unless set."""
+    canaries = CanariesConfig()
+    if value is None:
+        return canaries
+    if not isinstance(value, dict):
+        raise ValueError("canaries must be a mapping with container and/or host")
+    unknown = sorted(set(value) - {"container", "host"})
+    if unknown:
+        raise ValueError(f"canaries: unknown keys {', '.join(unknown)}")
+    container = value.get("container")
+    if container is not None:
+        if not isinstance(container, dict) or set(container) - {"aws", "network"}:
+            raise ValueError("canaries.container must be a mapping with aws and/or network (true or false)")
+        canaries.container = ContainerCanaries(aws=_bool_key(container, "aws", "canaries.container", False),
+                                               network=_bool_key(container, "network", "canaries.container", False))
+    host = value.get("host")
+    if host is not None:
+        if not isinstance(host, dict) or set(host) - {"cactus_files", "user_files"}:
+            raise ValueError("canaries.host must be a mapping with cactus_files and/or user_files")
+        files = host.get("user_files") or []
+        if not isinstance(files, list) or any(f not in CANARY_USER_FILES for f in files):
+            raise ValueError(f"canaries.host.user_files must be a list of {', '.join(CANARY_USER_FILES)}")
+        canaries.host = HostCanaries(cactus_files=_bool_key(host, "cactus_files", "canaries.host", False),
+                                     user_files=list(dict.fromkeys(files)))
+    return canaries
 
 
 def _bool_key(value: dict[str, Any], key: str, where: str, default: bool) -> bool:

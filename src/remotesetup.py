@@ -666,9 +666,11 @@ def write_network_settings(config_path: Path, subnet: str, public: bool) -> None
     remote.update({"subnet": subnet, "public_subnet": public})
     parse_remote(remote)
     data["remote"] = remote
+    from .canaries import keep_line
+
     config_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    atomic_write(config_path, yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True),
-                 0o600)
+    atomic_write(config_path, keep_line(config_path, yaml.safe_dump(data, default_flow_style=False, sort_keys=False,
+                                                                   allow_unicode=True)), 0o600)
 
 
 def network_resources(session: Any, config: Config, network: Optional[dict[str, Any]], say: Say) -> Any:

@@ -696,6 +696,8 @@ class ConfigResponse(BaseModel):
     dockerfile: Optional[str] = None
     # What cactus removes from Docker by itself (src/cleanup.py): {auto, images_days}.
     cleanup: dict[str, Any] = {}
+    # Experimental tripwires (src/canaries.py): {container: {aws, network}, host: {cactus_files, user_files}}.
+    canaries: dict[str, Any] = {}
     default_profile: Optional[str] = None
     debug_renewal_seconds: Optional[int]
     policies: dict[str, Any]

@@ -301,6 +301,18 @@ budget:
   enforce: false
   # pricing_profile: billing   # a host profile allowed pricing:GetProducts; default: the session's own profiles
 
+# Canaries (experimental, docs/canaries.md): tripwires that raise a critical
+# alert when used, never when merely read. All off by default. The host lines
+# are written only once you confirm them: `cactus settings canaries`, or the Web
+# UI's Guardrails > Canaries.
+canaries:
+  container:
+    aws: false          # decoy AWS names in each container, matched in CloudTrail
+    network: false      # a decoy host and token (egress: allowlist only)
+  host:
+    cactus_files: false # a token line at the top of this file
+    user_files: []      # ~/.aws/config, ~/.aws/credentials, ~/.ssh/config: the same line in each
+
 # The organization's log archive account: with Athena the report runs one query
 # on the organizational trail instead of LookupEvents in every account. The
 # values are written by `cactus setup` (docs/aws-setup.md).

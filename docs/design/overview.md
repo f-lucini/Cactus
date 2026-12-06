@@ -15,7 +15,7 @@ What happens inside, and why it is built this way.
 - 🖥️ [The Web UI](#the-web-ui-and-its-tokens): a loopback server and its tokens.
 - 🛡️ [Out of scope](#what-cactus-does-not-do): choices, not gaps.
 
-See also [Container design](container.md) and [Remote design](remote.md).
+See also [Container design](container.md), [Remote design](remote.md) and [Canaries design](canaries.md).
 
 ## Security invariants
 
