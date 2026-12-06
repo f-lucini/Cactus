@@ -38,7 +38,7 @@ On the host (`canaries.host`): one random token per installation in
 ~/.cactus/host-canaries.json (0600), written as a comment line at the top of
 cactus.yaml (`cactus_files`) and, file by file, of ~/.aws/config,
 ~/.aws/credentials and ~/.ssh/config (`user_files`). Written or taken away
-only when the user confirms the exact lines (`cactus canaries`, Guardrails ›
+only when the user confirms the exact lines (`cactus settings canaries`, Guardrails ›
 Canaries); taking one away leaves the file byte for byte as it was. No file a
 container mounts is ever touched. Here a read is enough: the token anywhere
 in what comes from a container (the journal's transcripts and hook records,

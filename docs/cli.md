@@ -17,10 +17,9 @@ Everything Cactus does is in the `cactus` command; the [Web UI](ui.md) runs the 
 | `cactus shell <workspace> [command]` | A shell in the running session's container, or a command there such as the agent's CLI ([without an editor](#without-an-editor)) |
 | `cactus schedule [list\|run\|cancel <target>]` | [What is scheduled](#the-schedule), and the process that runs it |
 | `cactus scan [<session id>]` | [The activity report](#scanning-a-session); without an id, the recent sessions |
-| `cactus sweep [-n] [--days N] [--all]` | Removes the work images no session can use or used lately, after listing them ([Disk space](container.md#disk-space)); records and folders stay |
 | `cactus setup …` | [The optional Athena table](aws-setup.md); `setup remote` prepares [remote sessions](#setting-up-aws), `setup channel` [Telegram](#telegram) |
 | `cactus settings [KEY[=VALUE]]` | [Shows or changes the configuration](#settings-from-the-terminal) |
-| `cactus canaries [write\|rotate]` | The [canaries](canaries.md) (experimental): what is on, and the host lines, written or taken away once you confirm each |
+| `cactus sweep [-n] [--days N] [--all]` | Removes the work images no session can use or used lately, after listing them ([Disk space](container.md#disk-space)); records and folders stay |
 
 Updating Cactus is the install script's job: `./install.sh --update` in the Cactus folder ([Updating](updating.md)).
 
@@ -209,6 +208,8 @@ cactus settings -e                                # edit it in $VISUAL or $EDITO
 ```
 
 Keys and values are written as with [`-s`](#changing-a-setting-for-one-session). The whole file is checked as a start checks it before anything is written, so a refused value never lands. Setting a key rewrites the file without its comments, after asking (`-y`: do not ask); `-e` keeps the file as you type it, and offers it again if it does not pass.
+
+[Canaries](canaries.md) (experimental) are set here too. With a `canaries` key (`cactus settings canaries`, `'canaries.host.user_files+=~/.aws/config'`), the host lines the file asks for, or no longer wants, are then shown file by file and written only if you answer `y`; `--new-canary-token` does the same with a new token.
 
 ## Working with several accounts
 

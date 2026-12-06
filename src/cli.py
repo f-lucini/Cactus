@@ -67,10 +67,9 @@ COMMAND_HELP = {
     "shell": ("<workspace> [command]", "a shell, or the agent's CLI, in a running session's container"),
     "schedule": ("[list|run|cancel]", "what is scheduled; run: keep running the schedule and phone commands"),
     "scan": ("[<session id>]", "analyse a finished session's activity; no id: the recent sessions"),
-    "sweep": ("", "remove the work images no session can use or used lately; records and folders stay"),
     "setup": ("[<file>|remote|channel]", "the Athena table over your trail; remote sessions; Telegram on your phone"),
     "settings": ("[KEY[=VALUE]]", "show or change the configuration (~/.cactus/cactus.yaml)"),
-    "canaries": ("[write|rotate]", "experimental tripwires: what is on, and the host lines to write or take away"),
+    "sweep": ("", "remove the work images no session can use or used lately; records and folders stay"),
 }
 
 # The KEY=VALUE options of `start`: flag -> (its dest, the config section any
@@ -609,16 +608,23 @@ def build_parser() -> argparse.ArgumentParser:
                     "same file). No KEY: its path and content. KEY: its value (dotted: egress.mode), or the\n"
                     "default when the file does not set it. KEY=VALUE sets it in the file, KEY+=VALUE adds\n"
                     "to a list, KEY= removes it (the default applies): VALUE is YAML, as with start -s. The\n"
-                    "file is checked as a start checks it before it is written.",
+                    "file is checked as a start checks it before it is written.\n"
+                    "\n"
+                    "canaries (experimental): with a canaries KEY, the host lines canaries.host asks for, or no\n"
+                    "longer wants, are shown file by file, exactly, and written or taken out only once you\n"
+                    "confirm at the terminal (no --yes: they go in your own files); --new-canary-token does the\n"
+                    "same with a new token's lines. Taking a line out leaves the file as it was, byte for byte.",
         epilog="EXAMPLES\n"
                "  cactus settings agent\n"
                "  cactus settings agent=codex egress.mode=allowlist\n"
                "  cactus settings 'egress.allow+=example.com'\n"
                "  cactus settings --org acme profiles='[acme-dev, acme-prod]'\n"
+               "  cactus settings 'canaries.host.user_files+=~/.aws/config'\n"
+               "  cactus settings canaries\n"
                "  cactus settings -e\n"
                "\n"
                "SEE ALSO\n"
-               "  docs/configuration.md, examples/cactus.yaml",
+               "  docs/configuration.md, docs/canaries.md, examples/cactus.yaml",
     )
     settings.add_argument("items", nargs="*", metavar="KEY[=VALUE]", help="a key to show, or to set")
     settings.add_argument("-e", "--edit", action="store_true",
@@ -626,30 +632,10 @@ def build_parser() -> argparse.ArgumentParser:
     settings.add_argument("--org", metavar="NAME", help="that organization's file (~/.cactus/orgs/NAME.yaml)")
     _config_option(settings, "the configuration file (default ~/.cactus/cactus.yaml)")
     settings.add_argument("-y", "--yes", action="store_true", help="do not ask before rewriting a file with comments")
+    settings.add_argument("--new-canary-token", action="store_true",
+                          help="canaries: a new host token, its lines written once you confirm them")
     _help_option(settings)
     settings.set_defaults(func=cmd_settings)
-
-    canaries = _command(
-        sub, "canaries",
-        usage="cactus canaries [write | rotate] [-c PATH]",
-        description="Canaries (experimental, canaries: in the configuration): decoys in each session's container,\n"
-                    "and a comment line with this computer's token in the files canaries.host names. No action:\n"
-                    "what is on, the lines written and those pending. `write` shows each file and the exact\n"
-                    "line added or taken away, and writes them once you confirm (there is no --yes: the lines\n"
-                    "go in your own files). `rotate` makes a new token and does the same with the lines that\n"
-                    "replace the old ones. Taking a line away leaves the file as it was before, byte for byte.",
-        epilog="EXAMPLES\n"
-               "  cactus settings canaries.host.user_files+=~/.aws/config\n"
-               "  cactus canaries write\n"
-               "\n"
-               "SEE ALSO\n"
-               "  docs/canaries.md",
-    )
-    canaries.add_argument("action", nargs="?", choices=("write", "rotate"), metavar="action",
-                          help="write (the pending lines) or rotate (a new token); none: the status")
-    _config_option(canaries)
-    _help_option(canaries)
-    canaries.set_defaults(func=cmd_canaries)
 
     return parser
 
@@ -1598,6 +1584,10 @@ def cmd_settings(args: argparse.Namespace) -> int:
         if args.items:
             raise ValueError("-e edits the whole file: no KEY with it")
         return edit_settings(args, path, main_path)
+    if args.new_canary_token:
+        if args.org or args.items:
+            raise ValueError("--new-canary-token goes alone: the host lines follow the main configuration")
+        return host_canary_lines(main_path, new_token=True)
     if not args.items:
         print(f"# {path}")
         text = _settings_text(path)
@@ -1609,6 +1599,9 @@ def cmd_settings(args: argparse.Namespace) -> int:
         return 1
     for key in reads:
         print(f"{key}: {setting_value(args, path, main_path, key)}")
+    # A canaries key: the host lines the main file asks for, shown and written only once confirmed.
+    if not args.org and any(re.match(r"\s*canaries(\.|\s*\+?=|\s*$)", item) for item in args.items):
+        return host_canary_lines(main_path)
     return 0
 
 
@@ -1944,52 +1937,48 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     return 1 if result.get("refused") else 0
 
 
-def cmd_canaries(args: argparse.Namespace) -> int:
+def host_canary_lines(path: Path, new_token: bool = False) -> int:
     """
-    The canaries' status; `write` and `rotate` show the exact host lines and
-    write them only once the user confirms at a terminal (canaries.py).
+    `cactus settings` with a canaries key (or --new-canary-token): the host
+    canary lines written, and those the main file asks for or no longer
+    wants, each file and exact line shown; written only once the user
+    confirms at a terminal (canaries.py).
     """
     from .canaries import (HostFileError, apply_changes, cancel_rotation, pending_changes, read_state, rotate,
                            wanted_files)
-    from .config import DEFAULT_CONFIG_PATH
 
-    path = (args.config or DEFAULT_CONFIG_PATH).expanduser()
     config = Config.load(config_path=path)  # the main file: the host lines are this computer's
     base = Layout().base
-    container = config.canaries.container
-    print("Canaries (experimental): docs/canaries.md")
-    print(f"  In the container: aws {'on' if container.aws else 'off'}, network {'on' if container.network else 'off'}"
-          + (" (only with egress: allowlist)" if container.network else ""))
-    if args.action == "rotate":
+    if new_token:
         rotate(base)
-        print("  A new token: the lines below replace the old ones once you confirm.")
     changes = pending_changes(config.canaries.host, path, base)
     planted = read_state(base)["planted"]
     wanted = wanted_files(config.canaries.host, path)
-    print(f"  On this computer: {len(planted)} file(s) with the line"
+    print(f"Host canary lines: {len(planted)} file(s) with one"
           + (f"; asked for: {', '.join(wanted)}" if wanted else "; none asked for (canaries.host)"))
     for file, line in planted.items():
-        print(f"    {file}: {line}")
+        print(f"  {file}: {line}")
     if not changes:
-        print("  Nothing to write.")
-        if args.action == "rotate":
+        if new_token:
             cancel_rotation(base)
+            print("No line written: a new token has nothing to replace.")
         return 0
-    print("  Pending (written only when you confirm):")
+    print("Pending" + (" (a new token)" if new_token else "") + ", written only when you confirm:")
     for change in changes:
         sign = "+" if change.action == "add" else "-"
         where = "first line of" if change.action == "add" else "the line taken out of"
-        print(f"    {sign} {where} {change.path} ({change.label}):\n        {change.line}")
-    if args.action is None:
-        print("  Write them with: cactus canaries write")
-        return 0
+        print(f"  {sign} {where} {change.path} ({change.label}):\n      {change.line}")
     if not sys.stdin.isatty():
-        raise ValueError("no terminal to confirm on: these lines go in your own files, so only you can confirm them")
+        if new_token:
+            cancel_rotation(base)
+        print("No terminal to confirm on: these lines go in your own files, so only you can confirm them "
+              "(here, or in the Web UI's Guardrails > Canaries).")
+        return 0 if not new_token else 1
     if input("Write exactly these changes? [y/N] ").strip().lower() not in ("y", "yes"):
-        if args.action == "rotate":
+        if new_token:
             cancel_rotation(base)
         print("Nothing written.")
-        return 1
+        return 0
     try:
         problems = apply_changes(changes, path, base, config.canaries.host)
     except HostFileError as e:

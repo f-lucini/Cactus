@@ -20,7 +20,7 @@ canaries:
     user_files: [~/.aws/config]        # and in these files of yours, one by one
 ```
 
-In the [Web UI](ui.md): *Guardrails › Canaries (experimental)*. In a terminal: [`cactus settings`](cli.md) for the keys, then `cactus canaries` for the host lines.
+In the [Web UI](ui.md): *Guardrails › Canaries (experimental)*. In a terminal: [`cactus settings`](cli.md#settings-from-the-terminal), as the other guardrails; with a `canaries` key it also shows the host lines and asks before writing them.
 
 ## AWS decoys
 
@@ -39,10 +39,10 @@ Only with `egress: allowlist`: on an open network nothing sees the connection, s
 A comment line with this computer's token, `# sync-id: <token>`, at the top of `cactus.yaml` (`cactus_files`) and of the files you tick: `~/.aws/config`, `~/.aws/credentials`, `~/.ssh/config`. The AWS CLI and SDKs and ssh ignore comment lines.
 
 1. Choose the files (the Web UI's checkboxes, or `cactus settings canaries.host.user_files+=~/.aws/config`).
-2. Read each file and the exact line: the Web UI shows them under *Waiting for your confirmation*; `cactus canaries` prints them.
-3. Confirm: *Write these changes*, or `cactus canaries write` and `y`. Nothing is written before.
+2. Read each file and the exact line: the Web UI shows them under *Waiting for your confirmation*; `cactus settings` prints them after the change (`cactus settings canaries` shows them again).
+3. Confirm: *Write these changes*, or `y` at the terminal's question. Nothing is written before.
 
-Unticking a file and confirming takes its line out: the file is then byte for byte as before. *New token…* (`cactus canaries rotate`) replaces every line with a new token, again after you confirm. Cactus keeps the line in `cactus.yaml` when it rewrites the file.
+Unticking a file and confirming takes its line out: the file is then byte for byte as before. *New token…* (`cactus settings --new-canary-token`) replaces every line with a new token, again after you confirm. Cactus keeps the line in `cactus.yaml` when it rewrites the file.
 
 A session's container never mounts these files, so the token should never show up on its side. If it does (in the chat, a hook record, a permission request, the egress log or CloudTrail), data from your computer reached the session, or you pasted it.
 

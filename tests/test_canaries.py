@@ -532,6 +532,45 @@ class TestConsent:
         assert cli.write_settings(args, host.config_path, host.config_path, ["agent=codex"]) == 0
         assert host.config_path.read_text().splitlines()[0] == line
 
+    def test_cactus_settings_shows_the_lines_and_writes_only_what_you_confirm(self, host, monkeypatch, capsys):
+        from cactus import cli
+
+        aws_config = host.home / ".aws" / "config"
+        aws_config.write_text("[default]\n")
+        monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+        answers = iter(["n", "y"])
+        monkeypatch.setattr("builtins.input", lambda *a: next(answers))
+
+        def settings(*items):
+            args = cli.build_parser().parse_args(["settings", "-c", str(host.config_path), *items])
+            return args.func(args)
+
+        assert settings("canaries.host.user_files+=~/.aws/config") == 0
+        out = capsys.readouterr().out
+        assert "+ first line of" in out and str(aws_config) in out and "Nothing written." in out
+        assert aws_config.read_text() == "[default]\n"  # declined
+        assert settings("canaries") == 0
+        assert aws_config.read_text().startswith("# sync-id: ")
+        assert settings("agent") == 0 and "Host canary lines" not in capsys.readouterr().out.split("Written.")[-1]
+
+    def test_without_a_terminal_nothing_is_written(self, host, monkeypatch, capsys):
+        from cactus import cli
+
+        (host.home / ".aws" / "config").write_text("[default]\n")
+        monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: False))
+        args = cli.build_parser().parse_args(["settings", "-c", str(host.config_path),
+                                              "canaries.host.user_files+=~/.aws/config"])
+        assert args.func(args) == 0
+        assert "only you can confirm them" in capsys.readouterr().out
+        assert (host.home / ".aws" / "config").read_text() == "[default]\n"
+
+    def test_no_command_of_its_own_and_sweep_last_in_the_help(self):
+        from cactus import cli
+
+        assert "canaries" not in cli.COMMAND_HELP and list(cli.COMMAND_HELP)[-1] == "sweep"
+        commands = [line.split()[0] for line in cli.top_help().split("commands:\n")[1].split("\n\n")[0].splitlines()]
+        assert commands[-1] == "sweep"
+
     def test_no_planted_file_is_mounted_into_a_container(self, host, tmp_path):
         from cactus import devcontainer
         from cactus.agents import AGENTS as agents

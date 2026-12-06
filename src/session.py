@@ -2398,7 +2398,7 @@ class Session:
             missing = [p for p in wanted_files(canaries.host, self.config_path or DEFAULT_CONFIG_PATH)
                        if p not in planted]
             if missing:
-                print(f"Canaries: the host lines for {', '.join(missing)} are not written yet: `cactus canaries` "
+                print(f"Canaries: the host lines for {', '.join(missing)} are not written yet: `cactus settings canaries` "
                       f"shows them and asks you first.")
         for reason in plan.unavailable:
             print(f"Canaries: {reason}.")

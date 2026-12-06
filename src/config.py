@@ -532,7 +532,7 @@ class HostCanaries:
     """
     `canaries.host`: a comment line with this installation's token, in
     cactus.yaml (`cactus_files`) and in the user's files listed. Written only
-    when the user confirms the exact lines (`cactus canaries`, the Web UI).
+    when the user confirms the exact lines (`cactus settings canaries`, the Web UI).
     """
 
     cactus_files: bool = False

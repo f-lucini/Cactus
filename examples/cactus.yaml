@@ -303,7 +303,7 @@ budget:
 
 # Canaries (experimental, docs/canaries.md): tripwires that raise a critical
 # alert when used, never when merely read. All off by default. The host lines
-# are written only once you confirm them: `cactus canaries write`, or the Web
+# are written only once you confirm them: `cactus settings canaries`, or the Web
 # UI's Guardrails > Canaries.
 canaries:
   container:

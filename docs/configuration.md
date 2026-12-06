@@ -193,7 +193,7 @@ The companion's page (for `remote.mobile_signin`) has no setting: cactus hosts i
 | `cleanup.images_days` | `30` | How long an unused work image is kept, for the automatic cleanup and `cactus sweep`; `0` keeps them (only images no session can use go) |
 | `canaries.container.aws` | `false` | [Canaries](canaries.md) (experimental): decoy AWS names in each session's container, alerted on when a call uses one |
 | `canaries.container.network` | `false` | A decoy host and token in each container; allowlist sessions only |
-| `canaries.host.cactus_files` | `false` | This computer's canary line in `cactus.yaml`, written once you confirm it (`cactus canaries`, main file only) |
+| `canaries.host.cactus_files` | `false` | This computer's canary line in `cactus.yaml`, written once you confirm it (`cactus settings canaries`, main file only) |
 | `canaries.host.user_files` | `[]` | The same line in `~/.aws/config`, `~/.aws/credentials`, `~/.ssh/config`, each once you confirm it |
 | `allowed_tools` | none (every tool) | The only tools the agent may call, by name or glob (`Read`, `Bash`, `mcp__github__*`); any other call is refused before it runs ([Limiting the agent's tools](container.md#limiting-the-agents-tools)) |
 | `debug_renewal_seconds` | none | Renew when fewer than N seconds remain. For testing only |
