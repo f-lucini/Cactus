@@ -146,6 +146,43 @@ def test_result_goes_elsewhere_when_both_changed_a_file(tmp_path, folder):
     assert (tmp_path / "work.cactus-r1" / "src" / "app.py").read_text() == "agent\n"
 
 
+def test_applying_a_result_leaves_the_folders_repositories_alone(tmp_path, folder):
+    """
+    The folder a repository, with another one inside it: Apply writes the agent's files and never a `.git`. The
+    branches, commits and index stay as they were, the inner repository (never sent) included.
+    """
+    def git(where, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    git(folder, "init", "-q")
+    git(folder, "add", "src", "README.md")
+    git(folder, "commit", "-qm", "mine")
+    inner = folder / "vendor" / "lib"
+    inner.mkdir(parents=True)
+    git(inner, "init", "-q")
+    (inner / "lib.c").write_text("int x;\n")
+    git(inner, "add", "lib.c")
+    git(inner, "commit", "-qm", "theirs")
+    before = {where: (git(where, "rev-parse", "HEAD"), git(where, "ls-files", "-s")) for where in (folder, inner)}
+    repo = repo_for(tmp_path, folder)
+    base = repo.snapshot("refs/cactus/snapshot/r1", "start")
+    assert base.nested_repos == ["vendor/lib"]
+
+    def change(work):
+        (work / "src" / "app.py").write_text("print('v2')\n")
+        (work / "vendor" / "lib").mkdir(parents=True)
+        (work / "vendor" / "lib" / "new.c").write_text("agent's\n")  # beside the inner repository's files
+
+    result = result_from(tmp_path, repo, base.commit, change)
+    outcome = repo.apply(base.commit, result, tmp_path / "elsewhere")
+    assert outcome.elsewhere is None and (folder / "src" / "app.py").read_text() == "print('v2')\n"
+    for where in (folder, inner):
+        assert (git(where, "rev-parse", "HEAD"), git(where, "ls-files", "-s")) == before[where]
+        git(where, "fsck", "--no-progress")
+    assert " M src/app.py" in git(folder, "status", "--porcelain")  # the agent's work, uncommitted
+
+
 def test_symlinks_are_reported(tmp_path, folder):
     repo = repo_for(tmp_path, folder)
     base = repo.snapshot("refs/cactus/snapshot/r1", "start").commit
