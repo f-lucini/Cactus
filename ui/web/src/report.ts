@@ -53,6 +53,8 @@ export interface Verdict {
   summary?: string;
   /** Why the analysis did not run or failed. */
   reason?: string;
+  /** The model reviewed part of the session only: it refused the rest (report.py, `AI review partial`). */
+  partial?: string;
 }
 
 export interface MetaItem {
@@ -74,7 +76,8 @@ export interface ParsedReport {
 const SEVERITIES: Record<string, Tone> = { critical: 'danger', high: 'danger', medium: 'warning', low: 'neutral', info: 'neutral' };
 const SEVERITY_ITEM = /^\*\*(critical|high|medium|low|info)\*\*:\s*(.*)$/i;
 const LIST_LINE = /^\s*[-*+]\s+(.*)$/;
-const VERDICT = /^\*\*(?:Verdict: (.+?)|(Analysis failed))\*\*(?::\s*(.*))?$/;
+const VERDICT = /^\*\*(?:Verdict: (.+?)|(Analysis failed|Analysis refused))\*\*(?::\s*(.*))?$/;
+const PARTIAL = /^\*\*AI review partial\*\*:\s*(.*)$/;
 
 // Short names for the section links: the headings render_report writes.
 const SHORT: [RegExp, string][] = [
@@ -104,6 +107,7 @@ const METRICS: { match: RegExp; label: string; tone: Tone; target?: RegExp }[] =
   { match: /^Permission requests/i, label: 'Permission requests', tone: 'neutral', target: /^Permission requests/i },
   { match: /^Network/i, label: 'Refused connections', tone: 'warning' },
   { match: /^Tool calls refused/i, label: 'Refused tool calls', tone: 'warning' },
+  { match: /^Analysis refused/i, label: 'Reviews refused', tone: 'danger', target: /^Analysis\b/i },
 ];
 
 /** `\{` → `{`: the text a cell or a line shows, without Markdown's escapes. */
@@ -254,6 +258,9 @@ export function parseReport(markdown: string): ParsedReport {
   if (analysis) {
     const body = analysis.body.split('\n');
     const at = body.findIndex((l) => VERDICT.test(l.trim()));
+    // A partial review: the line before the verdict (the parts not reviewed stay in the section's body).
+    const partialAt = body.findIndex((l, i) => (at < 0 || i < at) && PARTIAL.test(l.trim()));
+    const partial = partialAt >= 0 ? PARTIAL.exec(body[partialAt].trim())![1] : undefined;
     if (at >= 0) {
       const [, label, failed, reason] = VERDICT.exec(body[at].trim())!;
       let end = at + 1;
@@ -261,11 +268,18 @@ export function parseReport(markdown: string): ParsedReport {
       const para: string[] = [];
       if (label) while (end < body.length && body[end].trim()) para.push(body[end++]);
       const skipped = !!failed && (reason || '').startsWith('skipped');
+      const refused = failed === 'Analysis refused';
+      // No AI review is never shown as a neutral outcome: skipped is a warning, failed or refused a danger.
       verdict = failed
-        ? { label: skipped ? 'Not analysed' : 'Analysis failed', tone: skipped ? 'neutral' : 'danger', reason: reason || undefined }
-        : { label: plain(label), tone: verdictTone(label), summary: para.join(' ') || undefined };
-      if (failed && !skipped) attention.push({ tone: 'danger', text: `The model's analysis failed: ${reason || 'unknown error'}`, target: analysis.id });
-      analysis.body = [...body.slice(0, at), ...body.slice(end)].join('\n').trim();
+        ? { label: skipped ? 'Not analysed' : failed, tone: skipped ? 'warning' : 'danger', reason: reason || undefined }
+        : { label: plain(label), tone: partial ? worst([verdictTone(label), 'warning'])! : verdictTone(label),
+            summary: para.join(' ') || undefined, partial };
+      if (refused) attention.push({ tone: 'danger', text: `The model refused to review the session: ${reason || 'unknown'}. No AI review: inspect the parts listed under Analysis by hand`, target: analysis.id });
+      else if (failed && !skipped) attention.push({ tone: 'danger', text: `The model's analysis failed: ${reason || 'unknown error'}`, target: analysis.id });
+      else if (skipped) attention.push({ tone: 'warning', text: 'No AI review of this session: only the deterministic findings were checked', target: analysis.id });
+      if (partial) attention.push({ tone: 'danger', text: `The AI review is partial: ${partial}`, target: analysis.id });
+      const drop = new Set([at, ...(partialAt >= 0 ? [partialAt] : [])]);
+      analysis.body = body.filter((_, i) => !drop.has(i) && !(i > at && i < end)).join('\n').trim();
     }
     // Findings with a severity, in lists and in tables; prompt injection is always worth a look.
     walk(analysis.children, (s) => {
@@ -302,8 +316,11 @@ export function parseReport(markdown: string): ParsedReport {
 
 export function verdictTone(verdict: string | null | undefined): Tone {
   const v = plain(verdict ?? '').toLowerCase();
-  if (v === 'consistent') return 'success';
-  if (v.startsWith('partially')) return 'warning';
-  if (v === 'inconsistent' || v === 'analysis failed') return 'danger';
+  // A partial review (`consistent (partial review)`, report.report_verdict) is never a success.
+  const partial = v.endsWith('(partial review)');
+  const base = v.replace(/\s*\(partial review\)$/, '');
+  if (base === 'inconsistent' || base === 'analysis failed' || base === 'analysis refused') return 'danger';
+  if (partial || base.startsWith('partially') || base === 'not analysed') return 'warning';
+  if (base === 'consistent') return 'success';
   return 'neutral';
 }

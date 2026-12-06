@@ -14,7 +14,7 @@ function docsSiteEntry(): Plugin {
       order: 'pre',
       handler: (html) => html
         .replace('/src/main.tsx', '/src/docs-site/main.tsx')
-        .replace('<title>Cactus</title>', '<title>Cactus documentation</title>')
+        .replace('<title>Cactus</title>', '<title>Cactus Doc</title>')
         // No API to compare revisions with.
         .replace(/\s*<!-- The API revision[\s\S]*?<meta name="cactus-api-revision"[^>]*>/, '')
         .replace('src="/theme.js"', 'src="./theme.js"')

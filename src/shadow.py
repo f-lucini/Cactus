@@ -36,7 +36,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from stat import S_ISDIR
-from typing import Optional
+from typing import Any, Optional
 
 # Never sent: build output, caches and dependencies that are rebuilt anyway.
 DEFAULT_EXCLUDES = (
@@ -55,10 +55,12 @@ SECRET_PATTERNS = (
 )
 # Look like secrets by name, are not: examples and templates.
 NOT_SECRETS = ("*.example", "*.sample", "*.template", "*.dist", "*.pub")
-# A remote session's result takes the files of the repositories the agent made in the folder (a clone), this
-# deep and this many at most.
+# The repositories inside the folder, whose files go in as the folder's (their own .gitignore applied), this deep
+# and this many at most: going, the user's own (SEND_MAX_NESTED_REPOS, a monorepo may hold many: the rest is
+# named in the plan); coming back, those the agent made (MAX_NESTED_REPOS, the instance's writing: bounded work).
 MAX_NESTED_DEPTH = 5
 MAX_NESTED_REPOS = 50
+SEND_MAX_NESTED_REPOS = 200
 MAX_FILE_BYTES = 50 * 1024 * 1024
 WARN_TOTAL_BYTES = 500 * 1024 * 1024
 GIT_TIMEOUT = 600
@@ -86,7 +88,8 @@ class Snapshot:
     total_bytes: int
     secrets: list[str] = field(default_factory=list)
     too_large: list[str] = field(default_factory=list)
-    nested_repos: list[str] = field(default_factory=list)
+    nested_repos: list[str] = field(default_factory=list)  # every repository of its own found inside
+    nested_left: list[str] = field(default_factory=list)  # those whose files did not go in (beyond the limits)
 
 
 @dataclass
@@ -228,18 +231,20 @@ class ShadowRepo:
 
     # --- the folder as a tree ----------------------------------------------------
 
-    def _tree_of_folder(self, worktree: Path, nested: bool = False) -> tuple[str, Snapshot]:
+    def _tree_of_folder(self, worktree: Path, nested: bool = False, max_repos: int = MAX_NESTED_REPOS,
+                        keep: frozenset[str] = frozenset()) -> tuple[str, Snapshot]:
         """
         The folder as git would store it, without what is left out; the
         Snapshot's lists say what was. A repository of its own inside it
         (a directory with its own `.git`) is left out, or with `nested` its
-        files go in as the folder's, its `.git` still left out.
+        files go in as the folder's (up to `max_repos` of them, and those
+        `keep` names whatever their number), its `.git` still left out.
         """
         with tempfile.TemporaryDirectory(prefix="cactus-shadow-") as tmp:
             index = Path(tmp) / "index"
             kept: list[str] = []
             outcome = Snapshot(commit="", files=0, total_bytes=0)
-            for path in self._folder_paths(Path(tmp), worktree, nested, outcome):
+            for path in self._folder_paths(Path(tmp), worktree, nested, outcome, max_repos, keep):
                 if looks_secret(path):
                     outcome.secrets.append(path)
                     continue
@@ -259,7 +264,8 @@ class ShadowRepo:
             outcome.files = len(kept)
             return tree, outcome
 
-    def _folder_paths(self, tmp: Path, worktree: Path, nested: bool, outcome: Snapshot) -> list[str]:
+    def _folder_paths(self, tmp: Path, worktree: Path, nested: bool, outcome: Snapshot,
+                      max_repos: int = MAX_NESTED_REPOS, keep: frozenset[str] = frozenset()) -> list[str]:
         """
         The files `git_paths` lists, a nested repository's own (git lists only
         its directory) included with `nested`: listed with that directory as
@@ -279,13 +285,19 @@ class ShadowRepo:
                 inner = prefix + path
                 outcome.nested_repos.append(inner.rstrip("/"))
                 # Only a real directory: the agent's folder could hold a link to anywhere on the instance.
-                if nested and depth < MAX_NESTED_DEPTH and len(outcome.nested_repos) <= MAX_NESTED_REPOS:
+                taken = False
+                # `keep`: the user's own, sent at the start, whatever the agent added meanwhile: one left out of a
+                # result would read as its files deleted.
+                counted = len([p for p in outcome.nested_repos if p not in keep])
+                if nested and depth < MAX_NESTED_DEPTH and (inner.rstrip("/") in keep or counted <= max_repos):
                     try:
-                        real_dir = S_ISDIR(os.lstat(worktree / inner).st_mode)
+                        taken = S_ISDIR(os.lstat(worktree / inner).st_mode)
                     except OSError:
-                        real_dir = False
-                    if real_dir:
-                        pending.append((inner, depth + 1))
+                        taken = False
+                if taken:
+                    pending.append((inner, depth + 1))
+                else:
+                    outcome.nested_left.append(inner.rstrip("/"))
         return paths
 
     def git_paths(self, index: Path, worktree: Path) -> list[str]:
@@ -296,7 +308,8 @@ class ShadowRepo:
     # --- snapshot and result -----------------------------------------------------
 
     def snapshot(self, ref: str, message: str, parent: Optional[str] = None,
-                 worktree: Optional[Path] = None, nested: bool = False) -> Snapshot:
+                 worktree: Optional[Path] = None, nested: bool = False,
+                 max_repos: int = MAX_NESTED_REPOS, keep: frozenset[str] = frozenset()) -> Snapshot:
         """
         Commit the folder as it is now under `ref`: an orphan commit at the
         start (the folder's history is not ours), the result on top of it.
@@ -306,7 +319,7 @@ class ShadowRepo:
         session, where the agent may have cloned one into the folder).
         """
         self.ensure()
-        tree, outcome = self._tree_of_folder(worktree or self.worktree, nested)
+        tree, outcome = self._tree_of_folder(worktree or self.worktree, nested, max_repos, keep)
         commit = self.git("commit-tree", tree, *(("-p", parent) if parent else ()), "-m", message).decode().strip()
         self.git("update-ref", ref, commit)
         outcome.commit = commit
@@ -352,7 +365,8 @@ class ShadowRepo:
             self.git("update-ref", "-d", prefix + name)
 
     def bring_history(self, folder: Path, remote_id: str, branch: str, base: str, snapshot: str,
-                      written: list[str], in_place: bool) -> list[str]:
+                      written: list[str], in_place: bool, source: Optional[str] = None,
+                      prefix: str = "") -> list[str]:
         """
         The agent's commits, fetched from the instance under
         refs/cactus/history/<id>/, into the user's repository at `folder`, once
@@ -366,8 +380,12 @@ class ShadowRepo:
         would otherwise appear as the user's change against them. Another
         branch is made only under a name the repository does not have. The
         rest stays under refs/cactus/remote/<id>/, said so.
+
+        A repository inside the folder (bring_nested): its branches from
+        `source`, and `prefix` its path in the folder (the snapshot's and the
+        result's paths are the folder's); `written` stays the folder's.
         """
-        source = f"refs/cactus/history/{remote_id}/"
+        source = source or f"refs/cactus/history/{remote_id}/"
         heads = {name: commit for name, commit in self.refs_under(source).items() if BRANCH_NAME.match(name)}
         heads = dict(list(heads.items())[:MAX_HISTORY_BRANCHES])
         if not heads:
@@ -382,7 +400,7 @@ class ShadowRepo:
                 if tip == base:
                     user_git(folder, "update-ref", "-d", kept + name)
                     continue
-                why = self._fast_forward_refused(folder, branch, base, tip, snapshot, set(written), in_place)
+                why = self._fast_forward_refused(folder, branch, base, tip, snapshot, set(written), in_place, prefix)
                 if why is None:
                     user_git(folder, "update-ref", "-m", f"cactus: remote session {remote_id}", f"refs/heads/{branch}",
                              tip, base)
@@ -407,8 +425,71 @@ class ShadowRepo:
                 notes.append(f"The agent's new branch {name} is in your repository ({tip[:7]}).")
         return notes
 
+    def bring_nested(self, folder: Path, remote_id: str, nested: list[dict[str, Any]],
+                     sent: Optional[dict[str, dict[str, str]]] = None, snapshot: str = "",
+                     written: Optional[list[str]] = None, in_place: bool = False) -> list[str]:
+        """
+        The repositories inside a remote session's folder, their branches fetched under
+        refs/cactus/nested/<id>/<n>/, once their files are in `folder`:
+
+        - one of the user's that went with its branch's history (`sent`: path -> its branch and the commit it
+          started from): the agent's commits come into it as the folder's own do (bring_history: its branch
+          moved only by a fast-forward nothing of the user's is in the way of, the rest kept under
+          refs/cactus/remote/<id>/);
+        - one the agent made (a clone): made a repository again, `git init`, its branches (checked as they
+          arrive), the branch the agent left checked out, the index reset to it (the files are the result's,
+          so `git status` shows what the agent left uncommitted), and `origin` when the instance named an
+          acceptable one;
+        - any other with a `.git` of the user's already there: left alone, the agent's branches kept here.
+
+        Notes for the user.
+        """
+        sent = sent or {}
+        notes: list[str] = []
+        root = os.path.realpath(folder)
+        for item in nested:
+            path, source = item["path"], f"refs/cactus/nested/{remote_id}/{item['index']}/"
+            heads = {name: commit for name, commit in self.refs_under(source).items() if BRANCH_NAME.match(name)}
+            heads = dict(list(heads.items())[:MAX_HISTORY_BRANCHES])
+            if not heads:
+                continue
+            target = folder / path
+            real = os.path.realpath(target)
+            if target.is_symlink() or not target.is_dir() or not real.startswith(root + os.sep):
+                notes.append(f"{path}: not a folder here, so the agent's clone stays as its branches in "
+                             f"{self.git_dir} under {source}.")
+                continue
+            if os.path.lexists(target / ".git"):
+                went = sent.get(path)
+                if went and in_place:
+                    try:
+                        notes += [f"{path}: {note}" for note in self.bring_history(
+                            target, remote_id, went["branch"], went["base"], snapshot, written or [], True,
+                            source=source, prefix=path + "/")]
+                    except ShadowError as e:
+                        notes.append(f"{path}: the agent's commits could not be brought into your repository ({e}); "
+                                     f"they stay in {self.git_dir} under {source}.")
+                else:
+                    notes.append(f"{path} is a repository of yours: the agent's branches ({', '.join(heads)}) stay "
+                                 f"in {self.git_dir} under {source}, to fetch from there.")
+                continue
+            branch = item["branch"] if item["branch"] in heads else next(iter(heads))
+            user_git(target, "init", "-q")
+            user_git(target, "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--update-head-ok",
+                     "--no-write-fetch-head", "--", str(self.git_dir),
+                     *(f"+{source}{name}:refs/heads/{name}" for name in heads))
+            user_git(target, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+            user_git(target, "reset", "-q")  # the index to the branch; the files stay the result's
+            url = item.get("url")
+            if url and REMOTE_URL.match(url):
+                user_git(target, "remote", "add", "origin", url)
+            notes.append(f"{path}: the agent's clone is a repository again, on {branch} "
+                         f"({len(heads)} branch{'es' if len(heads) > 1 else ''})"
+                         + (f", origin {url}" if url else "") + ": git status shows what it left uncommitted.")
+        return notes
+
     def _fast_forward_refused(self, folder: Path, branch: str, base: str, tip: str, snapshot: str,
-                              written: set[str], in_place: bool) -> Optional[str]:
+                              written: set[str], in_place: bool, prefix: str = "") -> Optional[str]:
         """Why the agent's commits cannot move `branch` from `base` to `tip`, or None when they can."""
         if not in_place:
             return "the result went to another folder"
@@ -426,13 +507,17 @@ class ShadowRepo:
                    .decode("utf-8", errors="surrogateescape").split("\0"))
         changed = user_git(folder, "diff-tree", "-r", "--no-renames", "--name-only", "-z", base, tip).stdout
         for path in changed.decode("utf-8", errors="surrogateescape").split("\0"):
-            if path and path not in sent and path not in written and os.path.lexists(folder / path):
+            whole = prefix + path  # as the snapshot and the result name it
+            if path and whole not in sent and whole not in written and os.path.lexists(folder / path):
                 return f"they change {path}, which was never sent"
         return None
 
-    def changed_since(self, commit: str) -> set[str]:
-        """The folder's files that differ from `commit` now (added, changed or deleted)."""
-        tree, _ = self._tree_of_folder(self.worktree)
+    def changed_since(self, commit: str, nested: bool = False) -> set[str]:
+        """
+        The folder's files that differ from `commit` now (added, changed or deleted), read as `commit` was made:
+        with `nested`, the files of the repositories inside it too (a snapshot that sent them).
+        """
+        tree, _ = self._tree_of_folder(self.worktree, nested, SEND_MAX_NESTED_REPOS)
         return set(self._names(commit, tree))
 
     def _names(self, old: str, new: str) -> list[str]:
@@ -522,15 +607,16 @@ class ShadowRepo:
                 return True
         return False
 
-    def apply(self, base: str, result: str, elsewhere: Path) -> ApplyOutcome:
+    def apply(self, base: str, result: str, elsewhere: Path, nested: bool = False) -> ApplyOutcome:
         """
         The result into the folder when the folder has not changed the same
         files since `base`, and the result writes none of the folder's files
         that were not sent; otherwise all of it into `elsewhere` (a new folder).
+        `nested`: `base` holds the files of the repositories inside the folder.
         """
         changes = self.changes(base, result)
         outcome = ApplyOutcome()
-        mine = self.changed_since(base)
+        mine = self.changed_since(base, nested)
         # A file the result writes that the snapshot did not have, but the folder does: one that was never
         # sent (ignored, a secret, too large, in a repository of its own). Never overwritten.
         sent = set(self.git("ls-tree", "-r", "--name-only", "-z", base).decode("utf-8", errors="surrogateescape")

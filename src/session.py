@@ -31,7 +31,7 @@ from botocore.exceptions import (BotoCoreError, ClientError, CredentialRetrieval
 
 from . import credsd
 from .config import OWN_ROLE, PROFILE_PATTERN, Config, GitConfig, Layout, added, builtin_extensions, session_extensions
-from .context import aws_mcp_lines, read_only_lines, render_budget_context, render_context
+from .context import aws_mcp_lines, own_folder_lines, read_only_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
     LIFETIME_MARGIN,
@@ -178,6 +178,7 @@ from .policycheck import (CheckOutcome, Troubleshooting, client_for_profile, run
 from .ssologin import LoginWatch, profile_session, sso_profile, sso_region
 from .policies import (
     INLINE_POLICY_MAX_CHARS,
+    MAX_GUARD_LAYERS,
     MCP_ONLY_DENY,
     TOKEN_UTILIZATION_WARN_PERCENT,
     compose_role_inline,
@@ -374,7 +375,7 @@ HOST_LOGIN_SECONDS = 30
 # fixed when the container starts (agents, editor, image, mounts, network, git clone mode, analyses,
 # budget, mcp_only, whose MCP server the agents load at their start) and changes only at the next start.
 LIVE_CONFIG_FIELDS = ("profiles", "role_name", "roles", "ceiling", "region", "policies", "escalation_guard",
-                      "destructive_guard", "destructive_tag")
+                      "destructive_guard", "destructive_tag", "profile_guards")
 NOTHING_CHANGES_AWS = "nothing changes for the session's AWS access"
 # Beside it, what the container's git and the egress proxy read again at each use: the session's git config,
 # tokens and key (a directory mount: a file replaced there is what git reads next), the push check's branches
@@ -388,7 +389,7 @@ LIVE_OPTIONS = {"permissions", "policy_files", "roles", "no_role", "region", "es
                 "git_identity", "git_tokens", "git_credentials", "git_ssh_key", "git_ssh_key_file", "git_host_config",
                 "git_push_branches", "egress_allow", "egress_deny", "egress_undeny", "egress_packages"}
 LIVE_SETTINGS = {"profiles", "role_name", "roles", "ceiling", "region", "policies", "escalation_guard",
-                 "destructive_guard", "destructive_tag", "egress.exfiltration_guard",
+                 "destructive_guard", "destructive_tag", "egress.exfiltration_guard", "profile_guards",
                  *(f"git.{name}" for name in LIVE_GIT_FIELDS), *(f"egress.{name}" for name in LIVE_EGRESS_FIELDS)}
 
 
@@ -826,6 +827,8 @@ class Session:
         self.request_checks: Optional[bool] = None
         # Lines added to the agent's managed instructions (a remote session's: where its replies go).
         self.extra_context: list[str] = []
+        # The folder is the user's own, mounted (a local session); a remote session's is a copy (remotehost.py).
+        self.own_folder = True
         # The instructions as last written: what a remote session gives an editor's own CLI first.
         self.instructions_text: Optional[str] = None
         # Deny statements for the profiles of one account, by account id: the remote sessions'
@@ -1546,11 +1549,12 @@ class Session:
         ceiling_ref = config.ceiling_for(profile) if not role_name else None
         named_ceiling = bool(ceiling_ref) and not ceiling_ref.endswith(".json") and not is_readonly(ceiling_ref)
         iam = boto_session.client("iam") if named_ceiling or any(not is_readonly(r) for r in spec.managed) else None
-        deny = inline_deny_statements(config.escalation_guard.level, config.escalation_guard.inline)
+        guarded = config.for_profile(profile)  # the guards' levels for this profile (profile_guards)
+        deny = inline_deny_statements(guarded.escalation_guard.level, guarded.escalation_guard.inline)
         try:
             ceiling = resolve_ceiling(ceiling_ref, account_id, iam) if ceiling_ref else None
             policy = resolve_policy(spec, account_id, iam, grants,
-                                    self._denies(deny, account_id, config, bool(role_name), ceiling),
+                                    self._denies(deny, account_id, guarded, bool(role_name), ceiling),
                                     role=bool(role_name), ceiling=ceiling)
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
@@ -1658,10 +1662,15 @@ class Session:
         """
         states = self._states if states is None else states
         config = config or self.config
-        chosen = bool((self.metadata.start_options or {}).get("escalation_guard"))
-        level = config.escalation_guard.session_level
-        broad = {s.name: actions for s in states if (actions := escalation_actions(s.policy))}
-        if not broad or chosen or ESCALATION_LEVELS_ORDER.index(level) >= ESCALATION_LEVELS_ORDER.index("medium"):
+        if (self.metadata.start_options or {}).get("escalation_guard"):
+            return
+        medium_at = ESCALATION_LEVELS_ORDER.index("medium")
+        # A profile whose level profile_guards sets was decided by the user, as `-g` is for them all.
+        broad = {s.name: actions for s in states
+                 if "escalation_guard" not in config.guards_for(s.name)
+                 and ESCALATION_LEVELS_ORDER.index(config.for_profile(s.name).escalation_guard.session_level) < medium_at
+                 and (actions := escalation_actions(s.policy))}
+        if not broad:
             return
         print("\nThese profiles' session policies allow escalating privileges (within your own permissions):")
         for profile, actions in broad.items():
@@ -1675,8 +1684,9 @@ class Session:
             if state.name not in broad:
                 continue
             try:
-                state.policy = state.policy.with_denies(self._denies(medium, state.account_id, config,
-                                                                     bool(state.role), state.policy.ceiling or None))
+                state.policy = state.policy.with_denies(self._denies(medium, state.account_id,
+                                                                     config.for_profile(state.name), bool(state.role),
+                                                                     state.policy.ceiling or None))
                 if state.role:
                     state.role.inline_policy = state.policy.inline_document or None
             except PolicyError as e:
@@ -1702,7 +1712,17 @@ class Session:
 
     def _aws_rules(self) -> list[str]:
         """The agent's instructions on the destructive guard and the ceiling, when the session has them."""
-        lines = destructive_lines(self.config.destructive_guard, self.ws_hash, self.config.destructive_tag)
+        names = [s.name for s in self._states] or list(self.config.profiles)
+        by_level: dict[str, list[str]] = {}
+        for name in names:
+            by_level.setdefault(self.config.for_profile(name).destructive_guard, []).append(name)
+        if len(by_level) <= 1:
+            lines = destructive_lines(next(iter(by_level), self.config.destructive_guard), self.ws_hash,
+                                      self.config.destructive_tag)
+        else:  # profile_guards sets it on some profiles only: each level's lines name them
+            lines = [line.replace("- ", f"- On {', '.join(profiles)}: ", 1)
+                     for level, profiles in by_level.items()
+                     for line in destructive_lines(level, self.ws_hash, self.config.destructive_tag)]
         if any(s.policy.ceiling for s in self._states):
             lines.append("- A ceiling set by the user limits these profiles further (`ceiling` in the Inline "
                          "column): a request for anything outside it stays denied even if approved, so do not ask.")
@@ -2213,6 +2233,10 @@ class Session:
         if self._read_only:
             instructions = "\n".join([instructions or f"# Session {self.session_id}",
                                       *read_only_lines([target for _host, target in self._read_only])])
+        from .shadow import is_git_repository
+
+        if self.own_folder and not self.clone and is_git_repository(Path(self.workspace_path)):
+            instructions = "\n".join([instructions or f"# Session {self.session_id}", *own_folder_lines()])
         if self.extra_context:
             instructions = "\n".join([instructions or f"# Session {self.session_id}", *self.extra_context])
         self.instructions_text = instructions
@@ -2798,9 +2822,10 @@ class Session:
                 if fixed is not None:
                     request, candidate = fixed
                     warnings = check_request(request)
-                    review = outcome.review  # the fix only deletes: the review of the request still stands
+                    # The fix only deletes: the review of the request, or its refusal, still stands.
+                    review, refused = outcome.review, outcome.review_refused
                     outcome = self._check_policy(state, request.statements)
-                    outcome.review = review
+                    outcome.review, outcome.review_refused = review, refused
                     analyzer_fixed = True
                     print("Access Analyzer's fix applied.")
 
@@ -2826,7 +2851,12 @@ class Session:
                 continue
             request = outcome_edit.request
             warnings = check_request(request)
-            analyzer_lines = self._check_policy(state, request.statements).describe() if rerun_checks else []
+            rechecked = self._check_policy(state, request.statements) if rerun_checks else None
+            if rechecked is not None:
+                # A refused review is about the request and its chat, which the edit does not change: still said.
+                rechecked.review_refused = outcome.review_refused
+            analyzer_lines = rechecked.describe() if rechecked is not None else [
+                line for line in outcome.describe() if line.startswith("AI REVIEW ")]
             print("Your changes:\n" + (statements_diff(original.statements, request.statements) or "  (back to the request as sent)"))
 
         # The statements may differ from the request for two reasons: the user
@@ -3674,8 +3704,10 @@ class Session:
                 self._analyzer_clients[state.name] = client_for_profile(state.name, state.region)
             outcome = run_checks(statements, config, client_factory=lambda: self._analyzer_clients[state.name])
         if request is not None:
-            outcome.review, error = self._ai_review(state, request, warnings or [])
-            if error:
+            outcome.review, error, refused = self._ai_review(state, request, warnings or [])
+            if refused:
+                outcome.review_refused = error
+            elif error:
                 outcome.errors.append(f"AI review: {error}")
         return outcome
 
@@ -3700,35 +3732,55 @@ class Session:
         """
         return self.config.analysis.auto if self.request_checks is None else self.request_checks
 
-    def _ai_review(self, state: ProfileState, request: Any, warnings: list[str]) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    def _ai_review(self, state: ProfileState, request: Any,
+                   warnings: list[str]) -> tuple[Optional[dict[str, Any]], Optional[str], bool]:
         """
-        The AI review of a request: (review, None), or (None, why it did not run).
+        The AI review of a request: (review, None, False), (None, why it did not run, False), or after the
+        model refused (review of the request alone or None, what to inspect by hand, True).
 
         Reads the user's own messages from the workspace's transcript, so the
         review can compare the request with the task the user actually gave.
         """
-        from .analyzer import AnalysisError, analysis_sandbox
+        from .analyzer import AnalysisError, AnalysisRefused, analysis_sandbox
         from .bedrock import BedrockError, analysis_client
-        from .review import build_evidence, run_review, run_review_on_bedrock, session_chat
+        from .redact import redact
+        from .refusal import REFUSAL_REASON
+        from .review import build_evidence, reviewed_despite_refusal, run_review, run_review_on_bedrock, session_chat
 
         policy = {"account": state.account_id, "scoped_from": credentials_source(state),
                   "managed": [describe_managed(a) for a in state.policy.managed_arns],
                   "inline": describe_inline(state.policy)}
         try:
             chat = session_chat(self.chat_sources(), self.metadata.start_time, self.layout.journal_dir(self.session_id))
-            evidence = build_evidence(request, warnings, policy, chat)
+            # What the reviewer does not need leaves the prompt (redact.py).
+            evidence, _redacted = redact(build_evidence(request, warnings, policy, chat))
             print(f"AI review of request {request.id} running (up to a few minutes)...")
             if self.config.analysis.bedrock:
-                return run_review_on_bedrock(evidence, *analysis_client(self.config)), None
-            sandbox = analysis_sandbox(self.config, self.layout)
-            return run_review(evidence, self.session_dir / f"review-{request.id}", sandbox.image,
-                              sandbox.token_file, sandbox.login_file, egress=analysis_policy(self.config),
-                              agent=sandbox.agent, bedrock=sandbox.bedrock,
-                              other_logins_from=sandbox.other_logins), None
+                client, region = analysis_client(self.config)
+
+                def review_once(part: dict[str, Any], left_out: Optional[list[str]] = None) -> dict[str, Any]:
+                    return run_review_on_bedrock(part, client, region, left_out)
+            else:
+                sandbox = analysis_sandbox(self.config, self.layout)
+
+                def review_once(part: dict[str, Any], left_out: Optional[list[str]] = None) -> dict[str, Any]:
+                    return run_review(part, self.session_dir / f"review-{request.id}", sandbox.image,
+                                      sandbox.token_file, sandbox.login_file, left_out=left_out,
+                                      egress=analysis_policy(self.config), agent=sandbox.agent,
+                                      bedrock=sandbox.bedrock, other_logins_from=sandbox.other_logins)
+            try:
+                return review_once(evidence), None, False
+            except AnalysisRefused:
+                # Session data blinded the reviewer: said as such, never as a plain failure (refusal.py).
+                print(f"AI review of request {request.id}: the model refused; once more without the session's chat...")
+                try:
+                    return (*reviewed_despite_refusal(evidence, review_once), True)
+                except (AnalysisError, BedrockError) as e:
+                    return None, f"{REFUSAL_REASON}; the retry without the session's chat failed: {e}", True
         except (AnalysisError, BedrockError) as e:
-            return None, str(e)
+            return None, str(e), False
         except Exception as e:  # advisory: never in the way of the answer
-            return None, repr(e)
+            return None, repr(e), False
 
     def _prepare_review_sandbox(self) -> None:
         """Build the analysis sandbox image now, not while the user waits on a request (first time only)."""
@@ -4260,7 +4312,8 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
     for profile in profiles:
         role = bool(config.role_for(profile))
         entry: dict[str, Any] = {"profile": profile, "role": role, "used": None, "room": None, "grants": 0,
-                                 "escalates": [], "guard_layers": 0, "guard_used": 0, "named": 0, "error": None}
+                                 "escalates": [], "guard_layers": 0, "guard_used": 0, "guard_room": MAX_GUARD_LAYERS,
+                                 "named": 0, "error": None}
         results.append(entry)
         cache = _MEASURE_CACHE.setdefault(profile, {})
         try:
@@ -4273,15 +4326,16 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
             named_ceiling = bool(ceiling_ref) and not ceiling_ref.endswith(".json") and not is_readonly(ceiling_ref)
             iam = clients.iam() if named_ceiling or any(not is_readonly(r) for r in spec.managed) else None
             ceiling = resolve_ceiling(ceiling_ref, account_id, iam) if ceiling_ref else None
+            guarded = config.for_profile(profile)  # profile_guards' levels for it, as at a start
             policy = resolve_policy(spec, account_id, iam, grants, session_denies(
-                inline_deny_statements(config.escalation_guard.level, config.escalation_guard.inline),
-                account_id, config, extra, ws_hash, role, ceiling), role=role, ceiling=ceiling)
+                inline_deny_statements(guarded.escalation_guard.level, guarded.escalation_guard.inline),
+                account_id, guarded, extra, ws_hash, role, ceiling), role=role, ceiling=ceiling)
             entry["escalates"] = escalation_actions(policy)
-            level = config.escalation_guard.session_level
-            if (not guard_chosen and entry["escalates"]
+            level = guarded.escalation_guard.session_level
+            if (not guard_chosen and "escalation_guard" not in config.guards_for(profile) and entry["escalates"]
                     and ESCALATION_LEVELS_ORDER.index(level) < ESCALATION_LEVELS_ORDER.index("medium")):
                 policy = policy.with_denies(session_denies(inline_deny_statements("medium", enabled=True),
-                                                           account_id, config, extra, ws_hash, role, ceiling))
+                                                           account_id, guarded, extra, ws_hash, role, ceiling))
             # The daemon's own scoped layers leave fewer to the guards, as at a start.
             policy = _measured_daemon_policy(profile, policy, role, cache)
             if role:
@@ -4292,12 +4346,14 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
                 guard_used = (sum(len(layer) for layer in policy.role_layers) if policy.role_layers
                               else used - len(compose_role_inline([], policy.custom, policy.grants).document))
                 entry.update(used=used, room=INLINE_POLICY_MAX_CHARS - used, guard_layers=len(policy.role_layers),
-                             guard_used=guard_used, named=len(policy.managed_arns))
+                             guard_used=guard_used, named=len(policy.managed_arns), guard_room=MAX_SCOPE_LAYERS)
             else:
                 layers = policy.layers()
                 used = len(layers[-1])
+                # guard_room: the guard layers the session may have (fewer under AWS Credential Daemon's own).
                 entry.update(used=used, room=INLINE_POLICY_MAX_CHARS - used, guard_layers=len(layers) - 1,
-                             guard_used=sum(len(layer) for layer in layers[:-1]), named=len(policy.managed_arns))
+                             guard_used=sum(len(layer) for layer in layers[:-1]), named=len(policy.managed_arns),
+                             guard_room=policy.guard_room)
         except (PolicyError, SessionError) as e:  # SessionError: AWS Credential Daemon (_measured_daemon_policy)
             entry["error"] = str(e)
         except (ClientError, BotoCoreError) as e:

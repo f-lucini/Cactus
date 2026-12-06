@@ -282,14 +282,40 @@ class TestAccessTroubleshooter:
         assert found.grantable
         assert found.statements() == [{"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": [BUCKET]}]
         assert found.notes([])[0] == (f"Access Troubleshooter: denied s3:PutObject on {BUCKET}: "
-                                      "not allowed in this session's policy")
+                                      "nothing in this session's policy allows it")
 
     def test_an_scp_deny_says_that_approving_changes_nothing(self):
         found = troubleshoot(FakeToolbox([{"evaluations": [scp_denied()]}]), "abc123")
         assert not found.grantable and found.statements() == []
         notes = found.notes([statement(actions=["s3:PutObject"], resources=[BUCKET])])
-        assert "explicit deny in a service control policy (SCP) of the organization" in notes[0] and SCP in notes[0]
+        assert ("denied explicitly by a service control policy (SCP) of the organization (p-examplepolicyid111)"
+                in notes[0])
         assert "approving changes nothing for s3:PutObject" in notes[1]
+
+    def test_no_matched_policy_names_no_layer(self):
+        """
+        The shape seen live for a call made through CloudFormation: an implicit deny that matched no policy at
+        all, AdministratorAccess and FullAWSAccess included. No layer is named (every SCP and RCP target used to
+        be, wrongly); the denied call still gives the statement to compare or build, and the note says why.
+        """
+        org = "arn:aws:organizations::111122223333"
+        page = {"requestContext": {"aws:CalledViaLast": "cloudformation.amazonaws.com"},
+                "evaluations": [{"action": "iam:GetRole", "resource": "arn:aws:iam::111122223333:role/r",
+                                 "context": {}, "evaluatedEffect": "IMPLICIT_DENY", "matchedPolicies": []}],
+                "policies": [
+                    {"type": "IDENTITY_BASED_POLICY", "uri": "arn:aws:iam::aws:policy/AdministratorAccess"},
+                    {"type": "SERVICE_CONTROL_POLICY", "uri": "arn:aws:organizations::aws:policy/service_control_policy/"
+                     "p-FullAWSAccess", "attachedTo": [{"arn": f"{org}:root/o-x/r-ab12"}]},
+                    {"type": "RESOURCE_CONTROL_POLICY", "uri": "arn:aws:organizations::aws:policy/"
+                     "resource_control_policy/p-RCPFullAWSAccess", "attachedTo": [{"arn": f"{org}:root/o-x/r-ab12"}]},
+                    {"type": "SESSION_POLICY", "uri": "inline:s1"}]}
+        found = parse_troubleshooting("abc", [page])
+        assert found.denials[0].causes == [] and not found.grantable and found.via == "cloudformation.amazonaws.com"
+        assert found.statements() == [{"Effect": "Allow", "Action": ["iam:GetRole"],
+                                       "Resource": ["arn:aws:iam::111122223333:role/r"]}]
+        notes = found.notes([])
+        assert len(notes) == 1 and "IAM's details name no policy" in notes[0] and "cloudformation" in notes[0]
+        assert "SCP" not in notes[0] and "RCP" not in notes[0] and "approving changes nothing" not in notes[0]
 
     def test_without_checks_the_layer_is_read_from_the_policies(self):
         """The shape the API returned live for a scoped session: no `checks`, matched policies and their types."""
@@ -339,6 +365,9 @@ class TestAccessTroubleshooter:
                         {"type": "SERVICE_CONTROL_POLICY", "inline": False, "uri": full,
                          "attachedTo": [{"arn": a} for a in full_on]},
                         {"type": "SERVICE_CONTROL_POLICY", "inline": False, "uri": SCP, "attachedTo": [{"arn": ou}]},
+                        # Not evaluated for the call (no RCP matched): never named.
+                        {"type": "RESOURCE_CONTROL_POLICY", "inline": False, "uri": "rcp-full",
+                         "attachedTo": [{"arn": a} for a in (root, ou, account)]},
                         {"type": "SESSION_POLICY", "inline": True, "uri": "inline:s1"},
                         {"type": "SESSION_POLICY", "inline": True, "uri": "inline:s2"}]}
 
@@ -347,7 +376,8 @@ class TestAccessTroubleshooter:
         assert found.denials[0].causes == [("SESSION", "IMPLICIT_DENY", []),
                                            ("SERVICE_CONTROL_POLICY", "IMPLICIT_DENY", [ou])]
         assert not found.grantable and found.statements() == []
-        assert ou in found.notes([])[0] and "approving changes nothing for s3:PutObject" in found.notes([])[1]
+        assert "no service control policy (SCP) of the organization allows it at OU ou-ab12-11111111" in found.notes([])[0]
+        assert "approving changes nothing for s3:PutObject" in found.notes([])[1]
         # FullAWSAccess on every level (the default), or the OU's own SCP allowing it: only the session denies.
         for allowed in (parse_troubleshooting("abc", [page([root, ou, account])]),
                         parse_troubleshooting("abc", [page([root, account], ou_scp_matches=True)])):
@@ -364,7 +394,8 @@ class TestAccessTroubleshooter:
         own = evaluation(checks=[{"checkType": "PRINCIPAL", "evaluatedEffect": "IMPLICIT_DENY", "matchedPolicies": []},
                                  {"checkType": "SESSION", "evaluatedEffect": "IMPLICIT_DENY", "matchedPolicies": []}])
         found = parse_troubleshooting("abc", [{"evaluations": [own]}])
-        assert "not allowed in your own permissions" in found.notes([])[0] and not found.grantable
+        assert "nothing in your own permissions (identity policies) allows it" in found.notes([])[0]
+        assert not found.grantable
 
     def test_statements_wider_than_the_denial_or_missing_it_are_flagged(self):
         found = parse_troubleshooting("abc", [{"evaluations": [evaluation()]}])

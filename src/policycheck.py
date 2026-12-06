@@ -35,6 +35,7 @@ failing to reach Access Analyzer must not become a way to stall the session.
 """
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -137,6 +138,8 @@ class CheckOutcome:
     errors: list[str] = field(default_factory=list)
     # The AI review of the request (review.py), when the analysis is enabled.
     review: Optional[dict[str, Any]] = None
+    # The model refused to review it, wholly or in part (refusal.py): what to tell the user. Never clean.
+    review_refused: Optional[str] = None
 
     @property
     def blocking_findings(self) -> list[PolicyFinding]:
@@ -146,7 +149,7 @@ class CheckOutcome:
     def clean(self) -> bool:
         risky_review = self.review is not None and self.review.get("risk") in ("high", "critical")
         return not self.blocking_findings and (self.access_check is None or self.access_check.passed) \
-            and not risky_review
+            and not risky_review and not self.review_refused
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -156,6 +159,7 @@ class CheckOutcome:
             "fixed_statements": self.fixed_statements,
             "errors": self.errors,
             "review": self.review,
+            "review_refused": self.review_refused,
         }
 
     def describe(self) -> list[str]:
@@ -165,6 +169,8 @@ class CheckOutcome:
             key=lambda f: BLOCKING_TYPES.index(f.finding_type) if f.blocking else len(BLOCKING_TYPES))]
         if self.access_check is not None:
             lines.append(self.access_check.describe())
+        if self.review_refused:
+            lines.append(f"AI REVIEW {'PARTIAL' if self.review is not None else 'REFUSED'}: {self.review_refused}")
         if self.review is not None:
             from .review import describe_review
             lines += describe_review(self.review)
@@ -466,6 +472,25 @@ CHECK_LAYERS = {
     "VPC_ENDPOINT": "a VPC endpoint policy",
 }
 DENY_EFFECTS = ("IMPLICIT_DENY", "EXPLICIT_DENY")
+# checkType -> what an implicit deny there means, in a sentence; {at}: the organization targets.
+IMPLICIT_LAYERS = {
+    "SESSION": "nothing in this session's policy allows it",
+    "PRINCIPAL": "nothing in your own permissions (identity policies) allows it",
+    "PERMISSIONS_BOUNDARY": "your permissions boundary does not allow it",
+    "SERVICE_CONTROL_POLICY": "no service control policy (SCP) of the organization allows it{at}",
+    "RESOURCE_CONTROL_POLICY": "no resource control policy (RCP) of the organization allows it{at}",
+    "RESOURCE": "the resource's own policy does not allow it",
+    "VPC_ENDPOINT": "the VPC endpoint policy does not allow it",
+}
+
+
+def _short_name(uri: str) -> str:
+    """A policy or organization target as the console names it: `p-abc`, `AdministratorAccess`, `OU ou-ab12-...`."""
+    tail = uri.rsplit("/", 1)[-1]
+    if ":organizations::" in uri:
+        kind = uri.split(":", 5)[-1].split("/", 1)[0]
+        return {"root": f"root {tail}", "ou": f"OU {tail}", "account": f"account {tail}"}.get(kind, tail)
+    return tail if uri.startswith("arn:") else uri
 
 
 @dataclass
@@ -477,7 +502,12 @@ class Denial:
     effect: str
     # (checkType, effect, policy URIs that matched) for each check that did not allow; for an SCP or RCP
     # check that nothing allowed, the organization target (root, OU, account) it stands for, when known.
+    # Empty: IAM's details did not say which layer denied it (`known`).
     causes: list[tuple[str, str, list[str]]] = field(default_factory=list)
+
+    @property
+    def known(self) -> bool:
+        return bool(self.causes)
 
     @property
     def grantable(self) -> bool:
@@ -485,10 +515,24 @@ class Denial:
         return bool(self.causes) and all(c == "SESSION" and e == "IMPLICIT_DENY" for c, e, _ in self.causes)
 
     def describe(self) -> str:
-        layers = "; ".join(
-            f"{'explicit deny' if e == 'EXPLICIT_DENY' else 'not allowed'} in {CHECK_LAYERS.get(c, c.lower())}"
-            + (f" ({', '.join(uris[:3])})" if uris else "") for c, e, uris in self.causes) or "no layer named"
-        return f"{self.action} on {self.resource or '*'}: {layers}"
+        """What denied it, one clause per layer: an SCP's targets together, policies by their short names."""
+        grouped: dict[tuple[str, str], list[str]] = {}
+        for check, effect, uris in self.causes:
+            names = grouped.setdefault((check, effect), [])
+            names += [n for n in (_short_name(u) for u in uris) if n not in names]
+        parts = []
+        for (check, effect), names in grouped.items():
+            listed = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
+            if effect == "EXPLICIT_DENY":
+                parts.append(f"denied explicitly by {CHECK_LAYERS.get(check, check.lower())}"
+                             + (f" ({listed})" if listed else ""))
+            elif check in IMPLICIT_LAYERS:
+                at = f" at {listed}" if listed and check in ORGANIZATION_CHECKS else ""
+                parts.append(IMPLICIT_LAYERS[check].format(at=at)
+                             + (f" ({listed})" if listed and check not in ORGANIZATION_CHECKS else ""))
+            else:
+                parts.append(f"not allowed in {check.lower()}")
+        return f"{self.action} on {self.resource or '*'}: " + ("; ".join(parts) or "no layer named")
 
 
 @dataclass
@@ -500,16 +544,22 @@ class Troubleshooting:
     error: Optional[str] = None
     # The details were not found (not recorded yet, expired, or another region).
     missing: bool = False
+    # The service the call was made through (aws:CalledViaLast), when it was: its denials may name no policy.
+    via: str = ""
 
     @property
     def grantable(self) -> bool:
         return bool(self.denials) and all(d.grantable for d in self.denials)
 
     def statements(self) -> list[dict[str, Any]]:
-        """Allow statements for exactly what the session policy denied: one per resource, its actions together."""
+        """
+        Allow statements for exactly what was denied: one per resource, its actions together. The denials
+        the session policy alone made, and those IAM named no layer for (most often that policy too: the
+        notes say it is not known), never those another layer denied, which no grant changes.
+        """
         by_resource: dict[str, list[str]] = {}
         for denial in self.denials:
-            if denial.grantable and denial.action:
+            if (denial.grantable or not denial.known) and denial.action:
                 actions = by_resource.setdefault(denial.resource or "*", [])
                 if denial.action not in actions:
                     actions.append(denial.action)
@@ -521,8 +571,14 @@ class Troubleshooting:
             return [f"Access Troubleshooter ({self.authorization_id}) could not run: {self.error}"]
         if not self.denials:
             return [f"Access Troubleshooter ({self.authorization_id}): no denied call in the details"]
-        notes = [f"Access Troubleshooter: denied {d.describe()}" for d in self.denials]
-        blocked = [d for d in self.denials if not d.grantable]
+        notes = [f"Access Troubleshooter: denied {d.describe()}" for d in self.denials if d.known]
+        unknown = [d for d in self.denials if not d.known]
+        if unknown:
+            notes.append("Access Troubleshooter: denied " + ", ".join(f"{d.action} on {d.resource or '*'}" for d in unknown)
+                         + "; IAM's details name no policy for it"
+                         + (f" (a call made through {self.via})" if self.via else "")
+                         + ", so which layer denied it is not known: approving helps only if it was this session's policy")
+        blocked = [d for d in self.denials if d.known and not d.grantable]
         if blocked:
             notes.append("Access Troubleshooter: approving changes nothing for "
                          + ", ".join(d.action for d in blocked) + ": what denied it is outside this session's policy "
@@ -537,7 +593,7 @@ class Troubleshooting:
         return notes
 
     def to_dict(self) -> dict[str, Any]:
-        return {"authorization_id": self.authorization_id, "error": self.error,
+        return {"authorization_id": self.authorization_id, "error": self.error, "via": self.via,
                 "denials": [{"action": d.action, "resource": d.resource, "effect": d.effect,
                              "causes": [{"check": c, "effect": e, "policies": u} for c, e, u in d.causes]}
                             for d in self.denials]}
@@ -613,26 +669,35 @@ def _inferred_causes(evaluation: dict[str, Any], types: dict[str, str],
     organization target, as IAM evaluates them: each root, OU and account they are attached to (`targets`,
     from the policies' `attachedTo`) needs an allow of its own, so FullAWSAccess on the root does not make
     up for an OU whose own SCPs do not allow the call. Policies with no target known count as one target.
+
+    Only what the details show: an evaluation that matched no policy at all (seen live for a call made
+    through CloudFormation, AdministratorAccess and FullAWSAccess unmatched) says nothing of the layers, so
+    no cause is given (`Denial.known`). An SCP or RCP layer none of whose policies matched was not evaluated
+    for the call (RCPs apply to a few services only), and is not named either.
     """
     targets = targets or {}
     allowed: set[str] = set()
+    matched_any: set[str] = set()
     causes = []
     for matched in evaluation.get("matchedPolicies") or []:
         if not isinstance(matched, dict) or not isinstance(matched.get("uri"), str):
             continue
+        matched_any.add(matched["uri"])
         effects = {s.get("evaluatedEffect") for s in matched.get("matchedStatements") or [] if isinstance(s, dict)}
         check = POLICY_TYPE_CHECKS.get(types.get(matched["uri"], ""), "")
         if "DENY" in effects and check:
             causes.append((check, "EXPLICIT_DENY", [_clean(matched["uri"], 200)]))
         elif "ALLOW" in effects:
             allowed.add(matched["uri"])
-    if causes or evaluation.get("evaluatedEffect") != "IMPLICIT_DENY":
+    if causes or evaluation.get("evaluatedEffect") != "IMPLICIT_DENY" or not matched_any:
         return causes
     for policy_type, check in POLICY_TYPE_CHECKS.items():
         uris = [u for u, t in types.items() if t == policy_type]
         if not uris or check in ("RESOURCE", "VPC_ENDPOINT"):  # a resource's own policy need not allow, same account
             continue
         if check in ORGANIZATION_CHECKS:
+            if not any(u in matched_any for u in uris):
+                continue
             by_target: dict[str, list[str]] = {}
             for uri in uris:
                 for target in targets.get(uri) or [""]:
@@ -647,6 +712,12 @@ def _inferred_causes(evaluation: dict[str, Any], types: dict[str, str],
 def parse_troubleshooting(authorization_id: str, pages: list[dict[str, Any]]) -> Troubleshooting:
     """GetRequestAuthorizationDetails pages -> the denied pairs, bounded and stripped of control characters."""
     result = Troubleshooting(authorization_id)
+    for page in pages:
+        context = page.get("requestContext")
+        via = context.get("aws:CalledViaLast") if isinstance(context, dict) else None
+        if isinstance(via, str) and re.fullmatch(r"[a-z0-9.-]{1,100}", via):
+            result.via = via
+            break
     policies = [p for page in pages for p in page.get("policies") or []
                 if isinstance(p, dict) and isinstance(p.get("uri"), str)]
     types = {p["uri"]: str(p.get("type")) for p in policies}

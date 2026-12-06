@@ -51,7 +51,9 @@ export async function showRequestDetails(ref: PermissionRef): Promise<void> {
   if (r.analysis?.status === 'running') {
     lines.push('## Analysis (AI review, IAM Access Analyzer)', '', '⏳ Checking the statements… refresh the view for the findings.', '');
   } else if (r.analysis?.status === 'done' && (r.analysis.lines?.length || r.analysis.fixed_statements)) {
-    lines.push('## Analysis (AI review, IAM Access Analyzer)', '', ...(r.analysis.lines || []).map((l) => `- ${l}`), '');
+    // A review the model refused, wholly or in part, stands out from the other lines.
+    lines.push('## Analysis (AI review, IAM Access Analyzer)', '',
+      ...(r.analysis.lines || []).map((l) => (/^AI REVIEW (REFUSED|PARTIAL):/.test(l) ? `- ⚠️ ${l}` : `- ${l}`)), '');
     if (r.analysis.fixed_statements) {
       lines.push('Suggested correction (use it with "Edit the statements first"):', '', '```json',
         JSON.stringify(r.analysis.fixed_statements, null, 2), '```', '');

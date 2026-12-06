@@ -344,6 +344,13 @@ class Messenger(ABC):
     def receive(self, timeout: int) -> list[Event]:
         """What the paired account wrote or pressed since the last call (waits up to `timeout` s)."""
 
+    def ask(self, text: str, placeholder: str = "") -> Optional[str]:
+        """
+        A message the user answers by replying to it: where the service can, the app opens the reply to it at
+        once (`placeholder` in the empty field), so the answer cannot go astray. Returns the message's id.
+        """
+        return self.send(text)  # a service without it: a plain message, replied to by hand
+
     def acknowledge(self, event: Event, text: str = "") -> None:
         """A button press answered, so the app stops waiting."""
         return None  # a service without it has nothing to do

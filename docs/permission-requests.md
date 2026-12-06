@@ -76,7 +76,8 @@ Grant it? [y] yes, this session  [a] always on this workspace  [e] edit the stat
 
 **Access Troubleshooter**, whenever the request carries the authorization ID of the `AccessDenied` behind it (no setting: it is a free, read-only IAM call). Cactus calls `GetRequestAuthorizationDetails` with your own credentials (it needs `iam:GetRequestAuthorizationDetails`) and adds to the warnings:
 
-- what was denied, exactly: the action and the resource, and by what (this session's policy, your own permissions or boundary, an SCP or RCP, the resource's policy), with the policies' ARNs; an SCP or RCP is read level by level, as AWS does: a root, organizational unit or account whose own policies do not allow the call is named, even when another level allows it;
+- what was denied, exactly: the action and the resource, and by what (this session's policy, your own permissions or boundary, an SCP or RCP, the resource's policy), with the policies' names; an SCP or RCP is read level by level, as AWS does: a root, organizational unit or account whose own policies do not allow the call is named, even when another level allows it. Only what IAM's details show is named: SCPs and RCPs only when one of them took part in the decision;
+- **which layer is not known** when IAM's details name no policy for the denial (seen for calls a service such as CloudFormation makes on your behalf): approving helps only if it was this session's policy;
 - **approving changes nothing** when what denied the call is not this session's policy: a grant widens only that, never an SCP or your permission set;
 - whether the statements cover the denied call, or are wider than it; with no statements, the request asks for exactly what was denied (`statements built by the host from the denied call`).
 
@@ -132,6 +133,7 @@ Each action writes new credentials at once and deletes the old files, but STS ca
 ## Security
 
 - **A prompt injection can ask too**: check that the request follows from your task; narrow flagged statements with `e`.
+- **A review the model refused** (**AI REVIEW REFUSED** or **PARTIAL**) means something in the request or the chat made it decline, possibly on purpose: read the request yourself, and the chat the line points at, before you answer ([When the model refuses](reports.md#when-the-model-refuses)).
 - **`a` and `*.domain` reach further**: prefer `y` and exact hosts.
 - **An allowed host is a way out for data**, as well as in.
 

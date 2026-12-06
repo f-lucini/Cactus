@@ -23,8 +23,18 @@ function withStart(item: BarItem, start: NonNullable<BarItem['start']>): BarItem
   return { ...item, start };
 }
 
-const minutes = (values: number[], off = false): BarOption[] =>
-  [...(off ? [{ value: '0', label: 'Off' }] : []), ...values.map((m) => ({ value: String(m), label: m < 60 || m % 60 ? `${m} min` : `${m / 60} h` }))];
+// The presets, and the value in use when the file sets another one: listed in order, with its unit (pathItem would
+// show a bare number).
+const withCurrent = (values: number[], current: unknown): number[] => {
+  const n = Number(current);
+  return [...new Set([...values, ...(current != null && current !== '' && Number.isFinite(n) && n > 0 ? [n] : [])])]
+    .sort((a, b) => a - b);
+};
+const minutes = (values: number[], off = false, current?: unknown): BarOption[] =>
+  [...(off ? [{ value: '0', label: 'Off' }] : []), ...withCurrent(values, current).map((m) =>
+    ({ value: String(m), label: m < 60 || m % 60 ? `${m} min` : `${m / 60} h` }))];
+const hours = (values: number[], current: unknown): BarOption[] =>
+  withCurrent(values, current).map((h) => ({ value: String(h), label: `${h} h` }));
 
 /** The agents the file gives (or the editor's default ones), as the agent field does. */
 function agentsOf(config: ConfigResponse, data: Data): { agents: string[]; defaults: string[] } {
@@ -89,10 +99,11 @@ export function remoteBar(config: ConfigResponse): BarItem[] {
     pathItem('instance', 'Instance type', ['remote', 'instance_type'], r.instance_type,
       ['t3.medium', 't3.large', 't3.xlarge', 'm7i.large', 'm7i.xlarge'].map((t) => ({ value: t, label: t }))),
     pathItem('spot', 'Capacity', ['remote', 'spot'], r.spot, [{ value: 'true', label: 'Spot' }, { value: 'false', label: 'On demand' }], toBool),
-    pathItem('idle', 'Stop with no reply', ['remote', 'idle_minutes'], r.idle_minutes, minutes([5, 15, 30, 60, 120, 240]), toNumber),
-    pathItem('done', 'Stop when done', ['remote', 'done_minutes'], r.done_minutes, minutes([1, 5, 15, 30, 60]), toNumber),
-    pathItem('hours', 'Longest run', ['remote', 'max_hours'], r.max_hours,
-      [2, 4, 8, 12, 24].map((h) => ({ value: String(h), label: `${h} h` })), toNumber),
+    pathItem('idle', 'Stop with no reply', ['remote', 'idle_minutes'], r.idle_minutes,
+      minutes([5, 15, 30, 60, 120, 240], false, r.idle_minutes), toNumber),
+    pathItem('done', 'Stop when done', ['remote', 'done_minutes'], r.done_minutes,
+      minutes([1, 5, 15, 30, 60], false, r.done_minutes), toNumber),
+    pathItem('hours', 'Longest run', ['remote', 'max_hours'], r.max_hours, hours([1, 2, 4, 8, 12, 24], r.max_hours), toNumber),
     pathItem('perm', 'The agent may', ['remote', 'agent_permissions'], r.agent_permissions ?? agentDefault, REMOTE_PERMISSIONS),
   ];
 }

@@ -488,6 +488,11 @@ export interface PolicyMeasure {
   guard_layers: number;
   /** Their characters: a guard's level changes them, the session layer only once they are full. */
   guard_used: number;
+  /**
+   * How many layers the guards may take: on scoped credentials their own (2, or 1 when AWS Credential Daemon's
+   * boundary takes one); on a role, the scoped layers its session may carry.
+   */
+  guard_room: number;
   /** The named policies; on a role passed by ARN, at most `max_named`. */
   named: number;
   max_named: number;
@@ -536,7 +541,10 @@ export interface ReportSummary {
   ide?: string | null;
   has_report: boolean;
   report_generated_at?: string | null;
-  /** The report's verdict: consistent, partially consistent, inconsistent, no aws activity, analysis failed, not analysed. */
+  /**
+   * The report's verdict: consistent, partially consistent, inconsistent, no aws activity (each may end in
+   * "(partial review)"), analysis failed, analysis refused, not analysed.
+   */
   verdict?: string | null;
   scan?: ScanStatus | null;
 }
@@ -655,6 +663,12 @@ export interface AuthConfig {
 export type EgressMode = 'open' | 'allowlist';
 /** egress.exfiltration_guard: no denies, data kept in the organization, or in the account. */
 export type ExfiltrationGuard = 'off' | 'org' | 'account';
+/** The guards `profile_guards` sets for some profiles; a level left out is the session's. */
+export interface ProfileGuards {
+  escalation_guard?: EscalationLevel;
+  destructive_guard?: 'off' | 'on' | 'own';
+  exfiltration_guard?: ExfiltrationGuard;
+}
 
 export interface EgressConfig {
   /** open: anything is reachable; allowlist: only through the session's proxy, to the built-in groups and `allow`. */
@@ -733,6 +747,8 @@ export interface ConfigResponse {
   destructive_guard?: 'off' | 'on' | 'own';
   /** With own: the tag (key=value) the agent's EC2, ELB, EFS and VPC Lattice resources get at creation; null: workspace=<marker>. */
   destructive_tag?: string | null;
+  /** Guard levels of some profiles only: profile glob -> the levels it sets, first match wins. */
+  profile_guards?: Record<string, ProfileGuards>;
   editor: string | null;
   extensions: string[];
   tools: string[];

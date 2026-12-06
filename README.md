@@ -26,7 +26,7 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 
 <!-- cards -->
 - 📜 [Audit trail](docs/reports.md#the-chat-journal): the session's CloudTrail events, and each prompt and tool call journaled on your host before it runs.
-- 🤖 [Intent check](docs/reports.md#what-a-report-contains): what you asked against what was done, to catch unrequested or destructive actions and injections.
+- 🤖 [Intent check](docs/reports.md#what-a-report-contains): what you asked against what was done, to catch unrequested or destructive actions and injections, even data planted to make the reviewer refuse.
 - 🚨 [Live alerts](docs/reports.md#live-monitoring): unrequested, destructive or out-of-bounds actions interrupt you as they happen, with a Revoke button.
 - 📊 [Session reports](docs/reports.md#getting-a-report): a report at the end, or a review every N minutes; the report also flags AWS best-practice violations.
 

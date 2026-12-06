@@ -38,14 +38,14 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import * as api from '../api';
 import { policyLabel, type AnalysisEngine, type AwsProfile, type ConfigResponse, type EgressMode, type EscalationLevel, type ExfiltrationGuard,
-  type GitCredential, type OrgList, type PolicyMeasure, type ReconfigureResult, type RemotePlan, type SavedGrants, type SavedPolicy, type ScheduleJob,
-  type StartSessionOptions } from '../types';
+  type GitCredential, type OrgList, type PolicyMeasure, type ProfileGuards, type ReconfigureResult, type RemotePlan, type SavedGrants, type SavedPolicy,
+  type ScheduleJob, type StartSessionOptions } from '../types';
 import { Button, DefaultSelect, Field, Modal, colors, s } from '../ui';
 import { ChipRow, type Chip } from './ChipRow';
 import { WhenField } from './WhenPicker';
 import { ATTACH_LABELS, CLOUDTRAIL_SOURCES, chipSettings, regionOptions, type StartChips } from '../bars';
 import { PathInput } from './PathPicker';
-import { CUSTOM, CeilingSelect, DEFAULT_ROLE_NAME, ProfilePicker, SizeMeter, UNRESTRICTED, configCeilingFor, configPolicyFor, entryProblem, onRole, parsePermission,
+import { CUSTOM, CeilingSelect, DEFAULT_ROLE_NAME, ProfilePicker, SizeMeter, UNRESTRICTED, configCeilingFor, configGuardsFor, configPolicyFor, entryProblem, onRole, parsePermission,
   permissionArg, type ProfileEntry, type RoleMode, type SharedChoices } from './ProfilePicker';
 import { EscalationSlider, LEVEL_COLORS } from './EscalationSlider';
 import { BuiltInList, ListEditor } from './ListEditor';
@@ -77,7 +77,8 @@ const STARTER_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'TodoWri
 const SETTING_FIELDS = ['budget.enforce', 'egress.analysis', 'analysis.level', 'analysis.notify', 'analysis.engine',
   'logging_account.athena.enabled', 'agent_cli',
   'lock_installs', 'mcp_only', 'allowed_tools', 'resume.local', 'resume.remote', 'models', 'remote.mobile_signin',
-  'read_only_folders', 'role_name', 'destructive_guard', 'destructive_tag', 'ceiling', 'remote.region'];
+  'read_only_folders', 'role_name', 'destructive_guard', 'destructive_tag', 'ceiling', 'remote.region', 'profile_guards',
+  'remote.git_history'];
 // An AWS region name (config.py REGION_PATTERN).
 const REGION = /^[a-z0-9-]{1,32}$/;
 // An IAM role name (config.py, ROLE_NAME_PATTERN); `none` for scoped credentials.
@@ -162,6 +163,16 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 const ON_OFF = [{ value: 'true', label: 'On' }, { value: 'false', label: 'Off' }];
+
+// A profile name, not a glob: only those get guards of their own in the form (the config's globs stay the config's).
+const isProfileName = (name: string) => !/[*?[\]]/.test(name);
+
+/** The picked profiles' own guard levels, those set only: [name, levels]. */
+function ownGuards(guards: Record<string, ProfileGuards>, entries: ProfileEntry[]): [string, ProfileGuards][] {
+  return entries.filter((e) => isProfileName(e.name) && guards[e.name])
+    .map((e): [string, ProfileGuards] => [e.name, Object.fromEntries(Object.entries(guards[e.name]).filter(([, v]) => v))])
+    .filter(([, levels]) => Object.keys(levels).length > 0);
+}
 
 interface NewSessionFormProps {
   onStarted: (sessionId: string) => void;
@@ -283,6 +294,10 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const [allSource, setAllSource] = useState('');
   // "For all profiles" › Session policy: each picked profile with none of its own gets it ('' the config's).
   const [allPolicy, setAllPolicy] = useState('');
+  // Guards of one picked profile (-s profile_guards=): its levels where they differ from all profiles'. The bar
+  // above the guards picks whose are shown: '' all profiles (the session's levels), else a profile's own.
+  const [profileGuards, setProfileGuards] = useState<Record<string, ProfileGuards>>({});
+  const [guardScope, setGuardScope] = useState('');
   const [otherSettings, setOtherSettings] = useState<string[]>(initialSettings.other);
   const [globalPolicyFile, setGlobalPolicyFile] = useState('');
   const [configPath, setConfigPath] = useState(initialOptions?.config_path || '');
@@ -388,6 +403,16 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
         const rest = mapping['*'];
         setFieldSettings((f) => ({ ...f, ceiling: rest === undefined ? undefined : rest ?? 'none' }));
       }
+      // A profile's own guards come back on it (the config's globs among them stay the config's).
+      try {
+        const parsed: unknown = JSON.parse(initialSettings.fields.profile_guards || 'null');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const mapping = parsed as Record<string, ProfileGuards>;
+          setProfileGuards(Object.fromEntries(newEntries.filter((e) => e.name in mapping).map((e) => [e.name, mapping[e.name]])));
+        }
+      } catch {
+        // not a mapping: nothing of a profile's own
+      }
 
       setEntries(newEntries);
       // A profile started with an inline policy, a role or a ceiling of its own shows them.
@@ -478,6 +503,13 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     // A role chosen for all profiles with no name: the config's role_name, else the template's name.
     const allRole = allRoleChosen && !everyOwn &&fieldSettings.role_name === undefined && !config?.role_name
       ? [`role_name=${DEFAULT_ROLE_NAME}`] : [];
+    // A picked profile's own guards: `-s profile_guards=` replaces the config's mapping, so each carries what the
+    // config's glob gives it besides, and the config's globs follow for the other profiles (first match wins).
+    const guarded = ownGuards(profileGuards, entries);
+    const guardItem = guarded.length === 0 ? [] : [`profile_guards=${JSON.stringify({
+      ...Object.fromEntries(guarded.map(([name, levels]) => [name, { ...configGuardsFor(name, config), ...levels }])),
+      ...Object.fromEntries(Object.entries(config?.profile_guards || {}).filter(([glob]) => !guarded.some(([name]) => name === glob))),
+    })}`];
     return {
       // A new folder: where it comes back (remote.folders), named; the server makes nothing there until then.
       workspace: workspace.trim(),
@@ -510,17 +542,19 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       config_path: configPath.trim() || null,
       // '' asks for the main config alone; null would mean "the one in use".
       org: org ?? null,
-      settings: [...(chips ? chipSettings(chips, picked) : []), ...otherSettings, ...(noAws ? [] : [...ceilingItem, ...allRole]),
+      settings: [...(chips ? chipSettings(chips, picked) : []), ...otherSettings, ...(noAws ? [] : [...ceilingItem, ...allRole, ...guardItem]),
         // Of the usage-limit choices, only this kind of session's: the other one's is left from before a switch.
-        ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined && k !== 'ceiling'
+        ...Object.entries(fieldSettings).filter(([k, v]) => v !== undefined && k !== 'ceiling' && k !== 'profile_guards'
           && (!k.startsWith('resume.') || k === (remote ? 'resume.remote' : 'resume.local'))
           && (k !== 'mcp_only' || mcpOnlyAvailable) && (k !== 'logging_account.athena.enabled' || (logArchive && !noAws))
           && !(['role_name', 'destructive_guard', 'destructive_tag'].includes(k) && noAws)
           && (k !== 'remote.region' || (remote && REGION.test(v.trim())))
           && (k !== 'role_name' || (ROLE_NAME.test(v.trim()) && !everyOwn))
           && (k !== 'destructive_tag' || (DESTRUCTIVE_TAG.test(v.trim())
-            && (fieldSettings.destructive_guard || config?.destructive_guard) === 'own'))
-          && (k !== 'remote.mobile_signin' || remote) && (k !== 'models' || modelsShown))
+            && ((fieldSettings.destructive_guard || config?.destructive_guard) === 'own'
+              || guarded.some(([, levels]) => levels.destructive_guard === 'own')
+              || Object.values(config?.profile_guards || {}).some((levels) => levels.destructive_guard === 'own'))))
+          && (k !== 'remote.mobile_signin' || remote) && (k !== 'agent_cli' || !remote) && (k !== 'remote.git_history' || remote) && (k !== 'models' || modelsShown))
           .map(([k, v]) => `${k}=${k === 'models' ? JSON.stringify(mergedModels(config, modelChoices(v))) : v}`)],
       egress_allow: allowlistOn ? egressAllow : [],
       egress_deny: allowlistOn ? egressDeny : [],
@@ -542,7 +576,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       extensions, tools, reportAfter, monitorEvery, tokenBudget, awsBudget, launchIde, remote, task, onNewFolder, template,
       egressAllow, egressDeny, egressUndeny, egressPackages, allowlistOn, gitIdentity, gitName, gitEmail, gitHostConfig, gitCredentials,
       gitTokens, gitSshKey, gitSshKeyFile, gitClone, gitPushBranches, fieldSettings, otherSettings, globalPolicyFile, configPath, org, config, tokenHosts,
-      chips, picked, mcpOnlyAvailable, logArchive, allRoleChosen, allPolicy]);
+      chips, picked, mcpOnlyAvailable, logArchive, allRoleChosen, allPolicy, profileGuards]);
 
   // How much of the session layer each profile would use, measured by the server as a start works it out
   // (reads only: the caller's account, the named policies from IAM), again a moment after an AWS option changes.
@@ -628,8 +662,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       .filter((e) => (e.policy === CUSTOM ? e.custom.split(/[\s,]+/).some((ref) => broad.has(ref)) : broad.has(e.policy)))
       .map((e) => e.name);
     const byContent = (measures || []).filter((m) => m.escalates.length > 0).map((m) => m.profile);
-    return [...new Set([...byName, ...byContent])];
-  }, [entries, config, measures]);
+    // A profile with an escalation level of its own (picked here, or the config's glob for it) keeps it: the
+    // start raises none there, and all profiles' slider does not reach it.
+    const ownLevel = (name: string) => Boolean(profileGuards[name]?.escalation_guard || configGuardsFor(name, config).escalation_guard);
+    return [...new Set([...byName, ...byContent])].filter((name) => !ownLevel(name));
+  }, [entries, config, measures, profileGuards]);
 
   // Raised once, when such a policy is first chosen: the slider then shows
   // medium instead of off, and the AWS tab opens and scrolls to it, marked for
@@ -643,6 +680,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     if (guardNoticed) return;
     setGuardNoticed(true);
     setTab('aws');
+    setGuardScope('');  // all profiles' guard, the one raised
     setAttention(true);
     setEscalation((current) => current ?? 'medium');
   }, [escalating, noAws, guardNoticed]);
@@ -870,7 +908,30 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     : !roleSetting || roleSetting === 'none' ? `For all profiles: name the role of each profile's account that ${allSourceOn} assumes.`
     : null;
   // Likewise the tag of "Only what the agent creates", which the options leave out when it is not key=value.
-  const destructiveTag = (fieldSettings.destructive_guard || config?.destructive_guard) === 'own' ? fieldSettings.destructive_tag?.trim() || '' : '';
+  // The guards' scope bar: with two picked profiles or more, the guards shown are all profiles' ('') or one's own.
+  const scopeNames = noAws ? [] : entries.map((e) => e.name).filter(isProfileName);
+  // All profiles' level of a guard reaches a picked profile unless the profile, or the config's glob for it, sets
+  // its own (a glob row always takes it). Once no profile takes any of them, All profiles has nothing to set.
+  const takesAll = (key: keyof ProfileGuards) => scopeNames.length < 2
+    || entries.some((e) => !isProfileName(e.name) || !(profileGuards[e.name]?.[key] || configGuardsFor(e.name, config)[key]));
+  const allTaken = { escalation_guard: takesAll('escalation_guard'), destructive_guard: takesAll('destructive_guard'),
+    exfiltration_guard: takesAll('exfiltration_guard') };
+  const allScopeOff = !allTaken.escalation_guard && !allTaken.destructive_guard && !allTaken.exfiltration_guard;
+  const scope = scopeNames.length > 1 && scopeNames.includes(guardScope) ? guardScope
+    : scopeNames.length > 1 && allScopeOff ? scopeNames[0] : '';
+  const withOwnGuards = new Set(ownGuards(profileGuards, entries).map(([name]) => name));
+  // What a profile gets when it sets nothing of its own: all profiles' levels, or the config's for its glob.
+  const allGuards: Required<ProfileGuards> = {
+    escalation_guard: escalation ?? config?.escalation_guard.level ?? 'off',
+    destructive_guard: (fieldSettings.destructive_guard || config?.destructive_guard || 'off') as Required<ProfileGuards>['destructive_guard'],
+    exfiltration_guard: exfiltration || configExfiltration,
+  };
+  const inheritedGuards = (name: string): Required<ProfileGuards> => ({ ...allGuards, ...configGuardsFor(name, config) });
+  const setOwnGuard = (name: string, key: keyof ProfileGuards, value: string | null) =>
+    setProfileGuards((g) => ({ ...g, [name]: { ...g[name], [key]: value || undefined } }));
+  const destructiveOwn = (fieldSettings.destructive_guard || config?.destructive_guard) === 'own'
+    || scopeNames.some((name) => (profileGuards[name]?.destructive_guard || inheritedGuards(name).destructive_guard) === 'own');
+  const destructiveTag = destructiveOwn ? fieldSettings.destructive_tag?.trim() || '' : '';
   const destructiveTagProblem = destructiveTag && !DESTRUCTIVE_TAG.test(destructiveTag)
     ? `Deletion guard: ${destructiveTag} is not a tag: key=value, the key not starting with aws: or cactus:.`
     : null;
@@ -891,15 +952,19 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
 
   // What each part changes from the config: its count, and Reset all.
   const modelsChanged = !modelsShown ? 0 : Object.values(models).reduce((n, c) => n + Object.keys(c).length, 0);
-  const containerChanged = [extensions.length, tools.length, !launchIde, fieldSettings.agent_cli, fieldSettings.lock_installs,
+  // A remote session always runs the agent's CLI and opens no editor: Agent CLI, Extensions and the editor window
+  // are a local session's only.
+  const containerChanged = [!remote && extensions.length, tools.length, !remote && !launchIde,
+    !remote && fieldSettings.agent_cli, fieldSettings.lock_installs,
     fieldSettings.allowed_tools !== undefined, fieldSettings.read_only_folders].filter(Boolean).length;
   const changed: Record<Tab, number> = {
     aws: (noAws ? []
       : [askAccess, escalation, fieldSettings.mcp_only, remote && fieldSettings['remote.mobile_signin'],
-        fieldSettings.destructive_guard, ...allFields]).filter(Boolean).length,
+        fieldSettings.destructive_guard, ...allFields, ...ownGuards(profileGuards, entries)]).filter(Boolean).length,
     network: [egress, egressAllow.length, egressDeny.length, egressUndeny.length, egressPackages, !noAws && exfiltration,
       fieldSettings['egress.analysis']].filter(Boolean).length,
-    git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitSshKeyFile.trim(), gitClone, gitPushBranches.length].filter(Boolean).length,
+    git: [gitIdentity, gitHostConfig.length, gitCredentials !== null, gitTokens.length, config?.git?.ssh_key && !gitSshKey, gitSshKeyFile.trim(),
+      !remote && gitClone, gitPushBranches.length, remote && fieldSettings['remote.git_history']].filter(Boolean).length,
     scans: [reportAfter, monitorEvery, tokenBudget, !noAws && awsBudget, fieldSettings['budget.enforce'], fieldSettings['analysis.level'],
       fieldSettings['analysis.notify'], fieldSettings['analysis.engine'],
       !noAws && logArchive && fieldSettings['logging_account.athena.enabled']].filter(Boolean).length,
@@ -908,6 +973,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
   const changedTotal = Object.values(changed).reduce((a, b) => a + b, 0) + containerChanged + modelsChanged;
   const resetAll = () => {
     setRegion(''); setAskAccess(''); setExfiltration(''); setEscalation(null); setGlobalPolicyFile('');
+    setProfileGuards({}); setGuardScope('');
     setExtensions([]); setTools([]); setLaunchIde(true);
     setEgress(''); setEgressAllow([]); setEgressDeny([]); setEgressUndeny([]); setEgressPackages('');
     setGitIdentity(''); setGitName(''); setGitEmail(''); setGitHostConfig([]); setGitCredentials(null); setGitTokens([]); setGitTokenDraft(EMPTY_GIT_DRAFT); setGitSshKey(true);
@@ -1143,7 +1209,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           {containerOpen && (
             <div id={containerId} role="region" aria-label="Container" style={styles.fold}>
               <div style={styles.grid2}>
-                <Field label="Extensions (-w ext=)">
+                {!remote && <Field label="Extensions (-w ext=)">
                   {(id) => <BuiltInList
                     id={id}
                     fixed={[...new Set([...builtinExtensions(config?.defaults, chosenAgents, chosenIdeKey), ...addedOnly(config?.extensions || [])])]}
@@ -1156,7 +1222,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                     pattern={EXTENSION_ID}
                     hint="publisher.name"
                   />}
-                </Field>
+                </Field>}
                 <Field label="Tools in the image (-w tool=)">
                   {(id) => <BuiltInList
                     id={id}
@@ -1173,11 +1239,13 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 </Field>
               </div>
               <div style={styles.gridSelects}>
-                <Opt label="Agent CLI" flag="-s agent_cli="
-                  hint={chosenAgents.length === 0 ? 'No agent of Cactus: no CLI to add.' : undefined}>
-                  {(id) => <DefaultSelect id={id} value={fieldSettings.agent_cli || ''} onChange={(v) => setField('agent_cli', v)}
-                    configValue={String(config?.agent_cli ?? false)} options={ON_OFF} />}
-                </Opt>
+                {!remote && (
+                  <Opt label="Agent CLI" flag="-s agent_cli="
+                    hint={chosenAgents.length === 0 ? 'No agent of Cactus: no CLI to add.' : undefined}>
+                    {(id) => <DefaultSelect id={id} value={fieldSettings.agent_cli || ''} onChange={(v) => setField('agent_cli', v)}
+                      configValue={String(config?.agent_cli ?? false)} options={ON_OFF} />}
+                  </Opt>
+                )}
                 <Opt label="Lock installs" flag="-s lock_installs=">
                   {(id) => <DefaultSelect id={id} value={fieldSettings.lock_installs || ''} onChange={(v) => setField('lock_installs', v)}
                     configValue={String(config?.lock_installs ?? false)} options={ON_OFF} />}
@@ -1310,6 +1378,75 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 ? 'The agent works as the cactus role: its own policy is the ceiling, the session policy and the guards narrow it.'
                 : `The agent gets your own permissions, scoped down${someOnRole ? ' (or works as a cactus role)' : ''}: ${ceilingSet ? 'the ceiling' : 'what you can do'} is the most it gets, the session policy and the guards narrow it.`}
             </div>
+            {scopeNames.length > 1 && (
+              <>
+                <div role="radiogroup" aria-label="Whose guards are shown" style={styles.scopeBar}>
+                  <span style={styles.scopeLabel}>Guards for</span>
+                  {['', ...scopeNames].map((name) => {
+                    const on = name === scope;
+                    const off = !name && allScopeOff;
+                    return (
+                      <button key={name || '(all)'} type="button" role="radio" aria-checked={on} onClick={() => setGuardScope(name)}
+                        disabled={off} style={{ ...styles.scopeChip, ...(on ? styles.scopeChipOn : {}), ...(off ? styles.scopeChipOff : {}) }}
+                        title={off ? 'Every picked profile has all its guards of its own: none takes all profiles\' levels'
+                          : !name ? 'The levels of every profile without its own'
+                          : withOwnGuards.has(name) ? `${name} has guards of its own`
+                            : `${name} has all profiles' levels: change one to give it its own`}>
+                        {name || 'All profiles'}
+                        {name && withOwnGuards.has(name) && <span aria-label="(its own guards)" style={styles.scopeDot} />}
+                      </button>
+                    );
+                  })}
+                </div>
+                {!scope && (withOwnGuards.size > 0 || !allTaken.escalation_guard || !allTaken.destructive_guard || !allTaken.exfiltration_guard) && (
+                  <div style={{ ...s.hint, margin: '-6px 0 10px' }}>
+                    {withOwnGuards.size > 0 && <>Every profile&apos;s but {[...withOwnGuards].join(', ')}, which {withOwnGuards.size > 1 ? 'have' : 'has'} guards of its own. </>}
+                    {(!allTaken.escalation_guard || !allTaken.destructive_guard || !allTaken.exfiltration_guard)
+                      && 'A guard every picked profile sets for itself is greyed out here: it would apply to none.'}
+                  </div>
+                )}
+                {allScopeOff && (
+                  <div style={{ ...s.hint, margin: '-6px 0 10px' }}>
+                    Every picked profile has all its guards of its own: <b>All profiles</b> has none left to set.
+                  </div>
+                )}
+              </>
+            )}
+            {scope && (() => {
+              const inherited = inheritedGuards(scope);
+              const own = profileGuards[scope] || {};
+              const tag = (key: keyof ProfileGuards) => (configGuardsFor(scope, config)[key] ? 'config default' : 'level of all profiles');
+              return (
+                <div ref={guardRef} style={styles.target}>
+                  <Field label={`Escalation guard of ${scope}`}>
+                    <EscalationSlider value={own.escalation_guard ?? null} onChange={(v) => setOwnGuard(scope, 'escalation_guard', v)}
+                      levels={config?.defaults.escalation_levels || SESSION_LEVELS}
+                      defaultLevel={inherited.escalation_guard} defaultTag={tag('escalation_guard')} />
+                  </Field>
+                  <div style={styles.gridSelects}>
+                    <Opt label="Deletion guard" flag="-s profile_guards=">
+                      {(id) => <DefaultSelect id={id} value={own.destructive_guard || ''} defaultTag={tag('destructive_guard')}
+                        onChange={(v) => setOwnGuard(scope, 'destructive_guard', v)}
+                        configValue={inherited.destructive_guard} options={DESTRUCTIVE_OPTIONS} />}
+                    </Opt>
+                    <Opt label="Exfiltration guard" flag="-s profile_guards=" hint={exfiltrationHint(own.exfiltration_guard || inherited.exfiltration_guard)}>
+                      {(id) => <DefaultSelect id={id} value={own.exfiltration_guard || ''} defaultTag={tag('exfiltration_guard')}
+                        onChange={(v) => setOwnGuard(scope, 'exfiltration_guard', v)} configValue={inherited.exfiltration_guard}
+                        options={(config?.defaults.exfiltration_levels || ['off', 'org', 'account']).map((l) => ({ value: l, label: EXFILTRATION_LABELS[l] ?? l }))} />}
+                    </Opt>
+                  </div>
+                  <div style={{ ...s.hint, marginBottom: 8 }}>
+                    Only for {scope}. Its other options, and the guards of the profiles with none of their own, are under <b>All profiles</b>.{' '}
+                    {withOwnGuards.has(scope) && (
+                      <Button kind="link" small onClick={() => setProfileGuards(({ [scope]: _dropped, ...rest }) => rest)}>
+                        Give it all profiles&apos; levels again
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+            {!scope && <>
             <div ref={guardRef} className={attention ? 'attention' : undefined} style={styles.target}>
             <Field label="Escalation guard (-g)">
               {escalating.length > 0 && !noAws && (
@@ -1327,6 +1464,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 onChange={setEscalation}
                 levels={config?.defaults.escalation_levels || SESSION_LEVELS}
                 defaultLevel={config?.escalation_guard.level || 'off'}
+                disabled={!allTaken.escalation_guard}
               />
             </Field>
             </div>
@@ -1344,11 +1482,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
               </Opt>}
               <Opt label="Deletion guard" flag="-s destructive_guard=">
                 {(id) => <DefaultSelect id={id} value={fieldSettings.destructive_guard || ''}
-                  onChange={(v) => setField('destructive_guard', v)}
+                  onChange={(v) => setField('destructive_guard', v)} disabled={!allTaken.destructive_guard}
                   configValue={config?.destructive_guard ?? 'off'}
                   options={DESTRUCTIVE_OPTIONS} />}
               </Opt>
-              {(fieldSettings.destructive_guard || config?.destructive_guard) === 'own' && (
+              {destructiveOwn && (
                 <Opt label="Tag at creation (EC2, ELB, EFS, VPC Lattice)" flag="-s destructive_tag=">
                   {(id) => <>
                     <input id={id} style={{ ...s.input, ...s.mono }}
@@ -1444,6 +1582,7 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 </div>
               </>}
             </div>
+            </>}
           </>}
 
           {tab === 'network' && live && !allowlistOn && (
@@ -1470,9 +1609,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                 </Opt>
               )}
               <Opt label="Exfiltration guard" flag="--egress exfiltration="
-                hint={noAws ? 'A deny on the AWS profiles: none without AWS.' : exfiltrationHint(exfiltrationLevel)}>
+                hint={noAws ? 'A deny on the AWS profiles: none without AWS.'
+                  : !allTaken.exfiltration_guard ? 'Every picked profile has its own (AWS › Guards for): this level would apply to none.'
+                  : exfiltrationHint(exfiltrationLevel)}>
                 {(id) => (
-                  <DefaultSelect id={id} value={noAws ? '' : exfiltration} disabled={noAws} onChange={(v) => setExfiltration(v as '' | ExfiltrationGuard)}
+                  <DefaultSelect id={id} value={noAws ? '' : exfiltration} disabled={noAws || !allTaken.exfiltration_guard}
+                    onChange={(v) => setExfiltration(v as '' | ExfiltrationGuard)}
                     configValue={configExfiltration}
                     options={(config?.defaults.exfiltration_levels || ['off', 'org', 'account']).map((l) => ({ value: l, label: EXFILTRATION_LABELS[l] ?? l }))} />
                 )}
@@ -1529,7 +1671,16 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
           {tab === 'git' && <>
             <div style={styles.gridSelects}>
               {/* The container's folder is set when it starts: not offered on a running session. */}
-              {!live && <Opt label="Where the agent works" flag="--git clone=">
+              {/* A remote session gets the folder's files, or with git_history its branch too; no clone mode there. */}
+              {!live && remote && <Opt label="Git history" flag="-s remote.git_history="
+                hint={(fieldSettings['remote.git_history'] || String(Boolean(config?.remote?.git_history))) === 'true'
+                  ? "The folder's current branch goes with its history; the agent's commits come back onto it."
+                  : 'Files only, uncommitted changes included: the work comes back uncommitted.'}>
+                {(id) => <DefaultSelect id={id} value={fieldSettings['remote.git_history'] || ''}
+                  onChange={(v) => setField('remote.git_history', v)} configValue={String(Boolean(config?.remote?.git_history))}
+                  options={[{ value: 'false', label: 'Files only' }, { value: 'true', label: "The branch's history too" }]} />}
+              </Opt>}
+              {!live && !remote && <Opt label="Where the agent works" flag="--git clone=">
                 {(id) => <DefaultSelect id={id} value={gitClone} onChange={(v) => setGitClone(v as '' | 'true' | 'false')}
                   configValue={String(Boolean(config?.git?.clone))}
                   options={[{ value: 'false', label: 'In the workspace' }, { value: 'true', label: 'On a copy (clone mode)' }]} />}
@@ -1833,6 +1984,17 @@ const styles: Record<string, CSSProperties> = {
   panel: { padding: '14px 22px 2px' },
   // A field the form scrolls to: its mark (.attention) needs a box of its own.
   target: { borderRadius: 10, margin: '0 -8px', padding: '0 8px' },
+  // The guards' scope: a segmented row of All profiles and each picked profile.
+  scopeBar: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 12 },
+  scopeLabel: { fontSize: 12.5, fontWeight: 600, color: colors.muted, marginRight: 2 },
+  scopeChip: {
+    display: 'inline-flex', alignItems: 'center', gap: 6, minHeight: 30, padding: '3px 11px', borderRadius: 999,
+    border: `1px solid ${colors.border}`, backgroundColor: colors.bg, color: colors.text, fontFamily: 'inherit',
+    fontSize: 12.5, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap',
+  },
+  scopeChipOn: { border: `1px solid ${colors.primary}`, backgroundColor: colors.primaryBg, color: colors.primary },
+  scopeChipOff: { opacity: 0.45, cursor: 'not-allowed' },
+  scopeDot: { width: 7, height: 7, borderRadius: '50%', backgroundColor: colors.primary, display: 'inline-block' },
   footer: {
     position: 'sticky', bottom: 0, zIndex: 3, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 16px',
     padding: '12px 22px', backgroundColor: colors.surfaceRaised, borderTop: `1px solid ${colors.borderStrong}`,

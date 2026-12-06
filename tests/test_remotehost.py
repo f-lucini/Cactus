@@ -89,11 +89,15 @@ class FakeMessenger(Messenger):
     def __init__(self, buttons=True):
         super().__init__(Pairing(chat="42", user="42"))
         self.supports_buttons = buttons
-        self.sent, self.deleted, self.dropped = [], [], []
+        self.sent, self.deleted, self.dropped, self.asked = [], [], [], []
 
     def send(self, text, buttons=None):
         self.sent.append((text, buttons or []))
         return str(len(self.sent))
+
+    def ask(self, text, placeholder=""):
+        self.asked.append(placeholder)
+        return self.send(text)
 
     def receive(self, timeout):
         return []
@@ -229,8 +233,8 @@ class TestRequests:
         h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*"))])
         h.scan_requests()
         text, buttons = h.client.sent[-1]
-        assert text.startswith("r1 · ") and "HIGH RISK" in text and "reply to this message with a code" in text
-        assert [label for label, _ in buttons] == ["Deny"]
+        assert text.startswith("r1 · ") and "HIGH RISK" in text and "press Approve with code" in text
+        assert [label for label, _ in buttons] == ["Approve with code", "Deny"]
         h.on_event(Event(kind="text", text="/approve req-2", message_id="7"))
         h.on_event(Event(kind="text", text="/approve req-2 000000", message_id="8"))
         assert h.session.handled == []
@@ -262,12 +266,28 @@ class TestRequests:
         h.on_event(Event(kind="text", text="hello", message_id="20", reply_to="999"))  # another message: the agent's
         assert h.inputs == [] and h.session.handled == []
         h.on_event(Event(kind="text", text="maybe", message_id="21", reply_to=second.message_id))
-        assert "r2: reply with a code" in h.client.sent[-1][0] and h.session.handled == []
+        assert "r2: that is not a 6-digit code" in h.client.sent[-1][0] and h.session.handled == []
         h.on_event(Event(kind="text", text=code, message_id="22", reply_to=second.message_id))
         assert h.session.handled == [("3", "y", h.session.checks)] and "22" in h.client.deleted
         assert "r2: approved" in h.client.sent[-1][0] and "2" in h.sent
         h.on_event(Event(kind="text", text="no", message_id="23", reply_to=first.message_id))
         assert h.session.handled[-1] == ("2", "n", h.session.checks)
+
+    def test_approve_with_code_asks_for_the_code_in_a_reply(self, host):
+        """The button approves nothing: it asks for the code in a message the app opens the reply to."""
+        h = host(channel={"totp": True})
+        h.session = FakeSession([incoming("req-2", statement("iam:PassRole", "*"))])
+        h.scan_requests()
+        _text, buttons = h.client.sent[-1]
+        h.on_button(Event(kind="button", data=buttons[0][1], message_id="1", callback_id="cb"))
+        assert h.session.handled == [] and h.client.asked == ["6-digit code"]
+        prompt = h.sent["2"].prompt_ids[-1]
+        assert "r1: type the 6-digit code" in h.client.sent[-1][0]
+        h.on_event(Event(kind="text", text="000001", message_id="30", reply_to=prompt))  # wrong: asked again
+        assert h.code_failures == 1 and len(h.sent["2"].prompt_ids) == 2 and "30" in h.client.deleted
+        code = totp.code_at(SEED, int(datetime.now().timestamp() // 30))
+        h.on_event(Event(kind="text", text=code, message_id="31", reply_to=h.sent["2"].prompt_ids[-1]))
+        assert h.session.handled == [("2", "y", h.session.checks)]
 
     def test_unset_totp_follows_the_authenticator(self, host):
         h = host()  # channel.totp unset; the computer sent a seed
@@ -324,7 +344,7 @@ class TestRequests:
         text, buttons = h.client.sent[-1]
         assert "Allow iam:PassRole on *" in text and "HIGH RISK: statement 2: " in text
         assert text.index("PassRole on") < text.index("Why:") and text.count("[... cut]") == 2
-        assert h.sent["9"].whole and [label for label, _ in buttons] == ["Deny"]
+        assert h.sent["9"].whole and [label for label, _ in buttons] == ["Approve with code", "Deny"]
 
     def test_a_long_request_is_shown_over_several_messages(self, host):
         """Too long for one message, it is shown whole over several: the buttons on the last, a code on any."""
@@ -463,6 +483,119 @@ class TestTurnsAndLimits:
         said = h.client.sent[-1][0]
         assert "no longer reads your messages" in said and "Continue on your computer" in said
         assert "Bring back" in said
+
+    def test_the_time_limit_is_said_ahead_and_a_cut_turn_ends_with_the_agents_last_words(self, host, monkeypatch):
+        """
+        Seen live: a one-hour session whose only turn the time limit cut. It is said ten minutes ahead; the cut
+        turn offers no reply; the end shows what the agent said last, read from its transcript.
+        """
+        h = host()
+        h.session = FakeSession()
+        h.ends_by = datetime.now(timezone.utc) + timedelta(minutes=9)
+        h.busy = True
+        h.check_limits()
+        assert "time limit (remote.max_hours)" in h.client.sent[-1][0] and "mid-turn" in h.client.sent[-1][0]
+        h.check_limits()
+        assert sum("time limit" in text for text, _ in h.client.sent) == 1  # once
+        h.reply_shown, h.last_reply = False, "an earlier turn's reply, already shown"
+        sent = len(h.client.sent)
+        h.on_turn(remotehost.Turn(ok=False, detail=remotehost.CUT_BY_END, seconds=3300))
+        assert len(h.client.sent) == sent and not h.busy  # no "reply to go on"
+        monkeypatch.setattr(h, "commit_result", lambda: ("a" * 40, []))
+        monkeypatch.setattr(h, "last_words", lambda: "Half done: the parser is fixed, the tests are next.")
+        h.finish("the time limit (remote.max_hours)")
+        said = h.client.sent[-1][0]
+        assert "The agent's last message:" in said and "the parser is fixed" in said
+
+    def test_a_clone_the_agent_made_is_taken_back_as_branches(self, host):
+        """take_nested: branches and commits into repo.git, its checked-out branch and an acceptable origin."""
+        from cactus.shadow import ShadowRepo
+
+        h = host()
+        h.workspace.mkdir(parents=True, exist_ok=True)
+
+        def git(where, *args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                                  check=True, capture_output=True, text=True).stdout
+
+        clone = h.workspace / "tool"
+        clone.mkdir()
+        git(clone, "init", "-q", "-b", "main")
+        (clone / "a.txt").write_text("x\n")
+        git(clone, "add", "a.txt")
+        git(clone, "commit", "-qm", "one")
+        git(clone, "checkout", "-qb", "agent/fix")
+        git(clone, "remote", "add", "origin", "https://github.com/acme/tool.git")
+        bad = h.workspace / "bad"
+        bad.mkdir()
+        git(bad, "init", "-q", "-b", "main")
+        (bad / "b").write_text("y\n")
+        git(bad, "add", "b")
+        git(bad, "commit", "-qm", "one")
+        git(bad, "remote", "add", "origin", "https://user:secret@example.com/x.git")  # credentials: not kept
+        repo = ShadowRepo(h.root / "repo.git", h.workspace)
+        repo.ensure()
+        found = h.take_nested(repo, ["tool", "bad", "missing"])
+        assert found == [{"path": "tool", "index": 0, "branches": ["agent/fix", "main"], "branch": "agent/fix",
+                          "url": "https://github.com/acme/tool.git"},
+                         {"path": "bad", "index": 1, "branches": ["main"], "branch": "main", "url": None}]
+        assert set(repo.refs_under("refs/nested/0/")) == {"agent/fix", "main"}
+
+    def test_a_repository_of_the_users_is_made_again_on_its_branch(self, host, tmp_path):
+        """make_nested_repositories: its files are the snapshot's; its branch's history from repo.git."""
+        from cactus.shadow import ShadowRepo
+
+        def git(where, *args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                                  check=True, capture_output=True, text=True).stdout
+
+        mine = tmp_path / "mine"
+        mine.mkdir()
+        git(mine, "init", "-q", "-b", "dev")
+        (mine / "f").write_text("v1\n")
+        git(mine, "add", "f")
+        git(mine, "commit", "-qm", "theirs")
+        h = host()
+        repo = ShadowRepo(h.root / "repo.git", tmp_path)
+        repo.ensure()
+        repo.git("fetch", "-q", str(mine), "dev:refs/heads/nested-history-0")
+        (h.workspace / "lib").mkdir(parents=True)
+        (h.workspace / "lib" / "f").write_text("v1, and uncommitted\n")
+        h.data["nested_history"] = [{"path": "lib", "branch": "dev", "index": 0,
+                                     "remotes": {"origin": "https://github.com/acme/lib.git", "x": "ext::sh"}},
+                                    {"path": "../escape", "branch": "dev", "index": 1}]
+        h.data["nested_paths"] = ["lib", "../escape", 7]
+        h._run = subprocess.run
+        h.make_nested_repositories()
+        assert git(h.workspace / "lib", "symbolic-ref", "--short", "HEAD").strip() == "dev"
+        assert git(h.workspace / "lib", "status", "--porcelain").strip() == "M f"
+        assert git(h.workspace / "lib", "remote").split() == ["origin"]
+        assert h.sent_repositories() == frozenset({"lib"})
+
+    def test_the_last_words_come_from_the_turn_or_the_transcript(self, host, tmp_path):
+        h = host()
+        h.last_reply = "The reply of the turn that ended."
+        assert h.last_words() == "The reply of the turn that ended."
+        # Cut mid-turn: the newest assistant message since the turn began, in the host's copy of the transcript.
+        home = tmp_path / "journal-home"
+        project = home / "projects" / "p"
+        project.mkdir(parents=True)
+        now = datetime.now(timezone.utc)
+
+        def line(seconds, role, text):
+            stamp = (now + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+            return json.dumps({"type": role, "timestamp": stamp,
+                               "message": {"content": [{"type": "text", "text": text}]}})
+
+        (project / "t.jsonl").write_text("\n".join([line(-600, "assistant", "before the turn"),
+                                                    line(5, "user", "go"), line(10, "assistant", "first step"),
+                                                    line(20, "assistant", "second step, the latest")]) + "\n")
+        h.session = FakeSession()
+        h.session.chat_sources = lambda: [(home, remotehost.CLAUDE_CODE)]
+        h.busy, h.turn_started, h.last_reply = True, now, ""
+        assert h.last_words() == "second step, the latest"
+        h.native = True
+        assert h.last_words() == ""
 
     def test_whatever_the_container_left_at_a_login_path_the_end_completes(self, host, monkeypatch, tmp_path):
         from cactus.devcontainer import workspace_hash
@@ -926,7 +1059,7 @@ class TestCodes:
         h.scan_requests()
         for _ in range(requestchat.MAX_CODE_FAILURES + 1):
             h.on_event(Event(kind="text", text="/approve r1"))
-        assert h.code_failures == 0 and "approve it with a code" in h.client.sent[-1][0]
+        assert h.code_failures == 0 and "needs a code from your authenticator app" in h.client.sent[-1][0]
         code = totp.code_at(SEED, int(time.time()) // totp.STEP_SECONDS)
         h.on_event(Event(kind="text", text=f"/approve r1 {code}"))
         h.on_event(Event(kind="text", text=f"/approve r2 {code}"))

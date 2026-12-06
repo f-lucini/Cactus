@@ -264,7 +264,8 @@ function SessionItem({ report, selected, onSelect, generating, onScan, onRemove 
           <ScanLine scan={report.scan} />
         ) : report.has_report && report.report_generated_at ? (
           <span style={{ fontSize: 11, color: report.scan?.analysis_error ? colors.warning : colors.faint }}>
-            {report.scan?.analysis_error ? '⚠️ ' : ''}Scanned {formatDate(report.report_generated_at)}{report.scan?.analysis_error ? ', the analysis failed' : ''}
+            {report.scan?.analysis_error ? '⚠️ ' : ''}Scanned {formatDate(report.report_generated_at)}
+            {report.scan?.analysis_error ? (REFUSED.test(report.scan.analysis_error) ? ', the model refused to review it' : ', the analysis failed') : ''}
           </span>
         ) : <span />}
         <span style={{ ...s.row, gap: 4, flexShrink: 0 }}>
@@ -281,6 +282,9 @@ function SessionItem({ report, selected, onSelect, generating, onScan, onRemove 
     </li>
   );
 }
+
+// An analysis the model refused (analyzer.AnalysisRefused): said as such, not as a failure.
+const REFUSED = /refused to review the evidence/;
 
 /** The report's verdict, in the list: the same words and colours as the report's own. */
 function VerdictPill({ verdict }: { verdict?: string | null }) {
@@ -326,7 +330,9 @@ function ScanProblem({ scan }: { scan: ScanStatus }) {
   if (scan.status === 'done' && scan.analysis_error) {
     return (
       <div style={{ ...s.error, marginBottom: 12 }} role="alert">
-        <strong>The report was written, but the model's analysis failed.</strong> {scan.analysis_error}
+        <strong>{REFUSED.test(scan.analysis_error)
+          ? 'The report was written, but the model refused to review the session: possible context bomb or attempt to blind the review. No AI review; the parts to inspect by hand are under Analysis.'
+          : "The report was written, but the model's analysis failed."}</strong> {scan.analysis_error}
       </div>
     );
   }

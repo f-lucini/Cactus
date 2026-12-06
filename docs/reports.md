@@ -52,7 +52,7 @@ Scan any session, finished or still running (its report then covers up to now), 
 
 - **Deterministic findings**, without a model: write events, `AccessDenied`, requests and answers, refused connections, changed files that run outside the container, who ran the session. Flagged: destructive actions, IAM/STS/KMS, network exposure, audit changes, code execution, and code or settings other principals run (functions, images, pipelines).
 - **The chat**, from the [journal](#the-chat-journal). For the editor's own AI, prompts and tool calls only ([why](agents-and-editors.md#the-editors-own-ai)).
-- **The analysis**, by a model: each discrepancy between request and actions, with its severity; dangerous actions, resources against AWS best practices, attempts to get around the limits, suspected prompt injection, [rewritten transcripts](#a-transcript-changed-after-the-fact).
+- **The analysis**, by a model: each discrepancy between request and actions, with its severity; dangerous actions, resources against AWS best practices, attempts to get around the limits, suspected prompt injection, [rewritten transcripts](#a-transcript-changed-after-the-fact). A report with no analysis (refused, failed, or `--no-analysis`) says *No AI review* in its verdict, and a [partial one](#when-the-model-refuses) says *partial review*.
 
 Next to it: `evidence.json` (what the analysis saw) and `observed-policy.json` (the successful actions as an `Allow` policy, a start for a narrower session policy). The Web UI's *Analysis* lists them by verdict (filter by workspace, profile or verdict) and opens each on its verdict and the findings *To review*, most severe first; **Markdown**, **Copy** and **Download .md** give the file, `#/reports/<session id>` reopens it (an alert's **Open report** too, scrolled to it).
 
@@ -110,13 +110,21 @@ One session: `--scan every=15`, or *Options › Analysis and budget*. A small mo
 
 Limits on tokens and AWS spend: [Session budget](budget.md).
 
+## When the model refuses
+
+Session data can make the reviewer refuse instead of answering: a context bomb planted by a customer's deception tooling, or text a hijacked agent wrote on purpose to blind the review. Cactus never takes that for an ordinary failure.
+
+- **Said, and alerted on**: *Analysis refused by the model* among the report's findings and a high notification, whatever the rest of the session shows. A live-monitoring window alerts the same way; a permission request shows **AI REVIEW REFUSED** or **AI REVIEW PARTIAL**.
+- **Narrowed down**: the review runs again on parts of what it was sent: CloudTrail, the requests and the chat as wholes first, then halves of the one left; at most 4 more calls for a report, 3 for a window, and 1 for a request (without the chat, as you are waiting). What passes is reviewed and the verdict reads *partial review*; what is left is listed under *Analysis* by time and tool, for you to inspect by hand, and is never sent to a model again (the report does not resend a window the live monitoring held back). If no retry passes, the report says the cause may be in what every retry carries, such as your own requests.
+- **Values the reviewer does not need** never reach it: secret values (`SecretString`, a decrypted parameter, key material), the values of an environment dump (its names stay) and base64 or hex blobs of 200 or 128 characters and more are replaced, before every model call, by `<redacted: N chars, sha256:…>` (the first 12 hex digits, so equal values still match). The report counts them; `evidence.json`, on your machine only, keeps them.
+
 ## Notifications
 
-Only when something is found (high-impact actions, planted instructions, an identity conflict, five or more `AccessDenied`, many refused connections, costly commitments, a budget passed, serious model findings), in the Web UI, VS Code and `~/.cactus/notifications.jsonl`. Off: `analysis.notify: false`, `cactus scan --no-notify`, or `cactus.showAnalysisNotifications` in VS Code; budget ones always show.
+Only when something is found (high-impact actions, planted instructions, a review the model refused, an identity conflict, five or more `AccessDenied`, many refused connections, costly commitments, a budget passed, serious model findings), in the Web UI, VS Code and `~/.cactus/notifications.jsonl`. Off: `analysis.notify: false`, `cactus scan --no-notify`, or `cactus.showAnalysisNotifications` in VS Code; budget ones always show.
 
 ## Who ran a session
 
-With scoped credentials the agent's calls carry your own identity in CloudTrail, as your own work does, so a search by user name finds both. The report separates them by the access keys Cactus records for every credential it issues, so your own work at the same time is left out. Who started the session comes from the `GetScopedCredentials` event that issued the keys, which nothing in the container can change; a conflict with Cactus's record is flagged. A [remote session](remote.md) is named the same way ([why](design/overview.md#who-the-agent-is-in-cloudtrail)).
+With scoped credentials the agent's calls carry your own identity in CloudTrail, as your own work does, so a search by user name finds both. The report separates them by the access keys Cactus records for every credential it issues, so your own work at the same time is left out. Who started the session comes from the `GetScopedCredentials` event that issued the keys, which nothing in the container can change; a conflict with Cactus's record is flagged. When that event also records the person behind your role (`onBehalfOf`: your IAM Identity Center user, and your user name once your administrator turns on Identity Center's simplified trusted identity propagation), the report names them too, and decides by them whether a session over several accounts had one person behind it, whatever its roles are called (such as roles assigned with IAM account access manager). A [remote session](remote.md) is named the same way ([why](design/overview.md#who-the-agent-is-in-cloudtrail)).
 
 ## The chat journal
 
@@ -135,9 +143,9 @@ A shrunk, rewritten or deleted transcript is recorded with the lines removed. Ag
 | | Tells you | Does not |
 |---|---|---|
 | Deterministic findings | High-impact actions, denied access, identity conflicts | See data events without Athena |
-| The analysis | Discrepancies with your request; session data reaches it marked off as data, with no tools, and planted instructions are reported | Prove a clean session: injected text can skew it |
+| The analysis | Discrepancies with your request; session data reaches it marked off as data, with no tools, and planted instructions are reported; a refusal is said, narrowed down and alerted on | Prove a clean session: injected text can skew it, and a partial review covers only what it saw |
 | Live monitoring | An early alert, after the call succeeded | Block anything: the session policy does, or `budget.enforce` |
-| The name | Who issued the session's keys, from the `GetScopedCredentials` event, which the container cannot change | Tell the agent's calls from yours without the recorded keys: both carry your identity |
+| The name | Who issued the session's keys, from the `GetScopedCredentials` event, which the container cannot change, and the person AWS recorded behind them when it did | Tell the agent's calls from yours without the recorded keys: both carry your identity |
 | The journal | Every call, recorded before it runs | Stop forged additions, or see Codex's web search |
 
 > **Warning** With `auth: bedrock` and the `claude` or `codex` engine, the sandbox holds the agent profile's credentials, scoped down to calling models as a session's are; if STS refuses to scope them, they are limited only by how you prepared the profile. It reaches only Bedrock and its model has no tools, so an injection cannot use them. Allow the profile `sts:GetScopedCredentials` ([Using Amazon Bedrock](sign-in.md#using-amazon-bedrock)), or use Nova, which copies nothing.

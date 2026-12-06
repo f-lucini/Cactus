@@ -150,6 +150,7 @@ def test_a_daemon_boundary_leaves_the_guards_one_layer(aws, tmp_path, monkeypatc
     [served] = _measure(config, tmp_path, guard_chosen=True)
     assert plain["error"] is None and served["error"] is None
     assert plain["guard_layers"] == 2 and served["guard_layers"] == 1
+    assert plain["guard_room"] == 2 and served["guard_room"] == 1  # the meter's scale: one layer left to the guards
     assert served["used"] > plain["used"]  # what the second guard layer held spills into the session layer
     _measure(config, tmp_path, guard_chosen=True)
     assert len(fake.calls) == 1  # the boundary is read once in a while, not at every change of the form
@@ -169,6 +170,31 @@ def test_a_role_ignores_the_daemon_layers_but_not_its_refusal(aws, tmp_path, mon
     _daemon(monkeypatch, BOUNDARY)
     [found] = _measure(Config(profiles=["dev-a"], role_name="CactusAgentRole"), tmp_path)
     assert "its boundary does not allow sts:AssumeRole" in found["error"]
+
+
+def test_a_profile_s_own_guards_are_measured_as_a_start_applies_them(aws, tmp_path):
+    """profile_guards: each profile's meter counts its own levels, the others the session's."""
+    config = Config(profiles=["dev-a", "dev-b"], escalation_guard=EscalationConfig.for_session("off"),
+                    policies=PoliciesConfig(default=PolicySpec(managed=["unrestricted"])),
+                    profile_guards={"dev-b": {"escalation_guard": "high", "destructive_guard": "on"}})
+    a, b = _measure(config, tmp_path, guard_chosen=True)
+    [alone] = _measure(Config(profiles=["dev-b"], escalation_guard=EscalationConfig.for_session("high"),
+                              destructive_guard="on", policies=PoliciesConfig(default=PolicySpec(managed=["unrestricted"]))),
+                       tmp_path, guard_chosen=True)
+    assert a["error"] is None and b["error"] is None
+    assert b["guard_used"] > a["guard_used"]
+    assert (b["used"], b["guard_used"], b["guard_layers"]) == (alone["used"], alone["guard_used"], alone["guard_layers"])
+
+
+def test_a_profile_s_own_escalation_level_is_not_raised(aws, tmp_path):
+    """An escalating policy raises the session's guard at a start, never a level the profile sets itself."""
+    netadmin = PoliciesConfig(default=PolicySpec(managed=["netadmin"]))
+    [raised] = _measure(Config(profiles=["dev-a"], policies=netadmin), tmp_path)
+    [own] = _measure(Config(profiles=["dev-a"], policies=netadmin,
+                            profile_guards={"dev-a": {"escalation_guard": "off"}}), tmp_path)
+    [chosen] = _measure(Config(profiles=["dev-a"], policies=netadmin), tmp_path, guard_chosen=True)
+    assert (own["used"], own["guard_used"]) == (chosen["used"], chosen["guard_used"])
+    assert raised["guard_used"] + raised["used"] > own["guard_used"] + own["used"]
 
 
 def test_an_escalating_policy_counts_the_raised_guard(aws, tmp_path):

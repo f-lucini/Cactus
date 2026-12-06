@@ -313,6 +313,8 @@ def remote_folder_lines(branch: Optional[str] = None) -> list[str]:
             f"go onto the user's `{branch}`, and new branches you make become the user's branches. So commit as the "
             f"task asks, with clear messages, and leave `{branch}` checked out at the end. `.git/config` is read-only: "
             f"the remotes the user has are already there (`git remote -v`).",
+            "",
+            NESTED_CLONE_LINE,
         ]
     return [
         "",
@@ -321,8 +323,35 @@ def remote_folder_lines(branch: Optional[str] = None) -> list[str]:
         "This session runs on a remote instance, on a copy of the user's folder: its files, with no git repository "
         "(the user's history, branches and remotes stay on their computer). When the session ends, cactus brings "
         "your changes back to the user's folder as files, and the user reviews them there. So do not run git init, "
-        "commit or push here, and do not report the missing repository as a problem: edit the files, and say in your "
-        "replies what you changed.",
+        "commit or push in the folder itself (the repositories inside it are another matter: below), and do not "
+        "report the missing repository as a problem: edit the files, and say in your replies what you changed.",
+        "",
+        NESTED_CLONE_LINE,
+    ]
+
+
+# A repository the agent clones into a remote session's folder (remotehost.take_nested, remote.bring_nested).
+NESTED_CLONE_LINE = (
+    "The repositories inside this folder (the user's own, on their branch with its history, and any you clone "
+    "into a folder of your own here) come back as repositories: their files, and their branches and commits "
+    "(never their configuration or hooks). Commit your work in them as usual, with clear messages; leave each "
+    "checked out on the branch the user should see.")
+
+
+def own_folder_lines() -> list[str]:
+    """
+    A local session whose folder is a git repository, without clone mode: the folder is the user's own, mounted,
+    `.git` included. Said so the agent does not take it for a copy (seen: it told the user to fetch its work from
+    GitHub, and that cactus might not bring it back).
+    """
+    return [
+        "",
+        "## This folder is the user's own repository",
+        "",
+        "This folder is the user's own folder on their computer, mounted here with its `.git`: your commits, branches "
+        "and stashes are in their repository at once, with nothing to copy back at the end. Remotes that name a path on "
+        "their computer (another clone of theirs) cannot be reached from here: to bring your work into such a clone, "
+        "tell the user to fetch from this folder on their computer, where your commits already are.",
     ]
 
 

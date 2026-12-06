@@ -1121,7 +1121,7 @@ class TestPermissionChecks:
                   "narrower_alternative": "s3:ListAllMyBuckets", "deep_review": "", "prompt_injection": []}
         seen = []
         monkeypatch.setattr(Session, "_ai_review",
-                            lambda self, state, request, warnings: seen.append(request.id) or (review, None))
+                            lambda self, state, request, warnings: seen.append(request.id) or (review, None, False))
         config = perm_config()
         config.policy_validation.validate = False  # the AI review alone
         session, _ = self.start(monkeypatch, layout, workspace, FakeAccessAnalyzer([]), config)
@@ -1134,6 +1134,24 @@ class TestPermissionChecks:
             assert "user asked: list the buckets" in out and "narrower: s3:ListAllMyBuckets" in out
             [entry] = read_log(layout.permission_log(session.session_id))
             assert entry["policy_check"]["review"]["risk"] == "high"
+        finally:
+            session.stop()
+
+    def test_a_refused_review_is_said_and_never_clean(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """The model refused to review the request: said as such (not "could not run"), and into the log."""
+        monkeypatch.setattr(Session, "_ai_review", lambda self, state, request, warnings: (
+            None, "session data made the reviewer refuse: the request itself; review it by hand", True))
+        config = perm_config()
+        config.policy_validation.validate = False
+        session, _ = self.start(monkeypatch, layout, workspace, FakeAccessAnalyzer([]), config)
+        try:
+            drop_request(session, "907", REQUEST)
+            session.handle_requests(prompt_input=answers("n"))
+            out = capsys.readouterr().out
+            assert "AI REVIEW REFUSED: session data made the reviewer refuse" in out
+            assert "check could not run" not in out
+            [entry] = read_log(layout.permission_log(session.session_id))
+            assert entry["policy_check"]["review_refused"].startswith("session data made the reviewer refuse")
         finally:
             session.stop()
 
@@ -1180,6 +1198,24 @@ class TestPermissionChecks:
             assert answer["status"] == "approved"
             assert "Access Analyzer's correction, accepted by the user" in answer["message"]
             assert answer["statements"][0]["Action"] == ["s3:PutObject"]
+        finally:
+            session.stop()
+
+    def test_a_refused_review_is_still_said_after_the_fix(self, monkeypatch, quiet_host, layout, workspace, capsys):
+        """Access Analyzer's fix only deletes: the reviewer's refusal still stands, and is shown with the request."""
+        monkeypatch.setattr(Session, "_ai_review", lambda self, state, request, warnings: (
+            None, "session data made the reviewer refuse: review it by hand", True))
+        analyzer = FakeAccessAnalyzer([invalid_action_finding(element_index=1)])
+        session, _ = self.start(monkeypatch, layout, workspace, analyzer)
+        try:
+            drop_request(session, "908", {**REQUEST, "statements": [{
+                "Effect": "Allow", "Action": ["s3:PutObject", "s3:NoSuchAction"],
+                "Resource": "arn:aws:s3:::bucket/reports/*",
+            }]})
+            session.handle_requests(prompt_input=answers("y", "n"))
+            out = capsys.readouterr().out
+            after = out.split("Access Analyzer's fix applied.", 1)[1]
+            assert "AI REVIEW REFUSED: session data made the reviewer refuse" in after
         finally:
             session.stop()
 
@@ -1333,7 +1369,7 @@ class TestAccessTroubleshooter:
             out = capsys.readouterr().out
             assert toolbox.calls == [{"authorizationId": "a0b1c2d3"}] and regions == [("default", "eu-west-1")]
             assert "statements built by the host from the denied call" in out
-            assert f"denied s3:PutObject on {self.OBJECT}: not allowed in this session's policy" in out
+            assert f"denied s3:PutObject on {self.OBJECT}: nothing in this session's policy allows it" in out
             [grant] = session._states[0].policy.grants
             assert grant["Action"] == ["s3:PutObject"] and grant["Resource"] == [self.OBJECT]
             answer = read_response(session, "950")
@@ -1352,7 +1388,7 @@ class TestAccessTroubleshooter:
             drop_request(session, "951", {**REQUEST, "authorization_id": "a0b1c2d3"})
             session.handle_requests(prompt_input=answers("n"))
             out = capsys.readouterr().out
-            assert "service control policy (SCP)" in out and self.SCP in out
+            assert "service control policy (SCP)" in out and self.SCP.rsplit("/", 1)[-1] in out  # its short name
             assert "approving changes nothing for s3:PutObject" in out
             response = (layout.responses_dir(session.session_id) / "req-951.json").read_text()
             assert self.SCP not in response and "service control" not in response
@@ -1394,7 +1430,7 @@ class TestAccessTroubleshooter:
             drop_request(session, "955", {**REQUEST, "authorization_id": "a0b1c2d3", "region": "eu-west-1"})
             session.handle_requests(prompt_input=answers("n"))
             assert regions == [("default", "eu-west-1"), ("default", "us-east-1")]
-            assert "not allowed in this session's policy" in capsys.readouterr().out
+            assert "nothing in this session's policy allows it" in capsys.readouterr().out
         finally:
             session.stop()
 
@@ -3075,6 +3111,21 @@ class TestGuardsInTheSession:
             assert "deletion guard" in instructions and "A ceiling set by the user" in instructions
             assert f"workspace=workspace-{session.ws_hash[:8]}" in destructive_lines("own", session.ws_hash)[0]
             stubber.assert_no_pending_responses()
+        finally:
+            session.stop()
+
+    @pytest.mark.parametrize("pattern, guarded", [("def*", True), ("prod", False)])
+    def test_a_guard_of_some_profiles_only(self, monkeypatch, quiet_host, layout, workspace, pattern, guarded):
+        """profile_guards: the deletion guard on the profiles its glob matches, the session's level on the rest."""
+        sts, _ = stubbed_sts(layers=3)
+        use_sts(monkeypatch, sts)
+        session = make_session(perm_config(policies=TestChangingWhileRunning.BROAD,
+                                           profile_guards={pattern: {"destructive_guard": "on"}}), workspace, layout)
+        session.start()
+        try:
+            assert ("DenyDestroyAll" in layers_text(session._states[0])) == guarded
+            instructions = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            assert ("deletion guard" in instructions) == guarded
         finally:
             session.stop()
 

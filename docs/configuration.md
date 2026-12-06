@@ -29,6 +29,7 @@ Precedence, highest first: command-line options (including [`--set KEY=VALUE`](c
 | `mcp_only` | `false` | AWS only through the AWS MCP Server: a deny on every other request in each session's guard layer, the server given to the agents ([AWS through MCP only](session-policies.md#aws-through-mcp-only)). CLI: `-s mcp_only=true` |
 | `destructive_guard` | `off` | `off`, `on` (no delete, terminate or purge) or `own` (only what the agent creates: named with the workspace's marker, EC2, ELB, EFS and VPC Lattice tagged at creation, and its stacks) ([Deletion guard](session-policies.md#deletion-guard)). CLI: `-s destructive_guard=own` |
 | `destructive_tag` | `workspace=<marker>` | With `own`: the tag (`key=value`) the agent's EC2, ELB, EFS and VPC Lattice resources get at creation. CLI: `-s destructive_tag=owner=agent` |
+| `profile_guards` | none | Profile globs mapped to their own `escalation_guard`, `destructive_guard` and `exfiltration_guard` levels, first match wins; a level left out is the session's ([Guards for one profile](session-policies.md#guards-for-one-profile)). CLI: `-s profile_guards='{"prod":{"destructive_guard":"on"}}'` |
 | `ceiling` | none | A policy name or a JSON file under your own permissions that no session policy or grant goes past (scoped credentials; [The ceiling](session-policies.md#the-ceiling)); or a mapping of profile globs to one (or `null`), first match wins |
 
 ## 3. Permission requests
@@ -143,7 +144,7 @@ models:
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
 | `remote.agent_permissions` | `ask` with Telegram (not Cursor's or Kiro's CLI), else `edits` | With nobody at a terminal: `ask` (edits allowed except outside the folder or into agent and editor settings; other tool calls asked on your phone), `edits` (edits only; not with Codex) or `all` (every tool, in the container) |
 | `remote.end_with_credentials` | `false` | End the session with its AWS credentials (else the agent goes on without AWS) |
-| `remote.git_history` | `false` | The folder's current branch goes with its history and the agent's commits come back onto it ([With the git history](remote.md#with-the-git-history)); off: files only |
+| `remote.git_history` | `true` | A folder that is a git repository: its current branch goes with its history and the agent's commits come back onto it ([With the git history](remote.md#with-the-git-history)); `false`: files only |
 | `remote.templates` | `{}` | Named ways to start ([below](#remote-templates)) |
 | `remote.template` | none | The template a start uses when it names none. CLI: `--template` |
 | `remote.folders` | `~/cactus-remote` | Where sessions on a [new folder](remote.md#on-a-new-folder) come back, each in a folder of its name. CLI: `--new-folder` |
@@ -171,7 +172,7 @@ models:
 |---|---|---|
 | `channel.type` | none | `telegram`. The bot token and pairing live in `~/.cactus/channel/`, not here (*Mobile › Status*, or `cactus setup channel`) |
 | `channel.notify` | `false` | A local session started from the Web UI or VS Code gets a chat of its own: its requests to answer there too, its alerts ([Telegram](telegram.md#a-local-sessions-chat)) |
-| `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end. `false`: only that the turn ended |
+| `channel.agent_replies` | `true` | Remote sessions: the agent's reply at each turn's end, and its last message when the session ends during a turn. `false`: only that the turn or session ended |
 | `channel.totp` | on once an authenticator app is set up | High-risk requests need an authenticator code. `false` does not relax that: they then cannot be approved from the phone |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
 | `channel.voice_languages` | any | The languages you speak in voice messages (`[it, en]`): the transcription chooses among them |

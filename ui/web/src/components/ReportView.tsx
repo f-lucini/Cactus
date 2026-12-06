@@ -117,7 +117,17 @@ function VerdictCard({ verdict }: { verdict: Verdict }) {
         <span style={{ ...styles.verdict, color: tone.fg, borderColor: tone.fg }}>
           <ToneIcon tone={verdict.tone} />{verdict.label.replace(/^./, (c) => c.toUpperCase())}
         </span>
+        {verdict.partial && (
+          <span style={{ ...styles.verdict, fontSize: 12.5, color: TONES.danger.fg, borderColor: TONES.danger.fg }}>
+            <ToneIcon tone="danger" />Partial review
+          </span>
+        )}
       </div>
+      {verdict.partial && (
+        <p style={{ margin: '10px 0 0', fontSize: 13.5, lineHeight: 1.55, color: TONES.danger.fg }}>
+          <InlineMarkdown text={verdict.partial} />
+        </p>
+      )}
       {verdict.summary && <p style={{ margin: '10px 0 0', fontSize: 14.5, lineHeight: 1.6, maxWidth: '80ch' }}><InlineMarkdown text={verdict.summary} /></p>}
       {verdict.reason && <p style={{ margin: '10px 0 0', fontSize: 13.5, lineHeight: 1.55, color: colors.muted }}><InlineMarkdown text={verdict.reason} /></p>}
       <p style={{ margin: '10px 0 0', fontSize: 12, color: colors.faint }}>The verdict is the model's advice; the counts come from CloudTrail and the tool's own records.</p>

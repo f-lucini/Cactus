@@ -86,6 +86,11 @@ destructive_guard: off
 # With own: the tag of the agent's EC2, ELB, EFS and VPC Lattice resources (default
 # workspace=<marker>). CLI: -s destructive_tag=owner=agent
 # destructive_tag: owner=agent
+# Guards of some profiles only (docs/session-policies.md, Guards for one
+# profile): profile globs, first match wins; a level left out is the session's.
+# profile_guards:
+#   prod-*: {destructive_guard: on, escalation_guard: high}
+#   sandbox: {escalation_guard: off}
 
 # A ceiling of your own under your permissions: a policy name or a JSON file
 # that no session policy or grant goes past (scoped credentials). null: none.
@@ -331,7 +336,7 @@ budget:
 #   max_hours: 8
 #   agent_permissions: ask                  # ask (on Telegram; the default with it), edits or all
 #   end_with_credentials: false             # otherwise the agent goes on without AWS
-#   git_history: false                      # true: the branch's history goes, the agent's commits come back
+#   git_history: true                       # the branch's history goes, the agent's commits come back; false: files only
 #   folders: ~/cactus-remote                # where sessions on a new folder come back (--new-folder NAME)
 #   template: null                          # the template a start uses when it names none (--template)
 #   templates:                              # named ways to start (docs/remote.md#templates)

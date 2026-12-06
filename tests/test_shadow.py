@@ -146,6 +146,128 @@ def test_result_goes_elsewhere_when_both_changed_a_file(tmp_path, folder):
     assert (tmp_path / "work.cactus-r1" / "src" / "app.py").read_text() == "agent\n"
 
 
+def test_applying_a_result_leaves_the_folders_repositories_alone(tmp_path, folder):
+    """
+    The folder a repository, with another one inside it: Apply writes the agent's files and never a `.git`. The
+    branches, commits and index stay as they were, the inner repository (never sent) included.
+    """
+    def git(where, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    git(folder, "init", "-q")
+    git(folder, "add", "src", "README.md")
+    git(folder, "commit", "-qm", "mine")
+    inner = folder / "vendor" / "lib"
+    inner.mkdir(parents=True)
+    git(inner, "init", "-q")
+    (inner / "lib.c").write_text("int x;\n")
+    git(inner, "add", "lib.c")
+    git(inner, "commit", "-qm", "theirs")
+    before = {where: (git(where, "rev-parse", "HEAD"), git(where, "ls-files", "-s")) for where in (folder, inner)}
+    repo = repo_for(tmp_path, folder)
+    base = repo.snapshot("refs/cactus/snapshot/r1", "start")
+    assert base.nested_repos == ["vendor/lib"]
+
+    def change(work):
+        (work / "src" / "app.py").write_text("print('v2')\n")
+        (work / "vendor" / "lib").mkdir(parents=True)
+        (work / "vendor" / "lib" / "new.c").write_text("agent's\n")  # beside the inner repository's files
+
+    result = result_from(tmp_path, repo, base.commit, change)
+    outcome = repo.apply(base.commit, result, tmp_path / "elsewhere")
+    assert outcome.elsewhere is None and (folder / "src" / "app.py").read_text() == "print('v2')\n"
+    for where in (folder, inner):
+        assert (git(where, "rev-parse", "HEAD"), git(where, "ls-files", "-s")) == before[where]
+        git(where, "fsck", "--no-progress")
+    assert " M src/app.py" in git(folder, "status", "--porcelain")  # the agent's work, uncommitted
+
+
+def test_a_clone_the_agent_made_is_a_repository_again(tmp_path, folder):
+    """bring_nested: its branches from the shadow repository, its files the result's, never over a repo of yours."""
+    def git(where, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    clone = tmp_path / "instance-clone"  # what the agent made on the instance
+    clone.mkdir()
+    git(clone, "init", "-q", "-b", "main")
+    (clone / "a.txt").write_text("v1\n")
+    git(clone, "add", "a.txt")
+    git(clone, "commit", "-qm", "upstream")
+    git(clone, "checkout", "-qb", "fix")
+    (clone / "a.txt").write_text("v2\n")
+    git(clone, "commit", "-qam", "the agent's fix")
+    repo = repo_for(tmp_path, folder)
+    repo.ensure()
+    repo.git("fetch", "-q", str(clone), "+refs/heads/*:refs/cactus/nested/r1/0/*")
+    target = folder / "vendor" / "tool"  # its files, as the result wrote them, one left uncommitted
+    target.mkdir(parents=True)
+    (target / "a.txt").write_text("v3, uncommitted\n")
+    mine = folder / "mine"
+    mine.mkdir()
+    git(mine, "init", "-q")
+    notes = repo.bring_nested(folder, "r1", [
+        {"path": "vendor/tool", "index": 0, "branch": "fix", "url": "https://github.com/acme/tool.git"},
+        {"path": "mine", "index": 0, "branch": "fix", "url": None}])
+    assert git(target, "symbolic-ref", "--short", "HEAD").strip() == "fix"
+    assert git(target, "log", "--format=%s", "fix").splitlines() == ["the agent's fix", "upstream"]
+    assert sorted(git(target, "branch", "--format=%(refname:short)").split()) == ["fix", "main"]
+    assert git(target, "status", "--porcelain").strip() == "M a.txt"
+    assert git(target, "remote", "get-url", "origin").strip() == "https://github.com/acme/tool.git"
+    assert "a repository again, on fix" in notes[0] and "is a repository of yours" in notes[1]
+    assert git(mine, "branch", "--list").strip() == ""  # yours: untouched
+
+
+def test_a_repository_of_yours_inside_the_folder_gets_the_agents_commits(tmp_path, folder):
+    """
+    Its files go with the folder's, its branch with its history; at the end it is kept in the result whatever the
+    agent added, and at Apply its branch moves forward to the agent's commit, its files the result's.
+    """
+    from cactus.shadow import SEND_MAX_NESTED_REPOS
+
+    def git(where, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    lib = folder / "lib"
+    lib.mkdir()
+    git(lib, "init", "-q", "-b", "main")
+    (lib / "f.txt").write_text("v1\n")
+    git(lib, "add", "f.txt")
+    git(lib, "commit", "-qm", "mine")
+    start = git(lib, "rev-parse", "HEAD").strip()
+    repo = repo_for(tmp_path, folder)
+    base = repo.snapshot("refs/cactus/snapshot/r1", "start", nested=True, max_repos=SEND_MAX_NESTED_REPOS)
+    assert "lib/f.txt" in tree_files(repo, base.commit) and base.nested_left == []
+
+    other = tmp_path / "instance"  # the instance: the folder, the repository made again, the agent's commit
+    repo.materialize(base.commit, other)
+    git(other / "lib", "init", "-q", "-b", "main")
+    git(other / "lib", "fetch", "-q", "--update-head-ok", str(lib), "main:main")
+    git(other / "lib", "reset", "-q")
+    (other / "lib" / "f.txt").write_text("v2\n")
+    git(other / "lib", "commit", "-qam", "the agent's change")
+    for n in range(3):  # repositories the agent made, past a limit of 1: lib is kept all the same
+        made = other / f"clone{n}"
+        made.mkdir()
+        git(made, "init", "-q")
+        (made / "x").write_text("x\n")
+    instance = ShadowRepo(repo.git_dir, other)
+    result = instance.snapshot("refs/cactus/result/r1", "end", parent=base.commit, nested=True, max_repos=1,
+                               keep=frozenset({"lib"}))
+    assert "lib/f.txt" in tree_files(repo, result.commit)
+    repo.git("fetch", "-q", str(other / "lib"), "+refs/heads/*:refs/cactus/nested/r1/0/*")
+
+    outcome = repo.apply(base.commit, result.commit, tmp_path / "elsewhere", nested=True)
+    assert outcome.elsewhere is None and (lib / "f.txt").read_text() == "v2\n"
+    notes = repo.bring_nested(folder, "r1", [{"path": "lib", "index": 0, "branch": "main", "url": None}],
+                              sent={"lib": {"branch": "main", "base": start}}, snapshot=base.commit,
+                              written=outcome.written, in_place=True)
+    assert git(lib, "log", "--format=%s", "main").splitlines() == ["the agent's change", "mine"]
+    assert git(lib, "status", "--porcelain").strip() == "" and notes[0].startswith("lib: ")
+
+
 def test_symlinks_are_reported(tmp_path, folder):
     repo = repo_for(tmp_path, folder)
     base = repo.snapshot("refs/cactus/snapshot/r1", "start").commit

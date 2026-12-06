@@ -18,15 +18,21 @@ against `sandbox/review-schema.json`. With `analysis.engine: bedrock` the same
 prompt and schema go to Amazon Nova Micro instead, in one tool-less Converse
 call (bedrock.py). Advisory only: it never answers for the user, and a review that
 fails or times out is reported and the user answers anyway.
+
+Before the call, the values a reviewer does not need are redacted (redact.py). A
+review the model refuses (refusal.py) is said as such, never as a plain failure,
+and runs once more without the session's chat: the request alone gets reviewed,
+and the user is told which part to inspect by hand.
 """
 
 import json
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from .analyzer import ANALYZER_DIR, AnalysisError, make_nonce, run_analysis, wrap_evidence
+from .analyzer import ANALYZER_DIR, AnalysisError, AnalysisRefused, make_nonce, run_analysis, wrap_evidence
+from .refusal import REFUSAL_REASON, iso_stamp, partial_instruction
 
 REVIEW_PROMPT_FILE = ANALYZER_DIR / "review-prompt.md"
 REVIEW_SCHEMA_FILE = ANALYZER_DIR / "review-schema.json"
@@ -82,28 +88,65 @@ def session_chat(sources: list[tuple[Path, Any]], session_start: str,
     return collect_chats(sources, start, datetime.now(timezone.utc) + CHAT_MARGIN, journal_dir)
 
 
-def review_prompt(evidence: dict[str, Any]) -> str:
-    """The evidence, nonce-wrapped (any copy of the delimiters inside it is stripped)."""
+def review_prompt(evidence: dict[str, Any], left_out: Optional[list[str]] = None) -> str:
+    """
+    The evidence, nonce-wrapped (any copy of the delimiters inside it is stripped); with `left_out`, a retry
+    after a refusal, the host's note on what it lacks.
+    """
     prompt, _stripped = wrap_evidence(json.dumps(evidence, indent=1, ensure_ascii=False), make_nonce(),
                                       intro="Review the permission request described by the evidence below.")
-    return prompt
+    return prompt + (f"\n{partial_instruction(left_out)}\n" if left_out else "")
 
 
-def run_review_on_bedrock(evidence: dict[str, Any], client: Any, region: str) -> dict[str, Any]:
+def without_chat(evidence: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """
+    After a refusal: the evidence without the session's chat (the request and the host's view of it stay),
+    and where the chat left out is, for the user to inspect (never what it says).
+    """
+    agent = [m for m in evidence.get("recent_agent_activity") or [] if isinstance(m, dict)]
+    # Said to the model too, outside the evidence's markers: counts and stamps, nothing the session wrote.
+    times = sorted(t for t in (iso_stamp(m.get("time")) for m in agent) if t)
+    span = f", from {times[0]} to {times[-1]}" if len(times) > 1 else f", at {times[0]}" if times else ""
+    where = (f"the session's chat ({len(evidence.get('user_messages') or [])} user message(s), {len(agent)} "
+             f"recent agent entr{'y' if len(agent) == 1 else 'ies'}{span})")
+    return {**evidence, "user_messages": [], "recent_agent_activity": []}, where
+
+
+def reviewed_despite_refusal(evidence: dict[str, Any],
+                             review_once: Callable[[dict[str, Any], list[str]], dict[str, Any]]) -> tuple[Optional[dict[str, Any]], str]:
+    """
+    The model refused to review a request (REVIEW_EXTRA_CALLS more call, the user is waiting): once more
+    without the session's chat. Returns (the review of the request alone or None, what to tell the user).
+    """
+    part, where = without_chat(evidence)
+    if not evidence.get("user_messages") and not evidence.get("recent_agent_activity"):
+        return None, f"{REFUSAL_REASON}: the request itself (its reason, its statements) made the reviewer refuse; review it by hand"
+    try:
+        return review_once(part, [where]), f"{REFUSAL_REASON}; the review above left out {where}: inspect it by hand"
+    except AnalysisRefused:
+        return None, (f"{REFUSAL_REASON}: refused again without {where}, so the request itself (its reason, "
+                      f"its statements) may be the cause; review it by hand")
+
+
+def run_review_on_bedrock(evidence: dict[str, Any], client: Any, region: str,
+                          left_out: Optional[list[str]] = None) -> dict[str, Any]:
     """
     The review on Amazon Nova Micro (analysis.engine `bedrock`).
 
     Raises:
         BedrockError: the call failed or the answer is not the object asked for.
+        AnalysisRefused: the model refused to review it.
     """
     from .bedrock import REVIEW_MAX_TOKENS, REVIEW_MODEL, analyse_with_schema, inference_profile
 
     return analyse_with_schema(client, inference_profile(REVIEW_MODEL, region), REVIEW_PROMPT_FILE,
-                               REVIEW_SCHEMA_FILE, review_prompt(evidence), validate_review, REVIEW_MAX_TOKENS)
+                               REVIEW_SCHEMA_FILE, review_prompt(evidence, left_out), validate_review,
+                               REVIEW_MAX_TOKENS)
 
 
 def run_review(evidence: dict[str, Any], work_dir: Path, image: str, token_file: Optional[Path],
-               login_file: Optional[Path] = None, **kwargs: Any) -> dict[str, Any]:
+               login_file: Optional[Path] = None, left_out: Optional[list[str]] = None,
+               **kwargs: Any) -> dict[str, Any]:
     """
     Run the sandboxed review and return the validated answer.
 
@@ -112,11 +155,12 @@ def run_review(evidence: dict[str, Any], work_dir: Path, image: str, token_file:
     requests can run side by side. `kwargs` go to `run_analysis` (the agent, the tests' runner).
 
     Raises:
-        AnalysisError: the sandbox could not run, timed out or answered badly.
+        AnalysisError: the sandbox could not run, timed out or answered badly (AnalysisRefused: the model
+            refused to review it).
     """
     work_dir.mkdir(parents=True, exist_ok=True)
     try:
-        return run_analysis(review_prompt(evidence), work_dir / "prompt.txt", image, token_file, login_file,
+        return run_analysis(review_prompt(evidence, left_out), work_dir / "prompt.txt", image, token_file, login_file,
                             system_prompt_file=REVIEW_PROMPT_FILE, schema_file=REVIEW_SCHEMA_FILE,
                             validate=validate_review, timeout=REVIEW_TIMEOUT, **kwargs)
     finally:

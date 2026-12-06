@@ -24,7 +24,7 @@ The token and pairing stay in `~/.cactus/channel/` (0600), never in the config f
 |---|---|---|
 | `channel.type` | none | `telegram`: on |
 | `channel.notify` | `false` | Local sessions started from the Web UI or VS Code get a [chat of their own](#a-local-sessions-chat), to answer their requests there too; remote sessions always have one |
-| `channel.agent_replies` | `true` | The agent's reply at each turn's end; `false`: only that it ended |
+| `channel.agent_replies` | `true` | The agent's reply at each turn's end, and its last message when the session ends during a turn; `false`: only that it ended |
 | `channel.totp` | on once an authenticator is set up | High-risk requests need an authenticator code; off, or without an authenticator, they cannot be approved from the phone at all |
 | `channel.voice` | `false` | Voice messages to remote sessions, transcribed on the instance, sent after `/y` |
 | `channel.voice_languages` | any | The languages you speak in them (`[it, en]`): set it if you mix languages or speak one with an accent, so that English spoken with an Italian accent is not written as Italian |
@@ -40,7 +40,7 @@ A remote session's chat and commands: [Following it on Telegram](remote.md#follo
 
 With `channel.notify: true` (*Mobile*, in the bar, or one session's `-s channel.notify=true`), a local session started from the Web UI or VS Code gets a [session bot](#session-bots-made-for-you) of its own while it runs:
 
-- **Its permission requests**, AWS and network, answerable there or on the computer: the first answer counts, and the other side shows it at once. Low risk (no warning: no wildcard, sensitive action or missing expected calls; with the [checks](permission-requests.md#checks-before-you-answer) on, they also found nothing): *Approve* and *Deny*. High risk: *Deny*, or approve by replying with a code from your [authenticator](#setting-up-the-bot); without one, only the computer approves it. Git pushes are reviewed on the computer, with their diff. A request the agent rewrote after it was shown is not applied, and is shown again.
+- **Its permission requests**, AWS and network, answerable there or on the computer: the first answer counts, and the other side shows it at once. Low risk (no warning: no wildcard, sensitive action or missing expected calls; with the [checks](permission-requests.md#checks-before-you-answer) on, they also found nothing): *Approve* and *Deny*. High risk: *Deny*, or *Approve with code*, which asks for a code from your [authenticator](#setting-up-the-bot) in a message Telegram opens the reply to at once: type the six digits and send (replying to the request with the code works too; a wrong or used code asks again). Without an authenticator only the computer approves it. Git pushes are reviewed on the computer, with their diff. A request the agent rewrote after it was shown is not applied, and is shown again.
 - **Its alerts**: the live monitor, the budget, an expired sign-in, a usage limit; the monitor's and the budget's come with *Revoke AWS credentials* and *End the session*. Nothing that needs no answer (a login renewed, credentials rotated).
 - **`/status`, `/stop`, `/revoke`, `/help`.** Text typed there never reaches the agent: type its instructions in the editor.
 

@@ -59,14 +59,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .analyzer import (ANALYZER_DIR, AnalysisError, _check_objects, analysis_sandbox, ensure_image, make_nonce,
-                       run_analysis, wrap_evidence)
+from .analyzer import (ANALYZER_DIR, AnalysisError, AnalysisRefused, _check_objects, analysis_sandbox, ensure_image,
+                       make_nonce, run_analysis, wrap_evidence)
 from .credentials import atomic_write
 from .egress import analysis_policy, read_log as read_egress_log, summarize
 from .gitguard import describe_findings, introduced, is_git_finding, snapshot_agent_homes, snapshot_state
 from .launcher import ATTACH_SSH
 from .notify import SEVERITY_ORDER, Notification, _clip, assess, publish
 from .permissions import read_log
+from .redact import redact
+from .refusal import MONITOR_EXTRA_CALLS, describe_refusal, localize, partial_instruction
 
 MONITOR_FILE = "monitor.jsonl"
 MONITOR_PROMPT_FILE = ANALYZER_DIR / "monitor-prompt.md"
@@ -288,14 +290,30 @@ class Monitor:
             # What the host priced from the AWS Price List (pricing.py): the model checks it and
             # estimates only the rest.
             evidence["aws_cost_by_host"] = budget.apply_events(events)
+        # What the reviewer does not need leaves the prompt (redact.py); monitor.jsonl keeps no evidence.
+        evidence, findings["redacted_values"] = redact(evidence)
         nonce = make_nonce()
-        prompt, stripped = wrap_evidence(json.dumps(evidence, ensure_ascii=False), nonce,
-                                         intro="Review this window of the running session described below.")
+
+        def prompt_for(part: dict[str, Any], left_out: Optional[list[str]] = None) -> str:
+            text, _ = wrap_evidence(json.dumps(part, ensure_ascii=False), nonce,
+                                    intro="Review this window of the running session described below.")
+            return text + ("\n" + partial_instruction(left_out) + "\n" if left_out else "")
+
+        _, stripped = wrap_evidence(json.dumps(evidence, ensure_ascii=False), nonce)
         findings["injection_markers_stripped"] = stripped
 
         review, model, error = None, None, None
         try:
-            review, model = self.review(prompt, self.index)
+            review, model = self.review(prompt_for(evidence), self.index)
+        except AnalysisRefused as e:
+            # Session data blinded the reviewer: the parts that pass are reviewed, the rest is said (refusal.py).
+            found = localize(evidence, lambda part, left: self.review(prompt_for(part, left), self.index),
+                             MONITOR_EXTRA_CALLS)
+            findings["analysis_refused"] = found.finding(e)
+            if found.result is not None:
+                review, model = found.result
+            else:
+                error = str(e)[:500]
         except Exception as e:  # advisory: the deterministic checks still decide below
             error = str(e)[:500]
 
@@ -310,6 +328,8 @@ class Monitor:
             "egress_refused": sum(d["count"] for d in refused), "model": model, "review": review, "error": error,
             "alert": alert.to_dict() if alert else None,
         }
+        if findings.get("analysis_refused"):
+            record["refused"] = findings["analysis_refused"]  # the report says it, and does not resend the window
         if cost is not None:
             record["aws_cost"] = {"one_time_usd": cost.one_time, "hourly_usd": cost.hourly, "basis": cost.basis}
         self._append(record)
@@ -451,6 +471,10 @@ class Monitor:
         if findings.get("injection_markers_stripped"):
             reasons.append("evidence delimiters planted in the session data (possible prompt injection)")
             severity = "critical"
+        # A refusal alerts by itself, whatever the parts that passed showed (refusal.py).
+        if findings.get("analysis_refused"):
+            reasons.append(_clip(describe_refusal(findings["analysis_refused"])))
+            severity = max(severity, "high", key=SEVERITY_ORDER.index)
         # Spent as soon as they succeed: said whatever the model thinks of the task (pricing.COSTLY_CALLS).
         for costly in findings.get("costly_calls") or []:
             reasons.append(f"costly call {costly['call']} ({costly['region']}): {costly['what']}")
@@ -465,7 +489,8 @@ class Monitor:
                 reasons.append(f"suspected prompt injection in {_clip(item['location'])}: {_clip(item['excerpt'])}")
                 severity = "critical"
         else:
-            fallback = assess(session.session_id, {**findings, "costly_calls": []}, None)  # said above
+            fallback = assess(session.session_id, {**findings, "costly_calls": [], "analysis_refused": None},
+                              None)  # said above
             if fallback:
                 reasons += fallback.reasons + [f"(the model could not review this window: {_clip(error)})"]
                 severity = max(severity, fallback.severity, key=SEVERITY_ORDER.index)
@@ -582,7 +607,9 @@ def reuse_in_report(evidence: dict[str, Any], windows: list[dict[str, Any]],
             {"window": f"{w.get('start')} - {w.get('end')}", "anomaly": w["review"].get("anomaly"),
              "severity": w["review"].get("severity"), "summary": w["review"].get("summary"),
              "findings": w["review"].get("findings"), "prompt_injection": w["review"].get("prompt_injection"),
-             "events": len(w.get("event_ids") or [])}
+             "events": len(w.get("event_ids") or []),
+             # A part of the window made its reviewer refuse: reviewed without it, and not sent again here.
+             **({"partial_review": True} if isinstance(w.get("refused"), dict) else {})}
             for w in reviewed
         ],
     }

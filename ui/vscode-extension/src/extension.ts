@@ -753,7 +753,8 @@ async function handleWebSocketEvent(
     case 'credentials_expiring': {
       const profile = event.data.profile as string;
       const remaining = event.data.expires_in_seconds as number;
-      vscode.window.showWarningMessage(`Credentials for ${profile} expire in ${Math.floor(remaining / 60)} minutes (renewal is automatic)`);
+      // Sent only when the automatic renewal is late: usually the host's own sign-in for that profile has ended.
+      vscode.window.showWarningMessage(`Credentials for ${profile} expire in ${Math.floor(remaining / 60)} minutes and could not be renewed yet: check the host's sign-in for that profile.`);
       break;
     }
 

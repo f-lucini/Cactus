@@ -671,7 +671,8 @@ class TestOriginAndHost:
             "settings": ["ceiling=netadmin"], "escalation_guard": "high"})
         assert r.status_code == 200, r.text
         assert r.json() == [{"profile": "dev", "role": False, "used": 1500, "room": 548, "grants": 0, "escalates": [],
-                             "guard_layers": 0, "guard_used": 0, "named": 0, "max_named": 10, "error": None}]
+                             "guard_layers": 0, "guard_used": 0, "guard_room": 2, "named": 0, "max_named": 10,
+                             "error": None}]
         assert not ws.exists() and seen["workspace"] is None and seen["guard_chosen"] is True
         assert seen["config"].policies.rules[0].spec.managed == ["readonly", "AWSLambda_FullAccess"]
         assert seen["config"].ceiling == "netadmin"
@@ -1890,12 +1891,18 @@ class TestSessionManager:
         finally:
             manager.stop_session(sid)
 
-    def test_expiry_warning_is_sent_once(self, monkeypatch, quiet_host, layout, workspace):
+    def test_expiry_warning_only_when_renewal_is_late_and_once(self, monkeypatch, quiet_host, layout, workspace):
         manager, sid, events, _ = self.start(monkeypatch, layout, workspace, issues=1)
         try:
             state = self.session(manager, sid)._states[0]
             expires = state.credentials.expiration.timestamp()
-            monkeypatch.setattr(sm_module.time, "time", lambda: expires - 120)
+            # Just past the renewal threshold, before the rotator's next tick: an ordinary renewal, no news; nor
+            # before ten minutes remain.
+            for left in (14 * 60 + 30, 10 * 60 + 30):
+                monkeypatch.setattr(sm_module.time, "time", lambda left=left: expires - left)
+                manager._poll_sessions()
+            assert not [e for e in events if e.type == WSEventType.CREDENTIALS_EXPIRING]
+            monkeypatch.setattr(sm_module.time, "time", lambda: expires - 120)  # renewal failing: told once
             manager._poll_sessions()
             manager._poll_sessions()
             warnings = [e for e in events if e.type == WSEventType.CREDENTIALS_EXPIRING]

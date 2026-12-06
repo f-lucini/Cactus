@@ -73,6 +73,10 @@ from .remote import END_MARGIN, HISTORY_BRANCH, PACKAGE_DIR, PYTHON, RESULT_BRAN
 
 CONTAINER_USER = "vscode"
 WARN_BEFORE_END = timedelta(minutes=30)
+# Before the time limit (remote.max_hours), which stops the agent even mid-turn: said this long ahead.
+WARN_BEFORE_LIMIT = timedelta(minutes=10)
+# A turn cut by the session's end (run_turn's timeout): what it says, so it is not offered a reply.
+CUT_BY_END = "the turn did not finish before the session's end"
 TICK_SECONDS = 1.0
 MAX_QUEUED_INPUTS = 3
 MAX_REPLY_CHARS = 200_000
@@ -302,6 +306,56 @@ def parse_codex(stdout: str) -> Turn:
     return turn
 
 
+def take_branches(repo: Any, source: Path, prefix: str) -> list[str]:
+    """
+    A repository's branches (`source`, its `.git`, the agent's writing) fetched into repo.git under `prefix`:
+    git only reads objects from it (no hook of its runs on a fetch, nor its fsmonitor) and checks them
+    (transfer.fsckObjects). The names taken, at most MAX_HISTORY_BRANCHES, each a plain branch name.
+    """
+    from .shadow import BRANCH_NAME, MAX_HISTORY_BRANCHES
+
+    safe = ["-c", f"safe.directory={source}", "-c", "protocol.file.allow=always"]
+    listed = repo.git(*safe, "ls-remote", "--heads", "--", str(source)).decode("utf-8", errors="replace")
+    names = []
+    for line in listed.splitlines():
+        _commit, _, ref = line.partition("\t")
+        name = ref.removeprefix("refs/heads/")
+        if ref.startswith("refs/heads/") and BRANCH_NAME.match(name):
+            names.append(name)
+    names = names[:MAX_HISTORY_BRANCHES]
+    if names:
+        repo.git(*safe, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", str(source),
+                 *(f"+refs/heads/{name}:{prefix}{name}" for name in names))
+    return names
+
+
+def _small_text(path: Path, limit: int = 64 * 1024) -> str:
+    """A small file the container wrote, as text: never through a link, never past `limit` bytes."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        return os.read(fd, limit).decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
+
+
+def _origin_url(config: Path) -> Optional[str]:
+    """
+    `remote.origin.url` of a repository the agent made, read from its config file alone (no include followed,
+    no other config read), or None.
+    """
+    try:
+        if config.is_symlink() or not config.is_file() or config.stat().st_size > 64 * 1024:
+            return None
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+        result = subprocess.run(["git", "config", "--file", str(config), "--get", "remote.origin.url"],
+                                capture_output=True, timeout=30, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    url = result.stdout.decode("utf-8", errors="replace").strip()
+    return url[:500] if result.returncode == 0 and url else None
+
+
 def run_turn(agent: str, command: list[str], text: str, timeout: float,
              run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
              env: Optional[dict[str, str]] = None) -> Turn:
@@ -310,8 +364,7 @@ def run_turn(agent: str, command: list[str], text: str, timeout: float,
         result = run(command, input=b"" if agent == "cursor" else text.encode("utf-8"), capture_output=True,
                      timeout=max(60.0, timeout), env=env)
     except subprocess.TimeoutExpired:
-        return Turn(ok=False, detail="the turn did not finish before the session's end",
-                    seconds=time.monotonic() - started)
+        return Turn(ok=False, detail=CUT_BY_END, seconds=time.monotonic() - started)
     except OSError as e:
         return Turn(ok=False, detail=str(e), seconds=time.monotonic() - started)
     stdout = result.stdout.decode("utf-8", errors="replace")
@@ -488,9 +541,16 @@ class RemoteHost(LiveControl, RequestAnswers):
         self.messenger: Optional[Messenger] = None
         self._stop_polling = threading.Event()
         self.warned_end = False
+        self.warned_limit = False
         self.said_ended = False
         self.finished = False
         self.last_reply = ""
+        # Whether the chat was shown the agent's reply to its last turn: if not, the session's end shows its last
+        # message (channel.agent_replies), so the user can go on from what it said.
+        self.reply_shown = True
+        self.turn_started: Optional[datetime] = None
+        # The repositories the agent made in the folder, taken at the end (take_nested), for state.json.
+        self.nested: list[dict[str, Any]] = []
         self._last_sync = 0.0
         # A voice message's text waiting for /y, and until when.
         self.heard: Optional[tuple[str, float]] = None
@@ -659,6 +719,42 @@ class RemoteHost(LiveControl, RequestAnswers):
             self.clone_repos(repos)
         if self.history_branch():
             self.make_repository()
+        self.make_nested_repositories()
+
+    def make_nested_repositories(self) -> None:
+        """
+        The repositories inside the user's folder that came with their branch's history (remote.nested_history):
+        each made a repository at its commit, as make_repository makes the folder's, so the agent commits there
+        as at home. Their files are the snapshot's already; their commits go back with the others' (take_nested).
+        """
+        from .remote import NESTED_HISTORY_BRANCH, NESTED_PATH
+        from .shadow import BRANCH_NAME, REMOTE_NAME, REMOTE_URL, SEND_MAX_NESTED_REPOS
+
+        listed = self.data.get("nested_history") or []
+        for item in listed[:SEND_MAX_NESTED_REPOS] if isinstance(listed, list) else []:
+            if not isinstance(item, dict):
+                continue
+            path, branch, index = item.get("path"), item.get("branch"), item.get("index")
+            if not (isinstance(path, str) and NESTED_PATH.match(path) and isinstance(branch, str)
+                    and BRANCH_NAME.match(branch) and isinstance(index, int) and not isinstance(index, bool)):
+                continue
+            target = self.workspace / path
+            if target.is_symlink() or not target.is_dir() or (target / ".git").exists():
+                continue
+            git = ["git", "-c", "core.hooksPath=/dev/null", "-C", str(target)]
+            for command in (["init", "-q", "--initial-branch", branch],
+                            ["fetch", "-q", "--no-tags", "--update-head-ok", "--no-write-fetch-head",
+                             str(self.root / "repo.git"), f"refs/heads/{NESTED_HISTORY_BRANCH}{index}:refs/heads/{branch}"],
+                            ["reset", "-q"]):
+                result = self._run([*git, *command], capture_output=True, timeout=1800)
+                if result.returncode != 0:
+                    detail = (result.stderr or b"").decode("utf-8", errors="replace").strip()[-300:]
+                    print(f"nested {path}: its history could not be set up (git {command[0]}): {detail}", flush=True)
+                    break
+            remotes = item.get("remotes") or {}
+            for name, url in list(remotes.items())[:10] if isinstance(remotes, dict) else []:
+                if isinstance(name, str) and isinstance(url, str) and REMOTE_NAME.match(name) and REMOTE_URL.match(url):
+                    self._run([*git, "remote", "add", name, url], capture_output=True, timeout=60)
 
     def checkout_read_only(self) -> None:
         """
@@ -724,25 +820,49 @@ class RemoteHost(LiveControl, RequestAnswers):
         checks them; a `.git` that is not a plain directory is not read.
         """
         from .remote import AGENT_REFS
-        from .shadow import BRANCH_NAME, MAX_HISTORY_BRANCHES
 
         source = self.workspace / ".git"
         if source.is_symlink() or not source.is_dir():
             print("history: the folder's .git is not a directory any more: no commits taken", flush=True)
             return
         repo.drop_refs(AGENT_REFS)
-        safe = ["-c", f"safe.directory={source}", "-c", "protocol.file.allow=always"]
-        listed = repo.git(*safe, "ls-remote", "--heads", "--", str(source)).decode("utf-8", errors="replace")
-        names = []
-        for line in listed.splitlines():
-            _commit, _, ref = line.partition("\t")
-            name = ref.removeprefix("refs/heads/")
-            if ref.startswith("refs/heads/") and BRANCH_NAME.match(name):
-                names.append(name)
-        names = names[:MAX_HISTORY_BRANCHES]
-        if names:
-            repo.git(*safe, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", str(source),
-                     *(f"+refs/heads/{name}:{AGENT_REFS}{name}" for name in names))
+        take_branches(repo, source, AGENT_REFS)
+
+    def take_nested(self, repo: Any, paths: list[str]) -> list[dict[str, Any]]:
+        """
+        The repositories the agent made in the folder (a clone), as take_commits takes the folder's own: their
+        branches into repo.git under refs/nested/<n>/, commits and branch names only, for the computer to make
+        each a repository again at Apply (remote.bring_nested). With each, read as text and checked: the branch
+        checked out and the `origin` URL, never anything else of its configuration. A repository whose `.git` is
+        not a plain directory, or that is not on a branch, is left as files.
+        """
+        from .remote import NESTED_REFS
+        from .shadow import BRANCH_NAME, MAX_NESTED_REPOS, REMOTE_URL, ShadowError
+
+        repo.drop_refs(NESTED_REFS)
+        found: list[dict[str, Any]] = []
+        # The user's own first (sent at the start, all of them), then at most MAX_NESTED_REPOS the agent made.
+        keep = self.sent_repositories()
+        theirs = [p for p in paths if p in keep]
+        for path in theirs + [p for p in paths if p not in keep][:MAX_NESTED_REPOS]:
+            source = self.workspace / path / ".git"
+            if source.is_symlink() or not source.is_dir() or (self.workspace / path).is_symlink():
+                continue
+            try:
+                head = _small_text(source / "HEAD").strip()
+                branch = head.removeprefix("ref: refs/heads/") if head.startswith("ref: refs/heads/") else ""
+                index = len(found)
+                names = take_branches(repo, source, f"{NESTED_REFS}{index}/")
+            except (OSError, ShadowError) as e:
+                print(f"nested {path}: {e}", flush=True)
+                continue
+            if not names:
+                continue
+            url = _origin_url(source / "config")
+            found.append({"path": path, "index": index, "branches": names,
+                          "branch": branch if BRANCH_NAME.match(branch) and branch in names else names[0],
+                          "url": url if url and REMOTE_URL.match(url) else None})
+        return found
 
     def clone_repos(self, repos: list[dict[str, Any]]) -> None:
         """
@@ -983,6 +1103,7 @@ class RemoteHost(LiveControl, RequestAnswers):
         if self.permissions == "ask":
             session.tool_gate = self.tool_gate
         session.extra_context = self.reply_context()
+        session.own_folder = False  # a copy: reply_context says how its work and commits come back
         if self.data.get("instance_account"):
             from .remote import instance_deny_statements
             session.extra_deny = {str(self.data["instance_account"]): instance_deny_statements()}
@@ -1183,6 +1304,8 @@ class RemoteHost(LiveControl, RequestAnswers):
             self.answer(target, approve=True, code=None)
         elif action == "deny":
             self.answer(target, approve=False, code=None)
+        elif action == "code":
+            self.ask_code(target)
         elif action == "stop":
             self.finish("stopped from the channel")
         elif action == "revoke":
@@ -1512,6 +1635,7 @@ class RemoteHost(LiveControl, RequestAnswers):
 
     def start_turn(self, text: str) -> None:
         self.busy, self.idle_since, self.done_by = True, None, None
+        self.reply_shown, self.turn_started = False, _now()
         if self.native and self.turns == 0 and self.session is not None and self.session.instructions_text:
             # The editor's own CLI gets no managed instructions of cactus's: the session's rules lead its task.
             text = f"{self.session.instructions_text}\n\n# Your task\n\n{text}"
@@ -1584,6 +1708,11 @@ class RemoteHost(LiveControl, RequestAnswers):
         if turn.thread_id:
             self.thread_id = turn.thread_id
         self.last_reply = turn.reply
+        if not turn.ok and turn.detail == CUT_BY_END:
+            # Stopped by the session's end (its time limit): the end, a moment later, says so with the agent's last
+            # message; "reply to go on" here would be a promise the session can no longer keep.
+            self.write_state("running", last_turn=_now().isoformat(timespec="seconds"))
+            return
         minutes = int(turn.seconds // 60)
         # The agent said the task is done: not when a message is queued for it, nor at its usage limit.
         done = turn.done and turn.ok and hit is None and not self.inputs
@@ -1615,6 +1744,7 @@ class RemoteHost(LiveControl, RequestAnswers):
         body = ""
         if self.config.channel.agent_replies and turn.reply:
             body = "The agent:\n" + untrusted(turn.reply)
+            self.reply_shown = True
         stop = self.buttons.issue("stop", "")
         self.send(message(head, body), [("End the session", stop)])
         self.write_state("running", last_turn=_now().isoformat(timespec="seconds"))
@@ -1774,6 +1904,13 @@ class RemoteHost(LiveControl, RequestAnswers):
             self.finish("stopped from your computer", shutdown=False)
         elif now >= self.ends_by:
             self.finish("the time limit (remote.max_hours)")
+        elif now >= self.ends_by - WARN_BEFORE_LIMIT and not self.warned_limit:
+            self.warned_limit = True
+            working = (" The agent is still working: it is stopped then, mid-turn, and its last message comes here."
+                       if self.busy else "")
+            self.send(f"cactus · {self.workspace.name}: the session reaches its time limit (remote.max_hours) at "
+                      f"{self._hhmm(self.ends_by)}.{working} Its work then waits on the instance: Continue on your "
+                      f"computer gives it more time.")
         elif (end := self.source_end()) and now >= end - END_MARGIN and self.config.remote.end_with_credentials:
             self.finish("the session's AWS credentials ended")
         elif end and now >= end and not self.said_ended:
@@ -1828,10 +1965,10 @@ class RemoteHost(LiveControl, RequestAnswers):
         repo = ShadowRepo(self.root / "repo.git", self.workspace)
         try:
             base = repo.git("rev-parse", f"refs/heads/{SNAPSHOT_BRANCH}").decode().strip()
-            # A repository the agent cloned into the folder comes back as its files: its own .git (history,
-            # config, hooks) stays here, said with what was left out.
+            # A repository the agent cloned into the folder comes back as its files, and of its .git only its
+            # branches and commits (take_nested): its config and hooks stay here.
             result = repo.snapshot(f"refs/heads/{RESULT_BRANCH}", f"cactus: {self.id}, the folder at the end",
-                                   parent=base, nested=True)
+                                   parent=base, nested=True, keep=self.sent_repositories())
         except ShadowError as e:
             print(f"result: {e}", flush=True)
             return None, []
@@ -1840,7 +1977,61 @@ class RemoteHost(LiveControl, RequestAnswers):
                 self.take_commits(repo)
             except ShadowError as e:  # the files come back all the same
                 print(f"history: {e}", flush=True)
-        return result.commit, result.secrets + result.too_large + [f"{p}/.git" for p in result.nested_repos]
+        try:
+            self.nested = self.take_nested(repo, result.nested_repos)
+        except ShadowError as e:  # their files come back all the same
+            print(f"nested: {e}", flush=True)
+        taken = {n["path"] for n in self.nested}
+        return result.commit, result.secrets + result.too_large + [f"{p}/.git" for p in result.nested_repos
+                                                                   if p not in taken]
+
+    # The tail of a transcript read for the agent's last message: its newest lines are what is wanted.
+    LAST_WORDS_TAIL = 2 * 1024 * 1024
+
+    def last_words(self) -> str:
+        """
+        The agent's last message: its last turn's reply when that turn ended, else (cut mid-turn) the newest
+        assistant message since the turn began in the host's copy of its transcript (the journal), read as
+        the container's text: no link followed, the tail only. Empty for the editors' CLIs, whose transcript
+        cactus does not see.
+        """
+        if not self.busy and self.last_reply:
+            return self.last_reply
+        if self.session is None or self.native or self.turn_started is None:
+            return ""
+        from .agents import CODEX
+        from .journal import open_under, walk_files
+        from .report import parse_codex_line, parse_transcript_line
+
+        since, now = self.turn_started - timedelta(seconds=5), _now() + timedelta(minutes=1)
+        newest: tuple[str, str] = ("", "")
+        for data_dir, agent in self.session.chat_sources():
+            parse = parse_codex_line if agent is CODEX else parse_transcript_line
+            for pattern in agent.transcript_globs:
+                for rel, _st in walk_files(data_dir, pattern.split("/")):
+                    fd = open_under(data_dir, rel)
+                    if fd is None:
+                        continue
+                    try:
+                        size = os.fstat(fd).st_size
+                        start = max(0, size - self.LAST_WORDS_TAIL)
+                        chunk = os.pread(fd, size - start, start).decode("utf-8", errors="replace")
+                    finally:
+                        os.close(fd)
+                    lines = chunk.splitlines()[1 if start else 0:]  # a line cut by the tail is not one
+                    for entry in (e for line in lines for e in parse(line, since, now)):
+                        if entry["role"] == "assistant" and entry["time"] >= newest[0]:
+                            newest = (entry["time"], entry["text"])
+        return newest[1]
+
+    def sent_repositories(self) -> frozenset[str]:
+        """The repositories inside the folder whose files the computer sent (its bundle's nested_paths)."""
+        from .remote import NESTED_PATH
+        from .shadow import SEND_MAX_NESTED_REPOS
+
+        listed = self.data.get("nested_paths") or []
+        return frozenset(p for p in (listed[:SEND_MAX_NESTED_REPOS] if isinstance(listed, list) else [])
+                         if isinstance(p, str) and NESTED_PATH.match(p))
 
     def wipe_secrets(self) -> None:
         """
@@ -1868,15 +2059,19 @@ class RemoteHost(LiveControl, RequestAnswers):
             traceback.print_exc()
         # Whatever fails on the way, the secrets go, the state says "ended" and the instance stops.
         result, left_out = _attempt(self.commit_result) or (None, [])
+        # What the agent said last, when the chat has not shown it (the session ended during a turn, or at its
+        # end with no reply sent): the user goes on from it, on the computer or with Continue.
+        words = (_attempt(self.last_words) or "") if self.config.channel.agent_replies and not self.reply_shown else ""
         # Said before "ended": the computer, which waits for it, then brings the work back and replaces the
         # session bot's token, after which this chat can no longer be written.
         _attempt(lambda: self.send(message(
             f"cactus · {self.workspace.name}: session ended ({reason}). {CHAT_CLOSED}",
             "Its work is on its way to your computer." if not shutdown else
-            f"Its work and conversation wait on the instance, stopped. {CONTINUE_HINT}")))
+            f"Its work and conversation wait on the instance, stopped. {CONTINUE_HINT}",
+            ("The agent's last message:\n" + untrusted(words)) if words else "")))
         self.wipe_secrets()
         _attempt(lambda: self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
-                                          last_reply=self.last_reply[:4000]))
+                                          last_reply=self.last_reply[:4000], nested=self.nested))
         if shutdown:
             self.shutdown()
 
@@ -1894,7 +2089,8 @@ class RemoteHost(LiveControl, RequestAnswers):
                                    f"The instance stops; what was done comes back with Bring back from your "
                                    f"computer."))  # before "failed", as in finish
         self.wipe_secrets()
-        _attempt(lambda: self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50]))
+        _attempt(lambda: self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50],
+                                          nested=self.nested))
         self.shutdown()
 
     def shutdown(self) -> None:
@@ -1925,7 +2121,8 @@ def finalize(bundle: Path) -> int:
     host.wipe_secrets()
     record = {"status": "ended", "time": _now().isoformat(timespec="seconds"),
               "reason": "the session's process stopped before its end (a reboot, an interruption, a crash)",
-              "session_id": previous.get("session_id"), "result": result, "left_out": left_out[:50]}
+              "session_id": previous.get("session_id"), "result": result, "left_out": left_out[:50],
+              "nested": host.nested}
     atomic_write(host.root / "state.json", json.dumps(record, indent=2) + "\n", 0o600)
     return 0
 

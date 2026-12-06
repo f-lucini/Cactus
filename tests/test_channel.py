@@ -310,6 +310,13 @@ class TestMessenger:
         assert [c[0] for c in fake.calls] == ["editMessageReplyMarkup", "deleteMessage"]
         assert fake.calls[1][1] == {"chat_id": 42, "message_id": 6}
 
+    def test_ask_opens_the_reply_at_once(self):
+        fake = FakeTelegram()
+        TelegramMessenger(TelegramAPI(TOKEN, fake), PAIRING).ask("r1: type the code", "6-digit code")
+        method, params = fake.calls[-1]
+        assert method == "sendMessage"
+        assert params["reply_markup"] == {"force_reply": True, "input_field_placeholder": "6-digit code"}
+
 
 class TestMasking:
     def test_credentials_masked_names_kept(self):

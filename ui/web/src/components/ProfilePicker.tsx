@@ -29,7 +29,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import * as api from '../api';
 import { policyLabel, type AwsProfile, type ConfigResponse, type PolicyMeasure, type PolicyOption, type PolicySpec,
-  type SavedPolicy } from '../types';
+  type ProfileGuards, type SavedPolicy } from '../types';
 import { Button, DefaultSelect, colors, s } from '../ui';
 import { InlinePolicyInput, PolicyJsonModal } from './PolicyJsonModal';
 
@@ -144,6 +144,12 @@ export function configCeilingFor(name: string, config: ConfigResponse | null): s
   return match?.[1] || null;
 }
 
+/** The guard levels the config's `profile_guards` sets for a profile: its first matching glob's, or none. */
+export function configGuardsFor(name: string, config: ConfigResponse | null): ProfileGuards {
+  const match = Object.entries(config?.profile_guards || {}).find(([glob]) => glob === name || globMatch(glob, name));
+  return match?.[1] || {};
+}
+
 /** What "For all profiles" gives every profile with no choice of its own ('' each: the config's). */
 export interface SharedChoices {
   policy: string;
@@ -240,15 +246,24 @@ export function SizeMeter({ found, max, stale }: { found: PolicyMeasure[]; max: 
   const color = room < 300 ? colors.warning : colors.primary;
   const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
   const grants = tight.grants > 0 ? `, with ${plural(tight.grants, 'saved grant')}` : '';
-  // The guards' own room: 2 layers of their own on scoped credentials; on a role, the inline policy they share
-  // with the grants, or up to 3 extra layers once they no longer fit it.
-  const guardsOut = tight.role && tight.guard_layers > 0;
-  const guardMax = tight.role ? (guardsOut ? 3 * max : max) : 2 * max;
-  const guardText = !tight.role
-    ? `${tight.guard_used.toLocaleString()} of ${guardMax.toLocaleString()} characters in their own 2 layers, not shared with requests`
-    : guardsOut
-      ? `${tight.guard_used.toLocaleString()} characters in ${plural(tight.guard_layers, 'extra layer')} on the role's session`
-      : `${tight.guard_used.toLocaleString()} of the inline policy's ${max.toLocaleString()} characters`;
+  // The guards' own room: their layers on scoped credentials (2, fewer under AWS Credential Daemon's boundary,
+  // none when it takes them all); on a role, the inline policy they share with the grants, or up to 3 extra
+  // layers once they no longer fit it. The guards' bar shows the profile tightest on that room, which need
+  // not be the one tightest on the session layer.
+  const guardLayers = (m: PolicyMeasure) => m.guard_room ?? (m.role ? 3 : 2);
+  const guardCap = (m: PolicyMeasure) => (m.role ? (m.guard_layers > 0 ? guardLayers(m) * max : max) : guardLayers(m) * max);
+  const guardFill = (m: PolicyMeasure) => (guardCap(m) > 0 ? m.guard_used / guardCap(m) : 1);
+  const g = measured.reduce((a, b) => (guardFill(b) > guardFill(a) ? b : a));
+  const guardsOut = g.role && g.guard_layers > 0;
+  const noGuardLayer = !g.role && guardLayers(g) === 0;
+  const guardMax = guardCap(g);
+  const guardText = noGuardLayer
+    ? "no layer of their own (AWS Credential Daemon's take them all): their denies are in the session layer above"
+    : !g.role
+      ? `${g.guard_used.toLocaleString()} of ${guardMax.toLocaleString()} characters in their own ${plural(guardLayers(g), 'layer')}, not shared with requests`
+      : guardsOut
+        ? `${g.guard_used.toLocaleString()} characters in ${plural(g.guard_layers, 'extra layer')} on the role's session`
+        : `${g.guard_used.toLocaleString()} of the inline policy's ${max.toLocaleString()} characters`;
   return (
     <div role="status" style={{ opacity: stale ? 0.55 : 1 }}>
       <div style={styles.meter}
@@ -267,16 +282,16 @@ export function SizeMeter({ found, max, stale }: { found: PolicyMeasure[]; max: 
           {tight.role ? ` · ${tight.named} of ${tight.max_named} policies by ARN` : ''}
         </span>
       </div>
-      {tight.guard_used > 0 && (
+      {(g.guard_used > 0 || noGuardLayer) && (
         <div style={styles.meter}
-          title={tight.role
+          title={g.role
             ? "The guards: escalation, exfiltration, deletion and the remote instances' denies."
             : "The guards: escalation, exfiltration, deletion and the remote instances' denies. Room left here costs the requests nothing; the deletion guard fills it with more services."}>
           <div style={styles.meterTrack} aria-hidden>
-            <div style={{ ...styles.meterFill, width: `${Math.min(100, (tight.guard_used / guardMax) * 100)}%`, backgroundColor: guardsOut ? colors.warning : colors.muted }} />
+            <div style={{ ...styles.meterFill, width: `${Math.min(100, guardFill(g) * 100)}%`, backgroundColor: guardsOut || noGuardLayer ? colors.warning : colors.muted }} />
           </div>
           <span>
-            Guards: {guardText}
+            {measured.length > 1 && g !== tight ? `${g.profile}: ` : ''}Guards: {guardText}
             {guardsOut && (
               <span style={{ color: colors.warning }}> · as scoped credentials, which MemoryDB, AWS Quick and CloudSearch do not accept: those services are out of reach this session</span>
             )}
