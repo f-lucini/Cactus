@@ -76,22 +76,23 @@ cactus start --remote --task "Fix the failing tests in api/" ~/proj -p dev=power
 *Continue on a remote instance…* in a running local session's details (`--continue`) moves it: the agent resumes the same conversation remotely. Only the workspace's latest session can move, and it stops only once the plan's checks pass and you confirm.
 
 - **The agent**: Claude Code or Codex run as their CLI, with `models:`. With Cursor or Kiro and no agent, their own CLI runs, with an API key in `~/.cactus/cursor-api-key` or `~/.cactus/kiro-api-key` (Kiro: Pro plans; experimental: `allowed_tools` cannot apply).
-- **Your folder** goes as files, uncommitted changes included; git's data stays on your computer, unless you send the [branch's history](#with-the-git-history). Left out, and listed first: what `.gitignore` excludes, caches, likely secrets (`.env`, keys, `*.tfstate`…), files over 50 MB.
+- **Your folder** goes as files, uncommitted changes included, and, when it is a git repository, its current [branch's history](#with-the-git-history). Left out, and listed first: what `.gitignore` excludes, caches, likely secrets (`.env`, keys, `*.tfstate`…), files over 50 MB, repositories of their own inside it.
 - **[Read-only folders](container.md#read-only-folders)** (`read_only_folders`) go the same way, each a copy the agent reads at `/read-only/<name>` and nothing comes back from.
 
 ### With the git history
 
-By default the agent works on files and its work comes back uncommitted. With `remote.git_history: true` (*Options › Git › Git history* in the start panel for one session, *Remote › Configure › Each session › Git history* for every one, or `-s remote.git_history=true`) the folder's current branch goes with its history:
+As in a local session, where the agent commits in your own repository, the agent's commits come back to yours: a folder that is a git repository goes with its current branch's history (`remote.git_history`, on by default). *Git history › Files only* in the start panel's *Options › Git* (or `-s remote.git_history=false`; for every session, *Remote › Configure › Each session › Git history*) sends the files alone, and the work comes back uncommitted.
 
 ```bash
-cactus start --remote -s remote.git_history=true --task "Merge upstream and fix the conflicts" ~/proj
+cactus start --remote --task "Merge upstream and fix the conflicts" ~/proj
 ```
 
 - **On the instance** the folder is a repository on the same branch and commit, your uncommitted changes still uncommitted, with your remotes that carry no credentials (HTTPS or SSH URLs; not local paths or helpers such as `codecommit::`). The agent commits and branches as at home.
 - **At Apply** the agent's commits move your branch forward, and `git status` shows only what it left uncommitted. Its new branches are made under their names.
 - **Left aside** under `refs/cactus/remote/<id>/<branch>` (the apply says why; merge or cherry-pick them): commits on your branch when you moved it meanwhile, switched branch, staged something, or the result went to another folder; commits that change a file of yours that was never sent (a secret, an ignored file); a branch whose name you already have.
-- **The plan says** what goes, and names the files that look like secrets in the history: they go with it, whatever the snapshot leaves out. That is why it is off by default.
-- Only for a folder that is the top of a repository with a branch checked out; not for [new folders](#on-a-new-folder).
+- **The plan says** what goes, and warns of the files that look like secrets in the history: they go with it, whatever the snapshot leaves out. If one is there, choose *Files only* before *Start*.
+- Only for a folder that is the top of a repository with a branch checked out; not for [new folders](#on-a-new-folder). A folder inside a repository, or with none, goes as files.
+- **A repository the agent clones** into the folder (or into a new folder) comes back as a repository: its files, its branches and commits (never its configuration or hooks), on the branch the agent left checked out, with `origin` when it is an HTTPS URL with no credentials or an SSH one; `git status` there shows what the agent left uncommitted. Where you already have a repository at that path, yours is left alone and the agent's branches stay in the shadow repository, as the apply says.
 
 ### What the agent may do
 
@@ -110,7 +111,7 @@ cactus start --remote -s remote.git_history=true --task "Merge upstream and fix 
 
 ### On a new folder
 
-A new folder sends nothing from your computer: it is empty, or holds a [template](#templates)'s repositories cloned on the instance. In the Web UI, give a workspace that does not exist: **Check what is sent** asks to use it as a new folder. On a terminal, use `--new-folder` with a path, or a bare name that goes under `remote.folders` (`~/cactus-remote`). The folder is made only when the work comes back, and only if the agent wrote something: a session that changed no file makes none. A repository the agent clones into the folder comes back as its files; its `.git` (the clone's history) stays on the instance and is listed as not brought back.
+A new folder sends nothing from your computer: it is empty, or holds a [template](#templates)'s repositories cloned on the instance. In the Web UI, give a workspace that does not exist: **Check what is sent** asks to use it as a new folder. On a terminal, use `--new-folder` with a path, or a bare name that goes under `remote.folders` (`~/cactus-remote`). The folder is made only when the work comes back, and only if the agent wrote something: a session that changed no file makes none. A repository the agent clones into the folder comes back as a repository, with its branches and commits ([how](#with-the-git-history)).
 
 ```bash
 cactus start --remote --new-folder api-fix --template api --task "Fix issue 42"

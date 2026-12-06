@@ -144,7 +144,7 @@ models:
 | `remote.max_hours` | `8` | The instance stops after this, whatever happens (1 to 36) |
 | `remote.agent_permissions` | `ask` with Telegram (not Cursor's or Kiro's CLI), else `edits` | With nobody at a terminal: `ask` (edits allowed except outside the folder or into agent and editor settings; other tool calls asked on your phone), `edits` (edits only; not with Codex) or `all` (every tool, in the container) |
 | `remote.end_with_credentials` | `false` | End the session with its AWS credentials (else the agent goes on without AWS) |
-| `remote.git_history` | `false` | The folder's current branch goes with its history and the agent's commits come back onto it ([With the git history](remote.md#with-the-git-history)); off: files only |
+| `remote.git_history` | `true` | A folder that is a git repository: its current branch goes with its history and the agent's commits come back onto it ([With the git history](remote.md#with-the-git-history)); `false`: files only |
 | `remote.templates` | `{}` | Named ways to start ([below](#remote-templates)) |
 | `remote.template` | none | The template a start uses when it names none. CLI: `--template` |
 | `remote.folders` | `~/cactus-remote` | Where sessions on a [new folder](remote.md#on-a-new-folder) come back, each in a folder of its name. CLI: `--new-folder` |

@@ -507,6 +507,40 @@ class TestTurnsAndLimits:
         said = h.client.sent[-1][0]
         assert "The agent's last message:" in said and "the parser is fixed" in said
 
+    def test_a_clone_the_agent_made_is_taken_back_as_branches(self, host):
+        """take_nested: branches and commits into repo.git, its checked-out branch and an acceptable origin."""
+        from cactus.shadow import ShadowRepo
+
+        h = host()
+        h.workspace.mkdir(parents=True, exist_ok=True)
+
+        def git(where, *args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                                  check=True, capture_output=True, text=True).stdout
+
+        clone = h.workspace / "tool"
+        clone.mkdir()
+        git(clone, "init", "-q", "-b", "main")
+        (clone / "a.txt").write_text("x\n")
+        git(clone, "add", "a.txt")
+        git(clone, "commit", "-qm", "one")
+        git(clone, "checkout", "-qb", "agent/fix")
+        git(clone, "remote", "add", "origin", "https://github.com/acme/tool.git")
+        bad = h.workspace / "bad"
+        bad.mkdir()
+        git(bad, "init", "-q", "-b", "main")
+        (bad / "b").write_text("y\n")
+        git(bad, "add", "b")
+        git(bad, "commit", "-qm", "one")
+        git(bad, "remote", "add", "origin", "https://user:secret@example.com/x.git")  # credentials: not kept
+        repo = ShadowRepo(h.root / "repo.git", h.workspace)
+        repo.ensure()
+        found = h.take_nested(repo, ["tool", "bad", "missing"])
+        assert found == [{"path": "tool", "index": 0, "branches": ["agent/fix", "main"], "branch": "agent/fix",
+                          "url": "https://github.com/acme/tool.git"},
+                         {"path": "bad", "index": 1, "branches": ["main"], "branch": "main", "url": None}]
+        assert set(repo.refs_under("refs/nested/0/")) == {"agent/fix", "main"}
+
     def test_the_last_words_come_from_the_turn_or_the_transcript(self, host, tmp_path):
         h = host()
         h.last_reply = "The reply of the turn that ended."

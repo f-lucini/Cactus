@@ -119,6 +119,8 @@ RESULT_BRANCH = "result"
 # remote.git_history: the folder's branch in the instance's repo.git, and the agent's branches taken back there.
 HISTORY_BRANCH = "history"
 AGENT_REFS = "refs/agent/"
+# The branches of the repositories the agent made in the folder (remotehost.take_nested), one prefix each.
+NESTED_REFS = "refs/nested/"
 BOOT_TIMEOUT = 20 * 60
 START_TIMEOUT = 45 * 60  # the tools image is built on the instance the first time
 STOP_TIMEOUT = 10 * 60
@@ -247,6 +249,9 @@ class RemoteState:
     # read_only_folders: the names of their copies on the instance (none of this computer's paths), which a
     # continued run keeps mounting.
     read_only: list[str] = field(default_factory=list)
+    # The repositories the agent made in the folder (a clone), as checked here when the work came back
+    # (nested_repos): made repositories again at Apply (bring_nested).
+    nested: list[dict[str, Any]] = field(default_factory=list)
 
     def save(self, layout: Layout) -> None:
         directory = layout.remote_dir(self.id)
@@ -2247,8 +2252,8 @@ def history_plan(remote: Any, shadow: Any, workspace: Path, folder: list[str]) -
     from .shadow import ShadowError, folder_branch
 
     if not remote.git_history:
-        folder.append("Git history: stays here, and the agent works on the files; the work comes back uncommitted "
-                      "(remote.git_history: true sends this branch and brings the agent's commits back).")
+        folder.append("Git history: stays here (remote.git_history: false), and the agent works on the files; the "
+                      "work comes back uncommitted.")
         return None
     branch, why = folder_branch(workspace)
     if branch is None:
@@ -2264,8 +2269,9 @@ def history_plan(remote: Any, shadow: Any, workspace: Path, folder: list[str]) -
     folder.append(f"Git history: {branch.branch} at {branch.head[:7]} goes with its history{remotes}; the agent "
                   f"commits there, and its commits come back onto {branch.branch} when you apply the work.")
     if secrets:
-        folder.append("  Its history holds files that look like secrets, which go with it whatever the snapshot "
-                      f"leaves out: {', '.join(secrets[:10])}{' ...' if len(secrets) > 10 else ''}")
+        folder.append("  WARNING: its history holds files that look like secrets, which go with it whatever the "
+                      f"snapshot leaves out: {', '.join(secrets[:10])}{' ...' if len(secrets) > 10 else ''}. "
+                      "To send the files only: Git history: Files only (-s remote.git_history=false).")
     return branch
 
 
@@ -3052,8 +3058,15 @@ def _retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = pri
                 # as they arrive (transfer.fsckObjects), reaching the user's repository only at Apply.
                 shadow.drop_refs(f"refs/cactus/history/{remote_id}/")
                 refs.append(f"+{AGENT_REFS}*:refs/cactus/history/{remote_id}/*")
+            nested = nested_repos(status.get("nested"))
+            if nested:
+                # The branches of the repositories the agent made in the folder: commits only, checked as they
+                # arrive, made repositories again at Apply (bring_nested).
+                shadow.drop_refs(f"refs/cactus/nested/{remote_id}/")
+                refs.append(f"+{NESTED_REFS}*:refs/cactus/nested/{remote_id}/*")
             shadow.git("fetch", "-q", connection.url(f"{REMOTE_ROOT}/{remote_id}/repo.git"), *refs,
                        extra_env=connection.git_env())
+            state.nested = nested
             if state.history_branch:
                 found.commits = {name: commit for name, commit in
                                  shadow.refs_under(f"refs/cactus/history/{remote_id}/").items()
@@ -3093,6 +3106,34 @@ def _retrieve(layout: Layout, remote_id: str, stop_running: bool, say: Say = pri
     return found
 
 
+# A repository's path in the folder, as the instance reports it: relative, no `.`, `..` or `.git` step.
+NESTED_PATH = re.compile(r"^(?!.*(?:^|/)\.{1,2}(?:/|$))(?!.*(?:^|/)\.git(?:/|$))[^/\x00-\x1f]{1,255}(?:/[^/\x00-\x1f]{1,255}){0,9}$")
+
+
+def nested_repos(reported: Any) -> list[dict[str, Any]]:
+    """
+    The repositories the agent made in the folder, as the instance's state names them (its writing): each
+    with a plain relative path, an index of its own, a branch name and an `origin` URL Cactus accepts (an
+    HTTPS one with no credentials, or SSH), else none. Their branches themselves are read from the fetched refs.
+    """
+    from .shadow import BRANCH_NAME, MAX_NESTED_REPOS, REMOTE_URL
+
+    found: list[dict[str, Any]] = []
+    for item in reported if isinstance(reported, list) else []:
+        if not isinstance(item, dict):
+            continue
+        path, index, branch, url = item.get("path"), item.get("index"), item.get("branch"), item.get("url")
+        if not (isinstance(path, str) and NESTED_PATH.match(path) and isinstance(index, int)
+                and not isinstance(index, bool) and 0 <= index < MAX_NESTED_REPOS
+                and isinstance(branch, str) and BRANCH_NAME.match(branch)):
+            continue
+        if any(n["index"] == index or n["path"] == path for n in found):
+            continue
+        found.append({"path": path, "index": index, "branch": branch,
+                      "url": url if isinstance(url, str) and REMOTE_URL.match(url) else None})
+    return found[:MAX_NESTED_REPOS]
+
+
 def sent_repos(state: RemoteState, reported: Any) -> list[dict[str, str]]:
     """
     The repositories the instance says it cloned, kept only where this
@@ -3128,7 +3169,21 @@ def apply_result(layout: Layout, remote_id: str) -> Any:
         except ShadowError as e:
             outcome.notes = [f"The agent's commits could not be brought into your repository ({e}); they stay in "
                              f"{shadow.git_dir} under refs/cactus/history/{remote_id}/."]
+    outcome.notes += _bring_nested(shadow, outcome.elsewhere or Path(state.workspace), state)
     return outcome
+
+
+def _bring_nested(shadow: Any, folder: Path, state: RemoteState) -> list[str]:
+    """The repositories the agent made in the folder, repositories again in `folder` (ShadowRepo.bring_nested)."""
+    from .shadow import ShadowError
+
+    if not state.nested:
+        return []
+    try:
+        return shadow.bring_nested(folder, state.id, state.nested)
+    except ShadowError as e:
+        return [f"The agent's repositories could not be made again ({e}): their files are here; their branches "
+                f"stay in {shadow.git_dir} under refs/cactus/nested/{state.id}/."]
 
 
 @dataclass
@@ -3219,6 +3274,7 @@ def apply_new_folder(layout: Layout, state: RemoteState) -> NewFolderOutcome:
         target.rename(folder)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+    outcome.notes += _bring_nested(ShadowRepo(layout.shadow_repo(state.ws_hash), folder), folder, state)
     return outcome
 
 

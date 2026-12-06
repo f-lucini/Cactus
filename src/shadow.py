@@ -36,7 +36,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from stat import S_ISDIR
-from typing import Optional
+from typing import Any, Optional
 
 # Never sent: build output, caches and dependencies that are rebuilt anyway.
 DEFAULT_EXCLUDES = (
@@ -405,6 +405,48 @@ class ShadowRepo:
                          "0" * 40)
                 user_git(folder, "update-ref", "-d", kept + name)
                 notes.append(f"The agent's new branch {name} is in your repository ({tip[:7]}).")
+        return notes
+
+    def bring_nested(self, folder: Path, remote_id: str, nested: list[dict[str, Any]]) -> list[str]:
+        """
+        The repositories the agent made in a remote session's folder (a clone), fetched under
+        refs/cactus/nested/<id>/<n>/, made repositories again in `folder` once their files are there: `git init`,
+        their branches (checked as they arrive), the branch the agent left checked out, the index reset to it
+        (the files are the result's, so `git status` shows what the agent left uncommitted), and `origin` when
+        the instance named an acceptable one. Never into a repository of the user's: a folder with a `.git`
+        already keeps it, and the agent's branches stay here, said so. Notes for the user.
+        """
+        notes: list[str] = []
+        root = os.path.realpath(folder)
+        for item in nested:
+            path, source = item["path"], f"refs/cactus/nested/{remote_id}/{item['index']}/"
+            heads = {name: commit for name, commit in self.refs_under(source).items() if BRANCH_NAME.match(name)}
+            heads = dict(list(heads.items())[:MAX_HISTORY_BRANCHES])
+            if not heads:
+                continue
+            target = folder / path
+            real = os.path.realpath(target)
+            if target.is_symlink() or not target.is_dir() or not real.startswith(root + os.sep):
+                notes.append(f"{path}: not a folder here, so the agent's clone stays as its branches in "
+                             f"{self.git_dir} under {source}.")
+                continue
+            if os.path.lexists(target / ".git"):
+                notes.append(f"{path} is a repository of yours: the agent's branches ({', '.join(heads)}) stay in "
+                             f"{self.git_dir} under {source}, to fetch from there.")
+                continue
+            branch = item["branch"] if item["branch"] in heads else next(iter(heads))
+            user_git(target, "init", "-q")
+            user_git(target, "-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--update-head-ok",
+                     "--no-write-fetch-head", "--", str(self.git_dir),
+                     *(f"+{source}{name}:refs/heads/{name}" for name in heads))
+            user_git(target, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+            user_git(target, "reset", "-q")  # the index to the branch; the files stay the result's
+            url = item.get("url")
+            if url and REMOTE_URL.match(url):
+                user_git(target, "remote", "add", "origin", url)
+            notes.append(f"{path}: the agent's clone is a repository again, on {branch} "
+                         f"({len(heads)} branch{'es' if len(heads) > 1 else ''})"
+                         + (f", origin {url}" if url else "") + ": git status shows what it left uncommitted.")
         return notes
 
     def _fast_forward_refused(self, folder: Path, branch: str, base: str, tip: str, snapshot: str,

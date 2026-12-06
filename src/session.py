@@ -31,7 +31,7 @@ from botocore.exceptions import (BotoCoreError, ClientError, CredentialRetrieval
 
 from . import credsd
 from .config import OWN_ROLE, PROFILE_PATTERN, Config, GitConfig, Layout, added, builtin_extensions, session_extensions
-from .context import aws_mcp_lines, read_only_lines, render_budget_context, render_context
+from .context import aws_mcp_lines, own_folder_lines, read_only_lines, render_budget_context, render_context
 from .credentials import (
     DEFAULT_RENEWAL_THRESHOLD,
     LIFETIME_MARGIN,
@@ -826,6 +826,8 @@ class Session:
         self.request_checks: Optional[bool] = None
         # Lines added to the agent's managed instructions (a remote session's: where its replies go).
         self.extra_context: list[str] = []
+        # The folder is the user's own, mounted (a local session); a remote session's is a copy (remotehost.py).
+        self.own_folder = True
         # The instructions as last written: what a remote session gives an editor's own CLI first.
         self.instructions_text: Optional[str] = None
         # Deny statements for the profiles of one account, by account id: the remote sessions'
@@ -2230,6 +2232,10 @@ class Session:
         if self._read_only:
             instructions = "\n".join([instructions or f"# Session {self.session_id}",
                                       *read_only_lines([target for _host, target in self._read_only])])
+        from .shadow import is_git_repository
+
+        if self.own_folder and not self.clone and is_git_repository(Path(self.workspace_path)):
+            instructions = "\n".join([instructions or f"# Session {self.session_id}", *own_folder_lines()])
         if self.extra_context:
             instructions = "\n".join([instructions or f"# Session {self.session_id}", *self.extra_context])
         self.instructions_text = instructions

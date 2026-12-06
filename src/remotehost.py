@@ -306,6 +306,56 @@ def parse_codex(stdout: str) -> Turn:
     return turn
 
 
+def take_branches(repo: Any, source: Path, prefix: str) -> list[str]:
+    """
+    A repository's branches (`source`, its `.git`, the agent's writing) fetched into repo.git under `prefix`:
+    git only reads objects from it (no hook of its runs on a fetch, nor its fsmonitor) and checks them
+    (transfer.fsckObjects). The names taken, at most MAX_HISTORY_BRANCHES, each a plain branch name.
+    """
+    from .shadow import BRANCH_NAME, MAX_HISTORY_BRANCHES
+
+    safe = ["-c", f"safe.directory={source}", "-c", "protocol.file.allow=always"]
+    listed = repo.git(*safe, "ls-remote", "--heads", "--", str(source)).decode("utf-8", errors="replace")
+    names = []
+    for line in listed.splitlines():
+        _commit, _, ref = line.partition("\t")
+        name = ref.removeprefix("refs/heads/")
+        if ref.startswith("refs/heads/") and BRANCH_NAME.match(name):
+            names.append(name)
+    names = names[:MAX_HISTORY_BRANCHES]
+    if names:
+        repo.git(*safe, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", str(source),
+                 *(f"+refs/heads/{name}:{prefix}{name}" for name in names))
+    return names
+
+
+def _small_text(path: Path, limit: int = 64 * 1024) -> str:
+    """A small file the container wrote, as text: never through a link, never past `limit` bytes."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        return os.read(fd, limit).decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
+
+
+def _origin_url(config: Path) -> Optional[str]:
+    """
+    `remote.origin.url` of a repository the agent made, read from its config file alone (no include followed,
+    no other config read), or None.
+    """
+    try:
+        if config.is_symlink() or not config.is_file() or config.stat().st_size > 64 * 1024:
+            return None
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+        result = subprocess.run(["git", "config", "--file", str(config), "--get", "remote.origin.url"],
+                                capture_output=True, timeout=30, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    url = result.stdout.decode("utf-8", errors="replace").strip()
+    return url[:500] if result.returncode == 0 and url else None
+
+
 def run_turn(agent: str, command: list[str], text: str, timeout: float,
              run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
              env: Optional[dict[str, str]] = None) -> Turn:
@@ -499,6 +549,8 @@ class RemoteHost(LiveControl, RequestAnswers):
         # message (channel.agent_replies), so the user can go on from what it said.
         self.reply_shown = True
         self.turn_started: Optional[datetime] = None
+        # The repositories the agent made in the folder, taken at the end (take_nested), for state.json.
+        self.nested: list[dict[str, Any]] = []
         self._last_sync = 0.0
         # A voice message's text waiting for /y, and until when.
         self.heard: Optional[tuple[str, float]] = None
@@ -732,25 +784,46 @@ class RemoteHost(LiveControl, RequestAnswers):
         checks them; a `.git` that is not a plain directory is not read.
         """
         from .remote import AGENT_REFS
-        from .shadow import BRANCH_NAME, MAX_HISTORY_BRANCHES
 
         source = self.workspace / ".git"
         if source.is_symlink() or not source.is_dir():
             print("history: the folder's .git is not a directory any more: no commits taken", flush=True)
             return
         repo.drop_refs(AGENT_REFS)
-        safe = ["-c", f"safe.directory={source}", "-c", "protocol.file.allow=always"]
-        listed = repo.git(*safe, "ls-remote", "--heads", "--", str(source)).decode("utf-8", errors="replace")
-        names = []
-        for line in listed.splitlines():
-            _commit, _, ref = line.partition("\t")
-            name = ref.removeprefix("refs/heads/")
-            if ref.startswith("refs/heads/") and BRANCH_NAME.match(name):
-                names.append(name)
-        names = names[:MAX_HISTORY_BRANCHES]
-        if names:
-            repo.git(*safe, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", str(source),
-                     *(f"+refs/heads/{name}:{AGENT_REFS}{name}" for name in names))
+        take_branches(repo, source, AGENT_REFS)
+
+    def take_nested(self, repo: Any, paths: list[str]) -> list[dict[str, Any]]:
+        """
+        The repositories the agent made in the folder (a clone), as take_commits takes the folder's own: their
+        branches into repo.git under refs/nested/<n>/, commits and branch names only, for the computer to make
+        each a repository again at Apply (remote.bring_nested). With each, read as text and checked: the branch
+        checked out and the `origin` URL, never anything else of its configuration. A repository whose `.git` is
+        not a plain directory, or that is not on a branch, is left as files.
+        """
+        from .remote import NESTED_REFS
+        from .shadow import BRANCH_NAME, MAX_NESTED_REPOS, REMOTE_URL, ShadowError
+
+        repo.drop_refs(NESTED_REFS)
+        found: list[dict[str, Any]] = []
+        for path in paths[:MAX_NESTED_REPOS]:
+            source = self.workspace / path / ".git"
+            if source.is_symlink() or not source.is_dir() or (self.workspace / path).is_symlink():
+                continue
+            try:
+                head = _small_text(source / "HEAD").strip()
+                branch = head.removeprefix("ref: refs/heads/") if head.startswith("ref: refs/heads/") else ""
+                index = len(found)
+                names = take_branches(repo, source, f"{NESTED_REFS}{index}/")
+            except (OSError, ShadowError) as e:
+                print(f"nested {path}: {e}", flush=True)
+                continue
+            if not names:
+                continue
+            url = _origin_url(source / "config")
+            found.append({"path": path, "index": index, "branches": names,
+                          "branch": branch if BRANCH_NAME.match(branch) and branch in names else names[0],
+                          "url": url if url and REMOTE_URL.match(url) else None})
+        return found
 
     def clone_repos(self, repos: list[dict[str, Any]]) -> None:
         """
@@ -991,6 +1064,7 @@ class RemoteHost(LiveControl, RequestAnswers):
         if self.permissions == "ask":
             session.tool_gate = self.tool_gate
         session.extra_context = self.reply_context()
+        session.own_folder = False  # a copy: reply_context says how its work and commits come back
         if self.data.get("instance_account"):
             from .remote import instance_deny_statements
             session.extra_deny = {str(self.data["instance_account"]): instance_deny_statements()}
@@ -1852,8 +1926,8 @@ class RemoteHost(LiveControl, RequestAnswers):
         repo = ShadowRepo(self.root / "repo.git", self.workspace)
         try:
             base = repo.git("rev-parse", f"refs/heads/{SNAPSHOT_BRANCH}").decode().strip()
-            # A repository the agent cloned into the folder comes back as its files: its own .git (history,
-            # config, hooks) stays here, said with what was left out.
+            # A repository the agent cloned into the folder comes back as its files, and of its .git only its
+            # branches and commits (take_nested): its config and hooks stay here.
             result = repo.snapshot(f"refs/heads/{RESULT_BRANCH}", f"cactus: {self.id}, the folder at the end",
                                    parent=base, nested=True)
         except ShadowError as e:
@@ -1864,7 +1938,13 @@ class RemoteHost(LiveControl, RequestAnswers):
                 self.take_commits(repo)
             except ShadowError as e:  # the files come back all the same
                 print(f"history: {e}", flush=True)
-        return result.commit, result.secrets + result.too_large + [f"{p}/.git" for p in result.nested_repos]
+        try:
+            self.nested = self.take_nested(repo, result.nested_repos)
+        except ShadowError as e:  # their files come back all the same
+            print(f"nested: {e}", flush=True)
+        taken = {n["path"] for n in self.nested}
+        return result.commit, result.secrets + result.too_large + [f"{p}/.git" for p in result.nested_repos
+                                                                   if p not in taken]
 
     # The tail of a transcript read for the agent's last message: its newest lines are what is wanted.
     LAST_WORDS_TAIL = 2 * 1024 * 1024
@@ -1943,7 +2023,7 @@ class RemoteHost(LiveControl, RequestAnswers):
             ("The agent's last message:\n" + untrusted(words)) if words else "")))
         self.wipe_secrets()
         _attempt(lambda: self.write_state("ended", reason=reason, result=result, left_out=left_out[:50],
-                                          last_reply=self.last_reply[:4000]))
+                                          last_reply=self.last_reply[:4000], nested=self.nested))
         if shutdown:
             self.shutdown()
 
@@ -1961,7 +2041,8 @@ class RemoteHost(LiveControl, RequestAnswers):
                                    f"The instance stops; what was done comes back with Bring back from your "
                                    f"computer."))  # before "failed", as in finish
         self.wipe_secrets()
-        _attempt(lambda: self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50]))
+        _attempt(lambda: self.write_state("failed", error=error[:1000], result=result, left_out=left_out[:50],
+                                          nested=self.nested))
         self.shutdown()
 
     def shutdown(self) -> None:
@@ -1992,7 +2073,8 @@ def finalize(bundle: Path) -> int:
     host.wipe_secrets()
     record = {"status": "ended", "time": _now().isoformat(timespec="seconds"),
               "reason": "the session's process stopped before its end (a reboot, an interruption, a crash)",
-              "session_id": previous.get("session_id"), "result": result, "left_out": left_out[:50]}
+              "session_id": previous.get("session_id"), "result": result, "left_out": left_out[:50],
+              "nested": host.nested}
     atomic_write(host.root / "state.json", json.dumps(record, indent=2) + "\n", 0o600)
     return 0
 

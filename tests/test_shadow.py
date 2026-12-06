@@ -183,6 +183,42 @@ def test_applying_a_result_leaves_the_folders_repositories_alone(tmp_path, folde
     assert " M src/app.py" in git(folder, "status", "--porcelain")  # the agent's work, uncommitted
 
 
+def test_a_clone_the_agent_made_is_a_repository_again(tmp_path, folder):
+    """bring_nested: its branches from the shadow repository, its files the result's, never over a repo of yours."""
+    def git(where, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    clone = tmp_path / "instance-clone"  # what the agent made on the instance
+    clone.mkdir()
+    git(clone, "init", "-q", "-b", "main")
+    (clone / "a.txt").write_text("v1\n")
+    git(clone, "add", "a.txt")
+    git(clone, "commit", "-qm", "upstream")
+    git(clone, "checkout", "-qb", "fix")
+    (clone / "a.txt").write_text("v2\n")
+    git(clone, "commit", "-qam", "the agent's fix")
+    repo = repo_for(tmp_path, folder)
+    repo.ensure()
+    repo.git("fetch", "-q", str(clone), "+refs/heads/*:refs/cactus/nested/r1/0/*")
+    target = folder / "vendor" / "tool"  # its files, as the result wrote them, one left uncommitted
+    target.mkdir(parents=True)
+    (target / "a.txt").write_text("v3, uncommitted\n")
+    mine = folder / "mine"
+    mine.mkdir()
+    git(mine, "init", "-q")
+    notes = repo.bring_nested(folder, "r1", [
+        {"path": "vendor/tool", "index": 0, "branch": "fix", "url": "https://github.com/acme/tool.git"},
+        {"path": "mine", "index": 0, "branch": "fix", "url": None}])
+    assert git(target, "symbolic-ref", "--short", "HEAD").strip() == "fix"
+    assert git(target, "log", "--format=%s", "fix").splitlines() == ["the agent's fix", "upstream"]
+    assert sorted(git(target, "branch", "--format=%(refname:short)").split()) == ["fix", "main"]
+    assert git(target, "status", "--porcelain").strip() == "M a.txt"
+    assert git(target, "remote", "get-url", "origin").strip() == "https://github.com/acme/tool.git"
+    assert "a repository again, on fix" in notes[0] and "is a repository of yours" in notes[1]
+    assert git(mine, "branch", "--list").strip() == ""  # yours: untouched
+
+
 def test_symlinks_are_reported(tmp_path, folder):
     repo = repo_for(tmp_path, folder)
     base = repo.snapshot("refs/cactus/snapshot/r1", "start").commit

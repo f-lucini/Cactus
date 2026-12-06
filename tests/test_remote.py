@@ -1704,3 +1704,20 @@ class TestTheStart:
         assert seen == [("push", True)]
         assert not any(p.name.startswith("cactus-new-folder-") for p in Path(tempfile.gettempdir()).iterdir()
                        if p.stat().st_mtime > time.time() - 5)
+
+
+def test_the_instances_account_of_the_agents_clones_is_checked():
+    """nested_repos: the instance's writing; only plain paths, branch names and acceptable URLs are kept."""
+    from cactus.remote import nested_repos
+
+    reported = [{"path": "tool", "index": 0, "branch": "main", "url": "https://github.com/acme/tool.git"},
+                {"path": "sub/lib", "index": 1, "branch": "fix/a", "url": "ext::sh -c touch% /tmp/x"},
+                {"path": "../out", "index": 2, "branch": "main"},
+                {"path": "a/.git/hooks", "index": 3, "branch": "main"},
+                {"path": "ok", "index": 0, "branch": "main"},  # an index taken already
+                {"path": "ok", "index": True, "branch": "main"},
+                {"path": "ok", "index": 4, "branch": "-x"}, "junk"]
+    assert nested_repos(reported) == [
+        {"path": "tool", "index": 0, "branch": "main", "url": "https://github.com/acme/tool.git"},
+        {"path": "sub/lib", "index": 1, "branch": "fix/a", "url": None}]
+    assert nested_repos("not a list") == []

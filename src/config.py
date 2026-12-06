@@ -557,8 +557,9 @@ class RemoteConfig:
     agent_permissions: Optional[str] = None
     end_with_credentials: bool = False
     # The folder's current branch goes with its history, and the agent's commits come back onto it (off: the
-    # files only). Off by default: the history holds whatever was ever committed, secrets included.
-    git_history: bool = False
+    # files only). On by default, as a local session leaves the agent's commits in the user's repository; the
+    # history holds whatever was ever committed, so the plan names its secret-looking files before the start.
+    git_history: bool = True
     mobile_signin: bool = False
     disk_key: str = "cactus"
     # Named templates (RemoteTemplate) and the one a start uses when it names none.
@@ -2547,7 +2548,7 @@ def parse_remote(value: Any) -> RemoteConfig:
             raise ValueError(f"remote.agent_permissions must be one of {', '.join(REMOTE_AGENT_PERMISSIONS)}")
         remote.agent_permissions = value["agent_permissions"]
     remote.end_with_credentials = _bool_key(value, "end_with_credentials", "remote", False)
-    remote.git_history = _bool_key(value, "git_history", "remote", False)
+    remote.git_history = _bool_key(value, "git_history", "remote", True)
     remote.disk_key = text("disk_key", DISK_KEY_PATTERN, "cactus, account, or a KMS key's ARN or alias") or "cactus"
     if value.get("mobile_signin") is not None:
         remote.mobile_signin = _bool_key(value, "mobile_signin", "remote", False)
