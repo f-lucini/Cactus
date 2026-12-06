@@ -655,6 +655,12 @@ export interface AuthConfig {
 export type EgressMode = 'open' | 'allowlist';
 /** egress.exfiltration_guard: no denies, data kept in the organization, or in the account. */
 export type ExfiltrationGuard = 'off' | 'org' | 'account';
+/** The guards `profile_guards` sets for some profiles; a level left out is the session's. */
+export interface ProfileGuards {
+  escalation_guard?: EscalationLevel;
+  destructive_guard?: 'off' | 'on' | 'own';
+  exfiltration_guard?: ExfiltrationGuard;
+}
 
 export interface EgressConfig {
   /** open: anything is reachable; allowlist: only through the session's proxy, to the built-in groups and `allow`. */
@@ -733,6 +739,8 @@ export interface ConfigResponse {
   destructive_guard?: 'off' | 'on' | 'own';
   /** With own: the tag (key=value) the agent's EC2, ELB, EFS and VPC Lattice resources get at creation; null: workspace=<marker>. */
   destructive_tag?: string | null;
+  /** Guard levels of some profiles only: profile glob -> the levels it sets, first match wins. */
+  profile_guards?: Record<string, ProfileGuards>;
   editor: string | null;
   extensions: string[];
   tools: string[];

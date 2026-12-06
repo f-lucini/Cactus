@@ -374,6 +374,7 @@ def get_config(org: Optional[str] = ORG_QUERY) -> ConfigResponse:
         roles=dict(config.roles),
         ceiling=config.ceiling,
         destructive_guard=config.destructive_guard,
+        profile_guards=config.profile_guards,
         destructive_tag=config.destructive_tag,
         editor=config.editor,
         extensions=config.extensions,

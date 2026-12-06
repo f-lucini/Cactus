@@ -204,6 +204,23 @@ Also denied: changing or deleting a stack not named with the marker, importing e
 | Redshift, CodeCommit (they can rename) | `on` and `own`, as room allows | `on`; `own` only through the agent's stacks |
 | With `on`, about fifty more: the security services (CloudTrail Lake, GuardDuty, Config, Security Hub, Macie), S3 Express (its buckets: objects are deleted through an S3 Express session, which the guard cannot tell from a read) and S3 Tables, Route 53 domains and Resolver, Cognito, AppSync, Amplify, ACM and Private CA, EMR (clusters terminated too) and EMR Serverless, SES, Lightsail, WorkSpaces, FSx, Transfer Family, DataSync, DMS, Bedrock, OpenSearch Serverless, MemoryDB, IoT, AppConfig, Cloud Map, WAF, Network Firewall, Storage Gateway, QuickSight, Lake Formation, Managed Airflow, CodeArtifact, CodeDeploy, Image Builder, Directory Service, Keyspaces, Redshift Serverless, Managed Grafana and Prometheus, Data Lifecycle Manager, X-Ray, CloudWatch Synthetics | `on`, as room allows | `on` only (with `own` they would need names the agent gives, which many of them do not carry in their ARNs) |
 
+## Guards for one profile
+
+The escalation, deletion and exfiltration guards apply to every profile of the session, unless you give a profile levels of its own: production with deletions denied and the escalation guard at `high`, a sandbox account with both off, in the same session.
+
+- **Web UI**: with two profiles or more picked, *Options › AWS* starts with **Guards for**: *All profiles* (the session's levels, as before), then each profile. Pick one and move its slider or choose its levels: what you leave as it is follows *All profiles*, and a dot marks the profiles with levels of their own. *Give it all profiles' levels again* takes them back.
+- **Configuration**: `profile_guards`, profile globs mapped to the levels they set, first match wins (as [`ceiling`](#the-ceiling) and `roles`):
+
+```yaml
+profile_guards:
+  prod-*: {destructive_guard: on, escalation_guard: high, exfiltration_guard: account}
+  sandbox: {escalation_guard: off}
+```
+
+- **One session**: `-s profile_guards='{"prod":{"destructive_guard":"on"}}'` (replaces the file's mapping for that session).
+
+A level of a profile's own wins over `-g` and the session's level for that profile only; the automatic `medium` of the escalation guard leaves a profile alone when you set its level yourself. Each profile has its own guard layers anyway, so their room is measured per profile in the **Guards** bar.
+
 
 ## Security
 

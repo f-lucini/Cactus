@@ -295,6 +295,31 @@ class TestApplyCliPolicies:
         with pytest.raises(ValueError, match="ceiling: dev must be"):
             Config._from_dict({"ceiling": {"dev": ["x"]}})
 
+    def test_guards_of_some_profiles_only(self):
+        config = Config._from_dict({
+            "escalation_guard": "low", "destructive_guard": "off",
+            "profile_guards": {"prod-*": {"destructive_guard": "on", "escalation_guard": "high", "exfiltration_guard": "org"},
+                               "sandbox": {"escalation_guard": "off"}}})
+        prod, sandbox, dev = (config.for_profile(p) for p in ("prod-eu", "sandbox", "dev"))
+        assert (prod.destructive_guard, prod.escalation_guard.session_level, prod.exfiltration_guard) == ("on", "high", "org")
+        assert (sandbox.destructive_guard, sandbox.escalation_guard.session_level) == ("off", "off")
+        assert dev is config and dev.escalation_guard.session_level == "low"
+        # YAML's bare on/off, and `tagged` read as own; levels checked.
+        on = Config._from_dict({"profile_guards": {"p": {"destructive_guard": True, "escalation_guard": False}}})
+        assert on.guards_for("p") == {"destructive_guard": "on", "escalation_guard": "off"}
+        assert Config._from_dict({"profile_guards": {"p": {"destructive_guard": "tagged"}}}).guards_for("p") == {
+            "destructive_guard": "own"}
+        for bad, match in (({"bad name": {}}, "not a valid profile name"), ({"p": {"ceiling": "x"}}, "give only"),
+                           ({"p": {"escalation_guard": "max"}}, "escalation_guard must be"),
+                           ({"p": {"exfiltration_guard": "all"}}, "exfiltration_guard must be"), ([], "must map")):
+            with pytest.raises(ValueError, match=match):
+                Config._from_dict({"profile_guards": bad})
+        # As the Web UI sends it.
+        from cactus.config import apply_settings
+        data: dict = {}
+        apply_settings(data, ['profile_guards={"prod":{"destructive_guard":"own"}}'])
+        assert Config._from_dict(data).guards_for("prod") == {"destructive_guard": "own"}
+
     def test_a_role_for_one_profile_and_none_for_scoped(self):
         assert permission_roles(["dev:CactusAgentRole=readonly", "prod:none", "ops/n"]) == {
             "dev": "CactusAgentRole", "prod": "none", "ops": "own"}

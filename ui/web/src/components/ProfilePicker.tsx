@@ -29,7 +29,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import * as api from '../api';
 import { policyLabel, type AwsProfile, type ConfigResponse, type PolicyMeasure, type PolicyOption, type PolicySpec,
-  type SavedPolicy } from '../types';
+  type ProfileGuards, type SavedPolicy } from '../types';
 import { Button, DefaultSelect, colors, s } from '../ui';
 import { InlinePolicyInput, PolicyJsonModal } from './PolicyJsonModal';
 
@@ -142,6 +142,12 @@ export function configCeilingFor(name: string, config: ConfigResponse | null): s
   if (!ceiling || typeof ceiling === 'string') return ceiling || null;
   const match = Object.entries(ceiling).find(([glob]) => glob === name || globMatch(glob, name));
   return match?.[1] || null;
+}
+
+/** The guard levels the config's `profile_guards` sets for a profile: its first matching glob's, or none. */
+export function configGuardsFor(name: string, config: ConfigResponse | null): ProfileGuards {
+  const match = Object.entries(config?.profile_guards || {}).find(([glob]) => glob === name || globMatch(glob, name));
+  return match?.[1] || {};
 }
 
 /** What "For all profiles" gives every profile with no choice of its own ('' each: the config's). */

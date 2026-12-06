@@ -374,7 +374,7 @@ HOST_LOGIN_SECONDS = 30
 # fixed when the container starts (agents, editor, image, mounts, network, git clone mode, analyses,
 # budget, mcp_only, whose MCP server the agents load at their start) and changes only at the next start.
 LIVE_CONFIG_FIELDS = ("profiles", "role_name", "roles", "ceiling", "region", "policies", "escalation_guard",
-                      "destructive_guard", "destructive_tag")
+                      "destructive_guard", "destructive_tag", "profile_guards")
 NOTHING_CHANGES_AWS = "nothing changes for the session's AWS access"
 # Beside it, what the container's git and the egress proxy read again at each use: the session's git config,
 # tokens and key (a directory mount: a file replaced there is what git reads next), the push check's branches
@@ -388,7 +388,7 @@ LIVE_OPTIONS = {"permissions", "policy_files", "roles", "no_role", "region", "es
                 "git_identity", "git_tokens", "git_credentials", "git_ssh_key", "git_ssh_key_file", "git_host_config",
                 "git_push_branches", "egress_allow", "egress_deny", "egress_undeny", "egress_packages"}
 LIVE_SETTINGS = {"profiles", "role_name", "roles", "ceiling", "region", "policies", "escalation_guard",
-                 "destructive_guard", "destructive_tag", "egress.exfiltration_guard",
+                 "destructive_guard", "destructive_tag", "egress.exfiltration_guard", "profile_guards",
                  *(f"git.{name}" for name in LIVE_GIT_FIELDS), *(f"egress.{name}" for name in LIVE_EGRESS_FIELDS)}
 
 
@@ -1546,11 +1546,12 @@ class Session:
         ceiling_ref = config.ceiling_for(profile) if not role_name else None
         named_ceiling = bool(ceiling_ref) and not ceiling_ref.endswith(".json") and not is_readonly(ceiling_ref)
         iam = boto_session.client("iam") if named_ceiling or any(not is_readonly(r) for r in spec.managed) else None
-        deny = inline_deny_statements(config.escalation_guard.level, config.escalation_guard.inline)
+        guarded = config.for_profile(profile)  # the guards' levels for this profile (profile_guards)
+        deny = inline_deny_statements(guarded.escalation_guard.level, guarded.escalation_guard.inline)
         try:
             ceiling = resolve_ceiling(ceiling_ref, account_id, iam) if ceiling_ref else None
             policy = resolve_policy(spec, account_id, iam, grants,
-                                    self._denies(deny, account_id, config, bool(role_name), ceiling),
+                                    self._denies(deny, account_id, guarded, bool(role_name), ceiling),
                                     role=bool(role_name), ceiling=ceiling)
         except PolicyError as e:
             raise SessionError(f"profile {profile!r}: {e}") from e
@@ -1658,10 +1659,15 @@ class Session:
         """
         states = self._states if states is None else states
         config = config or self.config
-        chosen = bool((self.metadata.start_options or {}).get("escalation_guard"))
-        level = config.escalation_guard.session_level
-        broad = {s.name: actions for s in states if (actions := escalation_actions(s.policy))}
-        if not broad or chosen or ESCALATION_LEVELS_ORDER.index(level) >= ESCALATION_LEVELS_ORDER.index("medium"):
+        if (self.metadata.start_options or {}).get("escalation_guard"):
+            return
+        medium_at = ESCALATION_LEVELS_ORDER.index("medium")
+        # A profile whose level profile_guards sets was decided by the user, as `-g` is for them all.
+        broad = {s.name: actions for s in states
+                 if "escalation_guard" not in config.guards_for(s.name)
+                 and ESCALATION_LEVELS_ORDER.index(config.for_profile(s.name).escalation_guard.session_level) < medium_at
+                 and (actions := escalation_actions(s.policy))}
+        if not broad:
             return
         print("\nThese profiles' session policies allow escalating privileges (within your own permissions):")
         for profile, actions in broad.items():
@@ -1675,8 +1681,9 @@ class Session:
             if state.name not in broad:
                 continue
             try:
-                state.policy = state.policy.with_denies(self._denies(medium, state.account_id, config,
-                                                                     bool(state.role), state.policy.ceiling or None))
+                state.policy = state.policy.with_denies(self._denies(medium, state.account_id,
+                                                                     config.for_profile(state.name), bool(state.role),
+                                                                     state.policy.ceiling or None))
                 if state.role:
                     state.role.inline_policy = state.policy.inline_document or None
             except PolicyError as e:
@@ -1702,7 +1709,17 @@ class Session:
 
     def _aws_rules(self) -> list[str]:
         """The agent's instructions on the destructive guard and the ceiling, when the session has them."""
-        lines = destructive_lines(self.config.destructive_guard, self.ws_hash, self.config.destructive_tag)
+        names = [s.name for s in self._states] or list(self.config.profiles)
+        by_level: dict[str, list[str]] = {}
+        for name in names:
+            by_level.setdefault(self.config.for_profile(name).destructive_guard, []).append(name)
+        if len(by_level) <= 1:
+            lines = destructive_lines(next(iter(by_level), self.config.destructive_guard), self.ws_hash,
+                                      self.config.destructive_tag)
+        else:  # profile_guards sets it on some profiles only: each level's lines name them
+            lines = [line.replace("- ", f"- On {', '.join(profiles)}: ", 1)
+                     for level, profiles in by_level.items()
+                     for line in destructive_lines(level, self.ws_hash, self.config.destructive_tag)]
         if any(s.policy.ceiling for s in self._states):
             lines.append("- A ceiling set by the user limits these profiles further (`ceiling` in the Inline "
                          "column): a request for anything outside it stays denied even if approved, so do not ask.")
@@ -4273,15 +4290,16 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
             named_ceiling = bool(ceiling_ref) and not ceiling_ref.endswith(".json") and not is_readonly(ceiling_ref)
             iam = clients.iam() if named_ceiling or any(not is_readonly(r) for r in spec.managed) else None
             ceiling = resolve_ceiling(ceiling_ref, account_id, iam) if ceiling_ref else None
+            guarded = config.for_profile(profile)  # profile_guards' levels for it, as at a start
             policy = resolve_policy(spec, account_id, iam, grants, session_denies(
-                inline_deny_statements(config.escalation_guard.level, config.escalation_guard.inline),
-                account_id, config, extra, ws_hash, role, ceiling), role=role, ceiling=ceiling)
+                inline_deny_statements(guarded.escalation_guard.level, guarded.escalation_guard.inline),
+                account_id, guarded, extra, ws_hash, role, ceiling), role=role, ceiling=ceiling)
             entry["escalates"] = escalation_actions(policy)
-            level = config.escalation_guard.session_level
-            if (not guard_chosen and entry["escalates"]
+            level = guarded.escalation_guard.session_level
+            if (not guard_chosen and "escalation_guard" not in config.guards_for(profile) and entry["escalates"]
                     and ESCALATION_LEVELS_ORDER.index(level) < ESCALATION_LEVELS_ORDER.index("medium")):
                 policy = policy.with_denies(session_denies(inline_deny_statements("medium", enabled=True),
-                                                           account_id, config, extra, ws_hash, role, ceiling))
+                                                           account_id, guarded, extra, ws_hash, role, ceiling))
             # The daemon's own scoped layers leave fewer to the guards, as at a start.
             policy = _measured_daemon_policy(profile, policy, role, cache)
             if role:

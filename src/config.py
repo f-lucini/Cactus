@@ -3,7 +3,7 @@
 import fnmatch
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence, Union
 
@@ -403,7 +403,10 @@ KNOWN_KEYS = {
     "policy_validation", "logging_account", "orgs_dir", "auth", "git", "egress", "agent", "ide", "attach", "budget",
     "assistant", "assistant_model", "assistant_code", "read_only_folders", "allowed_tools", "update_check", "remote", "channel", "models", "resume",
     "lock_installs", "mcp_servers", "mcp_only", "destructive_guard", "destructive_tag", "ceiling",
+    "profile_guards",
 }
+# `profile_guards:` - the guards a profile glob sets for its profiles, over the session's own levels.
+PROFILE_GUARD_KEYS = ("escalation_guard", "destructive_guard", "exfiltration_guard")
 
 # `roles:` values beside a role name: the profile's own role (its role_arn, from its source_profile).
 OWN_ROLE = "own"
@@ -950,6 +953,10 @@ class Config:
     # With `own`: the tag (key=value) of the EC2, ELB, EFS and VPC Lattice resources the agent may delete.
     # None: workspace=<marker>.
     destructive_tag: Optional[str] = None
+    # Guards of some profiles only: profile glob -> {escalation_guard, destructive_guard, exfiltration_guard: level},
+    # first match wins (as `roles`, `ceiling`), each level set there replacing the session's for those profiles
+    # (for_profile). The guards are per profile anyway: each profile's denies are its own session policy.
+    profile_guards: dict[str, dict[str, str]] = field(default_factory=dict)
     region: Optional[str] = None
     # Renew when fewer than this many seconds remain (debug aid for testing rotation).
     debug_renewal_seconds: Optional[int] = None
@@ -1098,6 +1105,27 @@ class Config:
         if not isinstance(self.ceiling, dict):
             return self.ceiling
         return next((ref for pattern, ref in self.ceiling.items() if fnmatch.fnmatchcase(profile, pattern)), None)
+
+    def guards_for(self, profile: str) -> dict[str, str]:
+        """The guard levels `profile_guards` sets for a (concrete) host profile: its first matching glob's, or {}."""
+        return next((levels for pattern, levels in self.profile_guards.items()
+                     if fnmatch.fnmatchcase(profile, pattern)), {})
+
+    def for_profile(self, profile: str) -> "Config":
+        """
+        This config as a profile's guards see it: the levels `profile_guards` sets for it in place of the
+        session's (escalation_guard, destructive_guard, egress.exfiltration_guard), the rest shared.
+        """
+        levels = self.guards_for(profile)
+        if not levels:
+            return self
+        return replace(
+            self,
+            escalation_guard=(_parse_escalation(levels["escalation_guard"]) if "escalation_guard" in levels
+                              else self.escalation_guard),
+            destructive_guard=levels.get("destructive_guard", self.destructive_guard),
+            egress=(replace(self.egress, exfiltration_guard=levels["exfiltration_guard"])
+                    if "exfiltration_guard" in levels else self.egress))
 
     @property
     def ceilings(self) -> list[str]:
@@ -1290,6 +1318,9 @@ class Config:
         if "ceiling" in data:
             config.ceiling = _parse_ceiling(data["ceiling"])
 
+        if "profile_guards" in data:
+            config.profile_guards = _parse_profile_guards(data["profile_guards"])
+
         if data.get("destructive_guard") is not None:
             value = data["destructive_guard"]
             value = {True: "on", False: "off"}.get(value, value) if isinstance(value, bool) else value
@@ -1460,6 +1491,45 @@ def _parse_ceiling(value: Any) -> Union[str, dict[str, Optional[str]], None]:
             ceilings[pattern] = _parse_ceiling_ref(ref, f"ceiling: {pattern}")
         return ceilings
     return _parse_ceiling_ref(value, "ceiling")
+
+
+def _parse_profile_guards(value: Any) -> dict[str, dict[str, str]]:
+    """
+    `profile_guards:` - profile globs mapped to the guard levels they set for their profiles, first match wins:
+    {prod-*: {destructive_guard: on, escalation_guard: high}}. A level left out is the session's.
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError("profile_guards must map profile globs to {escalation_guard, destructive_guard, "
+                         "exfiltration_guard}")
+    guards: dict[str, dict[str, str]] = {}
+    for pattern, levels in value.items():
+        where = f"profile_guards: {pattern}"
+        if not isinstance(pattern, str) or not PROFILE_GLOB_PATTERN.match(pattern):
+            raise ValueError(f"profile_guards: {pattern!r} is not a valid profile name or glob")
+        if levels is None:
+            levels = {}
+        if not isinstance(levels, dict) or set(levels) - set(PROFILE_GUARD_KEYS):
+            raise ValueError(f"{where}: give only {', '.join(PROFILE_GUARD_KEYS)}")
+        parsed: dict[str, str] = {}
+        for key, level in levels.items():
+            if level is None:
+                continue
+            # YAML 1.1 reads a bare off/on as booleans.
+            level = {True: "on", False: "off"}.get(level, level) if isinstance(level, bool) else level
+            if not isinstance(level, str):
+                raise ValueError(f"{where}: {key} must be a level")
+            if key == "escalation_guard":
+                if level not in SESSION_ESCALATION_LEVELS:
+                    raise ValueError(f"{where}: escalation_guard must be one of {', '.join(SESSION_ESCALATION_LEVELS)}")
+            elif key == "destructive_guard":
+                level = normalize_destructive_level(level)
+            elif level not in EXFILTRATION_LEVELS:
+                raise ValueError(f"{where}: exfiltration_guard must be one of {', '.join(EXFILTRATION_LEVELS)}")
+            parsed[key] = level
+        guards[pattern] = parsed
+    return guards
 
 
 def _parse_ceiling_ref(value: Any, where: str) -> Optional[str]:

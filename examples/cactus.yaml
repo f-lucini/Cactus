@@ -86,6 +86,11 @@ destructive_guard: off
 # With own: the tag of the agent's EC2, ELB, EFS and VPC Lattice resources (default
 # workspace=<marker>). CLI: -s destructive_tag=owner=agent
 # destructive_tag: owner=agent
+# Guards of some profiles only (docs/session-policies.md, Guards for one
+# profile): profile globs, first match wins; a level left out is the session's.
+# profile_guards:
+#   prod-*: {destructive_guard: on, escalation_guard: high}
+#   sandbox: {escalation_guard: off}
 
 # A ceiling of your own under your permissions: a policy name or a JSON file
 # that no session policy or grant goes past (scoped credentials). null: none.

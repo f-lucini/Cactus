@@ -684,6 +684,8 @@ class ConfigResponse(BaseModel):
     ceiling: Union[str, dict[str, Optional[str]], None] = None
     destructive_guard: str = "off"
     destructive_tag: Optional[str] = None
+    # Guard levels of some profiles only (profile glob -> {escalation_guard, destructive_guard, exfiltration_guard}).
+    profile_guards: dict[str, dict[str, str]] = {}
     editor: Optional[str]
     extensions: list[str]
     tools: list[str] = []

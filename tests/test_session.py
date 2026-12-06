@@ -3078,6 +3078,21 @@ class TestGuardsInTheSession:
         finally:
             session.stop()
 
+    @pytest.mark.parametrize("pattern, guarded", [("def*", True), ("prod", False)])
+    def test_a_guard_of_some_profiles_only(self, monkeypatch, quiet_host, layout, workspace, pattern, guarded):
+        """profile_guards: the deletion guard on the profiles its glob matches, the session's level on the rest."""
+        sts, _ = stubbed_sts(layers=3)
+        use_sts(monkeypatch, sts)
+        session = make_session(perm_config(policies=TestChangingWhileRunning.BROAD,
+                                           profile_guards={pattern: {"destructive_guard": "on"}}), workspace, layout)
+        session.start()
+        try:
+            assert ("DenyDestroyAll" in layers_text(session._states[0])) == guarded
+            instructions = (layout.context_dir(session.session_id) / CONTEXT_FILE).read_text()
+            assert ("deletion guard" in instructions) == guarded
+        finally:
+            session.stop()
+
 
 def test_format_policy_table():
     from cactus.policies import ResolvedPolicy
