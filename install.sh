@@ -253,9 +253,14 @@ say "Base tools"
 for tool in git curl qrencode; do
   if have "$tool"; then ok "$tool"
   elif need "$tool"; then
-    if ! pkg_install "$tool" && [ "$tool" = qrencode ] && [ "$OS_ID" != fedora ] && [ "$OS_ID" != amzn ] \
-        && { [ "$PKG" = dnf ] || [ "$PKG" = yum ]; }; then
-      MANUAL+=("# qrencode on RHEL and its rebuilds comes from EPEL: https://docs.fedoraproject.org/en-US/epel/")
+    pkg_install "$tool"
+    if ! have "$tool"; then
+      # Said, not left for --check to find: the package manager's error is above, easy to miss in its output.
+      warn "$tool is still missing: the reason is in the messages above"
+      if [ "$tool" = qrencode ] && [ "$OS_ID" != fedora ] && [ "$OS_ID" != amzn ] \
+          && { [ "$PKG" = dnf ] || [ "$PKG" = yum ]; }; then
+        MANUAL+=("# qrencode on RHEL and its rebuilds comes from EPEL: https://docs.fedoraproject.org/en-US/epel/")
+      fi
     fi
   fi
 done
@@ -380,6 +385,7 @@ if [ "$ATTACH" = ssh ]; then
         pkg_install nodejs npm ;;
       *) pkg_install nodejs npm ;;
     esac
+    have npx || warn "Node.js is still missing: the reason is in the messages above"
   fi
 fi
 
@@ -409,17 +415,17 @@ if host_editor "$EDITOR_CMD" >/dev/null; then
   fi
 elif [ "$PLATFORM" = linux ] && [ "$IDE" = vscode ] \
     && { [ "$PKG" = dnf ] || [ "$PKG" = yum ] || [ "$PKG" = pacman ] || [ "$PKG" = zypper ]; }; then
-  # Microsoft's rpm repository, as https://code.visualstudio.com/docs/setup/linux describes.
+  # Microsoft's rpm repository, as https://code.visualstudio.com/docs/setup/linux describes, without its
+  # `rpm --import URL` (it fails where rpm cannot write its download, as in CloudShell): the package manager
+  # takes the key from the repository's gpgkey, after showing its fingerprint and asking.
   vscode_repo="printf '[code]\\nname=Visual Studio Code\\nbaseurl=https://packages.microsoft.com/yumrepos/vscode\\nenabled=1\\nautorefresh=1\\ntype=rpm-md\\ngpgcheck=1\\ngpgkey=https://packages.microsoft.com/keys/microsoft.asc\\n' | sudo tee"
   case "$PKG" in
     dnf|yum) manual "$EDITOR_NAME" \
-      "sudo rpm --import https://packages.microsoft.com/keys/microsoft.asc   # (not tested) VS Code from Microsoft's repository" \
-      "$vscode_repo /etc/yum.repos.d/vscode.repo" \
-      "sudo $PKG install code" ;;
+      "$vscode_repo /etc/yum.repos.d/vscode.repo >/dev/null   # VS Code from Microsoft's repository" \
+      "sudo $PKG install code   # accept Microsoft's key: BC52 8686 B50D 79E3 39D3 721C EB3E 94AD BE12 29CF" ;;
     zypper) manual "$EDITOR_NAME" \
-      "sudo rpm --import https://packages.microsoft.com/keys/microsoft.asc   # (not tested) VS Code from Microsoft's repository" \
-      "$vscode_repo /etc/zypp/repos.d/vscode.repo" \
-      "sudo zypper refresh && sudo zypper install code" ;;
+      "$vscode_repo /etc/zypp/repos.d/vscode.repo >/dev/null   # (not tested) VS Code from Microsoft's repository" \
+      "sudo zypper refresh && sudo zypper install code   # (not tested) trust Microsoft's key: BC52 8686 B50D 79E3 39D3 721C EB3E 94AD BE12 29CF" ;;
     pacman) manual "$EDITOR_NAME" "${AUR_CODE[@]}" ;;
   esac
 elif need "$EDITOR_NAME"; then
