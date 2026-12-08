@@ -590,7 +590,9 @@ export function ConfigSections({ sections }: { sections: SectionId[] }) {
                 </KeyField>
                 <KeyField label="canaries.host.user_files" hint="A comment line somewhere in each file you tick; the tools ignore it.">
                   {(id) => {
-                    const files = asList(getPath(data, ['canaries', 'host', 'user_files']) ?? config.canaries?.host.user_files ?? []);
+                    // From the file being edited only: the loaded config is the saved one, so falling back to it
+                    // would tick again the files just unticked (the key is dropped once none is left).
+                    const files = asList(getPath(data, ['canaries', 'host', 'user_files']));
                     return (
                       <div id={id} role="group" aria-label="canaries.host.user_files">
                         {CANARY_USER_FILES.map((file) => (
