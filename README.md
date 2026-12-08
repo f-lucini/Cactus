@@ -38,13 +38,13 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - 🌿 [Git access](docs/git.md): your identity, per-repository tokens, and clone mode: work returns only as branches you approve.
 - 🧰 [Agent tools](docs/container.md): limit the agent's tools and MCP servers, lock installs, add packages or your own Dockerfile to the tools image.
 
-## Sessions
+## Experimental
 
 <!-- cards -->
-- ☁️ [Remote on EC2](docs/remote.md): the agent keeps working with your computer off, on your folder or one from a template. *Experimental.*
+- ☁️ [Remote on EC2](docs/remote.md): the agent keeps working with your computer off, on your folder or one from a template.
 - 🔁 [Usage limits](docs/usage-limits.md): Cactus resumes the agent when its plan's usage limit resets, and starts sessions at the time you set.
-- 📱 [Telegram](docs/telegram.md): notifications, approvals and authenticator codes; answer a remote session's agent by voice. *Experimental.*
-- 🖥️ [UI and terminal](docs/ui.md): start sessions, answer requests and read reports in the browser, your editor or [the terminal](docs/cli.md).
+- 📱 [Telegram](docs/telegram.md): notifications, approvals and authenticator codes; answer a remote session's agent by voice.
+- 🐤 [Canaries](docs/canaries.md): decoy credentials and hosts in the container, a token in your files; any use raises an alert.
 
 ## Where to start
 
@@ -52,7 +52,7 @@ A coding agent works through a shell, where the AWS CLI can use every credential
 - ⌨️ [Getting started](docs/getting-started.md): install and run a first session, in about 10 minutes.
 - 🪪 [Setting up AWS](docs/aws-setup.md): what your permissions need, and the optional Athena table.
 - 🔐 [Session policies](docs/session-policies.md): what a session may do in AWS, how you choose it and how it widens.
-- 🐤 [Canaries](docs/canaries.md): decoys that raise an alert when a session uses them. *Experimental.*
+- 🙋 [Permission requests](docs/permission-requests.md): how the agent asks for more access, and how you answer.
 
 How it works inside: [Architecture and design](docs/design/overview.md). To contribute: [Contributing](docs/contributing.md). Found a vulnerability? Report it privately: [SECURITY.md](SECURITY.md).
 
@@ -62,7 +62,7 @@ Coding agents write the code; architecture and design reviews are not left to th
 
 ## Support status
 
-A personal project for now: no support guarantees, updates on a best-effort basis. The current version's support level is the classic *it works on my machine*, and my machine is WSL with Ubuntu and VS Code: the one setup really tested by hand; the rest runs on automated tests, and features marked *Experimental* are only that: experimental. Which agents, editors and platforms are supported and which are experimental: [Support status](docs/agents-and-editors.md#support-status) and [Platforms](docs/platforms.md).
+A personal project for now: no support guarantees, updates on a best-effort basis. The current version's support level is the classic *it works on my machine*, and my machine is WSL with Ubuntu and VS Code: the one setup really tested by hand; the rest runs on automated tests, and features listed as *Experimental* are only that: experimental. Which agents, editors and platforms are supported and which are experimental: [Support status](docs/agents-and-editors.md#support-status) and [Platforms](docs/platforms.md).
 
 ## License
 
