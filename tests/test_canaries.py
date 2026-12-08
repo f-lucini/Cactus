@@ -459,6 +459,8 @@ class TestHostFiles:
         for _ in range(50):
             result = insert_line(data, host_line(TOKEN), yaml_file=True)
             assert yaml.safe_load(result) == yaml.safe_load(data)
+        # A file that does not load has nothing to keep: the first-column rule alone, still not first.
+        assert insert_line(b"a: [\nb: 1\n", host_line(TOKEN), yaml_file=True).startswith(b"a: [\n")
 
     def test_a_line_of_an_earlier_version_is_matched_and_replaced(self, host):
         legacy = f"# sync-id: {TOKEN}"

@@ -965,20 +965,25 @@ def insert_line(data: bytes, line: str, yaml_file: bool = False) -> bytes:
     if lines and data.endswith(b"\n"):
         offsets.append(len(data))
     secrets.SystemRandom().shuffle(offsets)
+    # Read once; a file that does not load as YAML now has nothing to keep, and the first-column rule holds.
+    expected = _yaml_data(data) if yaml_file else _UNREADABLE
     for offset in offsets:
         candidate = data[:offset] + ours + data[offset:]
-        if not yaml_file or _same_yaml(data, candidate):
+        if expected is _UNREADABLE or _yaml_data(candidate) == expected:
             return candidate
     return ours + data
 
 
-def _same_yaml(before: bytes, after: bytes) -> bool:
+_UNREADABLE = object()
+
+
+def _yaml_data(data: bytes) -> Any:
     import yaml
 
     try:
-        return yaml.safe_load(before) == yaml.safe_load(after)
+        return yaml.safe_load(data)
     except yaml.YAMLError:
-        return False
+        return _UNREADABLE
 
 
 def remove_line(path: Path, line: str) -> bool:
