@@ -168,20 +168,32 @@ confirm() {  # confirm "question": yes with --yes, no with --check
   case "$answer" in ""|y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
 }
 
+can_root() {  # root, or sudo without a password or with a terminal to ask for one
+  [ "$(id -u)" = 0 ] || { have sudo && { sudo -n true 2>/dev/null || [ -t 0 ]; }; }
+}
+
 as_root() {  # run a command as root, or keep it for the user when that is not possible
-  if [ "$(id -u)" = 0 ]; then
-    "$@"
-  elif have sudo && { sudo -n true 2>/dev/null || [ -t 0 ]; }; then
-    sudo "$@"
-  else
+  if ! can_root; then
     warn "needs root: $*"
     MANUAL+=("sudo $*")
     return 1
+  elif [ "$(id -u)" = 0 ]; then
+    "$@"
+  else
+    sudo "$@"
   fi
 }
 
 APT_UPDATED=0
 apt_install() {
+  if ! can_root; then
+    # The install itself kept for the user, not only the update before it: run alone, that leaves the package missing.
+    warn "needs root: apt-get install $*"
+    if [ "$APT_UPDATED" = 0 ]; then MANUAL+=("sudo apt-get update && sudo apt-get install -y $*"); APT_UPDATED=1
+    else MANUAL+=("sudo apt-get install -y $*")
+    fi
+    return 1
+  fi
   if [ "$APT_UPDATED" = 0 ]; then
     as_root apt-get update -qq || return 1
     APT_UPDATED=1
