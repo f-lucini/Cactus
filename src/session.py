@@ -4392,7 +4392,11 @@ def measure_layers(config: Config, workspace: Optional[str], layout: Optional[La
             policy = resolve_policy(spec, account_id, iam, grants, session_denies(
                 inline_deny_statements(guarded.escalation_guard.level, guarded.escalation_guard.inline),
                 account_id, guarded, extra, ws_hash, role, ceiling), role=role, ceiling=ceiling)
-            entry["escalates"] = escalation_actions(policy)
+            # What the policy allows before the escalation guard's own denies take it back: read after them,
+            # a guard at medium hid the very actions it was raised for, and the form's warning came and went
+            # as the level moved.
+            entry["escalates"] = escalation_actions(policy.with_denies(session_denies(
+                inline_deny_statements("off", enabled=False), account_id, guarded, extra, ws_hash, role, ceiling)))
             level = guarded.escalation_guard.session_level
             if (not guard_chosen and "escalation_guard" not in config.guards_for(profile) and entry["escalates"]
                     and ESCALATION_LEVELS_ORDER.index(level) < ESCALATION_LEVELS_ORDER.index("medium")):

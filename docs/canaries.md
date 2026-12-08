@@ -36,7 +36,7 @@ Only with `egress: allowlist`: on an open network nothing sees the connection, s
 
 ## Host canaries
 
-A comment line with this computer's token, `# sync-id: <token>`, at the top of `cactus.yaml` (`cactus_files`) and of the files you tick: `~/.aws/config`, `~/.aws/credentials`, `~/.ssh/config`. The AWS CLI and SDKs and ssh ignore comment lines.
+A comment line holding only this computer's token, `# <token>`, at a random place (never the first line, never inside an indented block) in `cactus.yaml` (`cactus_files`) and in the files you tick: `~/.aws/config`, `~/.aws/credentials`, `~/.ssh/config`. The AWS CLI and SDKs and ssh ignore comment lines. Lines written by earlier versions (`# sync-id: <token>`) are offered for replacement.
 
 1. Choose the files (the Web UI's checkboxes, or `cactus settings canaries.host.user_files+=~/.aws/config`).
 2. Read each file and the exact line: the Web UI shows them under *Waiting for your confirmation*; `cactus settings` prints them after the change (`cactus settings canaries` shows them again).

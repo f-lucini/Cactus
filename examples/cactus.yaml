@@ -310,7 +310,7 @@ canaries:
     aws: false          # decoy AWS names in each container, matched in CloudTrail
     network: false      # a decoy host and token (egress: allowlist only)
   host:
-    cactus_files: false # a token line at the top of this file
+    cactus_files: false # a token line somewhere in this file
     user_files: []      # ~/.aws/config, ~/.aws/credentials, ~/.ssh/config: the same line in each
 
 # The organization's log archive account: with Athena the report runs one query

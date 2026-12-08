@@ -35,9 +35,11 @@ Nothing reads the transcripts for them: reading is not misuse, and an agent
 told about them would simply avoid them. Only a use triggers.
 
 On the host (`canaries.host`): one random token per installation in
-~/.cactus/host-canaries.json (0600), written as a comment line at the top of
-cactus.yaml (`cactus_files`) and, file by file, of ~/.aws/config,
-~/.aws/credentials and ~/.ssh/config (`user_files`). Written or taken away
+~/.cactus/host-canaries.json (0600), written as a comment line holding the
+token alone (no label an agent that knows this code could filter on) at a
+random place in cactus.yaml (`cactus_files`) and, file by file, in
+~/.aws/config, ~/.aws/credentials and ~/.ssh/config (`user_files`): never the
+first line, so a reader cannot skip it by position. Written or taken away
 only when the user confirms the exact lines (`cactus settings canaries`, Guardrails ›
 Canaries); taking one away leaves the file byte for byte as it was. No file a
 container mounts is ever touched. Here a read is enough: the token anywhere
@@ -811,8 +813,23 @@ TOKEN_PATTERN = re.compile(r"^[a-z2-7]{32}$")
 
 
 def host_line(token: str) -> str:
-    """The comment line written at the top of each file: a comment to the AWS CLI and SDKs, ssh and YAML."""
-    return f"# sync-id: {token}"
+    """
+    The comment line written in each file: a comment to the AWS CLI and SDKs,
+    ssh and YAML. The token alone: a fixed label before it would let an agent
+    that knows this code drop the line without reading the token.
+    """
+    return f"# {token}"
+
+
+# The lines of earlier versions (`# sync-id: <token>`): still recognized, so they are shown and taken out.
+_LEGACY_LINE = re.compile(r"# sync-id: ([a-z2-7]{32})")
+_LINE = re.compile(r"# ([a-z2-7]{32})")
+
+
+def line_token(line: str) -> Optional[str]:
+    """The token of a canary line, of this version or an earlier one; None for any other line."""
+    match = _LINE.fullmatch(line.strip()) or _LEGACY_LINE.fullmatch(line.strip())
+    return match.group(1) if match else None
 
 
 def new_token() -> str:
@@ -853,8 +870,7 @@ def write_state(base: Path, state: dict[str, Any]) -> None:
 def active_tokens(base: Path) -> list[str]:
     """The token(s) planted now: what a session matches."""
     state = read_state(base)
-    tokens = {line.split(": ", 1)[-1] for line in state["planted"].values()}
-    return sorted(t for t in tokens if TOKEN_PATTERN.match(t))
+    return sorted({t for line in state["planted"].values() if (t := line_token(line))})
 
 
 @dataclass
@@ -921,11 +937,53 @@ def _read_plain(path: Path) -> tuple[bytes, int]:
 
 
 def add_line(path: Path, line: str) -> None:
-    """The line first in the file, the rest byte for byte as it was."""
+    """The line at a random place in the file (not first when it can be), the rest byte for byte as it was."""
     data, mode = _read_plain(path)
     if (line + "\n").encode() in b"\n" + data:
         return
-    _replace_bytes(path, (line + "\n").encode() + data, mode)
+    _replace_bytes(path, insert_line(data, line, yaml_file=path.suffix in (".yaml", ".yml")), mode)
+
+
+def insert_line(data: bytes, line: str, yaml_file: bool = False) -> bytes:
+    """
+    `data` with the line put in at a random place: before a line that starts
+    at the first column with something other than a space (a section, a key, a
+    `Host`), or at the end after a newline. Never inside an indented block, so
+    an INI value's continuation, an ssh `Host` block's options or a YAML block
+    scalar are not split, and never first, so a reader cannot skip the line by
+    its position. A YAML file must load to the same data afterwards (a quoted
+    string can run over lines at the first column); the first line only when no
+    other place will do (an empty file, a single line with no newline).
+    """
+    ours = (line + "\n").encode()
+    lines = data.splitlines(keepends=True)
+    offsets, at = [], 0
+    for index, text in enumerate(lines):
+        if index > 0 and text[:1] not in (b"", b" ", b"\t", b"\r", b"\n"):
+            offsets.append(at)
+        at += len(text)
+    if lines and data.endswith(b"\n"):
+        offsets.append(len(data))
+    secrets.SystemRandom().shuffle(offsets)
+    # Read once; a file that does not load as YAML now has nothing to keep, and the first-column rule holds.
+    expected = _yaml_data(data) if yaml_file else _UNREADABLE
+    for offset in offsets:
+        candidate = data[:offset] + ours + data[offset:]
+        if expected is _UNREADABLE or _yaml_data(candidate) == expected:
+            return candidate
+    return ours + data
+
+
+_UNREADABLE = object()
+
+
+def _yaml_data(data: bytes) -> Any:
+    import yaml
+
+    try:
+        return yaml.safe_load(data)
+    except yaml.YAMLError:
+        return _UNREADABLE
 
 
 def remove_line(path: Path, line: str) -> bool:
@@ -1018,9 +1076,9 @@ def keep_line(path: Path, text: str, base: Optional[Path] = None) -> str:
     line = state["planted"].get(_key(path))
     if not line or (line + "\n") in "\n" + text:
         return text
-    return line + "\n" + text
+    return insert_line(text.encode("utf-8"), line, yaml_file=True).decode("utf-8")
 
 
 def is_host_line(line: str) -> bool:
     """Whether a line is a canary line (so `cactus settings` does not count it as the user's comment)."""
-    return bool(re.fullmatch(r"# sync-id: [a-z2-7]{32}", line.strip()))
+    return line_token(line) is not None

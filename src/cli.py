@@ -1966,7 +1966,7 @@ def host_canary_lines(path: Path, new_token: bool = False) -> int:
     print("Pending" + (" (a new token)" if new_token else "") + ", written only when you confirm:")
     for change in changes:
         sign = "+" if change.action == "add" else "-"
-        where = "first line of" if change.action == "add" else "the line taken out of"
+        where = "a line at a random place in" if change.action == "add" else "the line taken out of"
         print(f"  {sign} {where} {change.path} ({change.label}):\n      {change.line}")
     if not sys.stdin.isatty():
         if new_token:

@@ -107,6 +107,16 @@ def test_escalation_is_read_from_the_statements_not_the_names(aws, tmp_path, rol
     assert plain["escalates"] == []
 
 
+@pytest.mark.parametrize("role_name", [None, "CactusAgentRole"])
+def test_escalation_does_not_depend_on_the_guards_level(aws, tmp_path, role_name):
+    """Read before the guard's own denies: at medium they take the actions back, and the form's warning went away."""
+    found = {level: _measure(Config(profiles=["dev-a"], role_name=role_name, policies=_custom(tmp_path, ["iam:*"]),
+                                    escalation_guard=EscalationConfig.for_session(level)), tmp_path,
+                             guard_chosen=True)[0]["escalates"]
+             for level in ("off", "low", "medium", "high")}
+    assert found["off"] and all(actions == found["off"] for actions in found.values())
+
+
 def test_saved_grants_take_room(aws, tmp_path):
     workspace = tmp_path / "project"
     workspace.mkdir()

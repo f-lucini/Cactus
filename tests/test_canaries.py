@@ -12,9 +12,10 @@ import pytest
 from cactus import canaries
 from cactus.agents import AGENTS
 from cactus.canaries import (CONTAINER_HOME, POOL, CanaryWatch, Decoy, HostChange, HostFileError, Matcher,
-                             Plan, ReportCheck, add_line, apply_changes, check_egress, check_requests, generate,
-                             has_forbidden_word, host_line, keep_line, load_templates, path_allowed, pending_changes,
-                             plant, read_state, remove_line)
+                             Plan, ReportCheck, active_tokens, add_line, apply_changes, check_egress, check_requests,
+                             generate, has_forbidden_word, host_line, insert_line, is_host_line, keep_line,
+                             load_templates, path_allowed, pending_changes, plant, read_state, remove_line,
+                             write_state)
 from cactus.config import Config, HostCanaries, Layout, parse_canaries
 from cactus.launcher import EDITORS
 from cactus.session import SessionMetadata
@@ -420,10 +421,57 @@ class TestHostFiles:
         os.chmod(path, 0o640)
         line = host_line(TOKEN)
         add_line(path, line)
-        assert path.read_bytes() == (line + "\n").encode() + content
+        ours = (line + "\n").encode()
+        assert path.read_bytes().count(ours) == 1 and path.read_bytes().replace(ours, b"", 1) == content
         assert remove_line(path, line)
         assert path.read_bytes() == content and (path.stat().st_mode & 0o777) == 0o640
         assert not remove_line(path, line)
+
+    def test_the_line_is_the_token_alone(self):
+        assert host_line(TOKEN) == f"# {TOKEN}" and is_host_line(host_line(TOKEN))
+        assert is_host_line(f"# sync-id: {TOKEN}")  # an earlier version's
+        assert not is_host_line("# a comment of yours") and not is_host_line("# " + "a" * 31)
+
+    def test_it_goes_at_a_random_place_never_first_nor_inside_an_indented_block(self):
+        data = (b"# my comment\n[default]\nregion = eu-west-1\ns3 =\n  max_concurrent_requests = 20\n\n"
+                b"[profile dev]\nregion = us-east-1\n")
+        ours = (host_line(TOKEN) + "\n").encode()
+        allowed = {data.find(b"\n" + start) + 1 for start in (b"[default]", b"region = eu", b"s3 =", b"[profile", b"region = us")}
+        allowed.add(len(data))
+        seen = set()
+        for _ in range(200):
+            result = insert_line(data, host_line(TOKEN))
+            at = result.find(ours)
+            assert at in allowed and result.replace(ours, b"", 1) == data
+            seen.add(at)
+        assert len(seen) > 1  # not always the same place
+
+    def test_only_an_empty_file_or_a_single_unended_line_gets_it_first(self):
+        line = host_line(TOKEN)
+        assert insert_line(b"", line) == f"{line}\n".encode()
+        assert insert_line(b"[default]", line) == f"{line}\n[default]".encode()
+        assert insert_line(b"[default]\n", line) == f"[default]\n{line}\n".encode()
+
+    def test_a_yaml_string_over_lines_is_not_split(self):
+        import yaml
+
+        data = b'a: "one\ntwo"\nb: 1\n'
+        for _ in range(50):
+            result = insert_line(data, host_line(TOKEN), yaml_file=True)
+            assert yaml.safe_load(result) == yaml.safe_load(data)
+        # A file that does not load has nothing to keep: the first-column rule alone, still not first.
+        assert insert_line(b"a: [\nb: 1\n", host_line(TOKEN), yaml_file=True).startswith(b"a: [\n")
+
+    def test_a_line_of_an_earlier_version_is_matched_and_replaced(self, host):
+        legacy = f"# sync-id: {TOKEN}"
+        host.config_path.write_text(f"{legacy}\nagent: claude-code\n")
+        write_state(host.base, {"token": TOKEN, "planted": {str(host.config_path): legacy}, "next_token": None})
+        assert active_tokens(host.base) == [TOKEN]
+        wanted = HostCanaries(cactus_files=True)
+        changes = pending_changes(wanted, host.config_path, host.base)
+        assert [(c.action, c.line) for c in changes] == [("remove", legacy), ("add", host_line(TOKEN))]
+        apply_changes(changes, host.config_path, host.base, wanted)
+        assert host.config_path.read_text() == f"agent: claude-code\n{host_line(TOKEN)}\n"
 
     def test_a_line_moved_by_the_user_is_still_taken_out_alone(self, tmp_path):
         path = tmp_path / "config"
@@ -483,8 +531,8 @@ class TestConsent:
             apply_changes([HostChange(pending[0].path, "", "add", "# sync-id: " + "a" * 32)], host.config_path,
                           host.base, wanted)
         assert apply_changes(pending, host.config_path, host.base, wanted) == []
-        assert (host.home / ".aws" / "config").read_text() == f"{host_line(token)}\n[default]\n"
-        assert host.config_path.read_text().startswith(host_line(token))
+        assert (host.home / ".aws" / "config").read_text() == f"[default]\n{host_line(token)}\n"
+        assert host.config_path.read_text() == f"agent: claude-code\n{host_line(token)}\n"
         state = read_state(host.base)
         assert state["token"] == token and state["next_token"] is None and len(state["planted"]) == 2
         assert oct(canaries.state_path(host.base).stat().st_mode & 0o777) == "0o600"
@@ -510,15 +558,17 @@ class TestConsent:
         assert [c.action for c in changes] == ["remove", "add"] and old in changes[0].line
         apply_changes(changes, host.config_path, host.base, wanted)
         text = host.config_path.read_text()
-        assert old not in text and text.startswith(host_line(read_state(host.base)["token"]))
-        assert text.count("sync-id") == 1
+        assert old not in text
+        assert [line for line in text.splitlines() if is_host_line(line)] == [host_line(read_state(host.base)["token"])]
 
     def test_a_rewrite_of_cactus_yaml_keeps_the_line(self, host):
         wanted = HostCanaries(cactus_files=True)
         apply_changes(pending_changes(wanted, host.config_path, host.base), host.config_path, host.base, wanted)
         line = read_state(host.base)["planted"][str(host.config_path)]
-        assert keep_line(host.config_path, "agent: codex\n", host.base) == f"{line}\nagent: codex\n"
+        assert keep_line(host.config_path, "agent: codex\n", host.base) == f"agent: codex\n{line}\n"
         assert keep_line(host.config_path, f"{line}\nagent: codex\n", host.base) == f"{line}\nagent: codex\n"
+        kept = keep_line(host.config_path, "agent: codex\nide: cursor\n", host.base)
+        assert kept in (f"agent: codex\n{line}\nide: cursor\n", f"agent: codex\nide: cursor\n{line}\n")
         assert keep_line(host.base / "orgs" / "acme.yaml", "x: 1\n", host.base) == "x: 1\n"
 
     def test_cactus_settings_keeps_it_without_asking_about_comments(self, host, monkeypatch):
@@ -530,7 +580,7 @@ class TestConsent:
         monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("asked about comments"))
         args = SimpleNamespace(org=None, yes=False)
         assert cli.write_settings(args, host.config_path, host.config_path, ["agent=codex"]) == 0
-        assert host.config_path.read_text().splitlines()[0] == line
+        assert line in host.config_path.read_text().splitlines()
 
     def test_cactus_settings_shows_the_lines_and_writes_only_what_you_confirm(self, host, monkeypatch, capsys):
         from cactus import cli
@@ -547,10 +597,10 @@ class TestConsent:
 
         assert settings("canaries.host.user_files+=~/.aws/config") == 0
         out = capsys.readouterr().out
-        assert "+ first line of" in out and str(aws_config) in out and "Nothing written." in out
+        assert "+ a line at a random place in" in out and str(aws_config) in out and "Nothing written." in out
         assert aws_config.read_text() == "[default]\n"  # declined
         assert settings("canaries") == 0
-        assert aws_config.read_text().startswith("# sync-id: ")
+        assert aws_config.read_text() == f"[default]\n{host_line(read_state(host.base)['token'])}\n"
         assert settings("agent") == 0 and "Host canary lines" not in capsys.readouterr().out.split("Written.")[-1]
 
     def test_without_a_terminal_nothing_is_written(self, host, monkeypatch, capsys):
@@ -608,7 +658,7 @@ class TestApi:
         assert host.config_path.read_text().startswith("canaries:")
         done = client.post("/api/canaries/host", json={"changes": pending, "confirm": True}).json()
         assert done["problems"] == [] and done["status"]["pending"] == []
-        assert host.config_path.read_text().startswith(pending[0]["line"])
+        assert host.config_path.read_text().endswith("\n" + pending[0]["line"] + "\n")
         rotating = client.post("/api/canaries/host/rotate").json()
         assert rotating["rotating"] and [c["action"] for c in rotating["pending"]] == ["remove", "add"]
         assert not client.delete("/api/canaries/host/rotate").json()["rotating"]
