@@ -667,6 +667,12 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
     const ownLevel = (name: string) => Boolean(profileGuards[name]?.escalation_guard || configGuardsFor(name, config).escalation_guard);
     return [...new Set([...byName, ...byContent])].filter((name) => !ownLevel(name));
   }, [entries, config, measures, profileGuards]);
+  // The level the all-profiles guard has at start on such profiles: the one picked here, else the config's,
+  // raised to medium (as the start does). The warning says it as it is, an off chosen here included.
+  const configGuardLevel = config?.escalation_guard.level || 'off';
+  const guardAtStart = escalation
+    ?? (SESSION_LEVELS.indexOf(configGuardLevel) >= SESSION_LEVELS.indexOf('medium') ? configGuardLevel : 'medium');
+  const guardHolds = SESSION_LEVELS.indexOf(guardAtStart) >= SESSION_LEVELS.indexOf('medium');
 
   // Raised once, when such a policy is first chosen: the slider then shows
   // medium instead of off, and the AWS tab opens and scrolls to it, marked for
@@ -1454,8 +1460,11 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   <span aria-hidden style={{ fontSize: 15 }}>⚠️</span>
                   <span>
                     <b>{escalating.join(', ')}</b> {escalating.length > 1 ? 'have' : 'has'} a policy that can rewrite IAM
-                    (roles, policies, <span style={s.mono}>iam:PassRole</span>): the guard is set to <b>medium</b>. Its denies
-                    apply to an unrestricted session too: only they stop it.
+                    (roles, policies, <span style={s.mono}>iam:PassRole</span>):{' '}
+                    {guardHolds
+                      ? <>the guard is at <b>{guardAtStart}</b>. Its denies apply to an unrestricted session too: only they stop it.</>
+                      : <>the guard is <b>{guardAtStart}</b>, as you chose, so nothing stops the session from giving itself
+                        more permissions (within yours). Medium or high stops it.</>}
                   </span>
                 </div>
               )}
@@ -1885,7 +1894,8 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
       )}
       {confirmProfiles && (() => {
         const found = confirmProfiles.found || [];
-        const escalates = found.filter((m) => m.escalates.length > 0);
+        // A profile with a level of its own in the config keeps it, as in the form's warning.
+        const escalates = found.filter((m) => m.escalates.length > 0 && !configGuardsFor(m.profile, config).escalation_guard);
         const max = config?.defaults.inline_policy_max_chars || 2048;
         return (
           <Modal title="Start with the config's profiles?" onClose={() => setConfirmProfiles(null)} width={600}>
@@ -1913,7 +1923,9 @@ export function NewSessionForm({ onStarted, onRemoteStarted, initialOptions, onC
                   rewrite IAM.{' '}
                   {escalation
                     ? <>The escalation guard stays at <b>{escalation}</b>, as you chose.</>
-                    : <>The escalation guard is raised to <b>medium</b> on {escalates.length > 1 ? 'them' : 'it'} at start.</>}
+                    : guardAtStart === configGuardLevel
+                      ? <>The escalation guard is at <b>{guardAtStart}</b>, as the configuration sets.</>
+                      : <>The escalation guard is raised to <b>medium</b> on {escalates.length > 1 ? 'them' : 'it'} at start.</>}
                 </span>
               </div>
             )}
