@@ -27,6 +27,13 @@
 
 set -u
 
+# `sh install.sh` (dash, zsh) would stop below on bash's syntax with an error that says nothing useful.
+if [ -z "${BASH_VERSION:-}" ]; then
+  echo "install.sh needs bash: run it as ./install.sh (or bash install.sh)" >&2; exit 1
+fi
+# Unset in some containers and minimal shells; the docker group steps name it.
+USER="${USER:-$(id -un)}"
+
 IDE=vscode
 ATTACH=ssh
 ASSUME_YES=0
@@ -283,7 +290,12 @@ if [ -n "$PYTHON" ]; then ok "$PYTHON ($("$PYTHON" --version 2>&1))"
 elif need "Python 3 with venv"; then
   case "$PKG" in
     brew) brew_install python@3.12 && PYTHON="$(brew --prefix)/bin/python3.12" ;;
-    apt) apt_install python3 python3-venv python3-pip && PYTHON=python3 ;;
+    apt)
+      # Checked again: an older release's python3 is older than 3.10 (Debian 11: 3.9, Ubuntu 20.04: 3.8).
+      apt_install python3 python3-venv python3-pip
+      if find_python; then ok "$PYTHON ($("$PYTHON" --version 2>&1))"
+      else warn "still no Python 3.10 or later with venv: install one yourself, then run this script again"
+      fi ;;
     *)
       # Some distributions' python3 is older than 3.10 (RHEL 9 and Amazon
       # Linux 2023: 3.9; RHEL 8 and openSUSE Leap 15: 3.6): then 3.11 beside it.
@@ -311,11 +323,17 @@ elif need "AWS CLI v2"; then
     # Its signature checked against AWS's key, as the container image does (src/devcontainer-image/Dockerfile).
     awscli_signer="FB5DB77FD5C118B80511ADA8A6310ACC4672475C"  # the AWS CLI's public signing key fingerprint  # pragma: allowlist secret
     url="https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip"
+    # The key fetched by curl, not gpg --recv-keys: that needs dirmngr, which minimal systems lack (openSUSE,
+    # Amazon Linux 2023's gnupg2-minimal) and which ignores the proxy curl follows. Whatever the keyserver
+    # returns, only a signature by that fingerprint is accepted (VALIDSIG names the primary key last); the
+    # import's own status is not that check (gnupg2-minimal imports the key and still exits 2 on a warning).
     if curl -fsSL "$url" -o "$tmp/awscliv2.zip" && curl -fsSL "$url.sig" -o "$tmp/awscliv2.sig" \
         && mkdir -m 700 "$tmp/gnupg" \
-        && { GNUPGHOME="$tmp/gnupg" gpg --batch -q --keyserver hkps://keyserver.ubuntu.com --recv-keys "$awscli_signer" \
-             || GNUPGHOME="$tmp/gnupg" gpg --batch -q --keyserver hkps://keys.openpgp.org --recv-keys "$awscli_signer"; } \
-        && GNUPGHOME="$tmp/gnupg" gpg --batch -q --verify "$tmp/awscliv2.sig" "$tmp/awscliv2.zip" 2>/dev/null \
+        && { curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x$awscli_signer" -o "$tmp/awscli.asc" \
+             || curl -fsSL "https://keys.openpgp.org/vks/v1/by-fingerprint/$awscli_signer" -o "$tmp/awscli.asc"; } \
+        && { GNUPGHOME="$tmp/gnupg" gpg --batch -q --import "$tmp/awscli.asc" 2>/dev/null; true; } \
+        && GNUPGHOME="$tmp/gnupg" gpg --batch --status-fd 1 --verify "$tmp/awscliv2.sig" "$tmp/awscliv2.zip" 2>/dev/null \
+           | grep -q "^\[GNUPG:\] VALIDSIG .* $awscli_signer\$" \
         && unzip -q "$tmp/awscliv2.zip" -d "$tmp"; then
       mkdir -p "$BIN_DIR"
       "$tmp/aws/install" -i "$HOME/.local/aws-cli" -b "$BIN_DIR" --update
@@ -380,9 +398,19 @@ elif need "a container engine (macOS: colima and the Docker CLI; Linux and WSL: 
   fi
 fi
 
+node_runs_cli() {  # Node.js 18 or later: the Dev Containers CLI asks for 20, and runs on 18 (Ubuntu 24.04's, Debian 12's)
+  local major
+  major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" || return 1
+  [ -n "$major" ] && [ "$major" -ge 18 ] 2>/dev/null
+}
+NODE_TOO_OLD="# Node.js 22 from https://nodejs.org or NodeSource (the distribution's is too old for the Dev Containers CLI), then run this script again"
+
 if [ "$ATTACH" = ssh ]; then
   say "Node.js (the Dev Containers CLI, which starts the container for an editor attached over SSH)"
-  if have npx; then ok "node $(node --version 2>/dev/null)"
+  if have npx && node_runs_cli; then ok "node $(node --version 2>/dev/null)"
+  elif have npx; then
+    # Ubuntu 22.04's is 12: the CLI fails on it as the session starts. Not replaced here: newer ones are a third party's repository.
+    manual "Node.js 18 or later (yours: $(node --version 2>/dev/null))" "$NODE_TOO_OLD"
   elif need "Node.js"; then
     # The Dev Containers CLI asks for Node.js 20 or later: Amazon Linux 2023's
     # default is 18, RHEL 8 and 9's 10 and 16, with 22 in a module stream.
@@ -397,7 +425,11 @@ if [ "$ATTACH" = ssh ]; then
         pkg_install nodejs npm ;;
       *) pkg_install nodejs npm ;;
     esac
-    have npx || warn "Node.js is still missing: the reason is in the messages above"
+    if ! have npx; then warn "Node.js is still missing: the reason is in the messages above"
+    elif ! node_runs_cli; then
+      warn "the distribution's Node.js is $(node --version 2>/dev/null): the Dev Containers CLI needs 18 or later"
+      MANUAL+=("$NODE_TOO_OLD")
+    fi
   fi
 fi
 
@@ -523,6 +555,7 @@ elif [ -z "$PYTHON" ]; then
   warn "skipped: no Python"
 elif need "Cactus"; then
   "$PYTHON" -m venv "$REPO/venv" && "$REPO/venv/bin/pip" install -q -e "${REPO}${EXTRAS}"
+  [ -x "$REPO/venv/bin/cactus" ] || warn "Cactus is still missing: the reason is in the messages above (pip needs to reach PyPI)"
 fi
 
 say "cactus on the PATH"

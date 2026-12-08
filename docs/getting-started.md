@@ -18,7 +18,7 @@ The script installs only what is missing and is safe to run again. You can also 
 | | |
 |---|---|
 | **Installs** (apt on Debian and Ubuntu, Homebrew on macOS) | git, curl, `qrencode`, Python 3.10+ with `venv`, the AWS CLI v2, a container engine (Docker Engine; on macOS colima and the Docker CLI), Node.js and the OpenSSH client, the editor (on WSL, on Windows with `winget`) and its extension to attach to the container. Then Cactus itself, in the folder's `venv/`, with `cactus` linked into `~/.local/bin`, added to your `PATH`. The [Web UI](ui.md) only with `--ui`, or if you answer yes at the end: its server, its page (needs Node.js 20.19 or 22.12 and later: an older one is left to you, with the command) and `cactus-ui`. The VS Code extension is a separate step ([The VS Code extension](ui.md#the-vs-code-extension)) |
-| **Prints for you to run**, under *Run these yourself* | What needs a permission it lacks (no `sudo`), starting an engine that is installed but does not answer, opening a new terminal once you are in the `docker` group (on WSL, `wsl --shutdown` first), Cursor and Kiro on Linux (from their sites) |
+| **Prints for you to run**, under *Run these yourself* | What needs a permission it lacks (no `sudo`), a newer Node.js where the distribution's is older than 18 (Ubuntu 22.04), starting an engine that is installed but does not answer, opening a new terminal once you are in the `docker` group (on WSL, `wsl --shutdown` first), Cursor and Kiro on Linux (from their sites) |
 
 The editor is VS Code unless you pass `--ide cursor` or `--ide kiro`. It attaches [over SSH](agents-and-editors.md#over-ssh) (the default, nothing forwarded), so the script installs its Remote - SSH extension (Kiro: Open Remote - SSH). `--attach dev-container` installs VS Code's or Cursor's [Dev Containers](agents-and-editors.md#with-dev-containers) instead, which forwards your SSH agent and credentials into the container.
 
@@ -108,7 +108,7 @@ For an unsupported distribution, or to install each part yourself. On Windows, a
 | A container engine the `docker` CLI reaches | `docker run --rm hello-world` | Docker Engine, Docker Desktop, colima… ([Platforms](platforms.md#container-engines)) |
 | Python 3.10+ with `venv` | `python3 -m venv --help` | `sudo apt install python3-venv` on Debian and Ubuntu |
 | git, the OpenSSH client | `git --version`, `ssh -V` | |
-| Node.js 20+ (over SSH only) | `npx --version` | Runs the Dev Containers CLI; `npm install -g @devcontainers/cli` installs it once. Building the [Web UI](ui.md) needs 20.19 or 22.12 and later |
+| Node.js 18+ (over SSH only) | `node --version` | Runs the Dev Containers CLI; `npm install -g @devcontainers/cli` installs it once. Ubuntu 22.04's is too old: Node.js 22 from [nodejs.org](https://nodejs.org). Building the [Web UI](ui.md) needs 20.19 or 22.12 and later |
 | `qrencode` (optional) | `qrencode --version` | The QR codes of the [mobile channel](telegram.md) |
 
 **2. The editor and its extension**, with the editor's command on the `PATH` of the shell you will use (`code --version`, `cursor --version`, `kiro --version`):
