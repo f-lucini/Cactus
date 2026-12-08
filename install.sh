@@ -452,13 +452,19 @@ elif need "$EDITOR_NAME"; then
         MANUAL+=("winget install --exact --id $WINGET_ID   # in PowerShell, on Windows")
       fi ;;
     linux)
-      if [ "$IDE" = vscode ]; then
-        # Microsoft's repository, as https://code.visualstudio.com/docs/setup/linux describes.
+      # Microsoft's repository, as https://code.visualstudio.com/docs/setup/linux describes.
+      vscode_deb="deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/code stable main"
+      if [ "$IDE" = vscode ] && ! can_root; then
+        # Every step printed: stopped at the tools for the first one, each run would print only those again.
+        apt_install wget gpg apt-transport-https
+        MANUAL+=("wget -qO- https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor > microsoft.gpg && sudo install -D -o root -g root -m 644 microsoft.gpg /usr/share/keyrings/microsoft.gpg && rm -f microsoft.gpg"
+                 "echo '$vscode_deb' | sudo tee /etc/apt/sources.list.d/vscode.list >/dev/null"
+                 "sudo apt-get update && sudo apt-get install -y code")
+      elif [ "$IDE" = vscode ]; then
         apt_install wget gpg apt-transport-https \
           && wget -qO- https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor > "$REPO/.microsoft.gpg" \
           && as_root install -D -o root -g root -m 644 "$REPO/.microsoft.gpg" /usr/share/keyrings/microsoft.gpg \
-          && echo "deb [arch=amd64,arm64,armhf signed-by=/usr/share/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/code stable main" \
-             | as_root tee /etc/apt/sources.list.d/vscode.list >/dev/null \
+          && echo "$vscode_deb" | as_root tee /etc/apt/sources.list.d/vscode.list >/dev/null \
           && APT_UPDATED=0 && apt_install code
         rm -f "$REPO/.microsoft.gpg"
       else
