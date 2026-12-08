@@ -99,7 +99,7 @@ export function HostCanaries({ unsaved }: { unsaved: boolean }) {
 }
 
 function LineRow({ change, written }: { change: HostCanaryChange; written?: boolean }) {
-  const verb = written ? 'in' : change.action === 'add' ? 'first line of' : 'line taken out of';
+  const verb = written ? 'in' : change.action === 'add' ? 'a line at a random place in' : 'line taken out of';
   return (
     <div style={{ fontSize: 13, marginBottom: 6 }}>
       <div>
